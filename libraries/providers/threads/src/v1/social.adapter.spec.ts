@@ -94,34 +94,33 @@ describe('ThreadsProvider.checkLoaded', () => {
 });
 
 describe('ThreadsProvider.listPublishedPosts', () => {
-  it('maps owned threads and resolves carousel media', async () => {
+  it('maps owned threads and resolves carousel media from the children field', async () => {
     const provider = new ThreadsProvider();
-    const fetchMock = vi.fn(async (url: string) => ({
-      json: async () => url.includes('/children?')
-        ? {
-            data: [
-              { id: 'child-1', media_type: 'VIDEO', media_url: 'https://cdn.example.com/video.mp4', thumbnail_url: 'https://cdn.example.com/poster.jpg' },
-              { id: 'child-2', media_type: 'IMAGE', media_url: 'https://cdn.example.com/image.jpg' },
-            ],
-          }
-        : {
-            data: [
-              {
-                id: 'thread-1',
-                text: 'carousel',
-                media_type: 'CAROUSEL_ALBUM',
-                permalink: 'https://threads.net/@user/post/thread-1',
-                timestamp: '2026-02-15T12:00:00.000Z',
-              },
-              {
-                id: 'old-1',
-                text: 'old',
-                media_type: 'TEXT',
-                permalink: 'https://threads.net/@user/post/old-1',
-                timestamp: '2026-01-01T00:00:00.000Z',
-              },
-            ],
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: [
+          {
+            id: 'thread-1',
+            text: 'carousel',
+            media_type: 'CAROUSEL_ALBUM',
+            permalink: 'https://threads.net/@user/post/thread-1',
+            timestamp: '2026-02-15T12:00:00.000Z',
+            children: {
+              data: [
+                { id: 'child-1', media_type: 'VIDEO', media_url: 'https://cdn.example.com/video.mp4', thumbnail_url: 'https://cdn.example.com/poster.jpg' },
+                { id: 'child-2', media_type: 'IMAGE', media_url: 'https://cdn.example.com/image.jpg' },
+              ],
+            },
           },
+          {
+            id: 'old-1',
+            text: 'old',
+            media_type: 'TEXT',
+            permalink: 'https://threads.net/@user/post/old-1',
+            timestamp: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      }),
     }));
     (provider as any).fetch = fetchMock;
 
@@ -132,8 +131,9 @@ describe('ThreadsProvider.listPublishedPosts', () => {
       50
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toContain('/user-1/threads?fields=');
+    expect(fetchMock.mock.calls[0][0]).toContain('children{id,media_type,media_url,thumbnail_url}');
     expect(result).toEqual([{
       id: 'thread-1',
       url: 'https://threads.net/@user/post/thread-1',
@@ -144,6 +144,66 @@ describe('ThreadsProvider.listPublishedPosts', () => {
         { type: 'image', path: 'https://cdn.example.com/image.jpg', thumbnail: undefined },
       ],
     }]);
+  });
+
+  it('logs missing carousel children and imports the remaining posts', async () => {
+    const provider = new ThreadsProvider();
+    const loggerWarn = vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/children?')) {
+        throw new Error('children unavailable');
+      }
+      return {
+        json: async () => ({
+          data: [
+            {
+              id: 'carousel-1',
+              text: 'carousel without children',
+              media_type: 'CAROUSEL_ALBUM',
+              permalink: 'https://threads.net/@user/post/carousel-1',
+              timestamp: '2026-02-15T12:00:00.000Z',
+            },
+            {
+              id: 'image-1',
+              text: 'image',
+              media_type: 'IMAGE',
+              media_url: 'https://cdn.example.com/image.jpg',
+              permalink: 'https://threads.net/@user/post/image-1',
+              timestamp: '2026-02-15T11:00:00.000Z',
+            },
+          ],
+        }),
+      };
+    });
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(loggerWarn).toHaveBeenCalledWith(
+      'Threads carousel carousel-1 has no children data; importing post without media'
+    );
+    expect(result).toEqual([
+      {
+        id: 'carousel-1',
+        url: 'https://threads.net/@user/post/carousel-1',
+        text: 'carousel without children',
+        publishedAt: '2026-02-15T12:00:00.000Z',
+        media: [],
+      },
+      {
+        id: 'image-1',
+        url: 'https://threads.net/@user/post/image-1',
+        text: 'image',
+        publishedAt: '2026-02-15T11:00:00.000Z',
+        media: [{ type: 'image', path: 'https://cdn.example.com/image.jpg', thumbnail: undefined }],
+      },
+    ]);
   });
 
   it('returns an empty list for an empty authoritative response', async () => {

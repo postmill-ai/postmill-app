@@ -691,7 +691,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     since: Date,
     limit: number
   ): Promise<SocialPublishedPost[]> {
-    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
+    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to,children{id,media_type,media_url,thumbnail_url}';
     const response = await (
       await this.fetch(
         `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
@@ -707,12 +707,13 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return Promise.all(posts.map(async (post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL_ALBUM') {
-        const children = await (
-          await this.fetch(
-            `https://graph.threads.net/v1.0/${encodeURIComponent(post.id)}/children?fields=id,media_type,media_url,thumbnail_url&limit=50&access_token=${encodeURIComponent(accessToken)}`
-          )
-        ).json() as any;
-        mediaItems = children?.data || [];
+        const children = post.children?.data;
+        if (!Array.isArray(children)) {
+          this.logger.warn(
+            `Threads carousel ${post.id} has no children data; importing post without media`
+          );
+        }
+        mediaItems = Array.isArray(children) ? children : [];
       }
 
       const media = mediaItems
