@@ -30,10 +30,11 @@ import dayjs from 'dayjs';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import {
+  ClientInformation,
   SocialProvider,
   SocialCommentDTO,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import { Post, Integration } from '@prisma/client';
+import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import {
@@ -410,16 +411,10 @@ export class SocialCommentsService {
       throw new BadRequestException('Post not found or missing release ID');
     }
 
-    if (
+    const legacyLinkedinComment =
       (post.integration.providerIdentifier === 'linkedin' ||
         post.integration.providerIdentifier === 'linkedin-page') &&
-      isLegacyLinkedinCommentId(comment.platformCommentId)
-    ) {
-      throw new BadRequestException({
-        code: 'legacy_linkedin_comment_id',
-        message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
-      });
-    }
+      isLegacyLinkedinCommentId(comment.platformCommentId);
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
@@ -438,11 +433,21 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
+      const platformCommentId = legacyLinkedinComment
+        ? await this.resolveLegacyLinkedinCommentId(
+            comment,
+            post.integration,
+            post.releaseId,
+            provider,
+            token,
+            clientInformation
+          )
+        : comment.platformCommentId;
       const result = await provider.likeComment(
         post.integration.internalId,
         token,
         post.releaseId,
-        comment.platformCommentId,
+        platformCommentId,
         like,
         post.integration,
         clientInformation,
@@ -470,6 +475,72 @@ export class SocialCommentsService {
       }
       throw err;
     }
+  }
+
+  private async resolveLegacyLinkedinCommentId(
+    comment: SocialComment,
+    integration: Integration,
+    postId: string,
+    provider: SocialProvider,
+    token: string,
+    clientInformation: ClientInformation | undefined
+  ): Promise<string> {
+    if (!comment.isOwn || !provider.fetchComments) {
+      throw this.legacyLinkedinLikeRefusal();
+    }
+
+    const authorIds = new Set([
+      comment.authorId,
+      `urn:li:person:${comment.authorId}`,
+      `urn:li:organization:${comment.authorId}`,
+    ]);
+    const matches = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let page = 0; page < 5; page++) {
+      const result = await provider.fetchComments(
+        integration.internalId,
+        token,
+        postId,
+        cursor,
+        integration,
+        clientInformation
+      );
+
+      for (const remote of result.comments ?? []) {
+        const sameAuthor =
+          authorIds.has(remote.author.id) ||
+          remote.author.username === comment.authorId;
+        if (
+          sameAuthor &&
+          remote.content === comment.content &&
+          remote.platformCommentId &&
+          !isLegacyLinkedinCommentId(remote.platformCommentId)
+        ) {
+          matches.add(remote.platformCommentId);
+        }
+      }
+
+      if (!result.nextCursor || seenCursors.has(result.nextCursor)) {
+        break;
+      }
+      seenCursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+
+    if (matches.size !== 1) {
+      throw this.legacyLinkedinLikeRefusal();
+    }
+
+    return matches.values().next().value!;
+  }
+
+  private legacyLinkedinLikeRefusal() {
+    return new BadRequestException({
+      code: 'legacy_linkedin_comment_id',
+      message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+    });
   }
 
   async markAsRead(orgId: string, userId: string, postId: string) {
