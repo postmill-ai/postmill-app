@@ -259,7 +259,7 @@ export class AnalyticsRepository {
     return this._integration.model.integration.findMany({
       where: {
         organizationId: orgId,
-        id: { in: integrationIds },
+        ...(integrationIds.length > 0 ? { id: { in: integrationIds } } : {}),
         deletedAt: null,
         disabled: false,
       },
