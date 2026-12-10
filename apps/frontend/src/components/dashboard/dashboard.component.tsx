@@ -143,11 +143,13 @@ export const DashboardComponent = () => {
   // catalog-formatted ticks and a localized year-bearing full date.
   const chartDateFormat = t('chart_date_format', 'MMM D');
   const formatChartDate = useCallback(
-    (date: string, compact: boolean) =>
-      dayjsForLanguage(date, i18next.resolvedLanguage).format(
-        compact ? chartDateFormat : 'll'
-      ),
+    (date: string) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
     [chartDateFormat]
+  );
+  const formatChartTooltipDate = useCallback(
+    (date: string) => dayjsForLanguage(date, i18next.resolvedLanguage).format('ll'),
+    []
   );
 
   return (
@@ -241,7 +243,13 @@ export const DashboardComponent = () => {
               <div className="h-[240px] bg-newTableHeader rounded-[12px] animate-pulse" />
             ) : hasOverview ? (
               <div className="h-[240px] relative w-full min-w-0">
-                <LineChart series={series} height={240} format={mainKPI?.format} formatDate={formatChartDate} />
+                <LineChart
+                  series={series}
+                  height={240}
+                  format={mainKPI?.format}
+                  formatDate={formatChartDate}
+                  formatTooltipDate={formatChartTooltipDate}
+                />
               </div>
             ) : (
               <OnboardingEmptyState

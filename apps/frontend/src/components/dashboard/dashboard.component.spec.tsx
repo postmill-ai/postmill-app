@@ -148,15 +148,19 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', (
 }));
 
 let homeChartDateFormatter: ((date: string, compact: boolean) => string) | undefined;
+let homeChartTooltipDateFormatter: ((date: string) => string) | undefined;
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
   LineChart: ({
     series,
     formatDate,
+    formatTooltipDate,
   }: {
     series: Array<{ date: string }>;
     formatDate?: (date: string, compact: boolean) => string;
+    formatTooltipDate?: (date: string) => string;
   }) => {
     homeChartDateFormatter = formatDate;
+    homeChartTooltipDateFormatter = formatTooltipDate;
     return (
       <div
         data-testid="line-chart"
@@ -181,7 +185,7 @@ const { LineChart: RealLineChart } = await vi.importActual<
 
 import { DashboardComponent } from './dashboard.component';
 
-function realHomeChartTooltip() {
+function realHomeChartConfig() {
   HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
     createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
   })) as any;
@@ -190,10 +194,20 @@ function realHomeChartTooltip() {
     <RealLineChart
       series={[{ date: '2026-12-09', value: 1 }]}
       formatDate={homeChartDateFormatter}
+      formatTooltipDate={homeChartTooltipDateFormatter}
     />
   );
-  const config = chartInstances[chartInstances.length - 1].config;
-  return config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }]);
+  return chartInstances[chartInstances.length - 1].config;
+}
+
+function realHomeChartTooltip() {
+  return realHomeChartConfig().options.plugins.tooltip.callbacks.title([
+    { label: '2026-12-09' },
+  ]);
+}
+
+function realHomeChartTick() {
+  return realHomeChartConfig().options.scales.x.ticks.callback(0);
 }
 
 describe('DashboardComponent shell', () => {
@@ -201,6 +215,7 @@ describe('DashboardComponent shell', () => {
     useCatalog('en');
     i18next.resolvedLanguage = 'en';
     homeChartDateFormatter = undefined;
+    homeChartTooltipDateFormatter = undefined;
     localStorage.clear();
     mockUser = {
       profile: { name: 'Rick', timezone: 'UTC' },
@@ -269,7 +284,7 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Your channels')).toBeNull();
   });
 
-  it('keeps compact English ticks and includes the year in the real tooltip callback', () => {
+  it('keeps wide English ticks short and includes the year in the real tooltip callback', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
@@ -281,10 +296,11 @@ describe('DashboardComponent shell', () => {
 
     expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
     expect(screen.getByTestId('line-chart').getAttribute('data-labels')).toBe('Dec 9');
+    expect(realHomeChartTick()).toBe('Dec 9');
     expect(realHomeChartTooltip()).toBe('Dec 9, 2026');
   });
 
-  it('localizes compact ticks and the real tooltip callback with the Russian catalog', () => {
+  it('localizes wide ticks and the real tooltip callback with the Russian catalog', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
@@ -298,6 +314,7 @@ describe('DashboardComponent shell', () => {
 
     expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
     expect(screen.getByTestId('line-chart').getAttribute('data-labels')).toBe('9.12');
+    expect(realHomeChartTick()).toBe('9.12');
     expect(realHomeChartTooltip()).toBe('9 дек. 2026 г.');
   });
 
