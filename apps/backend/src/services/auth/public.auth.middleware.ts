@@ -24,7 +24,9 @@ const WRITE_LIKE_GET_ROUTES: RegExp[] = [
   // GET /public/v1/social/:integration starts a channel OAuth connect flow and
   // stores the connect/reconnect state; completing consent adds or reconnects
   // a channel on the organization.
-  /^\/public\/v1\/social\/[^/]+\/?$/,
+  // Case-insensitive: Express matches routes case-insensitively by default, so
+  // the middleware must recognise the same paths the router does.
+  /^\/public\/v1\/social\/[^/]+\/?$/i,
 ];
 
 // Writes are mutating verbs plus the GET routes above. Express routes HEAD to
@@ -39,12 +41,19 @@ function isWriteRequest(req: Request): boolean {
   if (!pathname) {
     pathname = (req.originalUrl || req.url || '').split('?')[0];
   }
+  // Match the raw and the decoded path. Express matches the raw path, so a
+  // caller can hide a segment separator behind an escape (`%2F`); testing the
+  // raw path as well keeps this check fail-closed for those spellings.
+  const candidates = [pathname];
   try {
-    pathname = decodeURIComponent(pathname);
+    const decoded = decodeURIComponent(pathname);
+    if (decoded !== pathname) candidates.push(decoded);
   } catch {
     // Malformed escapes cannot match a registered route; use the raw path.
   }
-  return WRITE_LIKE_GET_ROUTES.some((route) => route.test(pathname));
+  return WRITE_LIKE_GET_ROUTES.some((route) =>
+    candidates.some((candidate) => route.test(candidate))
+  );
 }
 
 @Injectable()

@@ -409,6 +409,43 @@ describe('PublicAuthMiddleware', () => {
       expect(next).not.toHaveBeenCalled();
     });
 
+    it('rejects a read-only pos_ token when the path case differs from the route', async () => {
+      // Express routes case-insensitively, so the router reaches the connect
+      // handler for any casing; the scope check has to follow the same rule.
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/PUBLIC/V1/Social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(res.json).toHaveBeenCalledWith({
+        msg: 'Insufficient OAuth scope: mcp:posts:write required',
+      });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects a read-only pos_ token when a separator is percent-encoded', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/public/v1/social/x%2Fy@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(next).not.toHaveBeenCalled();
+    });
+
     it('treats HEAD on the channel-connect route as a write', async () => {
       oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
       const req = mockReq(
