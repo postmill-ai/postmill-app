@@ -171,7 +171,11 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     setCurrent,
   ]);
 
-  if (existingData.integration && selectedIntegrations.length === 0) {
+  if (
+    existingData.integration &&
+    selectedIntegrations.length === 0 &&
+    props.integrations.some((item) => item.id === existingData.integration)
+  ) {
     return null;
   }
 
@@ -219,6 +223,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     !props.dummy;
 
   const { data: autoSignatures } = useAutoSignatures(isNewPost);
+  const isDisconnectedPost =
+    !!existingData.integration &&
+    !props.integrations.some((item) => item.id === existingData.integration);
 
   useEffect(() => {
     if (!isNewPost) return;
@@ -308,7 +315,8 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               // @ts-ignore
               media: p.image || p.media || [],
             }))
-          : existingData.group && !existingData.integration
+          : existingData.group &&
+            (!existingData.integration || isDisconnectedPost)
           ? existingData.posts.map((post) => ({
               content:
                 post.content.indexOf('<p>') > -1
@@ -340,6 +348,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     props.onlyValues,
     props.set,
     isNewPost,
+    isDisconnectedPost,
     setRepeater,
     setTags,
     setCurrent,
