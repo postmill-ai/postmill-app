@@ -12,6 +12,11 @@ interface RoomClients {
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
+// HTTP re-runs its guards on every request. A long-lived design socket re-checks
+// its membership and design access on this interval so a demoted member or a
+// design deleted elsewhere stops participating within a minute, not on reconnect.
+const REAUTHZ_INTERVAL_MS = 60_000;
+
 export interface CollaborationIdentity {
   userId: string;
   orgId: string;
@@ -55,7 +60,11 @@ export class CollaborationGateway {
           socket.close(4003, 'Design access denied');
           return;
         }
-        this._handleConnection(socket, url, identity.orgId, access.canWrite);
+        // The client may have disconnected while the authorization lookups ran.
+        // Its `close` event has already fired, so joining now would leak a room
+        // member (and its re-authorization timer) that is never cleaned up.
+        if (socket.readyState !== WebSocket.OPEN) return;
+        this._handleConnection(socket, url, identity, access.canWrite);
       }).catch(() => {
         socket.close(4002, 'Invalid token');
       });
@@ -132,11 +141,13 @@ export class CollaborationGateway {
   private _handleConnection(
     socket: WebSocket,
     url: URL,
-    orgId: string,
-    canWrite: boolean
+    identity: CollaborationIdentity,
+    initialCanWrite: boolean
   ) {
       const rawRoom = url.searchParams.get('room') || 'default';
-      const roomName = `${orgId}:${rawRoom}`;
+      const roomName = `${identity.orgId}:${rawRoom}`;
+      let canWrite = initialCanWrite;
+      let reauthzTimer: ReturnType<typeof setInterval> | undefined;
 
       this.logger.log(`Collaboration: client joined room=${roomName}`);
 
@@ -153,6 +164,23 @@ export class CollaborationGateway {
 
       room.clients.add(socket);
       this.clientRoom.set(socket, roomName);
+
+      if (rawRoom.startsWith('design_')) {
+        reauthzTimer = setInterval(() => {
+          this._authorizeRoom(rawRoom, identity)
+            .then((access) => {
+              if (!access) {
+                socket.close(4003, 'Design access denied');
+                return;
+              }
+              canWrite = access.canWrite;
+            })
+            .catch(() => {
+              // A transient lookup failure keeps the last known access rather
+              // than dropping a valid collaborator mid-session.
+            });
+        }, REAUTHZ_INTERVAL_MS);
+      }
 
       const initialState = Y.encodeStateAsUpdate(room.ydoc);
       socket.send(initialState);
@@ -178,6 +206,10 @@ export class CollaborationGateway {
       });
 
       socket.on('close', () => {
+        if (reauthzTimer) {
+          clearInterval(reauthzTimer);
+          reauthzTimer = undefined;
+        }
         const currentRoom = this.clientRoom.get(socket);
         if (!currentRoom) return;
         const r = this.rooms.get(currentRoom);

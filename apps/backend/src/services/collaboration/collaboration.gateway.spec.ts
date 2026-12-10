@@ -79,6 +79,7 @@ describe('CollaborationGateway socket auth', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await gateway.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     // The last client's close schedules the room's five-minute cleanup timer.
@@ -267,5 +268,82 @@ describe('CollaborationGateway socket auth', () => {
     expect(editorMessages).toHaveLength(0);
     viewer.socket.close();
     editor.socket.close();
+  });
+
+  it('stops applying an editor update after the editor loses media:update', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    let permissions = ['media:read', 'media:update'];
+    roles.getEffectivePermissions.mockImplementation(() =>
+      Promise.resolve({ role: 'editor', permissions })
+    );
+
+    const editor = connect({ token: 'editor-token', room: 'design_design-1' });
+    editor.socket.on('error', (): void => {});
+    await editor.firstMessage;
+
+    permissions = ['media:read'];
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const editorDoc = new Y.Doc();
+    editorDoc.getText('content').insert(0, 'demoted');
+    editor.socket.send(Y.encodeStateAsUpdate(editorDoc));
+    editorDoc.destroy();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+    editor.socket.close();
+  });
+
+  it('closes a design socket when the design disappears during re-authorization', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+
+    const { socket, closed, firstMessage } = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await firstMessage;
+
+    designs.getDesign.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+  });
+
+  it('does not join a room when the client disconnects while authorization is pending', async () => {
+    mockDesignMembers();
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+    let resolveDesign!: (value: unknown) => void;
+    designs.getDesign.mockReturnValue(
+      new Promise((resolve) => {
+        resolveDesign = resolve;
+      })
+    );
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await vi.waitFor(() => expect(designs.getDesign).toHaveBeenCalled());
+
+    socket.close();
+    await closed;
+    resolveDesign({ id: 'design-1' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect((gateway as any).rooms.has('org-1:design_design-1')).toBe(false);
   });
 });

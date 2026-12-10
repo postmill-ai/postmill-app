@@ -125,6 +125,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
+- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
+  member who loses read access, or whose design is deleted, is closed with `4003`.
   Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
