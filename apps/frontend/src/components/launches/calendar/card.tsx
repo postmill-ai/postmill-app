@@ -116,9 +116,11 @@ export const CalendarItem: FC<{
     !!post.releaseURL &&
     post.releaseURL !== 'missing' &&
     /^https?:\/\//i.test(post.releaseURL);
-  const channel = props.integrations.find((item) => item.id === post.integration?.id);
+  const channel = props.integrations.find(
+    (item) => item.id === statusPost.integration?.id
+  );
   const needsReconnect = !!(
-    channel?.refreshNeeded || post.integration?.refreshNeeded
+    channel?.refreshNeeded || statusPost.integration?.refreshNeeded
   );
   const runRecovery = async (action?: () => Promise<void>) => {
     if (!action || recovering) return;
@@ -308,7 +310,7 @@ export const CalendarItem: FC<{
           className="absolute top-[-6px] left-[-6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer"
           data-tooltip-id="tooltip"
           data-tooltip-content={
-            post.error ||
+            statusPost.error ||
             t(
               'post_error_occurred',
               'An error occurred while publishing this post'
@@ -512,7 +514,7 @@ export const CalendarItem: FC<{
         {state === 'ERROR' && (
           <div className="flex flex-col gap-[5px] rounded-[6px] border border-dangerText/30 bg-dangerText/10 p-[5px] text-[9px] leading-[12px] text-dangerText">
             <span className="wrap-break-word">
-              {post.error ||
+              {statusPost.error ||
                 t(
                   'post_error_occurred',
                   'An error occurred while publishing this post'
