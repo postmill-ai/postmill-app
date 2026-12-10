@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Readable } from 'stream';
-import { readResponseCapped } from './capped-stream';
+import { CappedStreamError, readResponseCapped } from './capped-stream';
 
 // Build a minimal Response-like object whose body is an async-iterable stream
 // of the given chunks, plus an arrayBuffer() fallback.
@@ -40,6 +40,32 @@ describe('readResponseCapped', () => {
     await expect(readResponseCapped(res, 250, 'too big')).rejects.toThrow(
       'too big',
     );
+  });
+
+  it('throws a typed CappedStreamError so callers can distinguish the cap', async () => {
+    const chunks = [Buffer.alloc(200, 1), Buffer.alloc(200, 2)];
+    const res = makeRes(chunks);
+    await expect(readResponseCapped(res, 250, 'too big')).rejects.toBeInstanceOf(
+      CappedStreamError,
+    );
+  });
+
+  it('propagates a stream failure unchanged (not as a cap error)', async () => {
+    const makeFailingRes = () => ({
+      body: Readable.from(
+        (async function* () {
+          yield Buffer.from('partial');
+          throw new Error('terminated');
+        })(),
+      ),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    await expect(readResponseCapped(makeFailingRes(), 1000)).rejects.toThrow(
+      'terminated',
+    );
+    await expect(
+      readResponseCapped(makeFailingRes(), 1000),
+    ).rejects.not.toBeInstanceOf(CappedStreamError);
   });
 
   it('boundary: exactly at the cap succeeds', async () => {

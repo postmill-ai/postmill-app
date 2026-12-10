@@ -5,7 +5,10 @@ import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -815,10 +818,20 @@ export class FileService {
         'File too large (max 512 MB)',
       );
     } catch (e) {
-      throw new HttpException(
-        (e as Error)?.message || 'File too large (max 512 MB)',
-        413,
+      // Only the cap itself is a 413. A connection dropped mid-download (or any
+      // other transport/stream failure) must not masquerade as "File too large".
+      if (e instanceof CappedStreamError) {
+        throw new HttpException(
+          e.message || 'File too large (max 512 MB)',
+          413,
+        );
+      }
+      // Log the host only: callers pass signed URLs (content packs, AI Designer
+      // assets), so the path/query must never reach the logs.
+      this._logger.warn(
+        `URL import download failed (host=${new URL(data.url).host}): ${(e as Error)?.message}`
       );
+      throw new HttpException('Could not download the file', 502);
     }
 
     // Validate the ACTUAL downloaded MIME, not the caller's category hint

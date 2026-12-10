@@ -7,9 +7,17 @@
  * read the entire (possibly multi-GB) body into heap. This reader tracks a
  * running byte count and stops as soon as `maxBytes` is passed.
  *
- * Throws `Error(reason)` when the cap is exceeded; the `reason` message lets
- * callers map to their own HTTP status (413, etc.).
+ * Throws `CappedStreamError(reason)` when the cap is exceeded; callers can use
+ * `instanceof` to map that (and only that) to their own status (413, etc.)
+ * while treating any other failure as a transport error.
  */
+export class CappedStreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CappedStreamError';
+  }
+}
+
 export async function readResponseCapped(
   res: { body?: unknown; arrayBuffer: () => Promise<ArrayBuffer> },
   maxBytes: number,
@@ -25,7 +33,7 @@ export async function readResponseCapped(
   // post-check so the cap is still enforced.
   if (!body) {
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > maxBytes) throw new Error(reason);
+    if (buf.length > maxBytes) throw new CappedStreamError(reason);
     return buf;
   }
 
@@ -43,7 +51,7 @@ export async function readResponseCapped(
         // Best-effort: cancel the underlying stream to stop the transfer.
         (body as { destroy?: () => void; cancel?: () => void }).destroy?.();
         (body as { cancel?: () => void }).cancel?.();
-        throw new Error(reason);
+        throw new CappedStreamError(reason);
       }
       chunks.push(b);
     }
@@ -59,7 +67,7 @@ export async function readResponseCapped(
       total += b.length;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new Error(reason);
+        throw new CappedStreamError(reason);
       }
       chunks.push(b);
     }
