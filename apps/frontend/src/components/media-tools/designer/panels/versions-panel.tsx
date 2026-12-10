@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useState } from 'react';
+import React, { FC, useCallback, useRef, useState } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useDecisionModal, useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -261,8 +261,11 @@ export const SaveVersionDialog: FC<{
   const { mutate } = useSWRConfig();
   const [name, setName] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const save = useCallback(async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       // A first save mints the design id; versions attach to it.
@@ -281,6 +284,7 @@ export const SaveVersionDialog: FC<{
     } catch {
       toaster.show(t('designer_version_save_failed', 'Failed to save version'), 'warning');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }, [saveDesign, store, fetch, name, mutate, toaster, t, onClose]);
@@ -290,9 +294,13 @@ export const SaveVersionDialog: FC<{
       <input
         autoFocus
         value={name}
+        disabled={saving}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') save();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void save();
+          }
         }}
         placeholder={t('designer_version_name_placeholder', 'Version name (optional)')}
         aria-label={t('designer_version_name_placeholder', 'Version name (optional)')}

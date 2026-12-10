@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { SaveVersionDialog, VersionsPanel } from './versions-panel';
 import { createDesignerStore } from '../designer.store';
@@ -243,6 +243,34 @@ describe('VersionsPanel', () => {
     expect(toasterShow).toHaveBeenCalledWith('Version saved', 'success');
   });
 
+  it('ignores repeated Enter while the design and version save is pending', async () => {
+    const store = createDesignerStore();
+    store.setState({ designId: 'design-1' });
+    let finishSave!: (saved: boolean) => void;
+    const saveDesign = vi.fn(() => new Promise<boolean>((resolve) => {
+      finishSave = resolve;
+    }));
+    const close = renderDialog(store, saveDesign);
+    fetchMock.mockResolvedValue({ ok: true, json: async () => version });
+    const input = screen.getByRole('textbox', { name: 'Version name (optional)' });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(saveDesign).toHaveBeenCalledTimes(1);
+    expect(input).toHaveProperty('disabled', true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(async () => finishSave(true));
+
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(saveDesign).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/media/designs/design-1/versions', expect.objectContaining({
+      method: 'POST',
+    }));
+  });
+
   it('does not create a version when the design save fails', async () => {
     const store = createDesignerStore();
     const close = renderDialog(store, vi.fn(async () => false));
@@ -265,7 +293,7 @@ describe('VersionsPanel', () => {
 
     await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Failed to save version', 'warning'));
     expect(close).not.toHaveBeenCalled();
-    expect(screen.getByRole('textbox', { name: 'Version name (optional)' })).not.toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Version name (optional)' })).toHaveProperty('disabled', false);
   });
 
   it('refreshes the panel list after a version is created', async () => {
