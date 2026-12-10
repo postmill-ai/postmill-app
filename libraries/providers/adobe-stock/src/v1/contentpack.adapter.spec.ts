@@ -38,6 +38,62 @@ describe('AdobeStockContentPack', () => {
     expect(res.results[0]).toMatchObject({ id: '42', url: 'https://a/c.jpg', author: 'Jo' });
   });
 
+  it('maps video comps separately from image thumbnails', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        nb_results: 1,
+        files: [{
+          id: 43,
+          title: 'Cat video',
+          thumbnail_500_url: 'https://a/video-thumb.jpg',
+          comp_url: 'https://a/video-comp.mp4',
+        }],
+      })
+    );
+
+    const res = await pack.search('videos', 'cat', 1);
+    expect(res.results[0]).toMatchObject({
+      id: '43',
+      url: 'https://a/video-comp.mp4',
+      thumbUrl: 'https://a/video-thumb.jpg',
+    });
+  });
+
+  it('rejects videos without a comp instead of returning a thumbnail', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        nb_results: 1,
+        files: [{ id: 44, thumbnail_500_url: 'https://a/video-thumb.jpg' }],
+      })
+    );
+
+    await expect(pack.search('videos', 'cat', 1))
+      .rejects.toThrow('Adobe Stock video response did not include a comp URL');
+  });
+
+  it('resolves video downloads to the comp URL', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        files: [{
+          id: 43,
+          comp_url: 'https://a/video-comp.mp4',
+          thumbnail_500_url: 'https://a/video-thumb.jpg',
+        }],
+      })
+    );
+
+    await expect(pack.resolveDownload('43', 'videos')).resolves.toBe('https://a/video-comp.mp4');
+  });
+
+  it('rejects video downloads without a comp instead of returning a thumbnail', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ files: [{ id: 44, thumbnail_500_url: 'https://a/video-thumb.jpg' }] })
+    );
+
+    await expect(pack.resolveDownload('44', 'videos'))
+      .rejects.toThrow('Adobe Stock download response did not include a URL');
+  });
+
   it('vectors use the illustration content type', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ nb_results: 0, files: [] }));
     await pack.search('vectors', 'logo', 1);
