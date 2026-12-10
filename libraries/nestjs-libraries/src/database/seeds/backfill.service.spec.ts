@@ -441,6 +441,108 @@ describe('BackfillService — fal Kling default models', () => {
   });
 });
 
+describe('BackfillService — loop backfills continue past vanished rows', () => {
+  const firstRowGone = () =>
+    vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+  it('keeps assigning roles to later user organizations after one is gone', async () => {
+    const tx = {
+      appRole: {
+        findMany: vi.fn().mockResolvedValue([
+          { key: 'owner', id: 'r-owner' },
+          { key: 'member', id: 'r-member' },
+        ]),
+      },
+      userOrganization: {
+        groupBy: vi.fn().mockResolvedValue([{ organizationId: 'org-1' }]),
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'uo-1', roleId: null },
+          { id: 'uo-2', roleId: null },
+        ]),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillUserOrganizationRoles(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.userOrganization.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'uo-2' },
+      data: { roleId: 'r-member' },
+    });
+  });
+
+  it('keeps fingerprinting later storage configs after one is gone', async () => {
+    const config = (id: string) => ({
+      id,
+      type: 's3',
+      region: 'us-east-1',
+      bucket: 'bucket',
+      endpoint: null,
+      credentials: 'credentials',
+    });
+    const tx = {
+      storageProviderConfig: {
+        findMany: vi.fn().mockResolvedValue([config('s-1'), config('s-2')]),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillStorageProviderFingerprints(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 's-2' },
+      data: { accountFingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+    });
+  });
+
+  it('keeps naming later short-link configs after one is gone', async () => {
+    const config = (id: string) => ({
+      id,
+      name: null,
+      identifier: 'bitly',
+      accountFingerprint: 'already-set',
+    });
+    const tx = {
+      orgShortLinkConfig: {
+        findMany: vi.fn().mockResolvedValue([config('l-1'), config('l-2')]),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillShortLinkConfigs(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'l-2' },
+      data: { name: 'bitly' },
+    });
+  });
+
+  it('keeps rewriting later double-encoded file metadata after one is gone', async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        { id: 'f-1', metadata: JSON.stringify({ a: 1 }) },
+        { id: 'f-2', metadata: JSON.stringify({ b: 2 }) },
+      ]),
+      file: { updateMany: firstRowGone() },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillFileMetadataJson(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'f-2' },
+      data: { metadata: { b: 2 } },
+    });
+  });
+});
+
 describe('BackfillService — file row backfills tolerate vanished rows', () => {
   it('uses updateMany for double-encoded file metadata', async () => {
     const file = { updateMany: vi.fn().mockResolvedValue({ count: 0 }) };
