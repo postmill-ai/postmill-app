@@ -1,6 +1,6 @@
 {
   "name": "@postmill-ai/postmill-sdk",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Official Node SDK for Postmill — schedule posts, manage channels, and drive the public API.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
