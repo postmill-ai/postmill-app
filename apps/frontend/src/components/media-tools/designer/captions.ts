@@ -37,12 +37,15 @@ export const splitCaptionText = (text: string): string[] =>
  * existing start/end so the karaoke highlight does not shift. Different
  * count: the old timings are meaningless, so each word gets an equal slice of
  * the clip's duration (timings stay relative to the clip start, per the
- * CaptionWord contract). Emptied text drops the words entirely — both
- * renderers tolerate a missing `words` (they draw nothing).
+ * CaptionWord contract). A split/Freeze Frame continuation carries
+ * `wordsOffsetMs`, the elapsed time before its start: its words still live in
+ * the original clip's time domain, so the slice spans offset + duration.
+ * Emptied text drops the words entirely — both renderers tolerate a missing
+ * `words` (they draw nothing).
  */
 export const reconcileCaptionWords = (
   newText: string,
-  clip: { startMs: number; endMs: number; words?: CaptionWord[] }
+  clip: { startMs: number; endMs: number; words?: CaptionWord[]; wordsOffsetMs?: number }
 ): CaptionWord[] | undefined => {
   const tokens = splitCaptionText(newText);
   if (!tokens.length) return undefined;
@@ -50,7 +53,8 @@ export const reconcileCaptionWords = (
   if (existing.length === tokens.length) {
     return existing.map((w, i) => ({ ...w, word: tokens[i] }));
   }
-  const durationMs = Math.max(1, clip.endMs - clip.startMs);
+  const offsetMs = clip.wordsOffsetMs || 0;
+  const durationMs = Math.max(1, clip.endMs - clip.startMs + offsetMs);
   const slice = durationMs / tokens.length;
   return tokens.map((word, i) => ({
     word,

@@ -407,7 +407,12 @@ const CaptionClip: FC<{ clip: VideoClip; width: number; height: number; playhead
     store.subscribe,
     store.getVersion
   );
-  const relativeMs = Math.max(0, playheadMs - clip.startMs);
+  // A speed-0 Freeze Frame holds its first source frame for its whole length,
+  // so timed text shows the cut's state throughout the hold instead of
+  // advancing; a split continuation also adds the elapsed caption time.
+  const relativeMs = clip.speed === 0
+    ? 0
+    : Math.max(0, playheadMs - clip.startMs) + (clip.wordsOffsetMs || 0);
   const words = useMemo(() => clip.words || [], [clip.words]);
   const activeIndex = words.findIndex((w) => relativeMs >= w.startMs && relativeMs <= w.endMs);
 
@@ -1109,7 +1114,8 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
             applyTextReveal(
               clip.text || '',
               clip.textReveal,
-              Math.max(0, playheadMs - clip.startMs),
+              // A Freeze Frame hold (speed 0) keeps the reveal state it held.
+              clip.speed === 0 ? 0 : Math.max(0, playheadMs - clip.startMs),
               clip.endMs - clip.startMs
             ),
             clip.textOrientation

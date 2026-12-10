@@ -530,7 +530,8 @@ ${stripExportsNamespace(mediaGeometrySource())}
     const text = applyTextReveal(
       clip.text || '',
       clip.textReveal,
-      Math.max(0, window.__CURRENT_TIME - clip.startMs),
+      // A Freeze Frame hold (speed 0) keeps the reveal state it held.
+      clip.speed === 0 ? 0 : Math.max(0, window.__CURRENT_TIME - clip.startMs),
       clip.endMs - clip.startMs
     );
     if (!text) return;
@@ -589,7 +590,12 @@ ${stripExportsNamespace(mediaGeometrySource())}
     ctx.textBaseline = 'top';
     const lineHeight = fontSize * 1.35;
     const spaceWidth = ctx.measureText(' ').width;
-    const relativeMs = Math.max(0, playheadMs - clip.startMs);
+    // A speed-0 Freeze Frame holds its first source frame for its whole length,
+    // so captions stay in the state they were in at the cut; a split
+    // continuation adds the elapsed caption time instead of re-timing words.
+    const relativeMs = clip.speed === 0
+      ? 0
+      : Math.max(0, playheadMs - clip.startMs) + (clip.wordsOffsetMs || 0);
     // Per-word styling comes from the shared module (see captionStylesSource),
     // so a karaoke caption looks the same here as in the editor.
     const baseFill = clip.fill || '#ffffff';

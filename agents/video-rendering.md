@@ -221,6 +221,23 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      boundary frame. A looping emphasis preset keeps the unchanged cycle on
      the first half and a phase-rotated cycle on the second, so it resumes at
      `cutOffsetMs % cycleMs` instead of restarting.
+     Timed text follows `designer-doc/timed-text-split`, the same rule Freeze
+     Frame uses: a text reveal carries its elapsed `offsetMs` into the second
+     half (clamped to the reveal window), and an implicit whole-clip reveal
+     window is pinned to the ORIGINAL duration on both halves. Caption words
+     stay IDENTICAL on both halves — a caption draws every word and only
+     restyles the active one, so re-timing them would reflow the line at the
+     cut and put `text` out of step with `words`. The elapsed time rides the
+     clip-local `wordsOffsetMs`, which both renderers add when sampling the
+     clip and which never propagates to a linked variant.
+   - **Freeze Frame holds timed text too.** Ctrl+F splits a clip into first /
+     frozen hold / resumed segments. The hold carries no fades or transitions,
+     and because its `speed` is 0 both renderers sample timed text at its first
+     frame: the text reveal stays at the cut's progress and caption words keep
+     the states they showed at the cut for the whole hold. The resumed segment
+     receives the Split contract at `resumeOffsetMs` (reveal `offsetMs` and
+     `wordsOffsetMs`), so playback continues where the original would have been
+     after the hold rather than replaying.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per

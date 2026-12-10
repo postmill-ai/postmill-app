@@ -4,6 +4,7 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import { splitTimedText } from '@postmill-ai/nestjs-libraries/media/designer-doc/timed-text-split';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -28,16 +29,26 @@ export const freezeFrameAt = (
     Math.min(original.endMs - 100, state.playheadMs)
   );
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
+  const cutOffsetMs = splitPoint - original.startMs;
+  const resumeOffsetMs = cutOffsetMs + freezeDuration;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
-  const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
+  const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
   const frozenSourceMs = curveSplit
-    ? sourceTimeForClipTime(original, splitPoint - original.startMs)
-    : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
+    ? sourceTimeForClipTime(original, cutOffsetMs)
+    : (original.trimInMs ?? 0) + cutOffsetMs;
+  // One timed-text rule for Split and Freeze Frame: the first segment is
+  // Split's first half, the hold shows the cut's reveal/caption state for its
+  // whole length (a speed-0 clip samples timed text at 0), and the resumed
+  // segment continues at resumeOffsetMs like a split continuation.
+  const firstTimedText = splitTimedText(original, cutOffsetMs).first;
+  const holdTimedText = splitTimedText(original, cutOffsetMs).second;
+  const resumedTimedText = splitTimedText(original, resumeOffsetMs).second;
 
   const first: VideoClip = {
     ...original,
+    ...firstTimedText,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
     ...(curveSplit
@@ -45,24 +56,28 @@ export const freezeFrameAt = (
       : {}),
   };
   const freeze: VideoClip = {
+    // Keep the clip's content and appearance (text, caption words/style, media
+    // fields) so the held frame still draws them; movement is frozen by
+    // dropping the timed channels below.
+    ...original,
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
     endMs: splitPoint + freezeDuration,
-    src: original.src,
-    fileId: original.fileId,
-    x: original.x,
-    y: original.y,
-    width: original.width,
-    height: original.height,
-    rotation: original.rotation,
-    opacity: original.opacity,
-    naturalWidth: original.naturalWidth,
-    naturalHeight: original.naturalHeight,
     speed: 0,
     trimInMs: frozenSourceMs,
+    keyframes: undefined,
+    motionPath: undefined,
+    transitionIn: undefined,
+    transitionOut: undefined,
+    fadeInMs: undefined,
+    fadeOutMs: undefined,
+    speedCurve: undefined,
+    freezeAtMs: undefined,
+    ...holdTimedText,
   };
   const second: VideoClip = {
     ...original,
+    ...resumedTimedText,
     id: `el-${Date.now()}-${counter + 2}`,
     startMs: splitPoint + freezeDuration,
     ...(curveSplit

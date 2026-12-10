@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { applyTextReveal } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
 import { createDesignerStore, type VideoOutput } from './designer.store';
+import { reconcileCaptionWords } from './captions';
 import { findTransitionWindows, interpolateKeyframes } from './video-preview';
 import {
   TEXT_ANIMATION_PRESETS,
@@ -7,11 +10,12 @@ import {
   matchTextAnimationPresets,
 } from './text-animation-presets';
 
-const setup = () => {
+const setup = (trackType: 'video' | 'text' | 'caption' = 'video') => {
   const store = createDesignerStore();
   store.getState().setMode('video');
+  if (trackType !== 'video') store.getState().addTrack(0, trackType);
   const output = store.getState().doc.outputs[0] as VideoOutput;
-  const trackId = output.tracks[0].id;
+  const trackId = output.tracks.find((track) => track.type === trackType)!.id;
   store.getState().addClip(0, trackId, { id: 'clip', startMs: 200, endMs: 2200 });
   store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'clip' });
   return { store, trackId };
@@ -256,5 +260,161 @@ describe('splitClip animation', () => {
     expect(second.transitionIn).toBeUndefined();
     expect(second.transitionOut).toBeUndefined();
     expect(second.keyframes).toBeUndefined();
+  });
+});
+
+describe('splitClip timed text', () => {
+  it('continues a text reveal from the cut instead of restarting it', () => {
+    const { store, trackId } = setup('text');
+    const text = '0123456789';
+    const textReveal = { mode: 'chars' as const, durationMs: 1600 };
+    store.getState().updateClip(0, trackId, 'clip', { text, textReveal });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+
+    expect(first.textReveal).toEqual(textReveal);
+    expect(second.textReveal).toEqual({ ...textReveal, offsetMs: 800 });
+    expect(applyTextReveal(text, second.textReveal, 0, 1200)).toBe(
+      applyTextReveal(text, textReveal, 800, 2000)
+    );
+    expect(applyTextReveal(text, second.textReveal, 400, 1200)).toBe(
+      applyTextReveal(text, textReveal, 1200, 2000)
+    );
+  });
+
+  it('preserves an implicit whole-clip reveal window on both halves', () => {
+    const { store, trackId } = setup('text');
+    const text = '0123456789';
+    const textReveal = { mode: 'chars' as const };
+    store.getState().updateClip(0, trackId, 'clip', { text, textReveal });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+
+    expect(first.textReveal).toEqual({ ...textReveal, durationMs: 2000 });
+    expect(second.textReveal).toEqual({ ...textReveal, durationMs: 2000, offsetMs: 800 });
+    expect(applyTextReveal(text, first.textReveal, 400, 800)).toBe(
+      applyTextReveal(text, textReveal, 400, 2000)
+    );
+    expect(applyTextReveal(text, second.textReveal, 400, 1200)).toBe(
+      applyTextReveal(text, textReveal, 1200, 2000)
+    );
+  });
+
+  it('keeps caption words identical on both halves and carries the elapsed time as a clip-local offset', () => {
+    const { store, trackId } = setup('caption');
+    const words = [
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'straddle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ];
+    store.getState().updateClip(0, trackId, 'clip', { text: 'before straddle after', words });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+
+    // A caption draws every word and only restyles the active one, so the
+    // words must not be windowed/re-timed at the cut (that reflows the line).
+    expect(first.words).toEqual(words);
+    expect(second.words).toEqual(words);
+    expect(first.wordsOffsetMs).toBeUndefined();
+    expect(second.wordsOffsetMs).toBe(800);
+  });
+
+  it('plays the same caption states across a split as the unsplit clip', () => {
+    const { store, trackId } = setup('caption');
+    const style = { preset: 'karaoke' as const };
+    const words = [
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'straddle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ];
+    store.getState().updateClip(0, trackId, 'clip', { text: 'before straddle after', words, captionStyle: style });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+
+    for (let ms = 0; ms <= 2000; ms += 50) {
+      const expected = captionWordStates(words, ms, style);
+      if (ms <= 800) {
+        expect(captionWordStates(first.words!, ms + (first.wordsOffsetMs ?? 0), style)).toEqual(expected);
+      }
+      if (ms >= 800) {
+        expect(
+          captionWordStates(second.words!, ms - 800 + (second.wordsOffsetMs ?? 0), style)
+        ).toEqual(expected);
+      }
+    }
+  });
+
+  it('honours the caption offset when an inline edit re-derives word timings', () => {
+    const { store, trackId } = setup('caption');
+    const words = [
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'straddle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ];
+    store.getState().updateClip(0, trackId, 'clip', { text: 'before straddle after', words });
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    const [, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+
+    // Same word count: the words were reworded, not re-timed.
+    expect(reconcileCaptionWords('before middle after', second)).toEqual([
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'middle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ]);
+
+    // Committing an unchanged-text inline edit must not re-time the words.
+    store.getState().updateClip(0, trackId, second.id, {
+      text: second.text ?? 'before straddle after',
+      words: reconcileCaptionWords(second.text ?? 'before straddle after', second),
+    });
+    expect(
+      (store.getState().doc.outputs[0] as VideoOutput).tracks
+        .find((track) => track.id === trackId)!.clips[1].words
+    ).toEqual(words);
+
+    // Different count: the slice spans the continuation's whole original-domain
+    // window (offset 800 + its own 1200ms), not just the shortened clip.
+    expect(reconcileCaptionWords('one two', second)).toEqual([
+      { word: 'one', startMs: 0, endMs: 1000 },
+      { word: 'two', startMs: 1000, endMs: 2000 },
+    ]);
+  });
+
+  it('never pushes a continuation\'s re-timed words or offset onto a linked output', () => {
+    const { store, trackId } = setup('caption');
+    const words = [
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'straddle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ];
+    store.getState().updateClip(0, trackId, 'clip', { text: 'before straddle after', words });
+    expect(store.getState().duplicateOutput(0, { linkContent: true })).toBe(true);
+    const variantClip = () =>
+      (store.getState().doc.outputs[1] as VideoOutput).tracks.find((track) => track.type === 'caption')!
+        .clips[0];
+
+    store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
+    expect(variantClip().words).toEqual(words);
+    expect(variantClip().wordsOffsetMs).toBeUndefined();
+
+    const second = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips[1];
+    store.getState().updateClip(0, trackId, second.id, {
+      text: 'before middle after',
+      words: reconcileCaptionWords('before middle after', second),
+    });
+
+    // The rewording mirrors (shared content), but the timings never re-time.
+    expect(variantClip().words).toEqual([
+      { word: 'before', startMs: 0, endMs: 300 },
+      { word: 'middle', startMs: 600, endMs: 1000 },
+      { word: 'after', startMs: 1200, endMs: 1500 },
+    ]);
+    expect(variantClip().wordsOffsetMs).toBeUndefined();
   });
 });

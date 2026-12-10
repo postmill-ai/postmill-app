@@ -1,4 +1,5 @@
 import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
+import { splitTimedText } from '@postmill-ai/nestjs-libraries/media/designer-doc/timed-text-split';
 import type {
   VideoClip,
   VideoOutput,
@@ -21,7 +22,7 @@ export const canSplitClipAt = (
     atMs <= clip.endMs - MIN_SPLIT_SIDE_MS;
 };
 
-/** Clip-relative animation state that has to be divided at the cut. */
+/** Clip-relative animation and timed-text state that has to be divided at the cut. */
 export type SplitClipAnimation = Pick<
   VideoClip,
   | 'fadeInMs'
@@ -29,11 +30,14 @@ export type SplitClipAnimation = Pick<
   | 'keyframes'
   | 'transitionIn'
   | 'transitionOut'
+  | 'textReveal'
+  | 'words'
+  | 'wordsOffsetMs'
 >;
 
 /**
- * Divide a clip's fades, transitions and keyframes at a cut `cutOffsetMs`
- * into its own timeline.
+ * Divide a clip's animation and timed-text state at a cut `cutOffsetMs` into
+ * its own timeline.
  *
  * Fades and transitions are edges of the clip, not of the timeline: the first
  * half keeps the original fade-in/transition-in and the second half the
@@ -49,6 +53,11 @@ export type SplitClipAnimation = Pick<
  * the loop phase rotation) that keep a straddled segment's shape. Entrance
  * presets that finish before the cut stay on the first half only (where they
  * would otherwise replay).
+ *
+ * Timed text follows `designer-doc/timed-text-split` — the same rule Freeze
+ * Frame uses: a reveal carries its elapsed `offsetMs` into the second half and
+ * caption words stay identical with a clip-local `wordsOffsetMs`, so a caption
+ * line never reflows at the cut.
  */
 export const splitClipAnimation = (
   clip: VideoClip,
@@ -69,6 +78,14 @@ export const splitClipAnimation = (
   if (keyframes.second.length) {
     second.keyframes = keyframes.second as NonNullable<VideoClip['keyframes']>;
   }
+
+  const timedText = splitTimedText(clip, cutOffsetMs);
+  if (timedText.first.textReveal) first.textReveal = timedText.first.textReveal;
+  if (timedText.second.textReveal) second.textReveal = timedText.second.textReveal;
+  if (timedText.first.words) first.words = timedText.first.words;
+  if (timedText.second.words) second.words = timedText.second.words;
+  if (timedText.first.wordsOffsetMs) first.wordsOffsetMs = timedText.first.wordsOffsetMs;
+  if (timedText.second.wordsOffsetMs) second.wordsOffsetMs = timedText.second.wordsOffsetMs;
 
   return { first, second };
 };

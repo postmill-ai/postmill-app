@@ -869,6 +869,13 @@ export interface VideoClip {
   frames?: StickerFrame[];
   words?: CaptionWord[];
   /**
+   * Elapsed caption time before this clip starts (optional-additive). A split
+   * continuation keeps the original `words` and advances this offset, so the
+   * drawn line never reflows at the cut; both renderers add it when sampling
+   * caption state. Clip-local — never copied to a linked variant.
+   */
+  wordsOffsetMs?: number;
+  /**
    * Caption look — karaoke, word-pop and the rest. Resolved into per-word draw
    * state by `designer-doc/caption-styles`, which both renderers call.
    */
@@ -1884,6 +1891,7 @@ const clipCommon = {
     .object({
       mode: z.enum(['chars', 'words']),
       durationMs: z.number().finite().min(0).max(MAX_VIDEO_DURATION_MS).optional(),
+      offsetMs: z.number().finite().min(0).max(MAX_VIDEO_DURATION_MS).optional(),
     })
     .optional(),
 };
@@ -1980,6 +1988,13 @@ const clipStrictNested = {
   filters: FiltersSchema,
   frames: z.array(StrictStickerFrameSchema).max(1000).optional(),
   words: z.array(StrictCaptionWordSchema).max(10000).optional(),
+  /**
+   * Elapsed caption time before this clip starts. A split continuation keeps
+   * the original `words` untouched (a caption draws every word) and advances
+   * this offset instead, so the line does not reflow at the cut. Clip-local:
+   * never propagates to a linked variant.
+   */
+  wordsOffsetMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
   captionStyle: CaptionStyleSchema,
   beats: BeatsSchema,
 };
@@ -1997,6 +2012,7 @@ const clipLenientNested = {
   filters: FiltersSchema,
   frames: z.array(LenientStickerFrameSchema).max(1000).optional(),
   words: z.array(LenientCaptionWordSchema).max(10000).optional(),
+  wordsOffsetMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
   captionStyle: CaptionStyleSchema,
   beats: BeatsSchema,
 };

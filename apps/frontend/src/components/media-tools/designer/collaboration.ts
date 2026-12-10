@@ -294,6 +294,8 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'volume',
   'fadeInMs',
   'fadeOutMs',
+  // Clip-local elapsed caption time for a split/Freeze Frame continuation.
+  'wordsOffsetMs',
   'naturalWidth',
   'naturalHeight',
   'speed',
