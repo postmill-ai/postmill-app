@@ -83,7 +83,17 @@ export class AuthContextResolver {
     // session JWTs are no longer accepted — the sliding-renewal middleware
     // re-issues tokens well before expiry, so a missing exp means a pre-v1
     // or foreign token.
-    if (!payload?.id || typeof payload.exp !== 'number') {
+    //
+    // Purpose-scoped tokens (password reset, activation) are signed with the
+    // same secret but must never authenticate a session: a reset link token
+    // used to be a valid 30-day login. isSessionPayload also rejects the two
+    // shapes minted before the purpose claim existed (reset `{ id, expires }`
+    // and pending-activation `{ id, email, activated: false }`).
+    if (
+      !payload?.id ||
+      typeof payload.exp !== 'number' ||
+      !AuthService.isSessionPayload(payload)
+    ) {
       return { ok: false, reason: 'invalid_jwt' };
     }
 

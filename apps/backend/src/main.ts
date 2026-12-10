@@ -238,7 +238,13 @@ async function start() {
       try {
         const payload = AuthService.verifyJWT(token) as { id: string; exp?: number } | null;
         // Session tokens must carry `exp` (v1.0.0) — legacy exp-less JWTs are rejected.
-        if (!payload?.id || typeof payload.exp !== 'number') return null;
+        // Purpose-scoped tokens (reset/activation) are never sessions.
+        if (
+          !payload?.id ||
+          typeof payload.exp !== 'number' ||
+          !AuthService.isSessionPayload(payload)
+        )
+          return null;
         const user = await usersService.getUserById(payload.id);
         if (!user) return null;
         const orgs = await organizationService.getOrgsByUserId(user.id);

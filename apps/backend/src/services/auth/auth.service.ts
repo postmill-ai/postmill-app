@@ -19,6 +19,8 @@ import crypto from 'crypto';
 
 const ACTIVATION_TTL = '7d';
 
+const PASSWORD_RESET_TTL = '20m';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -34,6 +36,28 @@ export class AuthService {
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  // Reset tokens are bound to the current password hash: changing the password
+  // (including using the reset once) changes the hash, so the link dies with
+  // it. HMAC keeps the bcrypt hash itself out of the token payload.
+  private passwordFingerprint(passwordHash: string): string {
+    return crypto
+      .createHmac('sha256', process.env.JWT_SECRET || '')
+      .update(passwordHash)
+      .digest('hex');
+  }
+
+  private passwordFingerprintMatches(
+    passwordHash: string,
+    fingerprint: string
+  ): boolean {
+    const expected = Buffer.from(this.passwordFingerprint(passwordHash));
+    const received = Buffer.from(fingerprint);
+    return (
+      expected.length === received.length &&
+      crypto.timingSafeEqual(expected, received)
+    );
   }
 
   private activationToken(user: Pick<User, 'id' | 'email'>): string {
@@ -400,14 +424,15 @@ export class AuthService {
 
   async forgot(email: string) {
     const user = await this._userService.getUserByEmail(email);
-    if (!user || user.providerName !== Provider.LOCAL) {
+    if (!user || user.providerName !== Provider.LOCAL || !user.password) {
       return false;
     }
 
-    const resetValues = AuthChecker.signJWT({
-      id: user.id,
-      expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
-    });
+    const resetValues = AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.PASSWORD_RESET,
+      { id: user.id, pwd: this.passwordFingerprint(user.password) },
+      PASSWORD_RESET_TTL
+    );
 
     await this._notificationService.sendEmail(
       user.email,
@@ -416,16 +441,37 @@ export class AuthService {
     );
   }
 
-  forgotReturn(body: ForgotReturnPasswordDto) {
-    const user = AuthChecker.verifyJWT(body.token) as {
-      id: string;
-      expires: string;
-    };
-    if (dayjs(user.expires).isBefore(dayjs())) {
+  async forgotReturn(body: ForgotReturnPasswordDto) {
+    let payload: { id?: string; purpose?: string; pwd?: string } | null;
+    try {
+      payload = AuthChecker.verifyJWT(body.token) as typeof payload;
+    } catch {
       return false;
     }
 
-    return this._userService.updatePassword(user.id, body.password);
+    // The JWT signature alone is not enough: only a token minted by forgot()
+    // for this purpose, still unexpired (verifyJWT enforces exp), may reset.
+    if (
+      !payload?.id ||
+      payload.purpose !== AUTH_TOKEN_PURPOSE.PASSWORD_RESET ||
+      typeof payload.pwd !== 'string' ||
+      !payload.pwd
+    ) {
+      return false;
+    }
+
+    const user = await this._userService.getUserById(payload.id);
+    if (!user || user.providerName !== Provider.LOCAL || !user.password) {
+      return false;
+    }
+
+    // Single-use + invalidated by any password change: the fingerprint is
+    // derived from the current password hash.
+    if (!this.passwordFingerprintMatches(user.password, payload.pwd)) {
+      return false;
+    }
+
+    return this._userService.updatePassword(payload.id, body.password);
   }
 
   async activate(code: string, tracking: string) {

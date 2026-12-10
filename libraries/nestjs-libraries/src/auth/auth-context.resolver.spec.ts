@@ -71,6 +71,31 @@ describe('AuthContextResolver', () => {
       if (token === 'no-id-token') {
         return {} as any;
       }
+      // Shape of a password-reset token (KAN-639): valid signature + exp + id.
+      if (token === 'purpose-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          purpose: 'password_reset',
+        } as any;
+      }
+      // Pre-deploy reset link: `{ id, expires }` with signJWT's 30-day exp.
+      if (token === 'legacy-reset-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          expires: '2026-12-10 12:00:00',
+        } as any;
+      }
+      // Pre-deploy activation link, signed from the pending row.
+      if (token === 'legacy-activation-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          email: 'user@example.com',
+          activated: false,
+        } as any;
+      }
       throw new Error('invalid jwt');
     });
   });
@@ -284,5 +309,63 @@ describe('AuthContextResolver', () => {
 
     expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
     expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects a purpose-scoped token signed like forgot() signs it (KAN-639)', async () => {
+    const { resolver, users, orgs } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const result = await resolver.resolve({ jwt: 'purpose-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects a real pre-deploy reset link shape end to end (KAN-639)', async () => {
+    // Use the real verifier: this is the exact token shape forgotten links had.
+    vi.restoreAllMocks();
+    const { resolver, users, orgs } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const token = AuthService.signJWT({
+      id: 'user-1',
+      expires: '2026-12-10 12:00:00',
+    });
+    const result = await resolver.resolve({ jwt: token });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects a real pre-deploy activation link shape end to end (KAN-639)', async () => {
+    vi.restoreAllMocks();
+    const { resolver, users, orgs } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const token = AuthService.signJWT({
+      id: 'user-1',
+      email: 'user@example.com',
+      activated: false,
+    });
+    const result = await resolver.resolve({ jwt: token });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a real purpose-free session token end to end', async () => {
+    vi.restoreAllMocks();
+    const { resolver, users, orgs } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const token = AuthService.signJWT({ id: 'user-1' });
+    const result = await resolver.resolve({ jwt: token });
+
+    expect(result.ok).toBe(true);
+    expect((result as any).context.user.id).toBe('user-1');
   });
 });

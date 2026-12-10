@@ -24,6 +24,70 @@ describe('AuthService purpose-scoped tokens', () => {
     expect(payload.purpose).toBe(AUTH_TOKEN_PURPOSE.ACTIVATION);
     expect(payload.exp - payload.iat).toBe(7 * 24 * 60 * 60);
   });
+
+  it('embeds the password-reset purpose and a real 20-minute lifetime', () => {
+    const token = AuthService.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.PASSWORD_RESET,
+      { id: 'user-1', pwd: 'fingerprint' },
+      '20m'
+    );
+
+    const payload = AuthService.verifyJWT(token) as {
+      purpose: string;
+      iat: number;
+      exp: number;
+    };
+
+    expect(payload.purpose).toBe(AUTH_TOKEN_PURPOSE.PASSWORD_RESET);
+    expect(payload.exp - payload.iat).toBe(20 * 60);
+  });
+
+  it('mints a genuinely expired token when the lifetime has passed', () => {
+    const token = AuthService.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.PASSWORD_RESET,
+      { id: 'user-1' },
+      -1
+    );
+
+    expect(() => AuthService.verifyJWT(token)).toThrow(/expired/i);
+  });
+
+  it('recognises only purpose-free, current-session payloads as sessions', () => {
+    expect(
+      AuthService.isSessionPayload({
+        id: 'user-1',
+        exp: 1,
+        email: 'user@example.com',
+        activated: true,
+      })
+    ).toBe(true);
+    expect(
+      AuthService.isSessionPayload({
+        id: 'user-1',
+        exp: 1,
+        purpose: 'password_reset',
+      })
+    ).toBe(false);
+  });
+
+  it('does not treat the two pre-deploy link shapes as sessions', () => {
+    // Reset links minted before the purpose claim: forgot() added a display-only
+    // `expires` and signJWT embedded the 30-day exp.
+    expect(
+      AuthService.isSessionPayload({ id: 'user-1', exp: 1, expires: '2026-12-10 12:00:00' })
+    ).toBe(false);
+    // Activation links signed from the pending row: activated is false.
+    expect(
+      AuthService.isSessionPayload({
+        id: 'user-1',
+        exp: 1,
+        email: 'user@example.com',
+        activated: false,
+      })
+    ).toBe(false);
+    expect(AuthService.isSessionPayload(null)).toBe(false);
+    expect(AuthService.isSessionPayload('token')).toBe(false);
+  });
 });
 
 describe('AuthService.fixedDecryption', () => {

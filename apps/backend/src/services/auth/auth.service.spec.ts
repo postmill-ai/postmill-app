@@ -73,6 +73,13 @@ import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user
 const sha256 = (value: string) =>
   crypto.createHash('sha256').update(value).digest('hex');
 
+// Mirrors AuthService.passwordFingerprint: HMAC(JWT_SECRET, current bcrypt hash).
+const resetFingerprint = (passwordHash: string) =>
+  crypto
+    .createHmac('sha256', process.env.JWT_SECRET || '')
+    .update(passwordHash)
+    .digest('hex');
+
 type PrivateAuthService = {
   handleProviderPicture(
     userId: string,
@@ -992,17 +999,23 @@ describe('AuthService (backend)', () => {
       expect(await service.forgot('x@example.com')).toBe(false);
     });
 
-    it('emails a reset link for a LOCAL account', async () => {
+    it('emails a purpose-scoped, 20-minute reset link for a LOCAL account', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'x@example.com',
         providerName: Provider.LOCAL,
+        password: 'hashed-password',
       });
 
       await service.forgot('x@example.com');
 
-      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'user-1' })
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'password_reset',
+        expect.objectContaining({
+          id: 'user-1',
+          pwd: resetFingerprint('hashed-password'),
+        }),
+        '20m'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
@@ -1010,41 +1023,116 @@ describe('AuthService (backend)', () => {
         expect.stringContaining('jwt:user-1')
       );
     });
+
+    it('does not sign a reset link for an account without a password hash', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        providerName: Provider.LOCAL,
+        password: null,
+      });
+
+      expect(await service.forgot('x@example.com')).toBe(false);
+      expect(authCheckerMock.signPurposeJWT).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
   });
 
   describe('forgotReturn', () => {
-    it('returns false for an expired reset token', () => {
-      authCheckerMock.verifyJWT.mockReturnValue({
-        id: 'user-1',
-        expires: dayjs().subtract(1, 'minute').format('YYYY-MM-DD HH:mm:ss'),
+    const dto = {
+      token: 't',
+      password: 'newpass123',
+      repeatPassword: 'newpass123',
+    };
+    const resetUser = {
+      id: 'user-1',
+      providerName: Provider.LOCAL,
+      password: 'hashed-password',
+    };
+    const validPayload = () => ({
+      id: 'user-1',
+      purpose: 'password_reset',
+      pwd: resetFingerprint('hashed-password'),
+    });
+
+    it('returns false for an expired reset token', async () => {
+      // verifyJWT enforces the 20-minute exp; an expired token throws.
+      authCheckerMock.verifyJWT.mockImplementation(() => {
+        throw new Error('jwt expired');
       });
 
-      expect(
-        service.forgotReturn({
-          token: 't',
-          password: 'newpass123',
-          repeatPassword: 'newpass123',
-        })
-      ).toBe(false);
+      expect(await service.forgotReturn(dto)).toBe(false);
       expect(usersService.updatePassword).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the token is valid', () => {
+    it('rejects a token without the reset purpose', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        pwd: resetFingerprint('hashed-password'),
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects an activation token presented to forgotReturn', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        ...validPayload(),
+        purpose: 'activation',
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects a pre-deploy reset link that carries no purpose', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         expires: dayjs().add(10, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
       });
 
-      service.forgotReturn({
-          token: 't',
-          password: 'newpass123',
-          repeatPassword: 'newpass123',
-        });
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reset token after the password changed', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockResolvedValue({
+        ...resetUser,
+        password: 'different-hash',
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('updates the password while the purpose-bound token is valid', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockResolvedValue(resetUser);
+
+      await service.forgotReturn(dto);
 
       expect(usersService.updatePassword).toHaveBeenCalledWith(
         'user-1',
         'newpass123'
       );
+    });
+
+    it('is single-use: the same token fails once the password has been updated', async () => {
+      let currentHash = 'hashed-password';
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockImplementation(async () => ({
+        ...resetUser,
+        password: currentHash,
+      }));
+      usersService.updatePassword.mockImplementation(async () => {
+        currentHash = 'rotated-hash';
+        return { id: 'user-1' };
+      });
+
+      await service.forgotReturn(dto);
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1127,6 +1215,7 @@ describe('AuthService (backend)', () => {
         id: 'reset-user',
         email: 'reset@example.com',
         providerName: Provider.LOCAL,
+        password: 'hashed-reset-password',
       });
 
       await service.forgot('reset@example.com');
