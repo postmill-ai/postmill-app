@@ -21,6 +21,55 @@ const makeRepository = (grant: unknown) => {
   };
 };
 
+describe('FederationRepository.findByCode membership checks', () => {
+  it('requires an activated user in the query', async () => {
+    const { repository, findFirst } = makeRepository(null);
+
+    await repository.findByCode('hash');
+
+    expect(findFirst.mock.calls[0][0].where.user).toEqual({
+      is: { activated: true },
+    });
+  });
+
+  it('returns a grant with an enabled matching membership', async () => {
+    const grant = makeGrant([{ organizationId: 'org-1', disabled: false }]);
+    const { repository } = makeRepository(grant);
+
+    await expect(repository.findByCode('hash')).resolves.toBe(grant);
+  });
+
+  it('rejects a disabled membership', async () => {
+    const { repository } = makeRepository(
+      makeGrant([{ organizationId: 'org-1', disabled: true }]),
+    );
+
+    await expect(repository.findByCode('hash')).resolves.toBeNull();
+  });
+
+  it('rejects a removed membership', async () => {
+    const { repository } = makeRepository(makeGrant([]));
+
+    await expect(repository.findByCode('hash')).resolves.toBeNull();
+  });
+
+  it('rejects a deactivated user even with an enabled membership', async () => {
+    const { repository } = makeRepository(
+      makeGrant([{ organizationId: 'org-1', disabled: false }], false),
+    );
+
+    await expect(repository.findByCode('hash')).resolves.toBeNull();
+  });
+
+  it('does not accept an enabled membership in a different organization', async () => {
+    const { repository } = makeRepository(
+      makeGrant([{ organizationId: 'org-2', disabled: false }]),
+    );
+
+    await expect(repository.findByCode('hash')).resolves.toBeNull();
+  });
+});
+
 describe('FederationRepository.findByAccessToken membership checks', () => {
   it('requires an activated user in the query', async () => {
     const { repository, findFirst } = makeRepository(null);
