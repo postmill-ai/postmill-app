@@ -114,6 +114,35 @@ describe('PostDeletionService', () => {
     expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
   });
 
+  it('returns an unsupported preview for channelless drafts without resolving a provider', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ integrationId: null, integration: null, releaseId: null, state: 'DRAFT' }),
+    ]);
+
+    const result = await service.getCapabilities('org-1', 'group-1');
+
+    expect(result).toEqual({
+      group: 'group-1',
+      canDelete: false,
+      releaseCount: 0,
+      channels: [],
+    });
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+  });
+
+  it('rejects remote deletion for channelless drafts without resolving a provider', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ integrationId: null, integration: null, releaseId: null, state: 'DRAFT' }),
+    ]);
+
+    await expect(service.deleteRemote('org-1', 'group-1', 'user-1')).rejects.toMatchObject({
+      response: { code: 'REMOTE_DELETE_UNSUPPORTED', channels: [] },
+    });
+    expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+    expect(provider.deletePost).not.toHaveBeenCalled();
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
   it('reports unsupported adapters and published rows without release ids', async () => {
     provider.deletePost = undefined as any;
     postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
