@@ -76,7 +76,7 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, _capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
     const res = await this._fetch(`${BASE_URL}/resources/${encodeURIComponent(id)}/download`, { headers: this._headers });
     if (res.status === 429) {
       throw new ContentPackDailyCapError('Vecteezy rate limit reached. Check your Vecteezy plan.');
@@ -86,7 +86,9 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
       throw new Error(`Vecteezy download failed: ${res.status} ${text}`);
     }
     const data = (await res.json()) as any;
-    const url = data?.data?.url || data?.url || data?.download_url;
+    const url = capability === 'videos'
+      ? data?.data?.video_url || data?.video_url || data?.data?.url || data?.url || data?.download_url
+      : data?.data?.url || data?.url || data?.download_url;
     if (!url) {
       throw new Error('Vecteezy download response did not include a URL');
     }
@@ -140,11 +142,12 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
   };
 
   private _mapVideo = (item: any): StockVideoItem => {
-    const preview = this._preview(item);
+    const url = item.video_url;
+    if (!url) throw new Error('Vecteezy video response did not include a video URL');
     return {
       id: String(item.id),
-      url: preview,
-      thumbUrl: item.thumbnail_url || preview,
+      url,
+      thumbUrl: item.thumbnail_url || item.thumb_url || item.preview_url || '',
       description: item.title || item.description || null,
       author: item.contributor || item.author || 'Vecteezy',
       authorUrl: item.contributor_url || '',
