@@ -432,6 +432,26 @@ describe('upcoming payment reminders', () => {
 });
 
 describe('upcoming payment reminder sweep', () => {
+  it('looks up Stripe reminder state by customer instead of as a subscription', async () => {
+    const f = build();
+    f.capability.fetchSubscriptionState.mockResolvedValue(null);
+    f.subscriptionService.findReminderCandidates.mockResolvedValue([
+      {
+        ...reminderSubscription(),
+        organization: {
+          id: 'org-1',
+          paymentId: 'cus_1',
+          paymentProvider: 'stripe',
+          isTrailing: false,
+        },
+      },
+    ]);
+
+    await f.service.sendUpcomingReminders(new Date('2030-01-12T00:00:00.000Z'));
+
+    expect(f.capability.fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: 'cus_1' });
+  });
+
   it('checks candidates beyond the 200-row page cap', async () => {
     const capability = fakeCapability({ name: 'paypal' });
     capability.fetchSubscriptionState.mockResolvedValue(
