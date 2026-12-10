@@ -353,6 +353,34 @@ describe('AiDesignerAssetService content-pack minting', () => {
     expect(parsed.assets['photo'].source).toBe('stock');
   });
 
+  it('keeps the attribution disclosed by the content-pack download', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+    stockMedia.importContentPackAsset.mockResolvedValue({
+      url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+      capability: 'photos',
+      attribution: {
+        requiresAttribution: true,
+        attributionUrl: 'https://vecteezy.example/credit',
+      },
+    });
+
+    await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+        attribution: {
+          author: 'Ada',
+          requiresAttribution: true,
+          attributionUrl: 'https://vecteezy.example/credit',
+        },
+      })
+    );
+  });
+
   it('mints a licensed content-pack vector with the vectors capability', async () => {
     const { service, fileService, stockMedia } = makeContentPackService();
 

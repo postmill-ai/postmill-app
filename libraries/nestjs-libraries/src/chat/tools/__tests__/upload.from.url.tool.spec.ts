@@ -77,6 +77,7 @@ describe('UploadFromUrlTool', () => {
       importContentPackAsset: vi.fn().mockResolvedValue({
         url: 'https://licensed.vecteezy.example/a.svg',
         capability: 'vectors',
+        attribution: { requiresAttribution: true },
       }),
     };
     const tool = new UploadFromUrlTool(
@@ -107,6 +108,7 @@ describe('UploadFromUrlTool', () => {
       expect.objectContaining({
         url: 'https://licensed.vecteezy.example/a.svg',
         source: 'vecteezy',
+        attribution: { requiresAttribution: true },
         rasterizeSvg: true,
       })
     );

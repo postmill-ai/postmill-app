@@ -62,7 +62,10 @@ const SUMMARIZERS: Record<string, Summarizer> = {
   generateImageTool: (a) => `Generate an image: ${quote(a?.prompt)} (uses AI credits)`,
   generateVideoTool: (a) =>
     `Generate a video: ${quote(a?.prompt)}${a?.imageUrl ? ` from ${a.imageUrl}` : ''} (uses AI credits)`,
-  uploadFromUrlTool: (a) => `Upload ${a?.url ?? '?'} into the media library`,
+  uploadFromUrlTool: (a) =>
+    a?.stockId || a?.stockSource
+      ? `Import licensed ${a?.stockSource ?? '?'} asset ${a?.stockId ?? '?'} into the media library (uses a content-pack download)`
+      : `Upload ${a?.url ?? '?'} into the media library`,
   designerDesign: (a) =>
     `${a?.designId ? `Update design ${a.designId}` : `Create a design${a?.templateId ? ` from template ${a.templateId}` : ''}`}` +
     (a?.name ? ` named ${quote(a.name)}` : ''),

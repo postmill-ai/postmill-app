@@ -583,22 +583,30 @@ export class AiDesignerAssetService implements OnModuleInit {
         `Content pack item from "${item.source}" is missing its asset id`
       );
     }
-    const url = isContentPack
-      ? (
-          await this._stockMedia.importContentPackAsset(
-            orgId,
-            item.source,
-            item.id,
-            capability
-          )
-        ).url
-      : item.url;
+    // `attribution` is only present once the provider discloses licensing
+    // metadata on the download response (Vecteezy's requires_attribution /
+    // required_attribution_url); keep it when present so the saved file carries
+    // the credit the license requires. The widened annotation keeps this
+    // forward-compatible with the content-pack download contract.
+    const minted: {
+      url: string;
+      attribution?: Record<string, unknown>;
+    } | null = isContentPack
+      ? await this._stockMedia.importContentPackAsset(
+          orgId,
+          item.source,
+          item.id,
+          capability
+        )
+      : null;
 
     return this._fileService.importFromUrl(orgId, {
-      url,
+      url: minted ? minted.url : item.url,
       name,
       source: item.source,
-      attribution: item.attribution,
+      attribution: minted?.attribution
+        ? { ...item.attribution, ...minted.attribution }
+        : item.attribution,
       aiDesigner: 'asset',
       aiDesignerSessionId: sessionId,
       ...(isContentPack ? { rasterizeSvg: true } : {}),

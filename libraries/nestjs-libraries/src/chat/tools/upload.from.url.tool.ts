@@ -112,18 +112,23 @@ the licensed download is minted server-side; never attach the preview URL.`,
             throw new Error(`Unknown content pack source: ${stockSource}`);
           }
           // Content-pack search results are previews/comps. Mint the licensed
-          // download by id — never fetch/attach the preview URL.
-          const { url: licensedUrl } =
-            await this._stockMediaService.importContentPackAsset(
-              org.id,
-              stockSource,
-              stockId,
-              inputData.stockType ?? 'photos'
-            );
+          // download by id — never fetch/attach the preview URL. Keep any
+          // licensing attribution the provider discloses on the download
+          // response (e.g. Vecteezy) on the saved file.
+          const minted: {
+            url: string;
+            attribution?: Record<string, unknown>;
+          } = await this._stockMediaService.importContentPackAsset(
+            org.id,
+            stockSource,
+            stockId,
+            inputData.stockType ?? 'photos'
+          );
           const file = await this._fileService.importFromUrl(org.id, {
-            url: licensedUrl,
+            url: minted.url,
             name: `stock-${stockId}`,
             source: stockSource,
+            ...(minted.attribution ? { attribution: minted.attribution } : {}),
             rasterizeSvg: true,
           });
           return { id: file.id, path: file.path };
