@@ -4244,6 +4244,7 @@
   "design_save_conflict_description": "Orang lain menyimpan versi yang lebih baru. Muat versi itu, atau pertahankan edit Anda dan simpan versi lainnya di Versi terlebih dahulu.",
   "design_save_conflict_reload": "Muat versi terbaru",
   "design_save_conflict_keep": "Pertahankan versi saya",
+  "design_save_conflict_version_name": "Sebelum menyimpan konflik",
   "design_saved": "Desain disimpan",
   "saved_as_template": "Disimpan sebagai template",
   "failed_to_save_as_template": "Gagal menyimpan sebagai template",

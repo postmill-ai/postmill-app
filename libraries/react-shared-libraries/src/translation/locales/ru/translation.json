@@ -4227,6 +4227,7 @@
   "design_save_conflict_description": "Другой пользователь сохранил более новую версию. Загрузите её или сохраните свои изменения, предварительно сохранив другую версию в разделе «Версии».",
   "design_save_conflict_reload": "Загрузить последнюю",
   "design_save_conflict_keep": "Сохранить мою версию",
+  "design_save_conflict_version_name": "Перед сохранением конфликта",
   "design_saved": "Дизайн сохранён",
   "saved_as_template": "Сохранено как шаблон",
   "failed_to_save_as_template": "Не удалось сохранить как шаблон",

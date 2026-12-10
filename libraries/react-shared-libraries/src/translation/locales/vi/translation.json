@@ -4217,6 +4217,7 @@
   "design_save_conflict_description": "Ai đó đã lưu một phiên bản mới hơn. Hãy tải phiên bản đó hoặc giữ các chỉnh sửa của bạn và lưu phiên bản kia vào Phiên bản trước.",
   "design_save_conflict_reload": "Tải phiên bản mới nhất",
   "design_save_conflict_keep": "Giữ phiên bản của tôi",
+  "design_save_conflict_version_name": "Trước khi lưu xung đột",
   "design_saved": "Đã lưu thiết kế",
   "saved_as_template": "Đã lưu thành mẫu",
   "failed_to_save_as_template": "Không thể lưu thành mẫu",

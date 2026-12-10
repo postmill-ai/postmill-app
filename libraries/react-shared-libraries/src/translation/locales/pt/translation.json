@@ -4220,6 +4220,7 @@
   "design_save_conflict_description": "Outra pessoa salvou uma versão mais recente. Carregue-a ou mantenha suas edições e salve a outra versão em Versões primeiro.",
   "design_save_conflict_reload": "Carregar a mais recente",
   "design_save_conflict_keep": "Manter minha versão",
+  "design_save_conflict_version_name": "Antes de guardar o conflito",
   "design_saved": "Design salvo",
   "saved_as_template": "Salvo como modelo",
   "failed_to_save_as_template": "Falha ao salvar como modelo",

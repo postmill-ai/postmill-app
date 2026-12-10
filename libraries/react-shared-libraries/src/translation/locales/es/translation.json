@@ -4220,6 +4220,7 @@
   "design_save_conflict_description": "Otra persona guardó una versión más reciente. Cárgala o conserva tus cambios y guarda primero la otra versión en Versiones.",
   "design_save_conflict_reload": "Cargar la más reciente",
   "design_save_conflict_keep": "Conservar mi versión",
+  "design_save_conflict_version_name": "Antes de guardar el conflicto",
   "design_saved": "Diseño guardado",
   "saved_as_template": "Guardado como plantilla",
   "failed_to_save_as_template": "No se pudo guardar como plantilla",

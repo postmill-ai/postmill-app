@@ -4244,6 +4244,7 @@
   "design_save_conflict_description": "Iemand anders heeft een nieuwere versie opgeslagen. Laad die versie of behoud je wijzigingen en sla de andere versie eerst op in Versies.",
   "design_save_conflict_reload": "Nieuwste laden",
   "design_save_conflict_keep": "Mijn versie behouden",
+  "design_save_conflict_version_name": "Voor conflictopslag",
   "design_saved": "Ontwerp opgeslagen",
   "saved_as_template": "Opgeslagen als sjabloon",
   "failed_to_save_as_template": "Opslaan als sjabloon mislukt",

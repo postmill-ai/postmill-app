@@ -435,11 +435,26 @@ describe('DesignRepository — share approval invalidation', () => {
     await repo.update('design-1', 'org-1', { doc }, expected);
 
     expect(model.design.updateMany).toHaveBeenCalledWith({
-      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected },
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
       data: { doc },
     });
     expect(model.design.update).not.toHaveBeenCalled();
     expect(model.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes soft-deleted designs from a guarded name/preview update', async () => {
+    const { repo, model } = makeRepo();
+    const expected = new Date('2026-12-10T12:00:00.000Z');
+    model.design.updateMany.mockResolvedValue({ count: 1 });
+    model.design.findFirst.mockResolvedValue({ id: 'design-1' });
+
+    await repo.update('design-1', 'org-1', { name: 'Renamed' }, expected);
+
+    expect(model.design.updateMany).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
+      data: { name: 'Renamed' },
+    });
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
   });
 
   it('returns null when the updatedAt revision is stale', async () => {

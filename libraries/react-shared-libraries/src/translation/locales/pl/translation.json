@@ -4256,6 +4256,7 @@
   "design_save_conflict_description": "Ktoś inny zapisał nowszą wersję. Wczytaj ją albo zachowaj swoje zmiany i najpierw zapisz drugą wersję w sekcji Wersje.",
   "design_save_conflict_reload": "Wczytaj najnowszą",
   "design_save_conflict_keep": "Zachowaj moją wersję",
+  "design_save_conflict_version_name": "Przed zapisem konfliktu",
   "design_saved": "Zapisano projekt",
   "saved_as_template": "Zapisano jako szablon",
   "failed_to_save_as_template": "Nie udało się zapisać jako szablon",

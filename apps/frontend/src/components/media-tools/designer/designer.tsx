@@ -2,9 +2,10 @@
 
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
-import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
+import { createAutosaveSubscription, createDesignAutosave, type DesignConflictResolution } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
 import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
+import { moveDesignToFolder } from './designer-move';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import type { TimelineAwareness, ImageAwareness } from './collaboration';
@@ -693,7 +694,7 @@ const DesignerContent: FC<
     }
   }, [fetch]);
 
-  const resolveSaveConflict = useCallback(() => new Promise<'reload' | 'keep'>((resolve) => {
+  const resolveSaveConflict = useCallback(() => new Promise<DesignConflictResolution>((resolve) => {
     modals.openModal({
       id: 'design-save-conflict',
       title: translate('design_save_conflict_title', 'This design changed elsewhere'),
@@ -705,7 +706,10 @@ const DesignerContent: FC<
         <SaveConflictDialog
           onResolve={(choice) => {
             close();
-            resolve(choice);
+            resolve({
+              choice,
+              versionName: translate('design_save_conflict_version_name', 'Before conflict save'),
+            });
           }}
         />
       ),
@@ -715,8 +719,14 @@ const DesignerContent: FC<
   // Autosave pipeline (create-on-first-edit, then PUT) — hoisted so both the
   // debounced-doc effect and manual Save share the same in-flight create guard.
   const designAutosave = useMemo(
-    () => createDesignAutosave({ store, fetchFn: fetch, uploadPreview, resolveConflict: resolveSaveConflict }),
-    [store, fetch, uploadPreview, resolveSaveConflict]
+    () => createDesignAutosave({
+      store,
+      fetchFn: fetch,
+      uploadPreview,
+      resolveConflict: resolveSaveConflict,
+      collabEnabled,
+    }),
+    [store, fetch, uploadPreview, resolveSaveConflict, collabEnabled]
   );
 
   // Autosave runs on a store subscription, not on render (see
@@ -799,20 +809,13 @@ const DesignerContent: FC<
 
   const handleMoveFolder = useCallback(async (folder: { id: string; name: string } | null) => {
     try {
-      if (!store.getState().designId) {
-        const current = store.getState();
-        if (!current.isDirty) current.setDesignName(current.designName);
-        await runManualSave(store, designAutosave);
-      }
-      const designId = store.getState().designId;
-      if (!designId) throw new Error(translate('save_failed', 'Failed to save'));
-      const response = await fetch(`/media/designs/${designId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ folderId: folder?.id || null }),
+      await moveDesignToFolder({
+        store,
+        designAutosave,
+        fetchFn: fetch,
+        folder,
+        moveFailedMessage: translate('designer_move_failed', 'Failed to move design'),
       });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.message || translate('designer_move_failed', 'Failed to move design'));
-      store.getState().setDesignFolder(folder);
       toaster.show(translate('designer_moved_to_folder', 'Design moved'), 'success');
       return true;
     } catch (error) {

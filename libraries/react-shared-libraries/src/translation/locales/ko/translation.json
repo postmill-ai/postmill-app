@@ -4217,6 +4217,7 @@
   "design_save_conflict_description": "다른 사용자가 더 최신 버전을 저장했습니다. 불러오거나 편집 내용을 유지하면서 다른 버전을 먼저 버전에 저장하세요.",
   "design_save_conflict_reload": "최신 버전 불러오기",
   "design_save_conflict_keep": "내 버전 유지",
+  "design_save_conflict_version_name": "충돌 저장 전",
   "design_saved": "디자인이 저장됨",
   "saved_as_template": "템플릿으로 저장됨",
   "failed_to_save_as_template": "템플릿으로 저장하지 못했습니다",

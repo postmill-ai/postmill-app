@@ -4217,6 +4217,7 @@
   "design_save_conflict_description": "Eine andere Person hat eine neuere Version gespeichert. Lade sie oder behalte deine Bearbeitungen und speichere die andere Version zuerst unter Versionen.",
   "design_save_conflict_reload": "Neueste laden",
   "design_save_conflict_keep": "Meine Version behalten",
+  "design_save_conflict_version_name": "Vor Konfliktspeicherung",
   "design_saved": "Design gespeichert",
   "saved_as_template": "Als Vorlage gespeichert",
   "failed_to_save_as_template": "Konnte nicht als Vorlage gespeichert werden",

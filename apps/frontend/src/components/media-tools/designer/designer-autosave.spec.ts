@@ -1575,6 +1575,172 @@ describe('createDesignAutosave optimistic concurrency', () => {
     expect(callsTo(fetchMock, 'PUT', '/media/designs/design-1')).toHaveLength(1);
   });
 
+  it('retries a collaboration peer save without opening the conflict dialog', async () => {
+    const baseDoc = createDesignerStore(1080, 1080).getState().doc;
+    const loadFor = (doc: typeof baseDoc) => {
+      const store = createDesignerStore(1080, 1080);
+      store.getState().loadDesign(doc, 'design-1', 'Campaign', null, null, {
+        updatedAt: '2026-12-10T12:00:00.000Z',
+      });
+      return store;
+    };
+    const storeA = loadFor(structuredClone(baseDoc));
+    const storeB = loadFor(structuredClone(baseDoc));
+    const revisions = [
+      '2026-12-10T12:00:00.000Z',
+      '2026-12-10T12:01:00.000Z',
+      '2026-12-10T12:02:00.000Z',
+    ];
+    let revisionIndex = 0;
+    let serverDoc = structuredClone(baseDoc);
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(init.body as string);
+        if (body.updatedAt !== revisions[revisionIndex]) return conflictJson();
+        revisionIndex += 1;
+        serverDoc = body.doc;
+        return okJson({ doc: body.doc, updatedAt: revisions[revisionIndex] });
+      }
+      if (url === '/media/designs/design-1') {
+        return okJson({
+          id: 'design-1',
+          name: 'Campaign',
+          doc: serverDoc,
+          updatedAt: revisions[revisionIndex],
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    });
+    const resolveConflict = vi.fn();
+    const autosaveA = createDesignAutosave({
+      store: storeA,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+      collabEnabled: true,
+    });
+    const autosaveB = createDesignAutosave({
+      store: storeB,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+      collabEnabled: true,
+      resolveConflict,
+    });
+
+    addText(storeA, 'Peer edit');
+    await expect(autosaveA.saveNow(storeA.getState().doc)).resolves.toBe('persisted');
+
+    // Peer B receives A's document through the shared Yjs room and saves it.
+    storeB.getState().replaceDocTrusted(structuredClone(storeA.getState().doc));
+    await expect(autosaveB.saveNow(storeB.getState().doc)).resolves.toBe('persisted');
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-1');
+    expect(puts).toHaveLength(3);
+    expect(JSON.parse((puts[1][1] as RequestInit).body as string).updatedAt)
+      .toBe('2026-12-10T12:00:00.000Z');
+    expect(JSON.parse((puts[2][1] as RequestInit).body as string).updatedAt)
+      .toBe('2026-12-10T12:01:00.000Z');
+    expect(resolveConflict).not.toHaveBeenCalled();
+    expect(storeB.getState().isDirty).toBe(false);
+    expect(storeB.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
+  });
+
+  it('sends the newest observed revision after a version restore', async () => {
+    const store = loadedDirtyStore();
+    const firstDoc = store.getState().doc;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(okJson({
+        doc: firstDoc,
+        updatedAt: '2026-12-10T12:01:00.000Z',
+      }))
+      .mockResolvedValue(okJson({}));
+    const autosave = createDesignAutosave({
+      store,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+    });
+
+    await expect(autosave.saveNow(firstDoc)).resolves.toBe('persisted');
+    // Versions panel restore: the store adopts the restored revision, while
+    // savedRevisions still holds this session's older save.
+    store.getState().setDesignUpdatedAt('2026-12-10T12:05:00.000Z');
+    store.getState().markSaved();
+    addText(store, 'After restore');
+    const restoredDoc = store.getState().doc;
+
+    await expect(autosave.saveNow(restoredDoc)).resolves.toBe('persisted');
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-1');
+    expect(puts).toHaveLength(2);
+    expect(JSON.parse((puts[1][1] as RequestInit).body as string).updatedAt)
+      .toBe('2026-12-10T12:05:00.000Z');
+  });
+
+  it('skips a queued save whose design session was replaced', async () => {
+    const store = loadedDirtyStore();
+    let resolvePut: (response: Response) => void = () => {};
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return new Promise<Response>((resolve) => {
+          resolvePut = resolve;
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${_url}`);
+    });
+    const resolveConflict = vi.fn();
+    const autosave = createDesignAutosave({
+      store,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({}),
+      resolveConflict,
+    });
+
+    const pending = autosave.saveNow(store.getState().doc);
+    await flush();
+    const replacement = createDesignerStore(1080, 1080);
+    addText(replacement, 'Reloaded');
+    store.getState().loadDesign(
+      replacement.getState().doc,
+      'design-1',
+      'Campaign',
+      null,
+      null,
+      { updatedAt: '2026-12-10T12:09:00.000Z' },
+    );
+    resolvePut(conflictJson());
+
+    await expect(pending).resolves.toBe('skipped');
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
+  it('trashes the rejected preview upload when the user loads latest', async () => {
+    const store = loadedDirtyStore();
+    const latest = {
+      id: 'design-1',
+      name: 'Campaign',
+      doc: createDesignerStore(1080, 1080).getState().doc,
+      updatedAt: '2026-12-10T12:01:00.000Z',
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return Promise.resolve(conflictJson());
+      if (init?.method === 'POST' && url === '/files/preview-1/trash') {
+        return Promise.resolve(okJson({}));
+      }
+      if (url === '/media/designs/design-1') return Promise.resolve(okJson(latest));
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    });
+    const autosave = createDesignAutosave({
+      store,
+      fetchFn: fetchMock,
+      uploadPreview: vi.fn().mockResolvedValue({ previewFileId: 'preview-1' }),
+      resolveConflict: vi.fn().mockResolvedValue('reload'),
+    });
+
+    await expect(autosave.saveNow(store.getState().doc)).resolves.toBe('persisted');
+
+    expect(callsTo(fetchMock, 'POST', '/files/preview-1/trash')).toHaveLength(1);
+    expect(store.getState().doc).toEqual(latest.doc);
+  });
+
   it('snapshots the remote version and retries with its revision when keeping local changes', async () => {
     const store = loadedDirtyStore();
     const localDoc = store.getState().doc;
@@ -1603,14 +1769,18 @@ describe('createDesignAutosave optimistic concurrency', () => {
       store,
       fetchFn: fetchMock,
       uploadPreview: vi.fn().mockResolvedValue({}),
-      resolveConflict: vi.fn().mockResolvedValue('keep'),
+      resolveConflict: vi.fn().mockResolvedValue({
+        choice: 'keep',
+        versionName: 'Vor Konfliktspeicherung',
+      }),
     });
 
     await expect(autosave.saveNow(localDoc)).resolves.toBe('persisted');
 
     const versionPosts = callsTo(fetchMock, 'POST', '/media/designs/design-1/versions');
     expect(versionPosts).toHaveLength(1);
-    expect(JSON.parse((versionPosts[0][1] as RequestInit).body as string)).toEqual({ name: 'Before conflict save' });
+    expect(JSON.parse((versionPosts[0][1] as RequestInit).body as string))
+      .toEqual({ name: 'Vor Konfliktspeicherung' });
     const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-1');
     expect(puts).toHaveLength(2);
     expect(JSON.parse((puts[1][1] as RequestInit).body as string).updatedAt).toBe(latest.updatedAt);

@@ -4217,6 +4217,7 @@
   "design_save_conflict_description": "別のユーザーが新しいバージョンを保存しました。読み込むか、編集を保持して、先にもう一方のバージョンを「バージョン」に保存してください。",
   "design_save_conflict_reload": "最新版を読み込む",
   "design_save_conflict_keep": "自分のバージョンを保持",
+  "design_save_conflict_version_name": "競合保存前",
   "design_saved": "デザインを保存しました",
   "saved_as_template": "テンプレートとして保存しました",
   "failed_to_save_as_template": "テンプレートとしての保存に失敗しました",

@@ -821,13 +821,19 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   autosave, and is promoted to immediate work by manual Save; stale uploaded File rows are trashed,
   and name-only saves reuse the persisted preview. Video saves still omit client snapshots. Create
   and update saves drive the Saving indicator, including the first create.
-  Loaded designs also retain the server `updatedAt` revision. Every Designer PUT sends that revision and the
-  repository applies it as an atomic conditional update; a stale write returns 409 instead of overwriting a newer
-  save. Queued writes adopt each successful response's revision per design session, so their own serialization does
-  not cause a false conflict. On 409 the Designer opens a blocking conflict dialog: Load latest explicitly replaces
-  the local canvas, while Keep my version first snapshots the remote document as a named `Before conflict save`
-  version and then retries against the remote revision. Ordinary failures retain the retry behavior above. The
-  `designerDesign` agent tool forwards its loaded revision too, in addition to its pre-overwrite automatic snapshot.
+  Loaded designs also retain the server `updatedAt` revision. Every Designer PUT sends the newest revision any local
+  path observed — the queued request, this session's last successful save, or the store (which also adopts version
+  restores and folder moves) — instead of preferring an older queued snapshot. The repository applies it as an atomic
+  conditional update scoped to live rows; a stale write returns 409 instead of overwriting a newer save, and a
+  soft-deleted design returns 404. Queued writes adopt each successful response's revision per design session, so
+  their own serialization does not cause a false conflict, and a queued write whose design session was replaced is
+  skipped without landing or asking again. On 409 the Designer opens a blocking, localized conflict dialog: Load
+  latest explicitly replaces the local canvas and trashes the rejected PUT's preview upload, while Keep my version
+  first snapshots the remote document as a named version (localized "Before conflict save") and then retries against
+  the remote revision. While a collaboration room is enabled, a peer's save retries against the fetched revision
+  silently: the Yjs room already carries those edits, and external agent overwrites stay recoverable through #940's
+  automatic snapshot. Ordinary failures retain the retry behavior above. The `designerDesign` agent tool forwards
+  its loaded revision too, in addition to its pre-overwrite automatic snapshot.
 
 - **Elements shares the existing stock and insertion paths.** `panels/elements-panel.tsx` reuses all six stock browsers in a compact, opt-in draggable mode, lazy-mounting each visited category and keeping its search state alive. Click and drag selections both go through `use-designer-media-insertion.ts`, the same callback used by the Insert picker; direct stock vectors import once only while still stock-sourced. Canvas stock drops carry a validated metadata-only MIME payload and return before OS-file upload handling, after the frozen-output guard. Drop-point geometry preserves each asset's aspect/default sizing and late-probe corrections preserve the drop center. In image mode the shared inserter rejects video/audio with an explanation instead of calling the mode-switching timeline helper; animated stickers use their static thumbnail, probed for its own natural dimensions rather than inheriting the MP4's dimensions. Do not add a second provider search, import, or media-routing implementation.
 - **Animated stock stickers are video media in video designs.** `stock-stickers.tsx` marks an MP4 pick as `type: 'video'`;

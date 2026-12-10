@@ -4220,6 +4220,7 @@
   "design_save_conflict_description": "Une autre personne a enregistré une version plus récente. Chargez-la ou conservez vos modifications et enregistrez d’abord l’autre version dans Versions.",
   "design_save_conflict_reload": "Charger la dernière version",
   "design_save_conflict_keep": "Conserver ma version",
+  "design_save_conflict_version_name": "Avant l'enregistrement du conflit",
   "design_saved": "Design enregistré",
   "saved_as_template": "Enregistré comme modèle",
   "failed_to_save_as_template": "Échec de l'enregistrement comme modèle",

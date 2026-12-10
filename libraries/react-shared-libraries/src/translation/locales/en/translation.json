@@ -4260,6 +4260,7 @@
   "design_save_conflict_description": "Someone else saved a newer version. Load it, or keep your edits and save the other version in Versions first.",
   "design_save_conflict_reload": "Load latest",
   "design_save_conflict_keep": "Keep my version",
+  "design_save_conflict_version_name": "Before conflict save",
   "design_saved": "Design saved",
   "saved_as_template": "Saved as template",
   "failed_to_save_as_template": "Failed to save as template",
