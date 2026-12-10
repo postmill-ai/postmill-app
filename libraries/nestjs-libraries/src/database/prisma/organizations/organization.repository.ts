@@ -222,6 +222,9 @@ export class OrganizationRepository {
         id: true,
         name: true,
         pausedAt: true,
+        resumeDispatchPausedAt: true,
+        resumeDispatchPendingAt: true,
+        resumeDispatchClaimedAt: true,
         pausedById: true,
         pausedBy: {
           select: {
@@ -240,10 +243,95 @@ export class OrganizationRepository {
     return count;
   }
 
-  async resume(id: string) {
+  async resume(id: string, pausedAt: Date) {
+    const transition = await this._transaction.model.$transaction(async (tx) => {
+      const current = await tx.organization.findUnique({
+        where: { id },
+        select: {
+          resumeDispatchPausedAt: true,
+          resumeDispatchClaimedAt: true,
+        },
+      });
+      const dispatchPausedAt = current?.resumeDispatchPausedAt ?? pausedAt;
+      const { count } = await tx.organization.updateMany({
+        where: { id, pausedAt },
+        data: {
+          pausedAt: null,
+          pausedById: null,
+          resumeDispatchPausedAt: dispatchPausedAt,
+          resumeDispatchPendingAt: null,
+        },
+      });
+      return {
+        count,
+        pausedAt: dispatchPausedAt,
+        claimedAt: current?.resumeDispatchClaimedAt ?? null,
+      };
+    });
+    if (!transition.count) {
+      return { ...transition, pendingAt: null };
+    }
+
+    const pendingAt = new Date();
     const { count } = await this._organization.model.organization.updateMany({
-      where: { id, pausedAt: { not: null } },
-      data: { pausedAt: null, pausedById: null },
+      where: {
+        id,
+        pausedAt: null,
+        resumeDispatchPausedAt: transition.pausedAt,
+        resumeDispatchPendingAt: null,
+      },
+      data: { resumeDispatchPendingAt: pendingAt },
+    });
+    return { ...transition, pendingAt: count ? pendingAt : null };
+  }
+
+  async claimResumeDispatch(
+    id: string,
+    pausedAt: Date,
+    pendingAt: Date | null,
+    claimedAt: Date | null
+  ) {
+    const claimAt = new Date();
+    const { count } = await this._organization.model.organization.updateMany({
+      where: {
+        id,
+        pausedAt: null,
+        resumeDispatchPausedAt: pausedAt,
+        resumeDispatchPendingAt: pendingAt,
+        resumeDispatchClaimedAt: claimedAt,
+      },
+      data: {
+        resumeDispatchPendingAt: pendingAt ?? claimAt,
+        resumeDispatchClaimedAt: claimAt,
+      },
+    });
+    return count ? claimAt : null;
+  }
+
+  async completeResumeDispatch(
+    id: string,
+    pendingAt: Date,
+    claimedAt: Date
+  ) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: {
+        id,
+        resumeDispatchPendingAt: pendingAt,
+        resumeDispatchClaimedAt: claimedAt,
+      },
+      data: {
+        resumeDispatchPausedAt: null,
+        resumeDispatchPendingAt: null,
+        resumeDispatchClaimedAt: null,
+      },
+    });
+    return count;
+  }
+
+  async releaseResumeDispatch(id: string, claimedAt: Date) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: { id, resumeDispatchClaimedAt: claimedAt },
+      data: { resumeDispatchClaimedAt: null },
     });
     return count;
   }

@@ -196,7 +196,12 @@ store and black-holes every later send (reschedules silently never fire). Real p
     The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
     retries of that occurrence while preventing different occurrences from deduping each other.
   - Resume-dispatched future repeats: `` `post_${post.id}_resume_${uuidv4()}` `` with `scheduledAt`
-    for the next strictly future occurrence. Missed repeat occurrences are never emitted.
+    for the next strictly future occurrence. Missed repeat occurrences are never emitted. The restart's
+    `post/cancel` and `post/publish` events are sent in one batch. Resume dispatch intents persist until
+    all wake/restart sends succeed, so another Resume can retry them even after the organization pause
+    has cleared. Retries are conditionally claimed and schedule repeats strictly after the retry time,
+    never at the original transition cursor. The calendar pause status exposes unfinished dispatches
+    and offers a Retry resume action.
 - **Step ids** (`step.run('<id>', ...)`) must be unique within a function and stable across
   code versions — changing a step id re-runs that step on in-flight resumes.
 
