@@ -117,6 +117,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Both routes return the same body/status for every case, with one exception: login
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
+  `auth.controller.spec.ts`, `auth.service.spec.ts`.
 - `POST /auth/register`, including invite acceptance, returns the same status/body
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
@@ -131,8 +132,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   enumeration signal.
   **Self-host exception:** with no email provider a new account is signed in at
   once, so an existing LOCAL email keeps the explicit `400 Registration failed`.
-  Apart from these two exceptions, these routes return the same body/status for
-  every case. Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`,
+  Apart from this exception and login's `User is not activated` answer after a
+  matching password, these routes return the same body/status for every case.
+  Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`,
   `organization.repository.spec.ts`.
 
 ## JWT
