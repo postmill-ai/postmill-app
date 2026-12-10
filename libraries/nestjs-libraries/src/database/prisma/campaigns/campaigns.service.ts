@@ -175,7 +175,12 @@ export class CampaignsService {
       );
     }
     this._validateDateOrder(data.startDate, data.endDate);
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   remove(id: string, organizationId: string) {
@@ -594,14 +599,20 @@ export class CampaignsService {
     if (!campaign) throw new NotFoundException('Campaign not found');
 
     const token = randomBytes(32).toString('hex');
-    return this._campaignsRepository.update(id, organizationId, {
+    const updated = await this._campaignsRepository.update(id, organizationId, {
       shareToken: token,
       shareEnabled: true,
     });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   async disableShare(id: string, organizationId: string) {
-    return this._campaignsRepository.update(id, organizationId, { shareEnabled: false });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      shareEnabled: false,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   async findByShareToken(token: string) {
