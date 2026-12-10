@@ -104,7 +104,7 @@ describe('design sharing', () => {
       <ShareDialog
         designId="design-123"
         initialCollabEnabled
-        collaborationUnavailable
+        collaborationUnavailable="refused"
         connectedCount={0}
         onToggleCollaboration={vi.fn()}
       />,
@@ -114,13 +114,27 @@ describe('design sharing', () => {
     expect(screen.queryByText('0 connected')).toBeNull();
   });
 
+  it('says the design is too large when the server closed with 1009', () => {
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable="too_large"
+        connectedCount={0}
+        onToggleCollaboration={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Too large for live collaboration');
+  });
+
   it('clears the unavailable state when collaboration is re-enabled', () => {
     const onToggleCollaboration = vi.fn();
     render(
       <ShareDialog
         designId="design-123"
         initialCollabEnabled
-        collaborationUnavailable
+        collaborationUnavailable="refused"
         connectedCount={0}
         onToggleCollaboration={onToggleCollaboration}
       />,

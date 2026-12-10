@@ -32,12 +32,14 @@ export interface ImageAwareness {
   selectedIds: string[];
 }
 
+export type CollaborationUnavailableReason = 'refused' | 'too_large';
+
 interface UseCollaborationOptions {
   designId: string | null;
   enabled: boolean;
   onRemoteDoc: (doc: DesignerDoc) => void;
   onConnectedChange?: (count: number) => void;
-  onUnavailableChange?: (unavailable: boolean) => void;
+  onUnavailableChange?: (reason: CollaborationUnavailableReason | null) => void;
   onPeerTimeline?: (awareness: TimelineAwareness[]) => void;
   onPeerImage?: (awareness: ImageAwareness[]) => void;
 }
@@ -621,7 +623,7 @@ export function useCollaboration({
   useEffect(() => {
     mountedRef.current = true;
     if (!enabled || !designId) return;
-    onUnavailableChange?.(false);
+    onUnavailableChange?.(null);
 
     const roomName = `design_${designId}`;
     const ydoc = new Y.Doc();
@@ -755,7 +757,7 @@ export function useCollaboration({
         awarenessMapRef.current.clear();
         wsRef.current = null;
         if (PERMANENT_REFUSAL_CLOSE_CODES.has(event.code)) {
-          onUnavailableChange?.(true);
+          onUnavailableChange?.(event.code === 1009 ? 'too_large' : 'refused');
           return;
         }
         if (mountedRef.current && !reconnectTimer) {

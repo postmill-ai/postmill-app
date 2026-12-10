@@ -5631,6 +5631,7 @@
   "designer_client_preview_link": "Link anteprima cliente",
   "designer_collaboration_hint": "Se attivata, i membri del team con accesso alla modifica possono vedere cursori e modifiche degli altri in tempo reale.",
   "designer_collaboration_off": "La collaborazione è disattivata",
+  "designer_collaboration_too_large": "Troppo grande per la collaborazione in tempo reale",
   "designer_collaboration_unavailable": "Collaborazione non disponibile",
   "designer_comment_failed": "Impossibile pubblicare il commento. Riprova.",
   "designer_design_preview": "Anteprima del design",

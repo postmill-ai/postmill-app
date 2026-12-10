@@ -109,7 +109,9 @@ describe('useCollaboration (4.4)', () => {
       act(() => vi.advanceTimersByTime(60_000));
 
       expect(MockWS.instances).toHaveLength(1);
-      expect(onUnavailableChange).toHaveBeenLastCalledWith(true);
+      expect(onUnavailableChange).toHaveBeenLastCalledWith(
+        code === 1009 ? 'too_large' : 'refused',
+      );
     },
   );
 

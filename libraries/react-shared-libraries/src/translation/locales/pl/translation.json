@@ -5698,6 +5698,7 @@
   "designer_client_preview_link": "Link podglądu dla klienta",
   "designer_collaboration_hint": "Po włączeniu członkowie zespołu z uprawnieniami do edycji widzą kursory i zmiany innych w czasie rzeczywistym.",
   "designer_collaboration_off": "Współpraca jest wyłączona",
+  "designer_collaboration_too_large": "Zbyt duży do współpracy na żywo",
   "designer_collaboration_unavailable": "Współpraca niedostępna",
   "designer_comment_failed": "Nie udało się opublikować komentarza. Spróbuj ponownie.",
   "designer_design_preview": "Podgląd projektu",

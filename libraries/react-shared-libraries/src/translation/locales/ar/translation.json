@@ -5746,6 +5746,7 @@
   "designer_client_preview_link": "رابط معاينة العميل",
   "designer_collaboration_hint": "عند التفعيل، يمكن لأعضاء الفريق الذين لديهم إذن التعديل رؤية مؤشرات وتغييرات بعضهم في الوقت الفعلي.",
   "designer_collaboration_off": "التعاون متوقف",
+  "designer_collaboration_too_large": "أكبر من أن يدعم التعاون المباشر",
   "designer_collaboration_unavailable": "التعاون غير متاح",
   "designer_comment_failed": "تعذر نشر التعليق. حاول مرة أخرى.",
   "designer_design_preview": "معاينة التصميم",

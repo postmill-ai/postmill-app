@@ -5686,6 +5686,7 @@
   "designer_client_preview_link": "Ссылка на предпросмотр для клиента",
   "designer_collaboration_hint": "Если включено, участники команды с правом редактирования видят курсоры и изменения друг друга в реальном времени.",
   "designer_collaboration_off": "Совместная работа отключена",
+  "designer_collaboration_too_large": "Слишком большой для совместной работы в реальном времени",
   "designer_collaboration_unavailable": "Совместная работа недоступна",
   "designer_comment_failed": "Не удалось опубликовать комментарий. Повторите попытку.",
   "designer_design_preview": "Предпросмотр дизайна",

@@ -15,19 +15,20 @@ import {
   formatDesignShareDate,
   useDesignShare,
 } from './design-sharing';
+import type { CollaborationUnavailableReason } from './collaboration';
 
 export { designShareUrl } from './design-sharing';
 
 export const ShareDialog: FC<{
   designId: string;
   initialCollabEnabled: boolean;
-  collaborationUnavailable?: boolean;
+  collaborationUnavailable?: CollaborationUnavailableReason | null;
   connectedCount: number;
   onToggleCollaboration: (enabled: boolean) => void;
 }> = ({
   designId,
   initialCollabEnabled,
-  collaborationUnavailable = false,
+  collaborationUnavailable = null,
   connectedCount,
   onToggleCollaboration,
 }) => {
@@ -35,7 +36,8 @@ export const ShareDialog: FC<{
   const i18next = useTranslationSettings();
   const fetch = useFetch();
   const [collabEnabled, setCollabEnabled] = useState(initialCollabEnabled);
-  const [unavailable, setUnavailable] = useState(collaborationUnavailable);
+  const [unavailable, setUnavailable] =
+    useState<CollaborationUnavailableReason | null>(collaborationUnavailable);
   const [teamAccess, setTeamAccess] = useState<'edit' | 'view'>('edit');
   const [copied, setCopied] = useState<'team' | 'client' | null>(null);
   const [defaultExpiry] = useState(() => dayjs().add(7, 'day').format('YYYY-MM-DD'));
@@ -66,7 +68,7 @@ export const ShareDialog: FC<{
     setCollabEnabled(next);
     // Re-enabling retries the socket; the hook clears its unavailable flag
     // when the effect restarts, so drop the dialog's copy immediately.
-    if (next) setUnavailable(false);
+    if (next) setUnavailable(null);
     onToggleCollaboration(next);
   };
 
@@ -265,7 +267,9 @@ export const ShareDialog: FC<{
           </p>
           {collabEnabled && unavailable ? (
             <p role="status" className="mt-1 text-[11px] text-dangerText">
-              {t('designer_collaboration_unavailable', 'Collaboration unavailable')}
+              {unavailable === 'too_large'
+                ? t('designer_collaboration_too_large', 'Too large for live collaboration')
+                : t('designer_collaboration_unavailable', 'Collaboration unavailable')}
             </p>
           ) : (
             <p className="mt-1 text-[11px] text-newTextColor/60">

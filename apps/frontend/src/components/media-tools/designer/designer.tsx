@@ -7,7 +7,7 @@ import { manualSaveToastKind, runManualSave } from './manual-save';
 import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
-import type { TimelineAwareness, ImageAwareness } from './collaboration';
+import type { TimelineAwareness, ImageAwareness, CollaborationUnavailableReason } from './collaboration';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
@@ -535,7 +535,8 @@ const DesignerContent: FC<
   );
 
   const [collabEnabled, setCollabEnabled] = useState(false);
-  const [collabUnavailable, setCollabUnavailable] = useState(false);
+  const [collabUnavailable, setCollabUnavailable] =
+    useState<CollaborationUnavailableReason | null>(null);
   const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
@@ -549,9 +550,12 @@ const DesignerContent: FC<
   const onConnectedChange = useCallback((count: number) => {
     setConnectedCount(count);
   }, []);
-  const onCollaborationUnavailableChange = useCallback((unavailable: boolean) => {
-    setCollabUnavailable(unavailable);
-  }, []);
+  const onCollaborationUnavailableChange = useCallback(
+    (reason: CollaborationUnavailableReason | null) => {
+      setCollabUnavailable(reason);
+    },
+    [],
+  );
   const onPeerTimeline = useCallback((peers: TimelineAwareness[]) => {
     setPeerTimelines(
       peers.map((p, i) => ({
@@ -1798,13 +1802,17 @@ const DesignerContent: FC<
               onClick={handleShare}
               title={collabEnabled
                 ? collabUnavailable
-                  ? translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
                   : translate('peers_connected_count', '{{count}} connected', { count: connectedCount })
                 : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
             >
               {collabEnabled
                 ? collabUnavailable
-                  ? translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
                   : `👥 ${connectedCount}`
                 : translate('share', 'Share')}
             </button>

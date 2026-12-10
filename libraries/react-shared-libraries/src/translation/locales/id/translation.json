@@ -5626,6 +5626,7 @@
   "designer_client_preview_link": "Tautan pratinjau klien",
   "designer_collaboration_hint": "Saat diaktifkan, anggota tim dengan akses edit dapat melihat kursor dan perubahan satu sama lain secara real-time.",
   "designer_collaboration_off": "Kolaborasi nonaktif",
+  "designer_collaboration_too_large": "Terlalu besar untuk kolaborasi langsung",
   "designer_collaboration_unavailable": "Kolaborasi tidak tersedia",
   "designer_comment_failed": "Komentar tidak dapat diposting. Coba lagi.",
   "designer_design_preview": "Pratinjau desain",

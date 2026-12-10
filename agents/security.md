@@ -131,8 +131,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - A failed identity, membership, or design lookup during the initial handshake closes with `1011`
   (temporary error), not `4002`/`4003`, so the Designer retries with exponential backoff (2 s → 30 s).
-  `1009` and `4001`–`4005` are permanent refusals: the Designer stops reconnecting and shows
-  “Collaboration unavailable” until the user turns collaboration back on.
+  `1009` and `4001`–`4005` are permanent refusals: the Designer stops reconnecting. An oversized
+  design (`1009`) shows “Too large for live collaboration”; the other codes show “Collaboration
+  unavailable”. Both persist until the user turns collaboration back on.
   Enforcement: `CollaborationGateway.initialize` and
   `apps/frontend/src/components/media-tools/designer/collaboration.ts`.
 
