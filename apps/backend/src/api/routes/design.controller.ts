@@ -82,6 +82,8 @@ import {
   DesignImportValidationPipe,
 } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import type { Response } from 'express';
+import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import * as fs from 'fs';
 import { diskStorage } from 'multer';
 import { tmpdir } from 'os';
@@ -979,21 +981,23 @@ export class DesignerProxyController {
         res.setHeader('Content-Length', contentLength);
       }
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      const reader = upstream.body?.getReader();
-      if (reader) {
-        const pump = async () => {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) {
-              if (!res) return;
-              res.end();
+      if (upstream.body) {
+        let streamedBytes = 0;
+        const limiter = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            streamedBytes += chunk.length;
+            if (streamedBytes > maxSize) {
+              callback(new Error('Image too large'));
               return;
             }
-            if (!res) return;
-            res.write(value);
-          }
-        };
-        pump().catch(() => { if (res) res.end(); });
+            callback(null, chunk);
+          },
+        });
+        try {
+          await pipeline(Readable.fromWeb(upstream.body as any), limiter, res);
+        } catch {
+          if (!res.destroyed) res.destroy();
+        }
       } else {
         res.end();
       }
