@@ -638,14 +638,14 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Consecutive clips follow the renderer's
+  half. Split is a labeled transport action. Freeze Frame (Ctrl+F) reuses the same timed-text
+  contract as Split: the frozen hold (`speed: 0`) shows the reveal/caption state it held at the cut
+  for its whole length, and the resumed segment continues at `resumeOffsetMs` instead of replaying.
+  Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing
-  transition popover; do not add another timeline model. Freeze Frame (Ctrl+F) reuses the same
-  timed-text contract as Split: the frozen hold (`speed: 0`) shows the reveal/caption state it held at
-  the cut for its whole length, and the resumed segment continues at `resumeOffsetMs` instead of
-  replaying. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
+  transition popover; do not add another timeline model. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
   replacement/background removal lives in `clip-media.ts`; static replacement shares
   `image-replacement.ts`. Replacement preserves frame, fit, and focal intent, remaps same-aspect crops,
   and derives a bounded frame-aspect cover crop around the old relative center when source aspects differ

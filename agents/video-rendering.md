@@ -230,10 +230,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      cut and put `text` out of step with `words`. The elapsed time rides the
      clip-local `wordsOffsetMs`, which both renderers add when sampling the
      clip and which never propagates to a linked variant.
-   - **Freeze Frame holds timed text too.** Ctrl+F splits a clip into first /
-     frozen hold / resumed segments. The hold carries no fades or transitions,
-     and it keeps the timed-text part from the cut (`splitTimedText`), including
-     `wordsOffsetMs`. Because its `speed` is 0 both renderers sample the hold at
+   - **Freeze Frame holds timed text too.** Ctrl+F replaces a clip with a first
+     segment, a frozen hold and, unless the hold consumes the clip's tail, a
+     resumed segment; fades, transitions and the frozen appearance follow the
+     Freeze Frame rules in `agents/frontend.md`. For timed text the hold keeps
+     the part from the cut (`splitTimedText`), including `wordsOffsetMs`.
+     Because its `speed` is 0 both renderers sample the hold at
      `0 + wordsOffsetMs`, so the text reveal stays at the cut's progress and
      caption words keep the states they showed at the cut for the whole hold —
      the hold never shows the clip's first word. The resumed segment receives
