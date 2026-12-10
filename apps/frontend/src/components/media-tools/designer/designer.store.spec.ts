@@ -3870,7 +3870,7 @@ describe('product-scene and reflow-group references on paste and duplicate', () 
       .toBe('scene-product');
   });
 
-  it('leaves a pasted background reference untouched when its product is not pasted', () => {
+  it('drops a pasted background product link when its product is not pasted, like duplicate', () => {
     const store = createDesignerStore(1080, 1080);
     addScenePair(store);
     store.getState().setSelectedIds(['scene-background']);
@@ -3880,9 +3880,11 @@ describe('product-scene and reflow-group references on paste and duplicate', () 
 
     const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const pastedBackground = children.find(
-      (child) => child.productSceneProductId && child.id !== 'scene-background'
+      (child) => child.id !== 'scene-background' && child.id !== 'scene-product'
     )!;
-    expect(pastedBackground.productSceneProductId).toBe('scene-product');
+    expect(pastedBackground.productSceneProductId).toBeUndefined();
+    expect(children.find((child) => child.id === 'scene-background')?.productSceneProductId)
+      .toBe('scene-product');
   });
 
   it('gives copies of elements that shared a reflow group one new group id', () => {

@@ -1465,17 +1465,14 @@ export const createDesignerStore = (
           const idMap = new Map(clipboard.map((el) => [el.id, genId()]));
           pasted = clipboard.map((sourceElement) => {
             const el = JSON.parse(JSON.stringify(sourceElement)) as DesignerElement;
-            const productSceneProductId = el.productSceneProductId
-              ? idMap.get(el.productSceneProductId)
-              : undefined;
             return {
               ...el,
               id: idMap.get(sourceElement.id)!,
               originId: genId(),
               parentId: el.parentId ? idMap.get(el.parentId) ?? el.parentId : el.parentId,
-              // Keep the background attached to the product when both are
-              // pasted; otherwise leave its reference untouched.
-              ...(productSceneProductId ? { productSceneProductId } : {}),
+              // Re-point a background at the pasted product, dropping the link
+              // when the product isn't part of the paste, like duplicate.
+              ...(el.productSceneProductId ? { productSceneProductId: idMap.get(el.productSceneProductId) } : {}),
             };
           });
         } else {
