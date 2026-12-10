@@ -49,7 +49,6 @@ const Y_AWARENESS = 'awareness';
 const Y_MODE = 'mode';
 const Y_VERSION = 'version';
 const Y_ATTRIBUTION = 'attribution';
-const Y_BRAND_PROFILE = 'brandProfileId';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
 
@@ -446,10 +445,12 @@ export function syncVideoDocToY(
 
   // Brand Kit resolution distinguishes "absent" (legacy default) from an
   // explicit null (General Mode), so null is a real value here.
-  if (doc.brandProfileId !== undefined) {
-    setIfChanged(docMap, Y_BRAND_PROFILE, doc.brandProfileId);
-  } else {
-    deleteIfPresent(docMap, Y_BRAND_PROFILE);
+  for (const key of DOC_SCALAR_KEYS) {
+    if (doc[key] !== undefined) {
+      setIfChanged(docMap, key, doc[key]);
+    } else {
+      deleteIfPresent(docMap, key);
+    }
   }
 
   for (const key of DOC_JSON_KEYS) {
@@ -603,8 +604,10 @@ export function rebuildDocFromY(docMap: Y.Map<any>): DesignerDoc | null {
       attribution,
     };
 
-    if (docMap.has(Y_BRAND_PROFILE)) {
-      (rebuilt as any).brandProfileId = docMap.get(Y_BRAND_PROFILE);
+    for (const key of DOC_SCALAR_KEYS) {
+      if (docMap.has(key)) {
+        (rebuilt as any)[key] = docMap.get(key);
+      }
     }
 
     for (const key of DOC_JSON_KEYS) {

@@ -442,6 +442,23 @@ describe('collaboration Yjs contract', () => {
     expect('hidden' in output.tracks[0]).toBe(false);
   });
 
+  it('round-trips every DOC_SCALAR_KEYS entry', () => {
+    const author = new Y.Doc();
+    const doc = makeVideoDoc();
+    for (const key of DOC_SCALAR_KEYS) {
+      (doc as any)[key] = `probe-${key}`;
+    }
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(author, doc, lastAuthor);
+
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(author));
+    const rebuilt = rebuildDocFromY(peer.getMap(Y_DOC))!;
+    for (const key of DOC_SCALAR_KEYS) {
+      expect((rebuilt as any)[key]).toBe(`probe-${key}`);
+    }
+  });
+
   it('synchronizes every doc, output and track schema key', () => {
     const shapeKeys = (schema: unknown): string[] => {
       const base = (schema as any)?._def?.schema ?? schema;
