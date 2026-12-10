@@ -14313,6 +14313,10 @@ components:
         sourceDesignName:
           type: string
           maxLength: 200
+        idempotencyKey:
+          type: string
+          minLength: 1
+          maxLength: 200
       required:
         - composition
     RenderVideoStatusDto:

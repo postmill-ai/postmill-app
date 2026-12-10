@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -211,6 +211,7 @@ export class VideoRenderService {
       folderId?: string;
       sourceDesignName?: string;
       templateStoreSubmissionId?: string;
+      idempotencyKey?: string;
     },
   ) {
     const composition = body.composition || {};
@@ -246,7 +247,18 @@ export class VideoRenderService {
       operation: 'video',
       costUsd: 0,
       creditType: 'video_export',
+      idempotencyKey: body.idempotencyKey,
     });
+    if (body.idempotencyKey && (
+      job.provider !== 'chromium-ffmpeg' ||
+      job.operation !== 'video' ||
+      job.creditType !== 'video_export'
+    )) {
+      throw new ConflictException('Idempotency key is already used by another media job');
+    }
+    if (job.status !== 'pending') {
+      return { id: job.id, status: job.status };
+    }
 
     const payload = {
       organizationId: orgId,

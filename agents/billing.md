@@ -65,7 +65,9 @@ Per-section enforcement inside `check()`:
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).
 - `VIDEO_EXPORTS` — `Credits` rows of type `video_export` since billing-month start **plus
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
-  async render completes, so in-flight jobs count toward the cap).
+  async render completes, so in-flight jobs count toward the cap). A request whose org-scoped
+  idempotency key already belongs to a matching Designer render replays that job at the cap;
+  a new or unrelated key remains blocked.
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription

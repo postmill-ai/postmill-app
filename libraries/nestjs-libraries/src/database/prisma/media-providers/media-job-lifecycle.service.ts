@@ -166,8 +166,9 @@ export class MediaJobLifecycleService {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    idempotencyKey?: string;
   }): Promise<AIMediaJob> {
-    return this._aiSettings.createMediaJob({
+    const data = {
       organizationId: params.organizationId,
       userId: params.userId,
       provider: params.provider,
@@ -179,7 +180,11 @@ export class MediaJobLifecycleService {
       model: params.model,
       version: params.version ?? 'v1',
       inputJson: params.inputJson,
-    });
+      idempotencyKey: params.idempotencyKey,
+    };
+    return params.idempotencyKey
+      ? this._aiSettings.createMediaJobIdempotently({ ...data, idempotencyKey: params.idempotencyKey })
+      : this._aiSettings.createMediaJob(data);
   }
 
   // Webhook completion URL (§11.2) — unguessable (HMAC token) and org-bound.
