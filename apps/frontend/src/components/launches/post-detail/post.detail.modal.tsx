@@ -53,6 +53,10 @@ import type {
 
 interface PostDetailModalProps {
   postId: string;
+  // Calendar openers pass the active calendar zone because the modal renders
+  // through ModalManager, outside CalendarContext, so the context default is
+  // the user's zone.
+  timezone?: string;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
   onEdit?: () => void;
@@ -577,9 +581,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onDelete,
   onDeleteFromPlatforms,
   onChangeColor,
+  timezone: calendarTimezone,
 }) => {
   const t = useT();
-  const { timezone, userTimezone } = useCalendar();
+  const calendar = useCalendar();
+  const timezone = calendarTimezone ?? calendar.timezone;
+  const { userTimezone } = calendar;
   const { mutate } = useSWRConfig();
   const modal = useModals();
   const toaster = useToaster();

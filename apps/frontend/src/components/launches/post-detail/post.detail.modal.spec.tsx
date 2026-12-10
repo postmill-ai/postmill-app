@@ -1296,6 +1296,45 @@ describe('PostDetailModal', () => {
       }
     });
 
+    it('uses the timezone prop when it renders outside CalendarContext', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-12T12:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: { bestSlots: [{ day: 5, hour: 9 }] },
+        });
+        render(
+          <PostDetailModal postId="post-1" timezone="America/New_York" />
+        );
+
+        expect(mockDatePickerProps.current.timezone).toBe('America/New_York');
+        expect(screen.getByText('America/New_York')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        expect(
+          swrKeys().some(
+            (key) =>
+              typeof key === 'string' &&
+              key.startsWith('/public/v1/analytics/best-time') &&
+              key.includes('tz=America%2FNew_York')
+          )
+        ).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: 'Jun 12, 2026 09:00' }));
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-06-12T13:00:00',
+              action: 'update',
+            }),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('shows best-time empty and failure states', () => {
       stubData({ postData: draftPostData(), bestTimeData: { bestSlots: [] } });
       const { rerender } = render(<PostDetailModal postId="post-1" />);
