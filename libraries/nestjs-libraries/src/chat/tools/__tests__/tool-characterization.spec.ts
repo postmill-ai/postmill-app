@@ -9,6 +9,7 @@ import { GenerateImageTool } from '../generate.image.tool';
 import { UploadFromUrlTool } from '../upload.from.url.tool';
 import { DesignerDesignTool } from '../designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
 
@@ -347,12 +348,17 @@ describe('agent tool characterization', () => {
         path: '/uploads/preview.png',
       }),
     };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
     const tool = new DesignerDesignTool(
       designerDocService,
       designService as any,
       designRenderService as any,
-      storageService as any,
-      fileService as any
+      previewService
     );
 
     const result = await executeTool(tool, {

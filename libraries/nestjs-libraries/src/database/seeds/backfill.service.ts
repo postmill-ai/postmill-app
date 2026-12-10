@@ -80,6 +80,11 @@ export class BackfillService {
       true,
     );
     await this._runStep(
+      'agent design preview visibility',
+      (tx) => this.backfillAgentDesignPreviews(tx),
+      true,
+    );
+    await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
       true,
@@ -546,6 +551,51 @@ export class BackfillService {
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
+    }
+  }
+
+  /**
+   * The agent design tool used to save its rendered previews through
+   * FileService.saveFile without the `internal: 'design-preview'` stamp, so
+   * each run added a visible `design-preview-<timestamp>.png` to the user's
+   * Files library. Stamp those legacy rows as internal; new previews are
+   * written through DesignPreviewService, which sets the marker itself.
+   */
+  private async backfillAgentDesignPreviews(tx: Prisma.TransactionClient) {
+    // Only the agent tool's own output: it wrote `name` and `originalName` as
+    // the same generated `design-preview-<timestamp>.png`. Storage adapters
+    // rewrite `name` on upload but preserve the user's `originalName`, so a
+    // user re-uploading such a file (or naming a file that way) must not match.
+    const rows = await tx.file.findMany({
+      where: {
+        deletedAt: null,
+        type: 'image',
+        metadata: { path: ['internal'], equals: Prisma.AnyNull },
+        name: { startsWith: 'design-preview-' },
+      },
+      select: { id: true, name: true, originalName: true, metadata: true },
+    });
+
+    for (const row of rows) {
+      if (
+        !/^design-preview-\d+\.png$/.test(row.name) ||
+        row.originalName !== row.name
+      ) {
+        continue;
+      }
+      const metadata =
+        typeof row.metadata === 'object' &&
+        row.metadata !== null &&
+        !Array.isArray(row.metadata)
+          ? { ...(row.metadata as Record<string, unknown>) }
+          : {};
+      metadata.internal = 'design-preview';
+      // updateMany: a row deleted between the read and the write must not throw
+      // P2025 and roll the whole one-time step back on every boot.
+      await tx.file.updateMany({
+        where: { id: row.id, deletedAt: null },
+        data: { metadata: metadata as Prisma.InputJsonValue },
+      });
     }
   }
 }

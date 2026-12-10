@@ -460,8 +460,17 @@ describe('DesignPreviewService', () => {
     });
   });
 
-  describe('uploadPreview', () => {
-    it('writes the buffer and registers an internal design-preview file', async () => {
+  describe('preview persistence', () => {
+    it('savePreview returns the persisted file id and path', async () => {
+      const buffer = Buffer.from('png-bytes');
+
+      await expect(service.savePreview('org-1', buffer)).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/preview-1.png',
+      });
+    });
+
+    it('uploadPreview writes the buffer and registers an internal design-preview file', async () => {
       const buffer = Buffer.from('png-bytes');
 
       const fileId = await service.uploadPreview('org-1', buffer);
