@@ -59,7 +59,10 @@ export class UsersService {
 
   async changePersonal(userId: string, orgId: string, body: UserDetailDto) {
     if (body.picture) {
-      await this._fileService.assertFileAvailable(orgId, body.picture.id);
+      const current = await this._usersRepository.getPersonal(userId);
+      if (current?.picture?.id !== body.picture.id) {
+        await this._fileService.assertFileAvailable(orgId, body.picture.id);
+      }
     }
     return this._usersRepository.changePersonal(userId, body);
   }
