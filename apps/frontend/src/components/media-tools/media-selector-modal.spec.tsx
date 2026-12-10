@@ -508,6 +508,19 @@ describe('MediaSelectorModal uploads', () => {
     expect(mockToast).toHaveBeenCalledWith('Uploaded middle.mp4.', 'success');
   });
 
+  it('handles a successful upload whose response has no type', () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+    const typeless = { ...savedFile('saved-image', 'image.png'), type: undefined } as any;
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(typeless, {});
+    });
+
+    expect(mockToast).toHaveBeenCalledWith('Uploaded image.png.', 'success');
+    expect(screen.getByTestId('my-files-refresh-key').textContent).toBe('1');
+    expect(screen.queryByText('Processing video…')).toBeNull();
+  });
+
   it('keeps the selected folder in the shared uploader', () => {
     render(<MediaSelectorModal open onClose={noop} />);
     expect(mockUploaderProps.current.folderId).toBeNull();
