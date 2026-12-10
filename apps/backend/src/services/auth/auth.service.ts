@@ -479,11 +479,21 @@ export class AuthService {
 
     const jwt = await this.jwt(user);
 
-    await this._notificationService.sendEmail(
-      user.email,
-      'Activate your account',
-      `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
-    );
+    // Do NOT await the enqueue: only a pending account reaches this call, so
+    // waiting for the mail provider would make it answer slower than an
+    // unknown or already-activated address — the same timing leak this route
+    // is meant to close. Delivery failures are logged, never surfaced.
+    this._notificationService
+      .sendEmail(
+        user.email,
+        'Activate your account',
+        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+      )
+      .catch((err) =>
+        Logger.warn(
+          `Resend activation email failed: ${(err as Error)?.message ?? String(err)}`
+        )
+      );
 
     return true;
   }

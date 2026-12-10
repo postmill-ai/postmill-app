@@ -1198,6 +1198,32 @@ describe('AuthService (backend)', () => {
 
       expect(new Set(results).size).toBe(1);
     });
+
+    it('resolves without waiting for the activation email enqueue', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: false,
+      });
+      // Never settles: awaiting the enqueue would hang this request, making a
+      // pending account measurably slower than an unknown one.
+      notificationService.sendEmail.mockReturnValue(new Promise(() => {}));
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves success when the activation email enqueue fails', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: false,
+      });
+      notificationService.sendEmail.mockRejectedValue(new Error('inngest down'));
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
+    });
   });
 
   // ── OAuth helpers ──

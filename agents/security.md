@@ -109,6 +109,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - `POST /auth/resend-activation` responds `{ success: true }` for every address —
   unknown, pending, or already activated — and only a pending account sends mail.
+  The enqueue is fire-and-forget, so response timing does not depend on it either.
 - `POST /auth/login` runs the bcrypt compare against
   `AuthService.DUMMY_PASSWORD_HASH` (a fixed cost-12 hash,
   `apps/backend/src/services/auth/auth.service.ts`) when the email is unknown, so
