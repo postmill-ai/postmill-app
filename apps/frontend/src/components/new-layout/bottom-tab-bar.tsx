@@ -100,6 +100,8 @@ export const BottomTabBar: FC = () => {
     setLastPath(pathname);
     if (sheet) setSheet(null);
   }
+  // CSS hides the sheet above the mobile breakpoint, so release its modal state too.
+  if (sheet && !isNarrow) setSheet(null);
 
   useEffect(() => {
     if (!sheet) return;

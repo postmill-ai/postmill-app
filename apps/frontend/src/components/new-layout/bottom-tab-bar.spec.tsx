@@ -379,6 +379,56 @@ describe('BottomTabBar', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('closes an open sheet and releases the background when the window widens past the mobile breakpoint', () => {
+    let matches = true;
+    const listeners = new Set<EventListener>();
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        get matches() {
+          return matches;
+        },
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.add(listener);
+        }),
+        removeEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.delete(listener);
+        }),
+        dispatchEvent: vi.fn(),
+      }))
+    );
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <div className="blurMe">
+          <button type="button">Background action</button>
+        </div>
+        <BottomTabBar />
+      </SWRConfig>
+    );
+    const background = screen.getByRole('button', { name: 'Background action' })
+      .parentElement as HTMLElement & { inert: boolean };
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(background.inert).toBe(true);
+    expect(background.classList.contains('pointer-events-none')).toBe(true);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(true);
+
+    act(() => {
+      matches = false;
+      listeners.forEach((listener) =>
+        listener({ matches } as MediaQueryListEvent)
+      );
+    });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(background.inert).toBeFalsy();
+    expect(background.classList.contains('pointer-events-none')).toBe(false);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(false);
+  });
+
   it('highlights Home as active on /dashboard', () => {
     mockPathname = '/dashboard';
     const { container } = renderBar();
