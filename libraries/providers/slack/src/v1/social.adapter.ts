@@ -1,10 +1,12 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -16,6 +18,18 @@ import { SlackDto } from '@postmill-ai/provider-kernel';
 import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Slack reports these as HTTP 200 with `ok: false`, so SocialAbstract.fetch
+// never sees them as auth failures. Nothing was posted in either case.
+const SLACK_AUTH_ERRORS = [
+  'invalid_auth',
+  'not_authed',
+  'token_revoked',
+  'token_expired',
+  'account_inactive',
+];
+const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
   identifier = 'slack';
@@ -128,6 +142,34 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     } catch {
       return false;
     }
+  }
+
+  private _assertSlackOk(
+    json: { ok?: boolean; error?: string } | undefined,
+    action: string
+  ): void {
+    // Slack reports API-level failures as HTTP 200 with `ok: false`, so
+    // SocialAbstract.fetch never classifies them. Treating those as success
+    // leaves a post marked PUBLISHED with no release id. Nothing was posted in
+    // any of these branches, so a retried rate-limit attempt cannot double-post.
+    if (json?.ok !== false) {
+      return;
+    }
+    const code = json.error || 'unknown_error';
+    const message = `Slack ${action} failed: ${code}`;
+    const detail = JSON.stringify({ error: code });
+    if (SLACK_AUTH_ERRORS.includes(code)) {
+      // The publish pipeline refreshes the token, or flags the channel for
+      // reconnect when the refresh fails.
+      throw new RefreshToken('slack', detail, {} as BodyInit, message);
+    }
+    if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+      // Retryable. A plain Error counts toward the circuit breaker in
+      // PostActivity.postSocial.
+      throw new Error(message);
+    }
+    // Permanent rejection: non-retriable and must not trip the breaker.
+    throw new BadBody('slack', detail, {} as BodyInit, message);
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
@@ -274,7 +316,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     });
 
     // Post the main message
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -304,6 +346,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'post');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the message
     const { permalink } = await (
@@ -341,7 +385,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     const threadTs = lastCommentId || postId;
 
     // Post the threaded reply
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -372,6 +416,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'comment');
+    const { ts, channel: responseChannel } = posted;
 
     // Get permalink for the comment
     const { permalink } = await (
