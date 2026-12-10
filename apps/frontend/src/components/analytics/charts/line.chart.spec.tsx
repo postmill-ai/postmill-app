@@ -1,13 +1,16 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
+import i18next from 'i18next';
+import { dayjsForLanguage } from '../../dashboard/dayjs-locale';
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
-const instances: { config: any }[] = [];
+const instances: { config: any; update: ReturnType<typeof vi.fn> }[] = [];
 vi.mock('chart.js/auto', () => ({
   default: class {
     config: any;
+    update = vi.fn();
     constructor(_el: unknown, config: any) {
       this.config = config;
       instances.push(this);
@@ -132,6 +135,23 @@ describe('LineChart', () => {
     expect(config.data.labels).toEqual(['2026-12-09']);
     expect(config.options.scales.x.ticks.callback(0)).toMatch(/^[cf]:2026-12-09$/);
     expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('f:2026-12-09');
+  });
+
+  it('updates the preserved chart when the formatter changes', () => {
+    const series = [{ date: '2026-12-09', value: 1 }];
+    const formatter = (format: string) => (date: string) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(format);
+    const { rerender } = render(
+      <LineChart series={series} formatDate={formatter('MMM D')} />
+    );
+    const chart = instances[0];
+
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('Dec 9');
+    rerender(<LineChart series={series} formatDate={formatter('D.M')} />);
+
+    expect(instances).toHaveLength(1);
+    expect(chart.update).toHaveBeenCalledTimes(1);
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('9.12');
   });
 
   it('falls back to the default analytics date format without formatDate', () => {

@@ -76,6 +76,7 @@ export const LineChart: FC<LineChartProps> = ({
   const formatDateRef = useRef(formatDate);
   useEffect(() => {
     formatDateRef.current = formatDate;
+    chartRef.current?.update();
   }, [formatDate]);
 
   useEffect(() => {
