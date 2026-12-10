@@ -759,6 +759,34 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-2');
     });
 
+    it('survives a newsletter signup failure (registration still succeeds)', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+      newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-2');
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'gh@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
+      );
+    });
+
     it('survives a postRegistration failure (registration still succeeds)', async () => {
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',
@@ -1081,6 +1109,26 @@ describe('AuthService (backend)', () => {
         'admin@example.com',
         'New Postmill signup: x@example.com',
         expect.stringContaining('LOCAL')
+      );
+    });
+
+    it('still activates when newsletter signup fails', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
+
+      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+        'jwt:user-1'
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'x@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
       );
     });
 
