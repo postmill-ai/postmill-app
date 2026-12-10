@@ -45,6 +45,36 @@ const strictNum = (min: number, max: number) =>
 const lenientNum = (min: number, max: number, fallback: number) =>
   z.number().finite().catch(fallback).transform((v) => clamp(v, min, max));
 
+/**
+ * Clip playback rate. `0` is a Freeze Frame hold — the renderers hold the
+ * source frame at `trimInMs` for the clip's timeline duration (see
+ * `designer-doc/speed-curve`). Every MOVING clip stays in 0.1–10, so a
+ * sub-minimum value is still rejected/clamped rather than silently becoming a
+ * hold: only an exact `0` opts into the freeze semantics.
+ */
+const MOVING_CLIP_MIN_SPEED = 0.1;
+const CLIP_MAX_SPEED = 10;
+const isClipSpeed = (v: number) => v === 0 || (v >= MOVING_CLIP_MIN_SPEED && v <= CLIP_MAX_SPEED);
+
+export const StrictClipSpeedSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(CLIP_MAX_SPEED)
+  .refine(isClipSpeed, {
+    message: 'speed must be 0 (held frame) or between 0.1 and 10',
+  });
+
+const lenientClipSpeed = () =>
+  z
+    .number()
+    .finite()
+    .optional()
+    .catch(undefined)
+    .transform((v) =>
+      v === undefined ? undefined : v === 0 ? 0 : clamp(v, MOVING_CLIP_MIN_SPEED, CLIP_MAX_SPEED)
+    );
+
 // Fields that are optional in strict stay optional in lenient: parse
 // validates and clamps what is present but stamps NOTHING onto elements that
 // never had it. The old `lenientNum(..., 16)` applied unconditionally, so
@@ -845,6 +875,10 @@ export interface VideoClip {
   naturalHeight?: number;
   transitionIn?: ClipTransition;
   transitionOut?: ClipTransition;
+  /**
+   * Playback rate: 0.1–10 for moving clips, or exactly 0 for a Freeze Frame
+   * hold (the renderers hold the frame at `trimInMs` for the clip duration).
+   */
   speed?: number;
   /**
    * CapCut-style speed ramp (optional-additive on v7): piecewise-linear speed
@@ -1926,7 +1960,7 @@ const clipStrictOptionalNumeric = {
   fadeOutMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
   naturalWidth: strictNum(0, MAX_DIMENSION).optional(),
   naturalHeight: strictNum(0, MAX_DIMENSION).optional(),
-  speed: strictNum(0.1, 10).optional(),
+  speed: StrictClipSpeedSchema.optional(),
   freezeAtMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
 };
 
@@ -1962,7 +1996,7 @@ const clipLenientNumeric = {
   fadeOutMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
   naturalWidth: lenientOptionalNum(0, MAX_DIMENSION),
   naturalHeight: lenientOptionalNum(0, MAX_DIMENSION),
-  speed: lenientOptionalNum(0.1, 10),
+  speed: lenientClipSpeed(),
   freezeAtMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
 };
 

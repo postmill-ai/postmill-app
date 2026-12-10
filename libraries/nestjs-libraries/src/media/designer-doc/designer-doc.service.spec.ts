@@ -1749,6 +1749,54 @@ describe('DesignerDocService clip ops (video outputs)', () => {
     ).toThrow(BadRequestException);
   });
 
+  it('round-trips a Freeze Frame hold without clamping speed 0', () => {
+    const src = 'https://example.com/clip.mp4';
+    const raw = {
+      version: 18,
+      mode: 'video',
+      outputs: [
+        {
+          id: 'out-hold',
+          formatId: 'custom',
+          name: 'Custom',
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          durationMs: 6000,
+          tracks: [
+            {
+              id: 'trk-hold',
+              type: 'video',
+              clips: [
+                { id: 'before', startMs: 0, endMs: 2000, src, trimInMs: 0, speed: 1 },
+                { id: 'hold', startMs: 2000, endMs: 4000, src, trimInMs: 2000, speed: 0 },
+                { id: 'after', startMs: 4000, endMs: 6000, src, trimInMs: 2000, speed: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const service = makeService();
+
+    const lenient = service.validate(raw);
+    expect((lenient.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    // Second pass mirrors reopening the stored document after a save.
+    const reopened = service.validate(JSON.parse(JSON.stringify(lenient)));
+    expect((reopened.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+
+    const strict = service.validateStrict(raw);
+    expect((strict.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+
+    // A hold saved by the old lenient parser is repaired before either parser
+    // sees it, so the strict ops path accepts the stored document too.
+    const clamped = JSON.parse(JSON.stringify(raw));
+    clamped.outputs[0].tracks[0].clips[1].speed = 0.1;
+    for (const doc of [service.validate(clamped), service.validateStrict(clamped)]) {
+      expect((doc.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    }
+  });
+
   it('applies replaceClipMedia on an image clip', () => {
     const result = makeService().applyOps(videoDoc(), [
       {
