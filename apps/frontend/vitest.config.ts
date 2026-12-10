@@ -87,6 +87,7 @@ export default defineConfig({
       'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',
       'src/components/preview/*.spec.{ts,tsx}',
       'src/components/layout/set.timezone.spec.{ts,tsx}',
+      'src/components/layout/support.spec.{ts,tsx}',
       'src/components/layout/use-permissions.spec.{ts,tsx}',
       'src/components/layout/set.timezone.spec.{ts,tsx}',
       'src/components/layout/check.payment.spec.{ts,tsx}',
