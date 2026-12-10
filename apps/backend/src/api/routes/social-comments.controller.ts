@@ -65,6 +65,7 @@ export class SocialCommentsController {
   // replies are offered together.
 
   @Get('/inbox/saved-replies')
+  @RequirePermission('comments', 'read')
   async getSavedReplies(
     @GetOrgFromRequest() org: Organization,
     @Query('brandId') brandId?: string,
