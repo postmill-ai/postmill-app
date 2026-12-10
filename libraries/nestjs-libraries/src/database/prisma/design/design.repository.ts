@@ -495,15 +495,17 @@ export class DesignRepository {
   }
 
   updateTemplate(id: string, orgId: string, data: { name?: string; category?: string; doc?: any; thumbnailFileId?: string; brandProfileId?: string | null }) {
+    // `deletedAt: null` follows the same P2025 → 404 path as design updates.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data,
     });
   }
 
   deleteTemplate(id: string, orgId: string) {
+    // A repeat delete must not re-stamp deletedAt or return 200 again.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }

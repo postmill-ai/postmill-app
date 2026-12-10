@@ -788,6 +788,8 @@ export class DesignService {
     thumbnailFileId?: string;
     brandProfileId?: string | null;
   }) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     if (data.brandProfileId) await this._brandsService.getBrandStrict(orgId, data.brandProfileId);
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
@@ -852,6 +854,8 @@ export class DesignService {
   }
 
   async deleteTemplate(orgId: string, id: string) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     return this._designRepository.deleteTemplate(id, orgId);
   }
 
