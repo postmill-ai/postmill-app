@@ -152,12 +152,26 @@ export class AuthService {
       }
       const existingUser = await this._userService.getUserByEmail(body.email);
       if (body instanceof CreateOrgUserDto) {
-        if (existingUser) {
-          throw new Error('Email already exists');
-        }
-
         if (!(await this.canRegister(provider))) {
           throw new Error('Registration is disabled');
+        }
+
+        if (existingUser) {
+          // Match the new-account bcrypt cost and never await mail enqueue:
+          // either would let anonymous callers distinguish account existence.
+          AuthChecker.hashPassword(body.password);
+          void this._notificationService.sendEmail(
+            existingUser.email,
+            'You already have a Postmill account',
+            `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
+             <p><a href="${process.env.FRONTEND_URL}/auth/login">Sign in to your account</a>. If this wasn't you, you can ignore this email.</p>`
+          ).catch((err) => {
+            Logger.warn(
+              `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
+            );
+          });
+
+          return { addedOrg, jwt: '', refreshToken: '', existingAccount: true };
         }
 
         if (addToOrg && typeof addToOrg !== 'boolean') {
@@ -184,12 +198,18 @@ export class AuthService {
         const jwt = await this.jwt(user);
         const refreshToken = await this.createSession(user.id, ip, userAgent);
 
-        await this._notificationService.sendEmail(
+        // Keep the email round-trip off the response path so its timing does
+        // not distinguish a new account from an existing-account notice.
+        void this._notificationService.sendEmail(
           body.email,
           'Activate your account',
           `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
-        );
-        return { addedOrg, jwt, refreshToken };
+        ).catch((err) => {
+          Logger.warn(
+            `Activation email failed: ${(err as Error)?.message ?? String(err)}`
+          );
+        });
+        return { addedOrg, jwt, refreshToken, existingAccount: false };
       }
 
       if (!existingUser) {
@@ -241,7 +261,7 @@ export class AuthService {
     const jwt = await this.jwt(user);
     const refreshToken = await this.createSession(user.id, ip, userAgent);
 
-    return { addedOrg, jwt, refreshToken };
+    return { addedOrg, jwt, refreshToken, existingAccount: false };
   }
 
   public getOrgFromCookie(cookie?: string) {

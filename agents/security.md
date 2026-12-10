@@ -117,6 +117,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Both routes return the same body/status for every case, with one exception: login
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
+- `POST /auth/register`, including invite acceptance, returns the same status/body
+  for new and existing LOCAL emails. With email delivery configured both return
+  `{ activate: true }`; without it both return `{ register: true }`, preserving
+  auto-activated self-hosted signup. Existing accounts receive an account-exists
+  email notice instead of an error, never receive auth cookies or a new session,
+  and burn equivalent cost-12 password work. Registration mail enqueue is not
+  awaited on either path, so delivery latency is not an enumeration signal.
+  All routes return the same body/status for every case. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT

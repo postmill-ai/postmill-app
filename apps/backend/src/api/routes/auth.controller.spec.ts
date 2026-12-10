@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 
 // ---------------------------------------------------------------------------
 // F1 — Auth/OAuth behavioural tests.
@@ -175,6 +176,110 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ message });
       expect(res.send).not.toHaveBeenCalled();
     });
+    it.each([
+      [false, true],
+      [false, false],
+      [true, true],
+      [true, false],
+    ])(
+      'returns the same registration response for new and existing LOCAL emails (invite: %s, email configured: %s)',
+      async (invited, emailConfigured) => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        process.env.JWT_SECRET = 'registration-controller-test-secret';
+        const invite = {
+          orgId: 'org-9',
+          role: 'USER' as const,
+          id: 'invite-1',
+          roleId: 'role-member',
+        };
+        const responses: Array<{
+          status: number;
+          body: unknown;
+          activate: string | undefined;
+        }> = [];
+
+        for (const existing of [false, true]) {
+          const usersService = {
+            getUserByEmail: vi.fn().mockResolvedValue(
+              existing ? { id: 'user-1', email: 'a@b.com' } : null
+            ),
+            updateUserAvatar: vi.fn().mockResolvedValue(undefined),
+            createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+          };
+          const organizationService = {
+            getCount: vi.fn().mockResolvedValue(1),
+            createOrgAndUser: vi.fn().mockResolvedValue({
+              id: 'org-1',
+              users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+            }),
+            createInvitedUser: vi.fn().mockResolvedValue({
+              user: { id: 'user-1', email: 'a@b.com' },
+              membership: { id: 'membership-1', organizationId: 'org-9' },
+            }),
+          };
+          const notificationService = {
+            sendEmail: vi.fn().mockResolvedValue(undefined),
+          };
+          const service = new AuthService(
+            usersService as any,
+            organizationService as any,
+            notificationService as any,
+            {} as any
+          );
+          if (invited) {
+            vi.spyOn(service, 'getOrgFromCookie').mockReturnValue(invite);
+          }
+          const controller = new AuthController(
+            service,
+            { hasProvider: vi.fn().mockReturnValue(emailConfigured) } as any,
+            { getProviders: vi.fn() } as any
+          );
+          const res = mockResponse();
+
+          await controller.register(
+            { cookies: invited ? { org: 'valid-invite' } : {} } as any,
+            Object.assign(new CreateOrgUserDto(), {
+              provider: 'LOCAL',
+              email: 'a@b.com',
+              password: 'password123',
+              company: 'Acme',
+            }),
+            res,
+            '1.2.3.4',
+            'agent'
+          );
+
+          responses.push({
+            status: res.status.mock.calls[0][0],
+            body: res.json.mock.calls[0][0],
+            activate: res.header.mock.calls.find(
+              ([name]: [string]) => name === 'activate'
+            )?.[1],
+          });
+          if (existing) {
+            expect(res.cookie).not.toHaveBeenCalledWith(
+              'auth',
+              expect.anything(),
+              expect.anything()
+            );
+            expect(usersService.createSession).not.toHaveBeenCalled();
+          } else if (!emailConfigured) {
+            expect(res.cookie).toHaveBeenCalledWith(
+              'auth',
+              expect.any(String),
+              expect.any(Object)
+            );
+          }
+        }
+
+        expect(responses[1]).toEqual(responses[0]);
+        expect(responses[0]).toEqual({
+          status: 200,
+          body: emailConfigured ? { activate: true } : { register: true },
+          activate: emailConfigured ? 'true' : undefined,
+        });
+      }
+    );
   });
 
   describe('login', () => {
