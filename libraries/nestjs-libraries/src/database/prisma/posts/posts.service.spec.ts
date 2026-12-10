@@ -1445,6 +1445,28 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('carries the resumed schedule as the occurrence cursor', async () => {
+    const { service } = makePostsService();
+    const scheduledAt = '2030-01-08T00:00:00.000Z';
+
+    await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
+
+    expect(inngest.send).toHaveBeenNthCalledWith(2, {
+      name: 'post/publish',
+      data: {
+        postId: 'p1',
+        organizationId: 'org-1',
+        taskQueue: 'x',
+        maxConcurrentJob: 1,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+        occurrenceDate: scheduledAt,
+      },
+      id: expect.stringMatching(/^post_p1_resume_/),
+    });
+  });
+
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
