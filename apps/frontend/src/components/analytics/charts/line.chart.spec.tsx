@@ -120,6 +120,25 @@ describe('LineChart', () => {
     expect(second).toHaveBeenCalledWith('2026-06-01');
   });
 
+  it('formats ticks and the tooltip title with a caller formatDate, keeping ISO labels', () => {
+    const formatDate = vi.fn((date: string, compact: boolean) => `${compact ? 'c' : 'f'}:${date}`);
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={formatDate}
+      />
+    );
+    const config = lastConfig();
+    expect(config.data.labels).toEqual(['2026-12-09']);
+    expect(config.options.scales.x.ticks.callback(0)).toMatch(/^[cf]:2026-12-09$/);
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('f:2026-12-09');
+  });
+
+  it('falls back to the default analytics date format without formatDate', () => {
+    render(<LineChart series={[{ date: '2026-12-09', value: 1 }]} />);
+    expect(lastConfig().options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('Dec 9, 2026');
+  });
+
   it('forces integer ticks for count metrics', () => {
     render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="number" />);
 
