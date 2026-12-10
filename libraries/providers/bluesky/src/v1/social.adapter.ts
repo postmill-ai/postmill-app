@@ -1035,24 +1035,40 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<SocialPublishedPost[]> {
     const agent = await this.getAgent(integration);
-    const response = await agent.app.bsky.feed.getAuthorFeed({
-      actor: id,
-      limit: Math.min(limit, 100),
-      filter: 'posts_no_replies',
-    });
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
 
-    return (response.data.feed || [])
-      .filter((item: any) => {
+    while (posts.length < limit && !reachedDateBoundary) {
+      const response = await agent.app.bsky.feed.getAuthorFeed({
+        actor: id,
+        limit: Math.min(limit, 100),
+        filter: 'posts_no_replies',
+        ...(cursor ? { cursor } : {}),
+      });
+
+      for (const item of response.data.feed || []) {
         const post = item.post;
         const publishedAt = dayjs(post?.record?.createdAt);
-        return (
-          post?.uri &&
-          !item.reason &&
-          !post.record?.reply &&
-          publishedAt.isValid() &&
-          !publishedAt.isBefore(dayjs(since))
-        );
-      })
+        if (!post?.uri || item.reason || post.record?.reply || !publishedAt.isValid()) {
+          continue;
+        }
+        if (publishedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
+        posts.push(item);
+        if (posts.length === limit) break;
+      }
+
+      const nextCursor = response.data.cursor;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return posts
       .slice(0, limit)
       .map((item: any) => {
         const post = item.post;

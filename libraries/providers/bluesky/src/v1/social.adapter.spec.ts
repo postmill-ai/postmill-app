@@ -651,6 +651,7 @@ describe('BlueskyProvider.listPublishedPosts', () => {
   it('maps the author feed and preserves video posters without importing media', async () => {
     h.getAuthorFeedMock.mockResolvedValue({
       data: {
+        cursor: 'beyond-date-boundary',
         feed: [
           {
             post: {
@@ -696,6 +697,7 @@ describe('BlueskyProvider.listPublishedPosts', () => {
       { customInstanceDetails: 'encrypted' } as any
     );
 
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(1);
     expect(h.getAuthorFeedMock).toHaveBeenCalledWith({
       actor: 'did:plc:abc',
       limit: 50,
@@ -712,6 +714,63 @@ describe('BlueskyProvider.listPublishedPosts', () => {
         thumbnail: 'https://video.example.com/poster.jpg',
       }],
     }]);
+  });
+
+  it('follows cursors past reposts until enough original posts are collected', async () => {
+    h.getAuthorFeedMock
+      .mockResolvedValueOnce({
+        data: {
+          cursor: 'page-2',
+          feed: [
+            {
+              post: {
+                uri: 'at://did:plc:abc/app.bsky.feed.post/post-1',
+                author: { did: 'did:plc:abc' },
+                record: { text: 'first', createdAt: '2026-02-15T12:00:00.000Z' },
+              },
+            },
+            {
+              reason: { $type: 'app.bsky.feed.defs#reasonRepost' },
+              post: {
+                uri: 'at://did:plc:abc/app.bsky.feed.post/repost',
+                record: { text: 'repost', createdAt: '2026-02-15T11:00:00.000Z' },
+              },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          feed: [{
+            post: {
+              uri: 'at://did:plc:abc/app.bsky.feed.post/post-2',
+              author: { did: 'did:plc:abc' },
+              record: { text: 'second', createdAt: '2026-02-15T10:00:00.000Z' },
+            },
+          }],
+        },
+      });
+    const provider = new BlueskyProvider();
+
+    const result = await provider.listPublishedPosts(
+      'did:plc:abc',
+      'unused',
+      new Date('2026-02-01T00:00:00.000Z'),
+      2,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(2);
+    expect(h.getAuthorFeedMock).toHaveBeenNthCalledWith(2, {
+      actor: 'did:plc:abc',
+      limit: 2,
+      filter: 'posts_no_replies',
+      cursor: 'page-2',
+    });
+    expect(result.map((post) => post.id)).toEqual([
+      'at://did:plc:abc/app.bsky.feed.post/post-1',
+      'at://did:plc:abc/app.bsky.feed.post/post-2',
+    ]);
   });
 });
 
