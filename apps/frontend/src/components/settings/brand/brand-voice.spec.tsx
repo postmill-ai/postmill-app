@@ -5,6 +5,7 @@ import { BrandVoice } from './brand-voice';
 
 const fetchMock = vi.fn();
 const toasterShow = vi.fn();
+let mockBrandUpdateAllowed = true;
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
@@ -24,8 +25,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
         return text.replaceAll(`{{${key}}}`, escaped);
       }, fallback),
 }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockBrandUpdateAllowed,
+  }),
+}));
 vi.mock('@postmill-ai/react/form/slider', () => ({
-  Slider: ({ value }: { value: string }) => <span>{value}</span>,
+  Slider: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+    <button aria-label="Use this brand voice" onClick={() => onChange(value === 'on' ? 'off' : 'on')}>
+      {value}
+    </button>
+  ),
 }));
 
 const channels = [
@@ -155,6 +166,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockBrandUpdateAllowed = true;
 });
 
 describe('BrandVoice channel overrides', () => {
@@ -268,6 +280,22 @@ describe('BrandVoice channel overrides', () => {
       'value',
       'Instagram français',
     );
+  });
+
+  it('keeps voice content readable without offering mutations to read-only roles', async () => {
+    mockBrandUpdateAllowed = false;
+    renderVoice();
+
+    expect(await screen.findByText('Unavailable channel (removed-1)')).toBeTruthy();
+    const instructions = screen.getByDisplayValue('English base voice');
+    expect(instructions).toHaveProperty('readOnly', true);
+    expect(screen.getByRole('combobox', { name: 'Language' })).toHaveProperty('disabled', false);
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove Unavailable channel (removed-1) override' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use this brand voice' }));
+    expect(screen.getByRole('button', { name: 'Use this brand voice' }).textContent).toBe('on');
+    expect(fetchMock).not.toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' }));
   });
 });
 

@@ -15,6 +15,7 @@ import {
 } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface LanguageProfile {
   instructions?: string;
@@ -93,6 +94,8 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canEdit = !permissions.isResolved || permissions.hasPermission('brands', 'update');
 
   const [enabled, setEnabled] = useState(initial?.enabled ?? false);
   const [language, setLanguage] = useState(initial?.language || 'en');
@@ -209,6 +212,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
   }, [language]);
 
   const handleSave = useCallback(async () => {
+    if (!canEdit) return;
     // Prune empty override strings; drop languages with no content.
     const prunedProfiles: Record<string, NormalizedProfile> = {};
     for (const [lang, prof] of Object.entries(languageProfiles)) {
@@ -241,7 +245,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
     }
     toaster.show(t('brand_profile_saved', 'Brand profile saved'), 'success');
     onMutate?.();
-  }, [enabled, language, languageProfiles, fetch, toaster, t, onMutate, brandId]);
+  }, [canEdit, enabled, language, languageProfiles, fetch, toaster, t, onMutate, brandId]);
 
   return (
     <div className="my-[16px] mt-[16px] bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex flex-col gap-[24px]">
@@ -263,7 +267,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
         </div>
         <Slider
           value={enabled ? 'on' : 'off'}
-          onChange={(value) => setEnabled(value === 'on')}
+          onChange={(value) => canEdit && setEnabled(value === 'on')}
           fill={true}
         />
       </div>
@@ -313,6 +317,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
         <textarea
           className="bg-newBgColorInner border border-newTableBorder rounded-[8px] min-h-[100px] p-[12px] text-textColor resize-y bg-newBgColor"
           value={current.instructions}
+          readOnly={!canEdit}
           onChange={(e) => setInstructions(e.target.value)}
           placeholder={t('brand_instructions_placeholder', 'e.g. Keep a friendly and professional tone. Never use emojis. Always include a call-to-action at the end.')}
         />
@@ -408,6 +413,7 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
               id="channel-override-instructions"
               className="bg-newBgColorInner border border-newTableBorder rounded-[8px] min-h-[80px] p-[12px] text-textColor resize-y bg-newBgColor text-[13px]"
               value={current.overrides[selectedChannel] || ''}
+              readOnly={!canEdit}
               onChange={(e) => setOverride(selectedChannel, e.target.value)}
               placeholder={t('channel_instructions_placeholder', 'e.g. Be more casual on this channel')}
             />
@@ -447,17 +453,19 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
                   ) : (
                     <span className="font-medium">{label}</span>
                   )}
-                  <Button
-                    secondary
-                    onClick={() => removeOverride(channelId)}
-                    className="ms-[4px] h-[28px]! px-[8px]! text-[12px]!"
-                    aria-label={t('remove_channel_override', 'Remove {{channel}} override', {
-                      channel: label,
-                      interpolation: { escapeValue: false },
-                    })}
-                  >
-                    ×
-                  </Button>
+                  {canEdit && (
+                    <Button
+                      secondary
+                      onClick={() => removeOverride(channelId)}
+                      className="ms-[4px] h-[28px]! px-[8px]! text-[12px]!"
+                      aria-label={t('remove_channel_override', 'Remove {{channel}} override', {
+                        channel: label,
+                        interpolation: { escapeValue: false },
+                      })}
+                    >
+                      ×
+                    </Button>
+                  )}
                 </div>
               );
             })}
@@ -465,9 +473,11 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
         )}
       </div>
 
-      <div className="flex justify-end">
-        <Button onClick={handleSave}>{t('save', 'Save')}</Button>
-      </div>
+      {canEdit && (
+        <div className="flex justify-end">
+          <Button onClick={handleSave}>{t('save', 'Save')}</Button>
+        </div>
+      )}
     </div>
   );
 };
