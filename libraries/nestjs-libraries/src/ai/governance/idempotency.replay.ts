@@ -26,8 +26,14 @@ export interface IdempotencyReplayRedis {
 }
 
 export interface IdempotencyReplayOptions {
-  /** How long a completed response (and a pending claim) lives in Redis. */
+  /** How long a completed response lives in Redis. */
   ttlSeconds?: number;
+  /**
+   * How long an in-flight claim is held before a retry may run the work again.
+   * Short so a process that dies mid-handler does not block the key for the
+   * full completed-response TTL.
+   */
+  pendingTtlSeconds?: number;
   /** Redis key prefix; the rest of the key is a SHA-256 digest. */
   prefix?: string;
   /** Verb list the middleware applies to. */
@@ -55,6 +61,7 @@ interface ReplayRecord {
 }
 
 const DEFAULT_TTL_SECONDS = 86_400;
+const DEFAULT_PENDING_TTL_SECONDS = 900;
 const DEFAULT_PREFIX = 'idem:public';
 const DEFAULT_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 const DEFAULT_HEADER = 'idempotency-key';
@@ -121,6 +128,8 @@ export function createIdempotencyReplayMiddleware(
   options: IdempotencyReplayOptions = {},
 ): IdempotencyReplayMiddleware {
   const ttlSeconds = options.ttlSeconds ?? DEFAULT_TTL_SECONDS;
+  const pendingTtlSeconds =
+    options.pendingTtlSeconds ?? DEFAULT_PENDING_TTL_SECONDS;
   const prefix = options.prefix ?? DEFAULT_PREFIX;
   const methods = options.methods ?? DEFAULT_METHODS;
   const headerName = (options.headerName ?? DEFAULT_HEADER).toLowerCase();
@@ -162,7 +171,7 @@ export function createIdempotencyReplayMiddleware(
           recordKey,
           JSON.stringify({ status: 'pending', fingerprint }),
           'EX',
-          ttlSeconds,
+          pendingTtlSeconds,
           'NX',
         )) === 'OK';
     } catch {
@@ -212,7 +221,7 @@ export function createIdempotencyReplayMiddleware(
       // A definite failure stays retryable instead of replaying the error for
       // the rest of the TTL.
       void redis.del(recordKey).catch(() => {
-        // best-effort: a stale pending claim expires at the TTL
+        // best-effort: a stale pending claim expires at the pending TTL
       });
     };
 
