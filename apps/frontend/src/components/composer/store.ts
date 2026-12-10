@@ -657,6 +657,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       ...state,
       ...initialState,
+      date: newDayjs(),
     })),
   setAllIntegrations: (integrations: Integrations[]) =>
     set((state) => ({
