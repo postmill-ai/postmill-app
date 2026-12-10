@@ -1,6 +1,9 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 import { CommentCard, InboxComment } from './comment.card';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -98,5 +101,55 @@ describe('CommentCard', () => {
     expect(negativeBadge).toBeTruthy();
     expect(screen.getByText(/negative/i)).toBeTruthy();
     expect(screen.getByText(/high/i)).toBeTruthy();
+  });
+});
+
+describe('CommentCard relative time localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+  });
+
+  afterEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders the comment age in the selected UI language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      render(
+        <CommentCard
+          comment={{
+            id: 'c1',
+            content: 'Great post!',
+            authorName: 'Alice',
+            authorUsername: 'alice',
+            authorPicture: null,
+            platformCreatedAt: '2026-03-09T11:55:00Z',
+            status: 'needs_reply',
+            isOwn: false,
+            likeCount: 0,
+            likedByMe: false,
+            assigneeId: null,
+            post: {
+              id: 'p1',
+              content: 'Original post',
+              integration: { name: 'Mastodon', providerIdentifier: 'mastodon' },
+            },
+          }}
+          onChanged={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

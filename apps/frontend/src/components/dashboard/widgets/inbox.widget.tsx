@@ -3,8 +3,10 @@
 import { FC, useMemo } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useRouter } from 'next/navigation';
 import { useInboxPreview } from '../hooks/useInboxPreview';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
 import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
@@ -79,7 +81,10 @@ export const InboxWidget: FC<{ unreadCount?: number }> = ({ unreadCount }) => {
                 {comment.authorName}
               </span>
               <span className="text-[11px] text-newTableText shrink-0">
-                {dayjs(comment.platformCreatedAt).fromNow()}
+                {dayjsForLanguage(
+                  comment.platformCreatedAt,
+                  i18next.resolvedLanguage
+                ).fromNow()}
               </span>
             </div>
             <p className="text-[12px] text-newTableText truncate">

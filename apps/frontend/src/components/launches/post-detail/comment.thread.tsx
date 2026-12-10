@@ -6,7 +6,9 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { CommentComposer } from './comment.composer';
 
 dayjs.extend(relativeTime);
@@ -91,6 +93,7 @@ const CommentItem: FC<{
   mutate: () => void;
 }> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, mutate }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const fetch = useFetch();
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -124,8 +127,8 @@ const CommentItem: FC<{
   }, [assignInput, postId, comment.id, fetch, mutate]);
 
   const timeAgo = useMemo(() => {
-    return dayjs(comment.platformCreatedAt).fromNow();
-  }, [comment.platformCreatedAt]);
+    return dayjsForLanguage(comment.platformCreatedAt, language).fromNow();
+  }, [comment.platformCreatedAt, language]);
 
   const sentimentLabel = comment.sentiment;
   const priorityLabel = comment.priority;

@@ -1,6 +1,9 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 const mockPush = vi.fn();
 
@@ -214,5 +217,26 @@ describe('MediaQueueWidget', () => {
 
     expect(screen.queryByRole('img', { name: 'Image artifact' })).toBeNull();
     expect(screen.queryByRole('img', { name: 'Video artifact' })).toBeNull();
+  });
+
+  it('renders job ages in the selected UI language, not the global locale', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      mockMediaJobs = { data: makeJobs(), isLoading: false };
+      render(<MediaQueueWidget />);
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(screen.getByText('vor einer Stunde')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
   });
 });

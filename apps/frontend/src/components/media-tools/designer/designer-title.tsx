@@ -2,10 +2,12 @@
 
 import React, { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { PencilToolIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import type { DesignerStore } from './designer.store';
 import { MoveTemplateModal } from './panels/move-template-modal';
@@ -109,7 +111,7 @@ export const DesignerTitle: FC<{
                   ? t('designer_saved_relative', 'Saved · {{time}}', {
                       time: dayjs().diff(dayjs(lastSaved), 'second') < 45
                         ? t('designer_saved_just_now', 'just now')
-                        : dayjs(lastSaved).fromNow(),
+                        : dayjsForLanguage(lastSaved, i18next.resolvedLanguage).fromNow(),
                     })
                   : t('saved_status', 'Saved'),
                 className: 'text-positive',
