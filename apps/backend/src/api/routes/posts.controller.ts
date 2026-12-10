@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Post,
   Put,
@@ -23,7 +24,7 @@ import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.p
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
@@ -342,12 +343,30 @@ export class PostsController {
   @Post('/')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the first create\'s result is replayed for 24h instead of creating another post group.',
+  })
   async createPost(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
-    @Body() body: CreatePostDto
+    @Body() body: CreatePostDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string
   ) {
-    return this._postsService.validateAndCreatePost(org.id, body, 'WEB', false, user.id);
+    // Optional idempotency: a retry after an ambiguous client-side timeout
+    // re-sends the same key and gets the first create's result instead of a
+    // second post group (and a duplicate "post now" publish). Header-based so
+    // there is no DTO/whitelist change; absent key → unchanged behaviour.
+    return this._postsService.validateAndCreatePost(
+      org.id,
+      body,
+      'WEB',
+      false,
+      user.id,
+      idempotencyKey
+    );
   }
 
   @Post('/generator/draft')

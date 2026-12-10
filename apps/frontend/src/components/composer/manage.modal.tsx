@@ -108,6 +108,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
+  // One idempotency key per submit attempt: reused while the request may still
+  // have succeeded server-side, so a 502/504 retry dedups instead of creating a
+  // second group (or publishing twice). Cleared after a successful response so
+  // the next deliberate submit is a new create.
+  const submitIdempotencyKey = useRef<string | null>(null);
   const {
     runPreflight,
     data: preflightData,
@@ -974,14 +979,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             campaignId && type === 'draft'
               ? `/campaigns/${campaignId}/drafts`
               : '/posts';
+          if (!submitIdempotencyKey.current) {
+            submitIdempotencyKey.current = makeId(20);
+          }
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
+            headers: {
+              'x-idempotency-key': submitIdempotencyKey.current,
+            },
           });
           if (!res.ok) {
             // 0.11: the shared fetch does not throw on 4xx/5xx — surface the
             // server message, keep the modal open, and clear loading so the
-            // user can retry without losing their composed content.
+            // user can retry without losing their composed content. Keep the
+            // idempotency key: the server may have created the post before the
+            // error, and the retry must replay that result rather than duplicate.
             toaster.show(
               (await res.json().catch(() => null))?.message ||
                 t('failed_to_save_post', 'Failed to save your post'),
@@ -990,6 +1003,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             setLoading(false);
             return;
           }
+          // Success is final for this submit → the next one is a new create.
+          submitIdempotencyKey.current = null;
         }
 
         if (!addEditSets) {

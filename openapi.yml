@@ -3041,7 +3041,13 @@ paths:
         - Posts
     post:
       operationId: PostsController_createPost
-      parameters: []
+      parameters:
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first create's result is replayed for 24h instead of creating another post group.
+          schema:
+            type: string
       requestBody:
         required: true
         content:

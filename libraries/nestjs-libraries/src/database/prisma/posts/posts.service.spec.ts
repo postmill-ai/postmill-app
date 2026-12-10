@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'crypto';
 import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
@@ -50,6 +51,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
 }));
 
+vi.mock('@sentry/nestjs', () => ({
+  metrics: { count: vi.fn() },
+}));
+
 vi.mock('sharp', () => ({
   default: vi.fn().mockReturnValue({
     jpeg: vi.fn().mockReturnValue({
@@ -77,6 +82,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator', () 
 
 import { PostsService } from './posts.service';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
 import {
@@ -703,8 +709,9 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
     getSocialProviderName: vi.fn().mockReturnValue('X'),
+    ...overrides.integrationManager,
   };
-  const ragService = { enqueueIndexJob: vi.fn() };
+  const ragService = { enqueueIndexJob: vi.fn(), ...overrides.ragService };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
     findFreeDateTime: vi.fn().mockResolvedValue([]),
@@ -1396,6 +1403,187 @@ describe('1.7 — reject scheduling in the past', () => {
     await expect(
       service.validateAndCreatePost('org-1', { type: 'schedule', date: past }, 'WEB' as any),
     ).rejects.toThrow('Cannot schedule a post in the past');
+  });
+});
+
+describe('KAN-656 — POST /posts idempotency', () => {
+  const FUTURE = '2999-01-01T00:00:00.000Z';
+  const body = () => ({
+    type: 'schedule',
+    date: FUTURE,
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'hello', image: [] }],
+      },
+    ],
+  });
+
+  let store: Map<string, string>;
+
+  /**
+   * Minimal NX/EX Redis: SET with NX only succeeds for an absent key; the
+   * implementation stores the raw string so GET replays the completed record.
+   */
+  function fakeRedis() {
+    store = new Map();
+    vi.mocked(ioRedis.set).mockImplementation((async (
+      key: string,
+      value: string,
+      ...args: any[]
+    ) => {
+      if (args.includes('NX') && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }) as any);
+    vi.mocked(ioRedis.get).mockImplementation((async (key: string) =>
+      store.get(key) ?? null) as any);
+    vi.mocked(ioRedis.del).mockImplementation((async (key: string) =>
+      store.delete(key) ? 1 : 0) as any);
+  }
+
+  function setup() {
+    const ctx = makePostsService({
+      postRepository: {
+        createOrUpdatePost: vi.fn().mockResolvedValue({
+          posts: [
+            {
+              id: 'post-1',
+              state: 'QUEUE',
+              integration: {
+                id: 'int-1',
+                providerIdentifier: 'x',
+                providerVersion: 'v1',
+              },
+            },
+          ],
+        }),
+      },
+      integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({}),
+      },
+    });
+    vi.spyOn(ctx.service, 'mapTypeToPost').mockImplementation(async (b: any) => b);
+    vi.spyOn(ctx.service, 'validatePosts').mockResolvedValue([] as any);
+    const startSpy = vi
+      .spyOn(ctx.service, 'startWorkflow')
+      .mockResolvedValue(undefined);
+    return { ...ctx, startSpy };
+  }
+
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+    fakeRedis();
+  });
+
+  afterEach(() => {
+    vi.mocked(ioRedis.set).mockReset();
+    vi.mocked(ioRedis.get).mockReset();
+    vi.mocked(ioRedis.del).mockReset();
+  });
+
+  it('replays the first result for a repeated key without creating or starting the workflow again', async () => {
+    const { service, postRepository, startSpy } = setup();
+
+    const first = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+    const second = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    expect(first).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(second).toEqual(first);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopes the key to the organization', async () => {
+    const { service, postRepository } = setup();
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-2', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects reusing a key for a different payload', async () => {
+    const { service, postRepository } = setup();
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        { ...body(), date: '2999-02-01T00:00:00.000Z' },
+        'WEB' as any,
+        false,
+        'u',
+        'key-1'
+      )
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the key when the create fails so the retry can run', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePost.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('db down');
+
+    const result = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'u',
+      'key-1'
+    );
+    expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 409 while the first request is still in flight', async () => {
+    const { service } = setup();
+    // A concurrent first request has claimed the key but not completed yet.
+    store.set(
+      'idem:posts:org-1:key-1',
+      JSON.stringify({
+        status: 'pending',
+        fingerprint: createHash('sha256')
+          .update(JSON.stringify(body()))
+          .digest('hex'),
+      })
+    );
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('fails open when Redis is unavailable', async () => {
+    const { service, postRepository } = setup();
+    vi.mocked(ioRedis.set).mockRejectedValue(new Error('redis down'));
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
   });
 });
 

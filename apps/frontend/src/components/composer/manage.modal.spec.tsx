@@ -804,6 +804,41 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
+  // KAN-656 — a retry after an ambiguous failure must reuse the submit's key.
+  it('KAN-656: retries a failed submit with the same x-idempotency-key', async () => {
+    let fail = true;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts') {
+        return fail
+          ? res(false, 502, { message: 'bad gateway' })
+          : res(true, 200, {});
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+
+    fail = false;
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(2));
+
+    const keys = (h.fetchImpl as any).mock.calls
+      .filter((c: any[]) => c[0] === '/posts')
+      .map((c: any[]) => c[1]?.headers?.['x-idempotency-key']);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
   // 3.8 — double-submit window before setLoading(true).
   it('3.8: a second click during preflight does not create a second post', async () => {
     let resolvePreflight!: (v: any) => void;
