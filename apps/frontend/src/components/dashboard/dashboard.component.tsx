@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
@@ -121,7 +122,12 @@ export const DashboardComponent = () => {
   const from = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
   const to = dayjs().format('YYYY-MM-DD');
 
-  const { data: overviewData, isLoading: overviewLoading } = useOverview({
+  const {
+    data: overviewData,
+    error: overviewError,
+    isLoading: overviewLoading,
+    mutate: retryOverview,
+  } = useOverview({
     from,
     to,
     integrations: activeIntegrationIds,
@@ -234,6 +240,11 @@ export const DashboardComponent = () => {
           >
             {overviewLoading ? (
               <div className="h-[240px] bg-newTableHeader rounded-[12px] animate-pulse" />
+            ) : overviewError && !overviewData ? (
+              <ErrorState
+                title={t('overview_fetch_failed', 'Failed to fetch overview')}
+                onRetry={() => retryOverview()}
+              />
             ) : hasOverview ? (
               <div className="h-[240px] relative w-full min-w-0">
                 <LineChart series={series} height={240} format={mainKPI?.format} formatDate={formatChartDate} />

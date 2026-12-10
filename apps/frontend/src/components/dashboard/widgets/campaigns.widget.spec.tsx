@@ -38,6 +38,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: ({ variant }: { variant?: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
   EmptyState: ({ title, description, action }: { title?: string; description?: string; action?: React.ReactNode }) => (
     <div data-testid="empty-state">
       <p data-testid="empty-title">{title}</p>
@@ -86,6 +92,21 @@ describe('CampaignsWidget', () => {
     expect(screen.getByTestId('empty-description').textContent).toBe(
       'Create a campaign to group posts, channels, and goals.'
     );
+  });
+
+  it('shows a retryable error instead of no campaigns after an initial failure', () => {
+    const mutate = vi.fn();
+    mockHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load campaigns'),
+      isLoading: false,
+      mutate,
+    });
+    render(<CampaignsWidget />);
+
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('navigates to campaign creation when permitted and hides it from viewers', () => {

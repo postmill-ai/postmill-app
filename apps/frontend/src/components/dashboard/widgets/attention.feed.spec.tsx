@@ -36,6 +36,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
   EmptyState: ({ title }: { title?: string }) => <div data-testid="empty-state">{title}</div>,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -81,6 +87,23 @@ describe('AttentionFeed', () => {
 
     expect(screen.getByText('All clear')).toBeTruthy();
     expect(screen.getByText('Nothing needs your attention right now.')).toBeTruthy();
+  });
+
+  it('shows a retryable error instead of All clear after an initial failure', () => {
+    const mutate = vi.fn();
+    mockHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load attention'),
+      isLoading: false,
+      mutate,
+      retryPost: mockRetry,
+      dismissAnomaly: mockDismiss,
+    });
+    render(<AttentionFeed />);
+
+    expect(screen.queryByText('All clear')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('renders items sorted by severity', () => {

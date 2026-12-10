@@ -8,7 +8,7 @@ import { useDashboardPrefs } from '../hooks/useDashboardPrefs';
 import { useAiActive, AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Button } from '@postmill-ai/react/form/button';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const MAX_TEASER_LENGTH = 80;
@@ -49,7 +49,7 @@ interface DailyBriefProps {
 export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
   const router = useRouter();
   const aiActive = useAiActive();
-  const { data, error, isLoading, generate } = useDailyBrief();
+  const { data, error, isLoading, mutate, generate } = useDailyBrief();
   const toaster = useToaster();
   const t = useT();
   const { hidden } = useDashboardPrefs();
@@ -130,9 +130,11 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
               </p>
             ) : (
               <p className="text-[12px] text-newTableText truncate">
-                {empty
-                  ? t('generate_daily_ai_summary', 'Generate your daily AI summary')
-                  : t('loading_ellipsis', 'Loading…')}
+                {statusError && !data
+                  ? t('brief_fetch_failed', 'Failed to load brief')
+                  : empty
+                    ? t('generate_daily_ai_summary', 'Generate your daily AI summary')
+                    : t('loading_ellipsis', 'Loading…')}
               </p>
             )}
           </div>
@@ -199,6 +201,11 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
                 'AI budget exceeded. Briefs will resume after your budget resets.'
               )}
             </p>
+          ) : statusError && !data ? (
+            <ErrorState
+              title={t('brief_fetch_failed', 'Failed to load brief')}
+              onRetry={() => mutate()}
+            />
           ) : (
             <div className="flex flex-col gap-[10px]">
               <p className="text-[13px] text-textColor">
