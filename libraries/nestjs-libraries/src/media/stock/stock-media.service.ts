@@ -6,7 +6,10 @@ import { OrgContentPackSettingsService } from '@postmill-ai/nestjs-libraries/dat
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { ContentPackCapability as ContentPackCapabilityInstance } from '@postmill-ai/provider-kernel';
 import { ContentPackDailyCapError } from './content-packs/content-pack.interface';
-import type { ContentPackCapability } from './content-packs/content-pack.interface';
+import type {
+  ContentPackCapability,
+  ContentPackDownload,
+} from './content-packs/content-pack.interface';
 
 // 0.4: the frontend sends a SINGULAR media kind (`photo`/`video`/…), but content
 // pack capabilities are PLURAL (`photos`/`videos`/…). Map + validate so the
@@ -552,7 +555,7 @@ export class StockMediaService {
     orgId: string,
     id: string,
     capability: ContentPackCapability = 'photos'
-  ) {
+  ): Promise<ContentPackDownload> {
     // Caller is responsible for having an active pack; this is used by /files/import.
     const resolved = await this._contentPacks.getActiveForCapability(orgId, capability);
     if (!resolved) {
@@ -565,25 +568,27 @@ export class StockMediaService {
    * Mint a licensed download URL for a content-pack asset. Validates the client
    * type against the pack capability map and resolves the download through the
    * org's active content pack. Throws on unsupported type or mint failure.
+   * Attribution disclosed by the provider on the download response is returned
+   * so the importer can persist it on the saved file.
    */
   async importContentPackAsset(
     orgId: string,
     source: string,
     downloadLocation: string,
     type?: string,
-  ): Promise<{ url: string; capability: ContentPackCapability }> {
+  ): Promise<ContentPackDownload & { capability: ContentPackCapability }> {
     const capability = CONTENT_PACK_CAPABILITY_MAP[(type || 'photos').toLowerCase()];
     if (!capability) {
       throw new Error(`Unsupported content pack type: ${type}`);
     }
 
-    const licensedUrl = await this.resolveContentPackDownload(
+    const download = await this.resolveContentPackDownload(
       orgId,
       downloadLocation,
       capability,
     );
 
-    return { url: licensedUrl, capability };
+    return { ...download, capability };
   }
 
   // ── Download triggers ──────────────────────────────────────

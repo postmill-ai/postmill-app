@@ -3,6 +3,7 @@ import {
   ContentPackCapability as ContentPackCapabilityContract,
   ContentPackCapabilityName as ContentPackCapability,
   ContentPackDailyCapError,
+  ContentPackDownload,
   ProviderModule,
   SafeFetchPort,
   StockPhotoItem,
@@ -101,7 +102,10 @@ export class AdobeStockContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(
+    id: string,
+    capability: ContentPackCapability = 'photos'
+  ): Promise<ContentPackDownload> {
     // Resolve the item by id and return its comp URL. Full licensed download
     // requires an OAuth entitlement token (see file header).
     const params = new URLSearchParams();
@@ -127,7 +131,7 @@ export class AdobeStockContentPack implements ContentPackCapabilityContract {
     if (!url) {
       throw new Error('Adobe Stock download response did not include a URL');
     }
-    return url;
+    return { url };
   }
 
   private _mapperFor(capability: ContentPackCapability): (file: any) => any {

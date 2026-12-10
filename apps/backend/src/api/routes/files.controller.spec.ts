@@ -480,6 +480,45 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1' });
     });
 
+    it('persists provider-disclosed attribution on the imported file', async () => {
+      const controller = makeController();
+      mockListManifests.mockReturnValue([{ providerId: 'vecteezy' }]);
+      mockImportContentPackAsset.mockResolvedValue({
+        url: 'https://premium.example/vecteezy/vector.svg',
+        capability: 'vectors',
+        attribution: {
+          provider: 'Vecteezy',
+          requiresAttribution: true,
+          attributionUrl: 'https://www.vecteezy.com/photo/123?utm_source=api',
+        },
+      });
+      mockImportFromUrl.mockResolvedValue({ id: 'file-4' });
+
+      await controller.importFromUrl(org, {
+        url: 'https://original.example/vector.svg',
+        name: 'vector.svg',
+        source: 'vecteezy',
+        downloadLocation: '123',
+        type: 'vector',
+        attribution: { client: 'spoofed' },
+      } as any);
+
+      expect(mockImportFromUrl).toHaveBeenCalledWith('org-1', {
+        url: 'https://premium.example/vecteezy/vector.svg',
+        name: 'vector.svg',
+        source: 'vecteezy',
+        downloadLocation: '123',
+        type: 'vector',
+        attribution: {
+          client: 'spoofed',
+          provider: 'Vecteezy',
+          requiresAttribution: true,
+          attributionUrl: 'https://www.vecteezy.com/photo/123?utm_source=api',
+        },
+        rasterizeSvg: true,
+      });
+    });
+
     it('returns 402 for ContentPackDailyCapError', async () => {
       const controller = makeController();
       mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);

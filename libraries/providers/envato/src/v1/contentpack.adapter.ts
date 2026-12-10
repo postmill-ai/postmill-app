@@ -3,6 +3,7 @@ import {
   ContentPackCapability as ContentPackCapabilityContract,
   ContentPackCapabilityName as ContentPackCapability,
   ContentPackDailyCapError,
+  ContentPackDownload,
   ProviderModule,
   SafeFetchPort,
   StockAudioItem,
@@ -82,7 +83,10 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(
+    id: string,
+    capability: ContentPackCapability = 'photos'
+  ): Promise<ContentPackDownload> {
     // Resolve the item by id and return its best preview URL (full licensed
     // download is subscription/purchase gated — see file header).
     const params = new URLSearchParams({ id });
@@ -102,7 +106,7 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
     if (!url) {
       throw new Error('Envato download response did not include a URL');
     }
-    return url;
+    return { url };
   }
 
   private _mapperFor(capability: ContentPackCapability): (item: any) => any {
