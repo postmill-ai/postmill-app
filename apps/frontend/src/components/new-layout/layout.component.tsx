@@ -277,7 +277,6 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
 // Header create control; its rows are shared with the narrow-window bottom Create sheet.
 const CreateMenu = () => {
   const t = useT();
-  const permissions = usePermissions();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -347,10 +346,7 @@ const CreateMenu = () => {
           className="absolute right-0 top-[40px] w-[210px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg z-300 py-[4px]"
           role="menu"
         >
-          <CreateMenuItems
-            onSelect={() => setOpen(false)}
-            showChannel={permissions.isAdmin}
-          />
+          <CreateMenuItems onSelect={() => setOpen(false)} />
         </div>
       )}
     </div>

@@ -253,10 +253,7 @@ export const BottomTabBar: FC = () => {
             <div className="mx-auto mb-[10px] h-[4px] w-[40px] rounded-full bg-newTableBorder" />
             {sheet === 'create' ? (
               <div role="menu" aria-label={t('create', 'Create')}>
-                <CreateMenuItems
-                  onSelect={() => setSheet(null)}
-                  showChannel={permissions.isAdmin}
-                />
+                <CreateMenuItems onSelect={() => setSheet(null)} />
               </div>
             ) : (
               <div className="flex flex-col gap-[2px]">

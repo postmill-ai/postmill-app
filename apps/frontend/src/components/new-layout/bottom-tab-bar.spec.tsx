@@ -225,8 +225,24 @@ describe('BottomTabBar', () => {
     expect(mockOpenChannel).toHaveBeenCalledTimes(1);
   });
 
-  it('hides the channel create action for non-admins', () => {
+  it('shows channel creation to a custom role with channels:create', () => {
     mockPermissions.isAdmin = false;
+    mockPermissions.role = 'custom';
+    mockPermissions.hasPermission = (resource, action) =>
+      resource === 'channels' && action === 'create';
+    renderBar();
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    expect(screen.getByRole('menuitem', { name: 'Connect a channel' })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: 'New post' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'New design' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'New campaign' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Bulk import posts' })).toBeNull();
+  });
+
+  it('hides channel creation without channels:create even for an admin role', () => {
+    mockPermissions.hasPermission = (resource, action) =>
+      resource !== 'channels' && action === 'create';
     renderBar();
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
