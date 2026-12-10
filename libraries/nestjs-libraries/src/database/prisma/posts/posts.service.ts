@@ -1731,6 +1731,15 @@ export class PostsService {
     }
 
     if (
+      getPostById.state === State.PUBLISHED ||
+      getPostById.state === State.PUBLISHING
+    ) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
+
+    if (
       status === 'schedule' &&
       (!getPostById.publishDate || !getPostById.integration)
     ) {
@@ -1748,7 +1757,12 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    await this._postRepository.changeState(id, state, orgId);
+    const changed = await this._postRepository.changePostStatus(id, state, orgId);
+    if (!changed) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
 
     try {
       await this.startWorkflow(
