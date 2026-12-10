@@ -52,6 +52,11 @@ export const MobileQuickActions: FC<{
   const duplicate = () => {
     const state = store.getState();
     if (docMode === 'video') {
+      if (selectedClips.length > 1) {
+        state.copySelectedClips();
+        store.getState().pasteClips(store.getState().playheadMs);
+        return;
+      }
       if (!selectedClip) return;
       state.duplicateClip(currentOutput, selectedClip.trackId, selectedClip.clipId);
       return;

@@ -89,6 +89,41 @@ describe('MobileQuickActions', () => {
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].id).not.toBe('clip-1');
   });
+
+  it('duplicates a multi-clip selection in one undoable operation', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'clip-1', startMs: 0, endMs: 1000, src: '/image.png',
+      x: 0, y: 0, width: 100, height: 100, groupId: 'source-group',
+    });
+    store.getState().addClip(0, trackId, {
+      id: 'clip-2', startMs: 2000, endMs: 3000, src: '/image.png',
+      x: 100, y: 100, width: 100, height: 100, groupId: 'source-group',
+    });
+    store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'clip-1' });
+    store.getState().setSelectedClips([
+      { trackId, clipId: 'clip-1' },
+      { trackId, clipId: 'clip-2' },
+    ]);
+    store.getState().setPlayhead(4000);
+    const historyLength = store.getState().history.length;
+    render(<MobileQuickActions store={store} onSave={vi.fn()} onOpenTools={vi.fn()} onToggleInspector={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+
+    let clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips).toHaveLength(4);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().selectedClips).toHaveLength(2);
+    expect(clips.filter((clip) => clip.groupId && clip.groupId !== 'source-group')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips.map((clip) => clip.id)).toEqual(['clip-1', 'clip-2']);
+  });
 });
 
 describe('MobileToolsSheet', () => {
