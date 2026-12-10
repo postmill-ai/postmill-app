@@ -303,6 +303,34 @@ describe('LnkifyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
+    it('resolves a short URL to its provider id and returns its clicks', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, {
+          data: {
+            lnkifyConnection: {
+              items: [
+                { id: 'other-link-id', lnkify: 'other123' },
+                { id: 'link-id-1', lnkify: 'abc1234' },
+              ],
+            },
+          },
+        }))
+        .mockResolvedValueOnce(mockResponse(200, {
+          data: { getLnkifyInfo: { id: 'link-id-1', lnkify: 'abc1234', target: 'https://example.com/x', hitCount: 42 } },
+        }));
+
+      const results = await adapter.linkStatistics(mockContext, ['https://lnkify.io/abc1234']);
+      expect(results).toEqual([
+        { short: 'https://lnkify.io/abc1234', original: 'https://example.com/x', clicks: '42' },
+      ]);
+      const lookupBody = JSON.parse((safeFetch as any).mock.calls[0][1].body);
+      expect(lookupBody.query).toContain('lnkifyConnection(search: "abc1234")');
+      const statisticsBody = JSON.parse((safeFetch as any).mock.calls[1][1].body);
+      expect(statisticsBody.query).toContain('getLnkifyInfo(id: "link-id-1")');
+
+      fetchSpy.mockRestore();
+    });
+
     it('keeps a zero-clicks entry for a failing id instead of failing the batch', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce(mockResponse(200, {

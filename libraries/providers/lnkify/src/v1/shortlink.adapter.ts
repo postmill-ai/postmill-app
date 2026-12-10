@@ -127,11 +127,32 @@ export class LnkifyAdapter implements ShortLinkCapability {
     return data.targetUrl;
   }
 
+  private async resolveStatisticsLinkId(ctx: ShortLinkContext, link: string): Promise<string> {
+    if (!/^https?:\/\//i.test(link)) {
+      return link;
+    }
+
+    const slug = new URL(link).pathname.split('/').filter(Boolean).pop() || '';
+    if (!slug) {
+      throw new Error('Lnkify: invalid short URL');
+    }
+    const lookup = await this.query(
+      ctx,
+      `query { lnkifyConnection(search: ${JSON.stringify(slug)}) { items { id lnkify } } }`,
+    );
+    const match = (lookup?.lnkifyConnection?.items || []).find((item: any) => item.lnkify === slug);
+    if (!match?.id) {
+      throw new Error('Lnkify: link not found');
+    }
+    return match.id;
+  }
+
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
-    // links are provider link ids (see createShortLink); hitCount is the click counter.
+    // Accept stored provider ids as well as the short URLs passed by statistics callers.
     const results: ShortLinkStat[] = [];
-    for (const id of links) {
+    for (const link of links) {
       try {
+        const id = await this.resolveStatisticsLinkId(ctx, link);
         const data = await this.query(
           ctx,
           `query { getLnkifyInfo(id: ${JSON.stringify(id)}) { id lnkify target hitCount } }`,
@@ -147,7 +168,7 @@ export class LnkifyAdapter implements ShortLinkCapability {
         });
       } catch {
         // Keep one entry per input (base-class contract) — don't drop the link on failure.
-        results.push({ short: id, original: '', clicks: '0' });
+        results.push({ short: link, original: '', clicks: '0' });
       }
     }
     return results;
