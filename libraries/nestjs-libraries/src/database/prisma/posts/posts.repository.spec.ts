@@ -679,6 +679,24 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       return repository;
     }
 
+    it('does not expand a malformed fractional interval', async () => {
+      const repository = repoWith([{ ...basePost, intervalInDays: 1.5 }]);
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].publishDate).toEqual(basePost.publishDate);
+    });
+
+    it.each([0, -1])('does not loop on a non-positive stored interval (%s days)', async (intervalInDays) => {
+      const repository = repoWith([{ ...basePost, intervalInDays }]);
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].publishDate).toEqual(basePost.publishDate);
+    });
+
     it('derives a lean thumb (first path + count) and strips the raw image JSON', async () => {
       const repository = repoWith([
         {
