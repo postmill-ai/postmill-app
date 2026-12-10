@@ -5626,6 +5626,7 @@
   "designer_client_preview_link": "클라이언트 미리보기 링크",
   "designer_collaboration_hint": "활성화하면 편집 권한이 있는 팀원들이 서로의 커서와 변경 사항을 실시간으로 볼 수 있습니다.",
   "designer_collaboration_off": "공동 작업이 꺼져 있습니다",
+  "designer_collaboration_unavailable": "공동 작업을 사용할 수 없습니다",
   "designer_comment_failed": "댓글을 게시하지 못했습니다. 다시 시도하세요.",
   "designer_design_preview": "디자인 미리보기",
   "designer_disable_client_link": "링크 비활성화",

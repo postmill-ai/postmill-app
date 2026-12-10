@@ -21,9 +21,16 @@ export { designShareUrl } from './design-sharing';
 export const ShareDialog: FC<{
   designId: string;
   initialCollabEnabled: boolean;
+  collaborationUnavailable?: boolean;
   connectedCount: number;
   onToggleCollaboration: (enabled: boolean) => void;
-}> = ({ designId, initialCollabEnabled, connectedCount, onToggleCollaboration }) => {
+}> = ({
+  designId,
+  initialCollabEnabled,
+  collaborationUnavailable = false,
+  connectedCount,
+  onToggleCollaboration,
+}) => {
   const t = useT();
   const i18next = useTranslationSettings();
   const fetch = useFetch();
@@ -252,11 +259,17 @@ export const ShareDialog: FC<{
           <p className="max-w-[310px] text-[11px] text-newTextColor/60">
             {t('designer_collaboration_hint', 'When enabled, team members with Can edit can see each other’s cursors and changes in real time.')}
           </p>
-          <p className="mt-1 text-[11px] text-newTextColor/60">
-            {collabEnabled
-              ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
-              : t('designer_collaboration_off', 'Collaboration is off')}
-          </p>
+          {collabEnabled && collaborationUnavailable ? (
+            <p role="status" className="mt-1 text-[11px] text-dangerText">
+              {t('designer_collaboration_unavailable', 'Collaboration unavailable')}
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-newTextColor/60">
+              {collabEnabled
+                ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : t('designer_collaboration_off', 'Collaboration is off')}
+            </p>
+          )}
         </div>
         <Button secondary onClick={toggle}>
           {collabEnabled ? t('designer_stop_sharing', 'Stop Sharing') : t('designer_enable_sharing', 'Enable collaboration')}

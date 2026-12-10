@@ -5626,6 +5626,7 @@
   "designer_client_preview_link": "クライアントプレビューリンク",
   "designer_collaboration_hint": "有効にすると、編集権限のあるチームメンバーが互いのカーソルと変更をリアルタイムで確認できます。",
   "designer_collaboration_off": "共同編集はオフです",
+  "designer_collaboration_unavailable": "共同編集を利用できません",
   "designer_comment_failed": "コメントを投稿できませんでした。もう一度お試しください。",
   "designer_design_preview": "デザインプレビュー",
   "designer_disable_client_link": "リンクを無効化",

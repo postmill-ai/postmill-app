@@ -99,6 +99,21 @@ describe('design sharing', () => {
     expect(screen.getByText(/team members with Can edit can see each other’s cursors/)).toBeTruthy();
   });
 
+  it('shows when collaboration is unavailable after a permanent refusal', () => {
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable
+        connectedCount={0}
+        onToggleCollaboration={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Collaboration unavailable');
+    expect(screen.queryByText('0 connected')).toBeNull();
+  });
+
   it('switches the team link to the read-only preview route', () => {
     renderDialog();
     fireEvent.change(screen.getByLabelText('Team access'), { target: { value: 'view' } });

@@ -13,7 +13,7 @@ class MockWS {
   onopen: (() => void) | null = null;
   onmessage: ((e: any) => void) | null = null;
   onerror: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
   constructor(public url: string) {
     MockWS.instances.push(this);
   }
@@ -22,7 +22,7 @@ class MockWS {
   }
   close() {
     this.readyState = 3;
-    this.onclose?.();
+    this.onclose?.({ code: 1000 });
   }
 }
 
@@ -38,6 +38,7 @@ describe('useCollaboration (4.4)', () => {
     (globalThis as any).WebSocket = MockWS as any;
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -88,5 +89,47 @@ describe('useCollaboration (4.4)', () => {
     expect(ws.sent.length).toBeGreaterThan(afterOpen);
     const delta = ws.sent[ws.sent.length - 1];
     expect(delta).toBeInstanceOf(Uint8Array);
+  });
+
+  it.each([4001, 4002, 4003])(
+    'does not reconnect after permanent refusal close code %i',
+    (code) => {
+      vi.useFakeTimers();
+      const onUnavailableChange = vi.fn();
+      renderHook(() =>
+        useCollaboration({
+          designId: 'd1',
+          enabled: true,
+          onRemoteDoc: vi.fn(),
+          onUnavailableChange,
+        }),
+      );
+
+      act(() => MockWS.instances[0].onclose?.({ code }));
+      act(() => vi.advanceTimersByTime(60_000));
+
+      expect(MockWS.instances).toHaveLength(1);
+      expect(onUnavailableChange).toHaveBeenLastCalledWith(true);
+    },
+  );
+
+  it('reconnects transient closes with exponential backoff capped at 30 seconds', () => {
+    vi.useFakeTimers();
+    renderHook(() =>
+      useCollaboration({
+        designId: 'd1',
+        enabled: true,
+        onRemoteDoc: vi.fn(),
+      }),
+    );
+
+    for (const delay of [2000, 4000, 8000, 16_000, 30_000, 30_000]) {
+      const socketCount = MockWS.instances.length;
+      act(() => MockWS.instances[socketCount - 1].onclose?.({ code: 1006 }));
+      act(() => vi.advanceTimersByTime(delay - 1));
+      expect(MockWS.instances).toHaveLength(socketCount);
+      act(() => vi.advanceTimersByTime(1));
+      expect(MockWS.instances).toHaveLength(socketCount + 1);
+    }
   });
 });

@@ -37,6 +37,7 @@ interface UseCollaborationOptions {
   enabled: boolean;
   onRemoteDoc: (doc: DesignerDoc) => void;
   onConnectedChange?: (count: number) => void;
+  onUnavailableChange?: (unavailable: boolean) => void;
   onPeerTimeline?: (awareness: TimelineAwareness[]) => void;
   onPeerImage?: (awareness: ImageAwareness[]) => void;
 }
@@ -48,6 +49,9 @@ const Y_VERSION = 'version';
 const Y_ATTRIBUTION = 'attribution';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
+const PERMANENT_REFUSAL_CLOSE_CODES = new Set([4001, 4002, 4003]);
+const RECONNECT_INITIAL_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
 
 let clientCounter = 0;
 
@@ -586,6 +590,7 @@ export function useCollaboration({
   enabled,
   onRemoteDoc,
   onConnectedChange,
+  onUnavailableChange,
   onPeerTimeline,
   onPeerImage,
 }: UseCollaborationOptions) {
@@ -609,6 +614,7 @@ export function useCollaboration({
   useEffect(() => {
     mountedRef.current = true;
     if (!enabled || !designId) return;
+    onUnavailableChange?.(false);
 
     const roomName = `design_${designId}`;
     const ydoc = new Y.Doc();
@@ -701,6 +707,7 @@ export function useCollaboration({
     const protocol = wsSecure ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${wsHost}/collaboration?room=${roomName}`;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
 
     const connect = () => {
       if (!mountedRef.current) return;
@@ -710,6 +717,7 @@ export function useCollaboration({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttempt = 0;
         wsConnectedRef.current = true;
         recompute();
         // Push our local Yjs state so the server/room catches up with any
@@ -727,19 +735,28 @@ export function useCollaboration({
       };
 
       ws.onerror = () => {
-        // no-op: onclose will schedule reconnect
+        // no-op: onclose handles permanent refusals and reconnects
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         wsConnectedRef.current = false;
         onConnectedChange?.(0);
         awarenessMapRef.current.clear();
         wsRef.current = null;
+        if (PERMANENT_REFUSAL_CLOSE_CODES.has(event.code)) {
+          onUnavailableChange?.(true);
+          return;
+        }
         if (mountedRef.current && !reconnectTimer) {
+          const delay = Math.min(
+            RECONNECT_INITIAL_DELAY_MS * 2 ** reconnectAttempt,
+            RECONNECT_MAX_DELAY_MS
+          );
+          reconnectAttempt += 1;
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
-          }, 2000);
+          }, delay);
         }
       };
     };
@@ -772,6 +789,7 @@ export function useCollaboration({
     enabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   ]);

@@ -5626,6 +5626,7 @@
   "designer_client_preview_link": "客户预览链接",
   "designer_collaboration_hint": "启用后，具有编辑权限的团队成员可以实时看到彼此的光标和更改。",
   "designer_collaboration_off": "协作已关闭",
+  "designer_collaboration_unavailable": "协作不可用",
   "designer_comment_failed": "无法发布评论。请重试。",
   "designer_design_preview": "设计预览",
   "designer_disable_client_link": "禁用链接",
