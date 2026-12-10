@@ -1,13 +1,22 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as Y from 'yjs';
+import {
+  StrictVideoOutputSchema,
+  StrictVideoTrackSchema,
+  VideoDocStrictSchema,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { createDesignerStore, type DesignerDoc, type VideoOutput } from './designer.store';
 import {
   applyRemoteDoc,
   createCollaborationSubscription,
   deepClone,
   deepEqual,
+  DOC_JSON_KEYS,
+  DOC_SCALAR_KEYS,
+  OUTPUT_JSON_KEYS,
   rebuildDocFromY,
   syncVideoDocToY,
+  TRACK_SCALAR_KEYS,
 } from './collaboration';
 
 const Y_DOC = 'doc';
@@ -311,6 +320,186 @@ describe('collaboration Yjs contract', () => {
     const rebuilt = rebuildDocFromY(peer.getMap(Y_DOC))!;
     expect((rebuilt.outputs[0] as VideoOutput).frozen).toBeUndefined();
     expect(peer.getMap(Y_DOC).get('outputs')?.toArray()[0].has('frozen')).toBe(false);
+  });
+
+  it('round-trips track, output and document fields', () => {
+    const author = new Y.Doc();
+    const peer = new Y.Doc();
+    const doc = makeVideoDoc();
+    const output = doc.outputs[0] as VideoOutput;
+    const track = output.tracks[0];
+    output.markers = [
+      { id: 'marker-1', name: 'Hook', tMs: 1200 },
+      { id: 'marker-2', tMs: 4800 },
+    ];
+    output.bg = { type: 'color', color: '#101828' };
+    track.name = 'Dialogue';
+    track.muted = true;
+    track.locked = true;
+    track.hidden = true;
+    doc.brandProfileId = 'brand-1';
+    doc.characterReferences = [
+      { fileId: 'char-file-1', src: '/uploads/acme/char.png', name: 'Host' },
+    ];
+    doc.symbols = [
+      { id: 'symbol-1', name: 'Badge', width: 120, height: 60, children: [] },
+    ];
+
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+    Y.applyUpdate(peer, sendUpdate(author, doc, lastAuthor));
+
+    const peerDoc = rebuildDocFromY(peer.getMap(Y_DOC))!;
+    const peerOutput = peerDoc.outputs[0] as VideoOutput;
+    expect(peerDoc.brandProfileId).toBe('brand-1');
+    expect(peerDoc.characterReferences).toEqual(doc.characterReferences);
+    expect(peerDoc.symbols).toEqual(doc.symbols);
+    expect(peerOutput.markers).toEqual(output.markers);
+    expect(peerOutput.bg).toEqual(output.bg);
+    expect(peerOutput.tracks[0].name).toBe('Dialogue');
+    expect(peerOutput.tracks[0].muted).toBe(true);
+    expect(peerOutput.tracks[0].locked).toBe(true);
+    expect(peerOutput.tracks[0].hidden).toBe(true);
+
+    // A peer resave must not drop the fields it rebuilt.
+    peerOutput.name = 'Peer renamed';
+    const lastPeer: { current: DesignerDoc | null } = { current: deepClone(peerDoc) };
+    Y.applyUpdate(author, sendUpdate(peer, peerDoc, lastPeer));
+    const merged = rebuildDocFromY(author.getMap(Y_DOC))!;
+    const mergedOutput = merged.outputs[0] as VideoOutput;
+    expect(mergedOutput.name).toBe('Peer renamed');
+    expect(merged.brandProfileId).toBe('brand-1');
+    expect(merged.characterReferences).toEqual(doc.characterReferences);
+    expect(merged.symbols).toEqual(doc.symbols);
+    expect(mergedOutput.markers).toEqual(output.markers);
+    expect(mergedOutput.bg).toEqual(output.bg);
+    expect(mergedOutput.tracks[0].name).toBe('Dialogue');
+    expect(mergedOutput.tracks[0].muted).toBe(true);
+    expect(mergedOutput.tracks[0].locked).toBe(true);
+    expect(mergedOutput.tracks[0].hidden).toBe(true);
+
+    // A reload from the encoded Yjs state keeps them too.
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(peer));
+    const reloadedDoc = rebuildDocFromY(reloaded.getMap(Y_DOC))!;
+    expect(reloadedDoc.brandProfileId).toBe('brand-1');
+    expect(reloadedDoc.characterReferences).toEqual(doc.characterReferences);
+    expect(reloadedDoc.symbols).toEqual(doc.symbols);
+    expect((reloadedDoc.outputs[0] as VideoOutput).markers).toEqual(output.markers);
+    expect((reloadedDoc.outputs[0] as VideoOutput).bg).toEqual(output.bg);
+  });
+
+  it('keeps explicit null brand profiles and clears optional fields', () => {
+    const ydoc = new Y.Doc();
+    const doc = makeVideoDoc();
+    const output = doc.outputs[0] as VideoOutput;
+    const last: { current: DesignerDoc | null } = { current: null };
+
+    doc.brandProfileId = null;
+    sendUpdate(ydoc, doc, last);
+    const docMap = ydoc.getMap(Y_DOC);
+    const rebuilt = () => rebuildDocFromY(docMap)!;
+    expect(rebuilt().brandProfileId).toBeNull();
+
+    doc.brandProfileId = undefined;
+    output.markers = [];
+    output.bg = { type: 'gradient', gradient: { type: 'linear', stops: [] } };
+    output.tracks[0].name = 'Named';
+    sendUpdate(ydoc, doc, last);
+    expect('brandProfileId' in rebuilt()).toBe(false);
+    expect(rebuilt().outputs[0]).toHaveProperty('markers', []);
+    expect((rebuilt().outputs[0] as VideoOutput).bg).toEqual(output.bg);
+    expect((rebuilt().outputs[0] as VideoOutput).tracks[0].name).toBe('Named');
+
+    doc.outputs[0] = { ...output, markers: undefined, bg: undefined };
+    (doc.outputs[0] as VideoOutput).tracks[0].name = undefined;
+    sendUpdate(ydoc, doc, last);
+    const yOutput = docMap.get('outputs')?.toArray()[0];
+    expect(yOutput.has('markers')).toBe(false);
+    expect(yOutput.has('bg')).toBe(false);
+    expect(yOutput.get('tracks').toArray()[0].has('name')).toBe(false);
+    expect((rebuilt().outputs[0] as VideoOutput).markers).toBeUndefined();
+    expect((rebuilt().outputs[0] as VideoOutput).bg).toBeUndefined();
+    expect((rebuilt().outputs[0] as VideoOutput).tracks[0].name).toBeUndefined();
+  });
+
+  it('keeps a legacy map without track, output or doc fields fieldless', () => {
+    const ydoc = new Y.Doc();
+    const doc = makeVideoDoc();
+    const last: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(ydoc, doc, last);
+
+    const docMap = ydoc.getMap(Y_DOC);
+    const rebuilt = rebuildDocFromY(docMap)!;
+    expect('brandProfileId' in rebuilt).toBe(false);
+    expect('characterReferences' in rebuilt).toBe(false);
+    expect('symbols' in rebuilt).toBe(false);
+    const output = rebuilt.outputs[0] as VideoOutput;
+    expect('markers' in output).toBe(false);
+    expect('bg' in output).toBe(false);
+    expect('name' in output.tracks[0]).toBe(false);
+    expect('muted' in output.tracks[0]).toBe(false);
+    expect('locked' in output.tracks[0]).toBe(false);
+    expect('hidden' in output.tracks[0]).toBe(false);
+  });
+
+  it('round-trips every DOC_SCALAR_KEYS entry', () => {
+    const author = new Y.Doc();
+    const doc = makeVideoDoc();
+    for (const key of DOC_SCALAR_KEYS) {
+      (doc as any)[key] = `probe-${key}`;
+    }
+    const lastAuthor: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(author, doc, lastAuthor);
+
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(author));
+    const rebuilt = rebuildDocFromY(peer.getMap(Y_DOC))!;
+    for (const key of DOC_SCALAR_KEYS) {
+      expect((rebuilt as any)[key]).toBe(`probe-${key}`);
+    }
+  });
+
+  it('synchronizes every doc, output and track schema key', () => {
+    const shapeKeys = (schema: unknown): string[] => {
+      const base = (schema as any)?._def?.schema ?? schema;
+      if (!base?.shape) throw new Error('schema has no object shape');
+      return Object.keys(base.shape);
+    };
+
+    const docKeys = shapeKeys(VideoDocStrictSchema);
+    const outputKeys = shapeKeys(StrictVideoOutputSchema);
+    const trackKeys = shapeKeys(StrictVideoTrackSchema);
+
+    const docHandled = new Set([
+      'version',
+      'mode',
+      'outputs',
+      'attribution',
+      ...DOC_SCALAR_KEYS,
+      ...DOC_JSON_KEYS,
+    ]);
+    const outputHandled = new Set([
+      'id',
+      'formatId',
+      'name',
+      'width',
+      'height',
+      'fps',
+      'durationMs',
+      'frozen',
+      'tracks',
+      ...OUTPUT_JSON_KEYS,
+    ]);
+    const trackHandled = new Set(['id', 'type', 'clips', ...TRACK_SCALAR_KEYS]);
+
+    expect(docKeys.filter((key) => !docHandled.has(key))).toEqual([]);
+    expect(outputKeys.filter((key) => !outputHandled.has(key))).toEqual([]);
+    expect(trackKeys.filter((key) => !trackHandled.has(key))).toEqual([]);
+
+    // The sync lists cannot reference a key the schema dropped.
+    expect([...DOC_SCALAR_KEYS, ...DOC_JSON_KEYS].filter((key) => !docKeys.includes(key))).toEqual([]);
+    expect(OUTPUT_JSON_KEYS.filter((key) => !outputKeys.includes(key))).toEqual([]);
+    expect(TRACK_SCALAR_KEYS.filter((key) => !trackKeys.includes(key))).toEqual([]);
   });
 
   it('applies remote documents through the trusted replacement path', () => {

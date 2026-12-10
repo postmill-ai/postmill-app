@@ -41,6 +41,9 @@ interface UseCollaborationOptions {
   onPeerImage?: (awareness: ImageAwareness[]) => void;
 }
 
+export const DOC_SCALAR_KEYS: (keyof DesignerDoc)[] = ['brandProfileId'];
+export const DOC_JSON_KEYS: (keyof DesignerDoc)[] = ['characterReferences', 'symbols'];
+
 const Y_DOC = 'doc';
 const Y_AWARENESS = 'awareness';
 const Y_MODE = 'mode';
@@ -201,6 +204,8 @@ function createOutputMap(): Y.Map<any> {
   return new Y.Map<any>();
 }
 
+export const OUTPUT_JSON_KEYS: (keyof VideoOutput)[] = ['markers', 'bg'];
+
 function syncOutputMap(
   m: Y.Map<any>,
   output: VideoOutput,
@@ -217,6 +222,14 @@ function syncOutputMap(
     setIfChanged(m, 'frozen', output.frozen);
   } else {
     deleteIfPresent(m, 'frozen');
+  }
+
+  for (const key of OUTPUT_JSON_KEYS) {
+    if (output[key]) {
+      setIfChanged(m, key, JSON.stringify(output[key]));
+    } else {
+      deleteIfPresent(m, key);
+    }
   }
 
   let yTracks = m.get('tracks') as Y.Array<Y.Map<any>> | undefined;
@@ -237,6 +250,16 @@ function createTrackMap(): Y.Map<any> {
   return new Y.Map<any>();
 }
 
+// Optional track fields — scalars, so they ride the track Y map directly.
+export const TRACK_SCALAR_KEYS: (keyof VideoTrack)[] = [
+  'gain',
+  'autoDuck',
+  'name',
+  'muted',
+  'locked',
+  'hidden',
+];
+
 function syncTrackMap(
   m: Y.Map<any>,
   track: VideoTrack,
@@ -245,16 +268,13 @@ function syncTrackMap(
   setIfChanged(m, 'id', track.id);
   setIfChanged(m, 'type', track.type);
 
-  if (track.gain !== undefined) {
-    setIfChanged(m, 'gain', track.gain);
-  } else {
-    deleteIfPresent(m, 'gain');
-  }
-
-  if (track.autoDuck !== undefined) {
-    setIfChanged(m, 'autoDuck', track.autoDuck);
-  } else {
-    deleteIfPresent(m, 'autoDuck');
+  for (const key of TRACK_SCALAR_KEYS) {
+    const val = track[key];
+    if (val !== undefined) {
+      setIfChanged(m, key, val);
+    } else {
+      deleteIfPresent(m, key);
+    }
   }
 
   let yClips = m.get('clips') as Y.Array<Y.Map<any>> | undefined;
@@ -423,6 +443,24 @@ export function syncVideoDocToY(
     doc.attribution ? JSON.stringify(doc.attribution) : null
   );
 
+  // Brand Kit resolution distinguishes "absent" (legacy default) from an
+  // explicit null (General Mode), so null is a real value here.
+  for (const key of DOC_SCALAR_KEYS) {
+    if (doc[key] !== undefined) {
+      setIfChanged(docMap, key, doc[key]);
+    } else {
+      deleteIfPresent(docMap, key);
+    }
+  }
+
+  for (const key of DOC_JSON_KEYS) {
+    if (doc[key]) {
+      setIfChanged(docMap, key, JSON.stringify(doc[key]));
+    } else {
+      deleteIfPresent(docMap, key);
+    }
+  }
+
   if (docMap.has(Y_DATA)) {
     docMap.delete(Y_DATA);
   }
@@ -444,7 +482,7 @@ export function syncVideoDocToY(
 
 function yToVideoOutput(m: Y.Map<any>): VideoOutput {
   const yTracks = m.get('tracks') as Y.Array<Y.Map<any>> | undefined;
-  return {
+  const output: VideoOutput = {
     id: m.get('id'),
     formatId: m.get('formatId'),
     name: m.get('name'),
@@ -455,17 +493,29 @@ function yToVideoOutput(m: Y.Map<any>): VideoOutput {
     frozen: m.get('frozen'),
     tracks: (yTracks?.toArray() ?? []).map(yToVideoTrack),
   };
+  for (const key of OUTPUT_JSON_KEYS) {
+    if (m.has(key)) {
+      try {
+        (output as any)[key] = JSON.parse(m.get(key));
+      } catch {}
+    }
+  }
+  return output;
 }
 
 function yToVideoTrack(m: Y.Map<any>): VideoTrack {
   const yClips = m.get('clips') as Y.Array<Y.Map<any>> | undefined;
-  return {
+  const track: VideoTrack = {
     id: m.get('id'),
     type: m.get('type'),
-    gain: m.get('gain'),
-    autoDuck: m.get('autoDuck'),
     clips: (yClips?.toArray() ?? []).map(yToVideoClip),
   };
+  for (const key of TRACK_SCALAR_KEYS) {
+    if (m.has(key)) {
+      (track as any)[key] = m.get(key);
+    }
+  }
+  return track;
 }
 
 function yToVideoClip(m: Y.Map<any>): VideoClip {
@@ -547,12 +597,28 @@ export function rebuildDocFromY(docMap: Y.Map<any>): DesignerDoc | null {
       }
     }
 
-    return {
+    const rebuilt: DesignerDoc = {
       version: docMap.get(Y_VERSION) ?? 2,
       mode: 'video',
       outputs: yOutputs.toArray().map(yToVideoOutput),
       attribution,
     };
+
+    for (const key of DOC_SCALAR_KEYS) {
+      if (docMap.has(key)) {
+        (rebuilt as any)[key] = docMap.get(key);
+      }
+    }
+
+    for (const key of DOC_JSON_KEYS) {
+      if (docMap.has(key)) {
+        try {
+          (rebuilt as any)[key] = JSON.parse(docMap.get(key));
+        } catch {}
+      }
+    }
+
+    return rebuilt;
   }
 
   // Image mode: legacy whole-doc JSON string preserved for back-compat.
