@@ -57,6 +57,7 @@ describe('Threads - comment capabilities', () => {
         data: [
           {
             id: 'reply-1',
+            user_id: 'threads-author-1',
             text: 'Great post!',
             username: 'follower',
             permalink: 'https://threads.net/@follower/post/1',
@@ -70,10 +71,19 @@ describe('Threads - comment capabilities', () => {
       const result = await provider.fetchComments('user-1', 'tok', 'thread-1', undefined, mockIntegration);
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0].platformCommentId).toBe('reply-1');
+      expect(result.comments[0].author.id).toBe('threads-author-1');
       expect(result.comments[0].author.name).toBe('follower');
       expect(result.comments[0].content).toBe('Great post!');
       expect(result.comments[0].likeCount).toBe(3);
       expect(result.comments[0].replyCount).toBe(1);
+    });
+
+    it('never uses the reply id as the author id', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        data: [{ id: 'reply-1', text: 'Great post!', username: 'follower' }],
+      }));
+      const result = await provider.fetchComments('user-1', 'tok', 'thread-1', undefined, mockIntegration);
+      expect(result.comments[0].author.id).toBe('');
     });
 
     it('includes cursor in URL when provided', async () => {

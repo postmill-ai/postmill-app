@@ -650,5 +650,79 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
+
+    it('marks a fetched comment authored by the connected account as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-comment',
+            author: { id: 'internal-1', name: 'Connected account' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('matches a LinkedIn page actor URN against the bare internal id', async () => {
+      const linkedinPagePost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'linkedin-page',
+          internalId: '123',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-linkedin-comment',
+            author: { id: 'urn:li:organization:123', name: 'Our page' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', linkedinPagePost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-linkedin-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('does not mark an external author as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'external-comment',
+            author: { id: 'someone-else', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'external-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
   });
 });

@@ -815,7 +815,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       const comments: SocialCommentDTO[] = (data || []).map((reply: any) => ({
         platformCommentId: reply.id,
         author: {
-          id: reply.id,
+          // Threads replies expose only the handle; the author id (when the
+          // API includes it) is the account id, never the reply id.
+          id: reply.user_id ? String(reply.user_id) : '',
           name: reply.username || '',
           username: reply.username,
         },
