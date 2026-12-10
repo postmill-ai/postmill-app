@@ -273,7 +273,9 @@ test.describe('composer — full UI walkthrough', () => {
     }
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
+    const moreChannels = page
+      .getByRole('tablist', { name: 'Post channels' })
+      .getByRole('button', { name: 'More channels', exact: true });
     await expect(moreChannels).toBeVisible();
     await moreChannels.click();
     await expect(page.getByRole('menu')).toBeVisible();
