@@ -766,6 +766,16 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
+                    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+                    if (!['.txt', '.md', '.csv'].includes(ext)) {
+                      e.target.value = '';
+                      setAddContent('');
+                      toaster.show(t('file_type_not_allowed', 'File type "{{fileType}}" is not allowed. Allowed types: {{allowedTypes}}', {
+                        fileType: ext,
+                        allowedTypes: '.txt, .md, .csv',
+                      }), 'warning');
+                      return;
+                    }
                     const reader = new FileReader();
                     reader.onload = (ev) => {
                       setAddContent(ev.target?.result as string || '');
