@@ -222,31 +222,31 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Your channels')).toBeNull();
   });
 
-  it('formats Home chart dates through the real English catalog', () => {
+  it('passes the original ISO date to the Home chart for current-year tooltips', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
-        series: { views: [{ date: '2026-11-17', value: 1 }] },
+        series: { views: [{ date: '2026-12-09', value: 1 }] },
       },
       isLoading: false,
     };
     render(<DashboardComponent />);
 
-    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('Nov 17');
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
   });
 
-  it('formats Home chart dates through the real Russian catalog without dayjs month names', () => {
+  it('preserves the ISO date when using the real Russian catalog', () => {
     mockOverview = {
       data: {
         kpis: [{ metric: 'views', format: 'number' }],
-        series: { views: [{ date: '2026-11-17', value: 1 }] },
+        series: { views: [{ date: '2026-12-09', value: 1 }] },
       },
       isLoading: false,
     };
     useCatalog('ru');
     render(<DashboardComponent />);
 
-    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('17.11');
+    expect(screen.getByTestId('line-chart').getAttribute('data-dates')).toBe('2026-12-09');
   });
 
   it('shows the setup notice to a member of an unfinished organization', () => {
