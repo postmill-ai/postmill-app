@@ -251,9 +251,8 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
   // set's id on success, or null when validation/save failed (the toast is
   // already shown). Shared by "Save" and by the platform-app "Connect" button,
   // which needs the set's id to bind the OAuth flow to it. `opts.enable`
-  // overrides the enabled flag for the save — direct-channel Connect enables
-  // the set up front because the connect initiation itself is gated on an
-  // enabled set (and direct sets hold no credentials to wait for).
+  // overrides the enabled flag for Connect flows whose initiation is gated on
+  // an enabled set.
   const saveConfig = useCallback(async (opts?: { enable?: boolean }): Promise<{ id: string | null } | null> => {
     const effEnabled = opts?.enable ?? enabled;
     if (!name.trim()) {
@@ -412,12 +411,13 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     [fetch, identifier, enabled, toaster, t, onSaved, onClose]
   );
 
-  // Token-provider connect (Telegram/LINE bot tokens): save the set, mint the
-  // state nonce, then either hand it to the interactive connect component
+  // Token-provider connect (Telegram/LINE bot tokens): save the set enabled
+  // (initiation rejects disabled sets), mint the state nonce, then either hand
+  // it to the interactive connect component
   // (Telegram's /connect-word discovery) or complete the token-validation
   // connect inline (LINE validates the token server-side — no user step).
   const handleTokenConnect = useCallback(async () => {
-    const saved = await saveConfig();
+    const saved = await saveConfig({ enable: true });
     if (!saved) return;
     const id = saved.id;
     if (!id) {
