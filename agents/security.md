@@ -117,6 +117,17 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
+## Collaboration design permissions
+
+- `/collaboration` rooms named `design_<id>` resolve an active, non-deleted design in the
+  authenticated organization before joining. Unknown, foreign, and unreadable designs are refused
+  with close code `4003`; members need `media:read` or `media:manage` to join.
+- Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
+  Read-only members still receive the initial document and peers' updates, but their outbound
+  updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
+  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
+  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
+
 ## Federation (Postmill ID)
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key
