@@ -7935,6 +7935,7 @@
   "oauth_failure": "Falha na conexão OAuth",
   "oauth_lost_context": "Não foi possível retomar a conexão — tente novamente.",
   "oauth_save_first": "Salve o Client ID e o Client Secret acima primeiro e depois conecte.",
+  "oauth_storage_unavailable": "O armazenamento do navegador não está disponível. Ative o armazenamento do site e tente novamente.",
   "oauth_success": "Provedor conectado com sucesso",
   "object_selection_failed": "Falha na seleção de objeto",
   "one_channel": "1 canal",

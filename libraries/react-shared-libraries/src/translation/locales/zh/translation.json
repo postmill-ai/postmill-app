@@ -7930,6 +7930,7 @@
   "oauth_failure": "OAuth 连接失败",
   "oauth_lost_context": "无法恢复连接 — 请重试。",
   "oauth_save_first": "请先在上方保存客户端 ID 和客户端密钥，然后连接。",
+  "oauth_storage_unavailable": "浏览器存储不可用。请启用网站存储后重试。",
   "oauth_success": "提供商已成功连接",
   "object_selection_failed": "对象选择失败",
   "one_channel": "1 个频道",

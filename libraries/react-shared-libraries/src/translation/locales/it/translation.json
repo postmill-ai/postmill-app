@@ -7935,6 +7935,7 @@
   "oauth_failure": "Connessione OAuth non riuscita",
   "oauth_lost_context": "Impossibile riprendere la connessione — riprova.",
   "oauth_save_first": "Salva prima ID client e segreto client qui sopra, poi connetti.",
+  "oauth_storage_unavailable": "Lo spazio di archiviazione del browser non è disponibile. Attiva l'archiviazione del sito e riprova.",
   "oauth_success": "Provider connesso con successo",
   "object_selection_failed": "Selezione oggetto non riuscita",
   "one_channel": "1 canale",

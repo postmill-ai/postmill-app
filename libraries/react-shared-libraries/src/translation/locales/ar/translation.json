@@ -8214,6 +8214,7 @@
   "oauth_failure": "فشل اتصال OAuth",
   "oauth_lost_context": "تعذّر استئناف الاتصال — يرجى إعادة المحاولة.",
   "oauth_save_first": "احفظ معرّف العميل وسر العميل أعلاه أولًا، ثم اتصل.",
+  "oauth_storage_unavailable": "مساحة تخزين المتصفح غير متاحة. فعّل تخزين الموقع وحاول مرة أخرى.",
   "oauth_success": "تم ربط المزوّد بنجاح",
   "object_selection_failed": "فشل تحديد الكائن",
   "one_channel": "قناة واحدة",
