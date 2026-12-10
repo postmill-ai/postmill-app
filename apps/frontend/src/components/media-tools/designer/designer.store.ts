@@ -811,7 +811,7 @@ export const createDesignerStore = (
       },
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
-        rawSet({ doc: nextDoc, isDirty: true });
+        rawSet({ doc: nextDoc, isDirty: true, selectedClip: null, selectedClips: [] });
         reconcileBuffersWithDoc(nextDoc);
       },
       adoptPersistedDoc: (sentDoc, persistedDoc) => {
@@ -1812,7 +1812,13 @@ export const createDesignerStore = (
         const { doc } = get();
         if (index < 0 || index >= doc.outputs.length) return;
         // Pages belong to an output; switching outputs always lands on page 1.
-        mutate({ currentOutput: index, currentPage: 0, selectedIds: [] });
+        mutate({
+          currentOutput: index,
+          currentPage: 0,
+          selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
+        });
       },
 
       setCurrentPage: (pageNumber) => {
@@ -2086,12 +2092,16 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         if (doc.outputs.length <= 1 || isOutputFrozen(doc.outputs[index])) return;
         const outs = doc.outputs.filter((_, i) => i !== index);
-        const nextOutput = Math.max(0, Math.min(currentOutput, outs.length - 1));
+        const nextOutput = index < currentOutput
+          ? currentOutput - 1
+          : Math.min(currentOutput, outs.length - 1);
         mutate({
           doc: { ...doc, outputs: outs },
           currentOutput: nextOutput,
           currentPage: clampPage({ ...doc, outputs: outs } as DesignerDoc, nextOutput, get().currentPage),
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: true,
         });
         get().pushHistory('remove_format');
@@ -2350,6 +2360,8 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: index,
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2371,6 +2383,8 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2389,6 +2403,8 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),

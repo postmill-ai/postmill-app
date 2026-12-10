@@ -4405,6 +4405,87 @@ describe('format rename and removal history', () => {
 });
 
 
+describe('output and clip selection reconciliation', () => {
+  const videoStore = () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'custom-b', name: 'B', width: 1280, height: 720 });
+    store.getState().addOutput({ formatId: 'custom-c', name: 'C', width: 640, height: 360 });
+    store.getState().setCurrentOutput(0);
+    return store;
+  };
+
+  const selectClip = (store: ReturnType<typeof createDesignerStore>, outputIndex: number, clipId = 'clip') => {
+    store.getState().setCurrentOutput(outputIndex);
+    const track = store.getState().doc.outputs[outputIndex].tracks[0];
+    store.getState().addClip(outputIndex, track.id, {
+      id: clipId, startMs: 0, endMs: 1000, src: '/movie.mp4',
+    } as never);
+    const selection = { outputIndex, trackId: track.id, clipId };
+    store.getState().setSelectedClip(selection);
+    return selection;
+  };
+
+  const expectClipSelectionCleared = (store: ReturnType<typeof createDesignerStore>) => {
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().selectedClips).toEqual([]);
+  };
+
+  it('preserves the active format after earlier removal, chooses a neighbor after active removal, and clears clips', () => {
+    const store = videoStore();
+    selectClip(store, 1);
+
+    store.getState().removeOutput(0);
+
+    expect(store.getState().currentOutput).toBe(0);
+    expect(store.getState().doc.outputs[0].name).toBe('B');
+    expectClipSelectionCleared(store);
+
+    selectClip(store, 0, 'second-clip');
+    store.getState().removeOutput(0);
+
+    expect(store.getState().currentOutput).toBe(0);
+    expect(store.getState().doc.outputs[0].name).toBe('C');
+    expectClipSelectionCleared(store);
+  });
+
+  it('clears primary and multi-clip selection when switching outputs', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+
+    store.getState().setCurrentOutput(1);
+
+    expectClipSelectionCleared(store);
+  });
+
+  it('clears clip selection when trusted replacement removes the selected clip', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+    const doc = store.getState().doc;
+
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: doc.outputs.map((output, index) => index === 0
+        ? { ...output, tracks: output.tracks.map((track) => ({ ...track, clips: [] })) }
+        : output),
+    });
+
+    expectClipSelectionCleared(store);
+  });
+
+  it.each(['undo', 'redo', 'jump'] as const)('clears clip selection during history navigation: %s', (action) => {
+    const store = videoStore();
+    const selection = selectClip(store, 0);
+    if (action === 'redo') store.getState().undo();
+    store.getState().setSelectedClip(selection);
+
+    if (action === 'jump') store.getState().jumpToHistory(0);
+    else store.getState()[action]();
+
+    expectClipSelectionCleared(store);
+  });
+});
+
 describe('unique output names', () => {
   it('deduplicates custom add, resize, and rename names while preserving the length cap', () => {
     const store = createDesignerStore();
