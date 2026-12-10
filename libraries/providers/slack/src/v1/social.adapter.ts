@@ -163,7 +163,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       throw new RefreshToken('slack', detail, {} as BodyInit, message);
     }
     if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
-      // Retryable; do not count a transient limit toward the circuit breaker.
+      // Retryable. Like any non-BadBody failure, it counts toward the
+      // circuit breaker in PostActivity.postSocial.
       throw new Error(message);
     }
     // Permanent rejection: non-retriable and must not trip the breaker.
