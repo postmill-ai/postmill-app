@@ -171,6 +171,22 @@ describe('BrandList', () => {
     expect(within(cardB).getByRole('link', { name: 'Add logo, colors, and font to complete the basics' })).toBeTruthy();
   });
 
+  it('keeps every direct child of the brand list in the listitem role', async () => {
+    renderList();
+
+    await screen.findByRole('img', { name: 'Brand A logo' });
+    const list = screen.getByRole('list', { name: 'Brands' });
+    const children = Array.from(list.children);
+
+    // Two brand cards plus the trailing "New brand" action — a button outside a
+    // listitem is what axe reports as aria-required-children.
+    expect(children).toHaveLength(3);
+    for (const child of children) {
+      expect(child.getAttribute('role')).toBe('listitem');
+    }
+    expect(within(list).getAllByRole('listitem')).toHaveLength(children.length);
+  });
+
   it('joins the missing basics with the language list separator', async () => {
     brandsState = {
       data: [brand({ id: 'brand-d', name: 'Brand D', logoFileIds: [], logoRoles: [], palette: [] })],
