@@ -20,6 +20,7 @@ import {
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -163,8 +164,8 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', (url: string) =>
-    fetch(url).then((r) => r.json())
+  const { data: campaignData } = useSWR('/campaigns', () =>
+    loadCampaignCatalog(fetch, (r) => r.json())
   );
   const campaigns = useMemo(
     () =>

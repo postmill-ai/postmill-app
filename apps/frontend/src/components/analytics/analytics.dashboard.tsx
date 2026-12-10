@@ -31,6 +31,7 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -61,8 +62,8 @@ interface CampaignListItem {
 // for the filter dropdown and the overview chart's campaign bands (6.5).
 const useAnalyticsCampaigns = () => {
   const fetch = useFetch();
-  return useSWR<CampaignListItem[]>('/campaigns', (url: string) =>
-    fetch(url).then((r: Response) => r.json())
+  return useSWR<CampaignListItem[]>('/campaigns', () =>
+    loadCampaignCatalog(fetch, (r) => r.json())
   );
 };
 

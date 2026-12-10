@@ -85,7 +85,7 @@ describe('CalendarWeekProvider undated draft failures', () => {
         });
       }
       if (path === '/posts/tags') return response(true, { tags: [] });
-      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path.startsWith('/campaigns?') || path === '/sets') return response(true, []);
       if (path === '/signatures/default') return response(true, null);
       throw new Error(`Unexpected request: ${path}`);
     });
