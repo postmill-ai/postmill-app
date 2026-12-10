@@ -109,12 +109,12 @@ describe('AlertsSection', () => {
     expect(link.getAttribute('href')).toContain('focusPost=post-9');
   });
 
-  it('deep-links the metric view consistently with the bell notification', () => {
+  it('deep-links View metric to the Overview drill-down', () => {
     stub({ data: [row()] });
     render(<AlertsSection />);
     const link = screen.getByText('View metric') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe(
-      '/analytics?tab=insights&section=alerts&integrations=int-1&metric=impressions'
+      '/analytics?tab=overview&integrations=int-1&metric=impressions'
     );
   });
 
