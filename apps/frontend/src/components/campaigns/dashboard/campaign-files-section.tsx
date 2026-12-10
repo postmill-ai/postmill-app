@@ -21,6 +21,7 @@ import {
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 
 const formatDate = (d: string, format: string) => {
   try {
@@ -144,7 +145,7 @@ export const CampaignFilesSection: FC<{
   const toaster = useToaster();
   const modal = useModals();
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const { data: files, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
+  const { data: files, error, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
 
   const { data: integrations } = useSWR<Integrations[]>(
     '/integrations/list',
@@ -322,6 +323,11 @@ export const CampaignFilesSection: FC<{
         <div className="text-[13px] text-newTableText text-center py-[24px]">
           {t('loading', 'Loading')}
         </div>
+      ) : error && !files ? (
+        <ErrorState
+          title={t('failed_to_load_campaign_files', 'Failed to load campaign files')}
+          onRetry={() => mutateFiles()}
+        />
       ) : count === 0 ? (
         <div className="text-[13px] text-newTableText text-center py-[24px]">
           {t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')}

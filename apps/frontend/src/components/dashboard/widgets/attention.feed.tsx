@@ -4,7 +4,7 @@ import { FC, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAttention, AttentionItemDto } from '../hooks/useAttention';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { EmptyState, ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -287,10 +287,20 @@ const AllClear: FC = () => {
 };
 
 export const AttentionFeed: FC = () => {
-  const { data, isLoading, retryPost, dismissAnomaly } = useAttention();
+  const { data, error, isLoading, mutate, retryPost, dismissAnomaly } = useAttention();
+  const t = useT();
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;
+  }
+
+  if (error && !data) {
+    return (
+      <ErrorState
+        title={t('attention_fetch_failed', 'Failed to load attention')}
+        onRetry={() => mutate()}
+      />
+    );
   }
 
   const items = data?.items ?? [];

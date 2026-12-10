@@ -97,6 +97,21 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText('channel gap')).toBeTruthy();
   });
 
+  it('shows a retryable error instead of no recommendations after an initial failure', () => {
+    const mutate = vi.fn();
+    mockUseRecommendations.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to fetch recommendations'),
+      isLoading: false,
+      mutate,
+    });
+    render(<RecommendationsStrip />);
+
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('renders an empty state when there are no recommendations', () => {
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [] },

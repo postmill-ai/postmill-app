@@ -118,6 +118,29 @@ describe('KpiStrip', () => {
     expect(screen.getAllByTestId('area-chart').length).toBe(1);
   });
 
+  it('shows a retryable error instead of zero KPIs after an initial summary failure', () => {
+    const summaryMutate = vi.fn();
+    const overviewMutate = vi.fn();
+    mockUseDashboardSummary.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load summary'),
+      isLoading: false,
+      mutate: summaryMutate,
+    });
+    mockUseOverview.mockReturnValue({
+      data: { kpis: [makeKpi()] },
+      isLoading: false,
+      mutate: overviewMutate,
+    });
+
+    render(<KpiStrip {...defaultProps} />);
+
+    expect(screen.queryByTestId('kpi-tile-Published (7d)')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(summaryMutate).toHaveBeenCalledTimes(1);
+    expect(overviewMutate).toHaveBeenCalledTimes(1);
+  });
+
   it('falls back to integration count when channel count is missing from summary', () => {
     mockUseDashboardSummary.mockReturnValue({
       data: {

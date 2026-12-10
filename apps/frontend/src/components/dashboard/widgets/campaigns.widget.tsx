@@ -4,7 +4,7 @@ import { FC, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
 import { useDashboardCampaigns, CampaignSummary } from '../hooks/useDashboardCampaigns';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { EmptyState, ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
 import { TagIcon } from '@postmill-ai/frontend/components/ui/icons';
@@ -61,9 +61,17 @@ const GoalBar: FC<{ target: number; current: number; metric: string }> = ({
 export const CampaignsWidget: FC = () => {
   const router = useRouter();
   const t = useT();
-  const { data: campaigns, isLoading } = useDashboardCampaigns(4);
+  const { data: campaigns, error, isLoading, mutate } = useDashboardCampaigns(4);
 
   if (isLoading) return <TabSkeleton variant="list" />;
+  if (error && !campaigns) {
+    return (
+      <ErrorState
+        title={t('failed_to_load_campaigns', 'Failed to load campaigns')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
   if (!campaigns?.length) {
     return (
       <EmptyState

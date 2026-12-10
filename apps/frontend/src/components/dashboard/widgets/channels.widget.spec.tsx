@@ -60,6 +60,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: () => <div data-testid="tab-skeleton" />,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
   EmptyState: ({
     title,
     description,
@@ -118,6 +124,20 @@ describe('ChannelsWidget', () => {
     expect(screen.getByText('No channels connected')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
     expect(mocks.addChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retryable error instead of an empty account after an initial failure', () => {
+    mocks.integrationResult = {
+      data: undefined,
+      error: new Error('Failed to load channels'),
+      isLoading: false,
+      mutate: mocks.mutate,
+    };
+    render(<ChannelsWidget />);
+
+    expect(screen.queryByText('No channels connected')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mocks.mutate).toHaveBeenCalledTimes(1);
   });
 
   it('shows clean platform names, account names, and each channel status', () => {

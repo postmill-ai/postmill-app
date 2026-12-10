@@ -6,7 +6,7 @@ import {
   useRecommendations,
   RecommendationItem,
 } from '@postmill-ai/frontend/components/analytics/hooks/useRecommendations';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -28,9 +28,17 @@ const priorityClass = (priority: number) => {
 export const RecommendationsStrip: FC = () => {
   const router = useRouter();
   const t = useT();
-  const { data, isLoading } = useRecommendations();
+  const { data, error, isLoading, mutate } = useRecommendations();
 
   if (isLoading) return <TabSkeleton variant="list" />;
+  if (error && !data) {
+    return (
+      <ErrorState
+        title={t('recommendations_fetch_failed', 'Failed to fetch recommendations')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
 
   const items: RecommendationItem[] = data?.recommendations?.slice(0, 4) ?? [];
 
