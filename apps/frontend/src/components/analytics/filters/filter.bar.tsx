@@ -11,6 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { DatePicker } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -109,6 +110,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   exportSlot,
 }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const [open, setOpen] = useState(false);
   const [win, setWin] = useState<WindowMode>(() => inferWindow(from, to));
   const [customOpen, setCustomOpen] = useState(false);
@@ -161,10 +163,13 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ ...rangeFor(mode, newDayjs()), compare });
   }, [win, compare, onRangeChange]);
 
-  const displayText = useMemo(() => formatAnalyticsRange(from, to), [from, to]);
+  const displayText = useMemo(
+    () => formatAnalyticsRange(from, to, language),
+    [from, to, language]
+  );
   const previousDisplayText = useMemo(
-    () => formatPreviousAnalyticsRange(from, to),
-    [from, to]
+    () => formatPreviousAnalyticsRange(from, to, language),
+    [from, to, language]
   );
 
   // --- Applied filters (chips) ----------------------------------------------

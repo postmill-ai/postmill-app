@@ -1,7 +1,12 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
+
+afterEach(() => {
+  i18next.resolvedLanguage = 'en';
+});
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -73,6 +78,22 @@ describe('AnalyticsFilterBar', () => {
     expect(
       view.getByRole('button', { name: 'Filter (1 applied)' })
     ).toBeTruthy();
+  });
+
+  it('reformats memoized ranges when the UI language changes', () => {
+    i18next.resolvedLanguage = 'en';
+    const view = render(
+      <AnalyticsFilterBar {...props} from="2026-11-01" to="2026-11-20" compare />
+    );
+    expect(view.getAllByText('Nov 1 – Nov 20, 2026').length).toBeGreaterThan(0);
+
+    i18next.resolvedLanguage = 'ru';
+    view.rerender(
+      <AnalyticsFilterBar {...props} from="2026-11-01" to="2026-11-20" compare />
+    );
+
+    expect(view.getAllByText('1 нояб. – 20 нояб. 2026 г.').length).toBeGreaterThan(0);
+    expect(view.getByText('vs 12 окт. – 31 окт. 2026 г.')).toBeTruthy();
   });
 
   it('enables Clear all for a date-only filter and resets the date range', () => {
