@@ -58,9 +58,9 @@ export const freezeFrameAt = (
   const resumedMotionPath = resumePoint < original.endMs
     ? splitMotionPath(original.motionPath, resumeOffsetMs, durationMs).second
     : undefined;
-  const frozenSourceMs = curveSplit
-    ? sourceTimeForClipTime(original, splitPoint - original.startMs)
-    : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
+  // The source frame under the playhead — the clip's speed/curve/reverse
+  // mapping, not an elapsed-time guess.
+  const frozenSourceMs = sourceTimeForClipTime(original, cutOffsetMs);
   const frozenAppearance = original.keyframes?.length || original.motionPath
     ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
     : undefined;
@@ -75,7 +75,9 @@ export const freezeFrameAt = (
     transitionOut: undefined,
     ...(curveSplit
       ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
-      : {}),
+      : original.reverse
+        ? { trimInMs: frozenSourceMs }
+        : {}),
   };
   const freeze: VideoClip = {
     ...original,
@@ -124,7 +126,9 @@ export const freezeFrameAt = (
             speedCurve: resumeCurveSplit.second.speedCurve,
             trimInMs: resumeCurveSplit.second.trimInMs,
           }
-        : { trimInMs: sourceTimeForClipTime(original, resumePoint - original.startMs) }),
+        : original.reverse
+          ? {}
+          : { trimInMs: sourceTimeForClipTime(original, resumeOffsetMs) }),
     });
   }
 
