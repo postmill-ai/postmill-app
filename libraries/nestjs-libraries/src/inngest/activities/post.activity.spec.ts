@@ -18,6 +18,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 // Minimal constructor stub — the methods under test only touch a handful of deps.
 const build = (over: Partial<Record<string, any>> = {}) => {
@@ -30,7 +34,10 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
+    _channelEgressService: {
+      resolve: vi.fn().mockResolvedValue(undefined),
+      run: vi.fn(async (_integration: any, operation: () => any) => operation()),
+    },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,
@@ -271,6 +278,93 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
       )
     ).rejects.toThrow(/does not support polls/);
     expect(postSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('PostActivity non-root channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerVersion: 'v1',
+    providerConfigId: 'config-1',
+    internalId: 'internal-1',
+    token: 'token-1',
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher' };
+  const channelEgressService = () => ({
+    run: vi.fn(async (_integration: any, operation: () => any) =>
+      runWithVpnDispatcher(dispatcher, operation)
+    ),
+  });
+
+  it('publishes thread comments inside the channel VPN context', async () => {
+    let observedDispatcher: any;
+    const comment = vi.fn(async () => {
+      observedDispatcher = getVpnDispatcher();
+      return [{ postId: 'comment-1', releaseURL: 'https://x/comment-1' }];
+    });
+    const egress = channelEgressService();
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ editor: 'normal', comment }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn(async () => []),
+      },
+    });
+
+    await activity.postComment('root-release', undefined, integration, [
+      { id: 'post-1', content: 'comment', settings: '{}', image: '[]' } as any,
+    ]);
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(observedDispatcher).toBe(dispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it('publishes the first comment inside the channel VPN context', async () => {
+    let observedDispatcher: any;
+    const comment = vi.fn(async () => {
+      observedDispatcher = getVpnDispatcher();
+      return [{ postId: 'first-comment', releaseURL: 'https://x/first-comment' }];
+    });
+    const egress = channelEgressService();
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ editor: 'normal', comment }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+    await activity.postFirstComment('root-release', integration, 'first comment', {});
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(observedDispatcher).toBe(dispatcher);
+  });
+
+  it('refreshes a publishing token inside the channel VPN context', async () => {
+    const egress = channelEgressService();
+    const refresh = vi.fn(async () => ({
+      accessToken: 'rotated',
+      dispatcher: getVpnDispatcher(),
+    }));
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ refreshWait: false }),
+      },
+      _refreshIntegrationService: { refresh },
+    });
+
+    const result = await activity.refreshTokenWithCause(integration, 'expired');
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(result).toEqual({ accessToken: 'rotated', dispatcher });
   });
 });
 
