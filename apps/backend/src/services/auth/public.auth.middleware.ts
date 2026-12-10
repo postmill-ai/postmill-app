@@ -15,6 +15,47 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 //   the app routes, mutations protected by CsrfMiddleware.
 export type PublicAuthSource = 'api-key' | 'oauth' | 'cookie';
 
+// Public GET routes that are writes in disguise: they start a flow, persist
+// state, or otherwise mutate the organization. OAuth clients must hold the
+// write scope for these exactly as for a mutating verb. API keys have no
+// scopes, so this only narrows OAuth grants. Keep this list in sync with the
+// controllers mounted behind PublicAuthMiddleware in public.api.module.ts.
+const WRITE_LIKE_GET_ROUTES: RegExp[] = [
+  // GET /public/v1/social/:integration starts a channel OAuth connect flow and
+  // stores the connect/reconnect state; completing consent adds or reconnects
+  // a channel on the organization.
+  // Case-insensitive: Express matches routes case-insensitively by default, so
+  // the middleware must recognise the same paths the router does.
+  /^\/public\/v1\/social\/[^/]+\/?$/i,
+];
+
+// Writes are mutating verbs plus the GET routes above. Express routes HEAD to
+// the matching GET handler, so HEAD on a write-like GET can start the flow too.
+// OPTIONS is a preflight and never reaches the handler.
+function isWriteRequest(req: Request): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'OPTIONS') return false;
+  if (!['GET', 'HEAD'].includes(method)) return true;
+
+  let pathname = req.path || '';
+  if (!pathname) {
+    pathname = (req.originalUrl || req.url || '').split('?')[0];
+  }
+  // Match the raw and the decoded path. Express matches the raw path, so a
+  // caller can hide a segment separator behind an escape (`%2F`); testing the
+  // raw path as well keeps this check fail-closed for those spellings.
+  const candidates = [pathname];
+  try {
+    const decoded = decodeURIComponent(pathname);
+    if (decoded !== pathname) candidates.push(decoded);
+  } catch {
+    // Malformed escapes cannot match a registered route; use the raw path.
+  }
+  return WRITE_LIKE_GET_ROUTES.some((route) =>
+    candidates.some((candidate) => route.test(candidate))
+  );
+}
+
 @Injectable()
 export class PublicAuthMiddleware implements NestMiddleware {
   constructor(
@@ -50,16 +91,14 @@ export class PublicAuthMiddleware implements NestMiddleware {
         }
 
         // 1.1: enforce the consented OAuth scopes instead of granting blanket
-        // SUPERADMIN. Reject writes (any mutating HTTP verb) when the token was
+        // SUPERADMIN. Reject writes — mutating HTTP verbs AND the GET routes
+        // that mutate state (see WRITE_LIKE_GET_ROUTES) — when the token was
         // not granted the write scope.
         const scopes = (authorization.scope || '')
           .split(/[\s,]+/)
           .map((s) => s.trim())
           .filter(Boolean);
-        const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(
-          (req.method || 'GET').toUpperCase()
-        );
-        if (isWrite && !scopes.includes('mcp:posts:write')) {
+        if (isWriteRequest(req) && !scopes.includes('mcp:posts:write')) {
           res.status(HttpStatus.FORBIDDEN).json({
             msg: 'Insufficient OAuth scope: mcp:posts:write required',
           });
