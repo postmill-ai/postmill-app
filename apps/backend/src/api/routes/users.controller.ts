@@ -311,10 +311,13 @@ export class UsersController {
 
   @Post('/logout')
   async logout(
-    @GetUserFromRequest() user: User,
+    @Req() req: Request,
     @Res({ passthrough: true }) response: Response
   ) {
-    await this._authService.revokeAllSessions(user.id);
+    await this._authService.revokeCurrentSession(
+      (req.headers.auth || req.cookies.auth) as string,
+      req.cookies?.refresh_token
+    );
     response.header('logout', 'true');
     response.cookie('auth', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),

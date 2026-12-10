@@ -90,6 +90,10 @@ export class UsersService {
     return this._usersRepository.getSessionById(id);
   }
 
+  extendSession(userId: string, id: string, expiresAt: Date) {
+    return this._usersRepository.extendSession(id, userId, expiresAt);
+  }
+
   findSessionByTokenHash(tokenHash: string) {
     return this._usersRepository.findSessionByTokenHash(tokenHash);
   }

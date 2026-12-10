@@ -28,7 +28,7 @@ import { startMcp } from '@postmill-ai/nestjs-libraries/chat/start.mcp';
 import { isDev } from '@postmill-ai/helpers/utils/is.dev';
 import { CollaborationGateway } from './services/collaboration/collaboration.gateway';
 import { AiDesignerGateway } from './api/gateways/ai-designer.gateway';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { authenticateCollaborationToken } from './services/collaboration/collaboration.auth';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { createGracefulShutdown } from './services/graceful-shutdown';
@@ -234,20 +234,9 @@ async function start() {
     const collabGateway = app.get(CollaborationGateway);
     const usersService = app.get(UsersService);
     const organizationService = app.get(OrganizationService);
-    collabGateway.initialize(server, async (token: string) => {
-      try {
-        const payload = AuthService.verifyJWT(token) as { id: string; exp?: number } | null;
-        // Session tokens must carry `exp` (v1.0.0) — legacy exp-less JWTs are rejected.
-        if (!payload?.id || typeof payload.exp !== 'number') return null;
-        const user = await usersService.getUserById(payload.id);
-        if (!user) return null;
-        const orgs = await organizationService.getOrgsByUserId(user.id);
-        if (!orgs?.length) return null;
-        return { userId: user.id, orgId: orgs[0].id };
-      } catch {
-        return null;
-      }
-    });
+    collabGateway.initialize(server, (token: string) =>
+      authenticateCollaborationToken(token, usersService, organizationService)
+    );
 
     Logger.log(`🚀 Backend is running on: http://localhost:${port}`);
   } catch (e) {

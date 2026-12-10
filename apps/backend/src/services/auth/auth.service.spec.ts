@@ -119,6 +119,7 @@ describe('AuthService (backend)', () => {
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
       revokeSession: vi.fn().mockResolvedValue(undefined),
       rotateSessionToken: vi.fn().mockResolvedValue(undefined),
+      extendSession: vi.fn().mockResolvedValue({ count: 1 }),
       getUserSessions: vi.fn(),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
@@ -159,10 +160,15 @@ describe('AuthService (backend)', () => {
   // ── Sessions ──
 
   describe('createSession', () => {
-    it('stores only the sha256 hash and returns the raw token', async () => {
-      const raw = await service.createSession('user-1', '1.2.3.4', 'UA');
+    it('stores only the sha256 hash and returns the raw token with its session ID', async () => {
+      const { refreshToken: raw, sessionId } = await service.createSession(
+        'user-1',
+        '1.2.3.4',
+        'UA'
+      );
 
       expect(raw).toMatch(/^[0-9a-f]{128}$/); // 64 random bytes, hex
+      expect(sessionId).toBe('session-1');
       expect(usersService.createSession).toHaveBeenCalledTimes(1);
 
       const stored = usersService.createSession.mock.calls[0][0];
@@ -178,7 +184,7 @@ describe('AuthService (backend)', () => {
     it('generates a unique token per session', async () => {
       const a = await service.createSession('user-1', 'ip', 'ua');
       const b = await service.createSession('user-1', 'ip', 'ua');
-      expect(a).not.toBe(b);
+      expect(a.refreshToken).not.toBe(b.refreshToken);
     });
   });
 
@@ -202,6 +208,9 @@ describe('AuthService (backend)', () => {
         sha256(oldToken)
       );
       expect(result.jwt).toBe('jwt:user-1');
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
       expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
       expect(result.refreshToken).not.toBe(oldToken);
 
@@ -213,6 +222,24 @@ describe('AuthService (backend)', () => {
       expect(prevHash).toBe('current-hash');
       expect(ip).toBe('5.6.7.8');
       expect(ua).toBe('UA2');
+      expect(usersService.extendSession).toHaveBeenCalledWith(
+        'user-1',
+        'session-1',
+        expect.any(Date)
+      );
+      const extendedExpiry = usersService.extendSession.mock.calls[0][2];
+      expect(dayjs(extendedExpiry).diff(dayjs(), 'day')).toBeGreaterThanOrEqual(29);
+    });
+
+    it('does not issue tokens when the session cannot be extended', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.extendSession.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.refreshAccessToken('current-token', 'ip', 'ua')
+      ).rejects.toThrow('Session is no longer active');
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown hash that matches no live or rotated session', async () => {
@@ -342,6 +369,91 @@ describe('AuthService (backend)', () => {
         'user-1',
         'session-1'
       );
+    });
+  });
+
+  describe('revokeCurrentSession', () => {
+    it('revokes only the session bound to the JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        sid: 'session-1',
+      });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-1',
+      });
+
+      await service.revokeCurrentSession('bound-jwt', 'other-refresh-token');
+
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'user-1',
+        'session-1'
+      );
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it("revokes the admin's own session during impersonation", async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'admin-1',
+        sid: 'admin-session',
+      });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'admin-session',
+        userId: 'admin-1',
+      });
+
+      await service.revokeCurrentSession('admin-jwt');
+
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'admin-1',
+        'admin-session'
+      );
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('revokes only the refresh-cookie session for a legacy JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'legacy-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await service.revokeCurrentSession('legacy-jwt', 'refresh-cookie');
+
+      expect(usersService.findSessionByTokenHash).toHaveBeenCalledWith(
+        sha256('refresh-cookie')
+      );
+      expect(usersService.revokeSession).toHaveBeenCalledWith(
+        'user-1',
+        'legacy-session'
+      );
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke a legacy refresh-cookie session owned by another user', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'other-session',
+        userId: 'user-2',
+        revokedAt: null,
+      });
+
+      await service.revokeCurrentSession('legacy-jwt', 'refresh-cookie');
+
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke anything for a legacy JWT without a refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+
+      await service.revokeCurrentSession('legacy-jwt');
+
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
   });
 
@@ -622,6 +734,9 @@ describe('AuthService (backend)', () => {
       expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.not.objectContaining({ password: expect.anything() })
+      );
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
       );
     });
   });
@@ -1021,22 +1136,84 @@ describe('AuthService (backend)', () => {
   });
 
   describe('activate', () => {
-    it('activates a pending user and returns a fresh jwt', async () => {
+    it('activates a pending user and returns a fresh session-bound jwt', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        sid: 'session-1',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-1',
+        revokedAt: null,
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
+
+      const result = await service.activate('code', 'visitor-1');
+
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(result).toBe('jwt:user-1');
+      // The session JWT must be signed from the fresh DB row — never the
+      // verified activation payload, whose exp claim makes sign({expiresIn})
+      // throw (live-probed 500 on prod before this fix).
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-1'
+      );
+    });
+
+    it('binds a pre-binding activation link to a new session', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
-      const result = await service.activate('code', 'visitor-1');
+      await service.activate('code', 'visitor-1');
 
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
-      expect(result).toBe('jwt:user-1');
-      // The session JWT must be signed from the fresh DB row — never the
-      // verified activation payload, whose exp claim makes sign({expiresIn})
-      // throw (live-probed 500 on prod before this fix).
-      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      expect(usersService.getSessionById).not.toHaveBeenCalled();
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
+      );
+    });
+
+    it('binds activation to a new session when the registration session was revoked', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        sid: 'session-revoked',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-revoked',
+        userId: 'user-1',
+        revokedAt: new Date(),
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
+
+      await service.activate('code', 'visitor-1');
+
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-revoked');
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
+      );
     });
 
     it('returns false when the account was already activated meanwhile', async () => {
@@ -1185,10 +1362,15 @@ describe('AuthService (backend)', () => {
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
-      expect(await service.checkExists('GITHUB', 'code')).toEqual({
+      const result = await service.checkExists('GITHUB', 'code');
+      expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
       });
+      expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {

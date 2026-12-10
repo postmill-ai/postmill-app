@@ -336,12 +336,15 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
-    const { jwt, token, userId, emailRequired } = await this._authService.checkExists(
-      provider,
-      code,
-      redirect_uri,
-      state
-    );
+    const { jwt, token, refreshToken, userId, emailRequired } =
+      await this._authService.checkExists(
+        provider,
+        code,
+        redirect_uri,
+        state,
+        ip,
+        userAgent
+      );
 
     if (token) {
       // emailRequired is set when the provider returned no email (e.g. Apple
@@ -361,8 +364,7 @@ export class AuthController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (userId) {
-      const refreshToken = await this._authService.createSession(userId, ip, userAgent);
+    if (userId && refreshToken) {
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'

@@ -3,6 +3,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Organization, User } from '@prisma/client';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 /**
  * Lightweight membership row returned by org-resolution queries.
@@ -36,6 +37,9 @@ export interface ResolvedAuthContext {
    * transports can perform sliding re-issue without verifying twice.
    */
   expiresAt?: number;
+  /** Backing session expiry in milliseconds, used to bound sliding renewal. */
+  sessionExpiresAt?: number;
+  sessionId?: string;
   /**
    * True when the caller is a super-admin impersonating another user/org.
    * HTTP middleware uses this to skip sliding JWT re-issue (the original
@@ -72,9 +76,12 @@ export class AuthContextResolver {
       return { ok: false, reason: 'missing_auth' };
     }
 
-    let payload: (User & { exp?: number }) | null;
+    let payload: (User & { exp?: number; sid?: string }) | null;
     try {
-      payload = AuthService.verifyJWT(input.jwt) as (User & { exp?: number }) | null;
+      payload = AuthService.verifyJWT(input.jwt) as (User & {
+        exp?: number;
+        sid?: string;
+      }) | null;
     } catch {
       return { ok: false, reason: 'invalid_jwt' };
     }
@@ -84,6 +91,13 @@ export class AuthContextResolver {
     // re-issues tokens well before expiry, so a missing exp means a pre-v1
     // or foreign token.
     if (!payload?.id || typeof payload.exp !== 'number') {
+      return { ok: false, reason: 'invalid_jwt' };
+    }
+
+    const session = payload.sid
+      ? await getValidSession(this._users, payload.id, payload.sid)
+      : null;
+    if (payload.sid && !session) {
       return { ok: false, reason: 'invalid_jwt' };
     }
 
@@ -137,6 +151,8 @@ export class AuthContextResolver {
         isSuperAdmin,
         roleKey,
         expiresAt: payload.exp,
+        sessionExpiresAt: session?.expiresAt.getTime(),
+        sessionId: payload.sid,
         impersonated,
       },
     };

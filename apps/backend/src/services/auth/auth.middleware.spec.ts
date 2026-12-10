@@ -10,6 +10,10 @@ vi.mock('@postmill-ai/nestjs-libraries/auth/auth-context.resolver', () => ({
   AuthContextResolver: class {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/users/users.service', () => ({
+  UsersService: class {},
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/services/exception.filter', () => ({
   HttpForbiddenException: class HttpForbiddenException extends Error {
     constructor() {
@@ -19,6 +23,7 @@ vi.mock('@postmill-ai/nestjs-libraries/services/exception.filter', () => ({
 }));
 
 import { AuthMiddleware, removeAuth } from './auth.middleware';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 
 type MockResponse = Response & {
@@ -105,12 +110,14 @@ describe('AuthMiddleware', () => {
   const originalNotSecured = process.env.NOT_SECURED;
   const originalNodeEnv = process.env.NODE_ENV;
   let resolver: { resolve: ReturnType<typeof vi.fn> };
+  let usersService: { extendSession: ReturnType<typeof vi.fn> };
   let middleware: AuthMiddleware;
   let next: NextFunction;
 
   beforeEach(() => {
     resolver = { resolve: vi.fn() };
-    middleware = new AuthMiddleware(resolver as any);
+    usersService = { extendSession: vi.fn().mockResolvedValue({ count: 1 }) };
+    middleware = new AuthMiddleware(resolver as any, usersService as any);
     next = vi.fn();
   });
 
@@ -121,6 +128,8 @@ describe('AuthMiddleware', () => {
       process.env.NOT_SECURED = originalNotSecured;
     }
     process.env.NODE_ENV = originalNodeEnv;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('throws HttpForbiddenException and clears the auth cookie when no auth is present', async () => {
@@ -213,12 +222,14 @@ describe('AuthMiddleware', () => {
   it('re-issues the auth cookie with Secure flags in production even when NOT_SECURED is set', async () => {
     process.env.NOT_SECURED = 'true';
     process.env.NODE_ENV = 'production';
+    const signJWT = vi.spyOn(AuthService, 'signJWT').mockReturnValue('renewed-jwt');
     resolver.resolve.mockResolvedValue({
       ok: true,
       context: {
         user: { id: 'user-1' },
         org: { id: 'org-1' },
         impersonated: false,
+        sessionId: 'session-1',
         expiresAt: Math.floor(Date.now() / 1000),
       },
     });
@@ -228,9 +239,12 @@ describe('AuthMiddleware', () => {
     await middleware.use(req, res, next);
 
     expect(next).toHaveBeenCalledTimes(1);
+    expect(signJWT).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1', sid: 'session-1' }),
+    );
     expect(res.cookie).toHaveBeenCalledWith(
       'auth',
-      expect.any(String),
+      'renewed-jwt',
       expect.objectContaining({ secure: true, httpOnly: true, sameSite: 'none' })
     );
     // Sliding re-issue also rotates the CSRF token.
@@ -239,6 +253,83 @@ describe('AuthMiddleware', () => {
       expect.any(String),
       expect.objectContaining({ secure: true, sameSite: 'none' })
     );
+  });
+
+  it('renews and extends a session near expiry even when the JWT has 20 days left', async () => {
+    const now = new Date('2026-01-01T00:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    vi.spyOn(AuthService, 'signJWT').mockReturnValue('renewed-jwt');
+    resolver.resolve.mockResolvedValue({
+      ok: true,
+      context: {
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        impersonated: false,
+        sessionId: 'session-1',
+        expiresAt: Math.floor(now.getTime() / 1000) + 20 * 24 * 60 * 60,
+        sessionExpiresAt: now.getTime() + 24 * 60 * 60 * 1000,
+      },
+    });
+    const req = mockReq({ headers: { auth: 'jwt' } });
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(usersService.extendSession).toHaveBeenCalledWith(
+      'user-1',
+      'session-1',
+      new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+    );
+    expect(res.cookie).toHaveBeenCalledWith(
+      'auth',
+      'renewed-jwt',
+      expect.any(Object)
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not issue a renewed JWT when guarded session extension fails', async () => {
+    const signJWT = vi.spyOn(AuthService, 'signJWT');
+    usersService.extendSession.mockResolvedValue({ count: 0 });
+    resolver.resolve.mockResolvedValue({
+      ok: true,
+      context: {
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        impersonated: false,
+        sessionId: 'session-1',
+        expiresAt: Math.floor(Date.now() / 1000),
+        sessionExpiresAt: Date.now() + 60_000,
+      },
+    });
+    const req = mockReq({ headers: { auth: 'jwt' } });
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(signJWT).not.toHaveBeenCalled();
+    expect(res.cookie).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not sliding-renew a legacy token with no session binding', async () => {
+    resolver.resolve.mockResolvedValue({
+      ok: true,
+      context: {
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        impersonated: false,
+        expiresAt: Math.floor(Date.now() / 1000),
+      },
+    });
+    const req = mockReq({ headers: { auth: 'legacy-jwt' } });
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.cookie).not.toHaveBeenCalled();
   });
 
   it('skips re-issue entirely for impersonated contexts', async () => {

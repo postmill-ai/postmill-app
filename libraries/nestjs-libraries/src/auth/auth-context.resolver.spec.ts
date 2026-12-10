@@ -50,6 +50,7 @@ const makeOrg = (
 const makeServices = () => {
   const users = {
     getUserById: vi.fn(),
+    getSessionById: vi.fn(),
   } as any;
   const orgs = {
     getUserOrg: vi.fn(),
@@ -65,6 +66,9 @@ describe('AuthContextResolver', () => {
       if (token === 'valid-token') {
         return { id: 'user-1', exp: 1_000_000_000_000 } as any;
       }
+      if (token === 'bound-token') {
+        return { id: 'user-1', sid: 'session-1', exp: 1_000_000_000_000 } as any;
+      }
       if (token === 'valid-no-exp') {
         return { id: 'user-1' } as any;
       }
@@ -76,6 +80,7 @@ describe('AuthContextResolver', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -273,6 +278,62 @@ describe('AuthContextResolver', () => {
 
     expect(result.ok).toBe(true);
     expect((result as any).context.roleKey).toBe('member');
+  });
+
+  it('resolves a JWT bound to an active session and retains its session ID', async () => {
+    const { resolver, users, orgs } = makeServices();
+    users.getSessionById.mockResolvedValue({
+      id: 'session-1',
+      userId: 'user-1',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const result = await resolver.resolve({ jwt: 'bound-token' });
+
+    expect(result.ok).toBe(true);
+    expect((result as any).context.sessionId).toBe('session-1');
+    expect((result as any).context.sessionExpiresAt).toEqual(expect.any(Number));
+    expect(users.getSessionById).toHaveBeenCalledWith('session-1');
+  });
+
+  it('resolves an extended session after its original 30-day expiry', async () => {
+    const issuedAt = new Date('2026-01-01T00:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(issuedAt.getTime() + 31 * 24 * 60 * 60 * 1000);
+    const { resolver, users, orgs } = makeServices();
+    users.getSessionById.mockResolvedValue({
+      id: 'session-1',
+      userId: 'user-1',
+      revokedAt: null,
+      expiresAt: new Date(issuedAt.getTime() + 60 * 24 * 60 * 60 * 1000),
+    });
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const result = await resolver.resolve({ jwt: 'bound-token' });
+
+    expect(result.ok).toBe(true);
+    expect((result as any).context.sessionExpiresAt).toBe(
+      issuedAt.getTime() + 60 * 24 * 60 * 60 * 1000
+    );
+  });
+
+  it.each([
+    ['missing', null],
+    ['revoked', { id: 'session-1', userId: 'user-1', revokedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
+    ['expired', { id: 'session-1', userId: 'user-1', revokedAt: null, expiresAt: new Date(Date.now() - 60_000) }],
+    ['wrong-user', { id: 'session-1', userId: 'user-2', revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }],
+  ])('rejects a JWT whose backing session is %s', async (_name, session) => {
+    const { resolver, users } = makeServices();
+    users.getSessionById.mockResolvedValue(session);
+
+    const result = await resolver.resolve({ jwt: 'bound-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
   });
 
   it('rejects a session JWT without an exp claim (v1.0.0: exp is required)', async () => {
