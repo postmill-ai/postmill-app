@@ -118,6 +118,12 @@ const photos = (): ComposerMediaItem[] =>
     alt: `Media ${index + 1}`,
   }));
 
+const duplicatePhotos = (): ComposerMediaItem[] => [
+  { id: 'shared', path: '/uploads/first.png', alt: 'First' },
+  { id: 'other', path: '/uploads/other.png', alt: 'Other' },
+  { id: 'shared', path: '/uploads/third.png', alt: 'Third' },
+];
+
 let closeModals = () => {};
 
 const ModalControls = () => {
@@ -487,6 +493,75 @@ describe('MultiFileComponent carousel media', () => {
     expect(screen.getByText('Photo removed')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(mocks.latestValue.map((item) => item.id)).toEqual(photos().map((item) => item.id));
+  });
+
+  it('removes only the selected duplicate and Undo restores that occurrence', () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo 3' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual([
+      '/uploads/first.png',
+      '/uploads/other.png',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual(
+      duplicatePhotos().map((item) => item.path)
+    );
+  });
+
+  it('saves tile settings only on the selected duplicate', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'Photo 3 actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Media Settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save mocked settings' }));
+    await waitFor(() => expect(mocks.latestValue[2].alt).toBe('Updated alt'));
+    expect(mocks.latestValue.map((item) => item.alt)).toEqual([
+      'First',
+      'Other',
+      'Updated alt',
+    ]);
+  });
+
+  it('saves viewer settings only on the current duplicate', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Alt text' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save mocked settings' }));
+    await waitFor(() => expect(mocks.latestValue[2].alt).toBe('Updated alt'));
+    expect(mocks.latestValue.map((item) => item.alt)).toEqual([
+      'First',
+      'Other',
+      'Updated alt',
+    ]);
+  });
+
+  it('replaces only the current duplicate in the viewer', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace' }));
+    const options = mocks.pickerOptions.findLast((option) => option.title === 'Replace media');
+    act(() => options.onSelect({
+      source: 'file',
+      fileId: 'replacement',
+      url: '/uploads/replacement.png',
+      thumbnail: '/replacement-thumb.png',
+    }));
+    expect(mocks.latestValue.map((item) => item.id)).toEqual([
+      'shared',
+      'other',
+      'replacement',
+    ]);
+    expect(mocks.latestValue[0].path).toBe('/uploads/first.png');
+    expect(mocks.latestValue[2].path).toBe('/uploads/replacement.png');
+  });
+
+  it('removes only the current duplicate from the viewer', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual([
+      '/uploads/first.png',
+      '/uploads/other.png',
+    ]);
   });
 
   it('keeps pending stock imports visible and appends the imported media when complete', async () => {
