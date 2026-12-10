@@ -174,6 +174,7 @@ describe('agent tool characterization', () => {
         },
       ]),
       createPost: vi.fn().mockResolvedValue([{ postId: 'post-1', integration: 'x' }]),
+      enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
     };
     const guardrailService = {
       checkOutput: vi.fn().mockImplementation((content: string) => Promise.resolve(content)),

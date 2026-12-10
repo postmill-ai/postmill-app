@@ -240,6 +240,14 @@ If the tools return errors, you would need to rerun it with the right parameters
           }
         }
 
+        // Check the whole non-draft batch against the monthly quota before
+        // creating anything — a per-post check would queue some of the posts
+        // and then fail, hiding the created ones from the caller.
+        await this._postsService.enforcePostsBudget(
+          organizationId,
+          inputData.socialPost.filter((post) => post.type !== 'draft').length
+        );
+
         for (const post of inputData.socialPost) {
           const integration = integrations[post.integrationId];
 

@@ -19,8 +19,9 @@ Stripe adapter.
   (`pricing.ts`). The same `billingEnabled()` check gates credits/quota writes in
   `posts.service.ts`, `storage.service.ts`, `integration.service.ts`, `chat/start.mcp.ts`,
   video-export metering, the public-API "no subscription" 401, etc. The agent schedule tool
-  reaches the same `PostsService` quota check through `createPost` rather than maintaining a
-  separate billing calculation. Self-hosted instances simply never set a provider key.
+  checks the whole non-draft batch through `PostsService.enforcePostsBudget` before creating
+  anything, and each `createPost` re-checks, rather than maintaining a separate billing
+  calculation. Self-hosted instances simply never set a provider key.
 - Frontend: the server layouts (`apps/frontend/src/app/(app)/layout.tsx`,
   `(provider)/layout.tsx`, `(extension)/layout.tsx`, `share/layout.tsx`) call
   `paymentsVariables()` (`apps/frontend/src/app/payments.vars.ts`) and inject

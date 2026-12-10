@@ -31,6 +31,7 @@ function makeServices(overrides: {
       { name: 'Int One', emptyContent: false, valid: true, errors: true, tooLong: false },
     ]),
     createPost: vi.fn().mockResolvedValue([{ postId: 'p-1', integration: 'int-1' }]),
+    enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
     ...overrides.posts,
   };
   const integrationService = {
@@ -172,6 +173,33 @@ describe('IntegrationSchedulePostTool', () => {
     expect(result.output).toBeTruthy();
     expect(subscriptionService.getSubscriptionByOrganizationId).toHaveBeenCalledWith('org-test-1');
     expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('1.3 — checks the whole non-draft batch before creating anything', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const message = 'Posts per month limit reached (100). This request would create 2 post(s).';
+    const { service: postsService, postRepository } = makeBudgetPostsService(99);
+    const { integrationService, guardrailService } = makeServices();
+    const tool = new IntegrationSchedulePostTool(
+      postsService,
+      integrationService as any,
+      guardrailService as any
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: {
+          socialPost: [baseInput.socialPost[0], baseInput.socialPost[0]],
+        },
+        organization: makeOrganization(),
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({
+      status: HttpStatus.PAYMENT_REQUIRED,
+      response: { message },
+    });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
   it('4.2d — refuses to schedule onto a disabled/refresh-needed channel', async () => {
