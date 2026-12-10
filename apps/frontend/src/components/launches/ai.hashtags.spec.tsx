@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import i18next from 'i18next';
 import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
+import { Component as ModalComponent } from '../layout/new-modal';
 import { AiHashtags } from './ai.hashtags';
 
 const mocks = vi.hoisted(() => ({
@@ -46,7 +47,8 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
     hasPermission: () => true,
   }),
 }));
-vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@postmill-ai/frontend/components/layout/new-modal')>()),
   useDecisionModal: () => ({ open: mocks.decide }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
@@ -311,6 +313,44 @@ describe('AiHashtags', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hashtags' }));
     fireEvent.resize(window);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('closes only the hashtags popover on the first Escape and the modal on the second', () => {
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: (
+            <AiHashtags
+              content="Our launch is Friday"
+              platform="x"
+              onSelect={vi.fn()}
+            />
+          ),
+        }}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Hashtags' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Hashtags' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+
+    expect(screen.queryByRole('dialog', { name: 'Hashtags' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(closeModal).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(closeModal).toHaveBeenCalledWith('composer');
   });
 
   it('opens AI setup in a new tab', () => {
