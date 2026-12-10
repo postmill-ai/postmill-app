@@ -927,9 +927,7 @@ export class OrgImportService {
       maps.users.set(membership.userId, maps.ownerId);
       if (membership.disabled || email === maps.ownerEmail) continue;
       const customRole = maps.roles.get(membership.roleId);
-      const roleKey = membership.roleRef?.isSystem && membership.roleRef.key === 'owner'
-        ? 'admin'
-        : membership.roleRef?.key;
+      const roleKey = membership.roleRef?.key === 'owner' ? 'admin' : membership.roleRef?.key;
       const roleId = customRole || maps.systemRoles.get(roleKey || 'member');
       if (!roleId) throw new BadRequestException('Archive member role is unavailable on this deployment.');
       invites.push({ email, roleId });

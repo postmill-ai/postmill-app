@@ -96,11 +96,8 @@ export class RolesService {
     orgId: string,
     actor: User,
     roleId: string,
-    data: { key?: string; name?: string; description?: string; permissionIds?: string[] },
+    data: { name?: string; description?: string; permissionIds?: string[] },
   ) {
-    if (data.key !== undefined) {
-      assertCustomRoleKey(data.key);
-    }
     let role: Awaited<ReturnType<RolesRepository['getRole']>> | undefined;
 
     if (data.permissionIds !== undefined) {

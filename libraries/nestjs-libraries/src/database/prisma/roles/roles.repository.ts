@@ -73,18 +73,17 @@ export class RolesRepository {
   async updateRole(
     orgId: string,
     roleId: string,
-    data: { key?: string; name?: string; description?: string; permissionIds?: string[] },
+    data: { name?: string; description?: string; permissionIds?: string[] },
   ) {
     const role = await this._appRole.model.appRole.findFirst({
       where: { id: roleId, organizationId: orgId, isSystem: false },
     });
     if (!role) return null;
 
-    if (data.key !== undefined || data.name !== undefined || data.description !== undefined) {
+    if (data.name !== undefined || data.description !== undefined) {
       const { count } = await this._appRole.model.appRole.updateMany({
         where: { id: roleId, organizationId: orgId, isSystem: false },
         data: {
-          ...(data.key !== undefined && { key: data.key }),
           ...(data.name !== undefined && { name: data.name }),
           ...(data.description !== undefined && { description: data.description }),
         },

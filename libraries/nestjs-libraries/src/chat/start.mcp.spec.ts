@@ -180,6 +180,13 @@ describe('organization API key MCP scopes', () => {
     expect(scopesFor?.(undefined, true)).toEqual(['mcp:read', 'mcp:posts:write']);
     expect(scopesFor?.({ key: 'member', isSystem: true }, true)).toEqual(['mcp:read']);
   });
+
+  it('gives only the default read scope to members with no role', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.(null, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(undefined, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(null, true)).toEqual(['mcp:read', 'mcp:posts:write']);
+  });
 });
 
 describe('startMcp feature-flag scoping', () => {
