@@ -860,6 +860,41 @@ describe('AnalyticsService', () => {
       expect(points[0].granularity).toBe('weekly');
       expect(points[points.length - 1].granularity).toBe('daily');
     });
+
+    it('counts published posts on channels without analytics snapshots', async () => {
+      (analyticsRepository.getPublishedPostActivity as any)
+        .mockResolvedValueOnce([
+          { integrationId: 'i1', publishDate: d(2024, 1, 2) },
+        ])
+        .mockResolvedValueOnce([
+          { integrationId: 'i2', publishDate: d(2023, 12, 31) },
+        ]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+        mockIntegration2,
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any,
+        from,
+        to,
+        [],
+        true,
+        { campaignIds: ['A'] }
+      );
+
+      const posts = r.groups?.find(
+        (group) => group.metric === 'group:posts_published'
+      );
+      expect(posts).toMatchObject({ total: 1, previousTotal: 1 });
+      expect(posts?.byChannel).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ integrationId: 'i1', value: 1, previousValue: 0 }),
+          expect.objectContaining({ integrationId: 'i2', value: 0, previousValue: 1 }),
+        ])
+      );
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1', 'i2']);
+    });
   });
 
   describe('getChannel', () => {
