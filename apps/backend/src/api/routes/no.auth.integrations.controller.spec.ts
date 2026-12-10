@@ -130,6 +130,8 @@ import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integra
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const authDetails = {
   accessToken: 'access-token',
@@ -486,5 +488,141 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
 
     expect(err.message).toBe('Authentication failed');
     expect(err.expected).toBe(false);
+  });
+});
+
+describe('NoAuthIntegrationsController channel egress', () => {
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'testprovider',
+    internalId: authDetails.id,
+    token: 'token-1',
+    refreshToken: 'refresh-token',
+    customInstanceDetails: 'custom-instance',
+  };
+
+  const build = (vpn: boolean, provider: ReturnType<typeof makeProvider>) => {
+    redisStore.clear();
+    vi.clearAllMocks();
+    getAllowedSocialsIntegrations.mockReturnValue(['testprovider']);
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({});
+    getOrgById.mockResolvedValue({ id: 'org-1', isTrailing: false });
+    createOrUpdateIntegration.mockResolvedValue(integration);
+    checkPreviousConnections.mockResolvedValue(false);
+    startRefreshWorkflow.mockResolvedValue(undefined);
+
+    const getVpnSelectionForIntegration = vi.fn().mockResolvedValue(
+      vpn
+        ? {
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }
+        : null
+    );
+    const egress = new ChannelEgressService(
+      { getVpnSelectionForIntegration } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const controller = new NoAuthIntegrationsController(
+      new (IntegrationManager as any)(),
+      new (IntegrationService as any)(),
+      new (RefreshIntegrationService as any)(),
+      new (OrganizationService as any)(),
+      new (CampaignTagService as any)(),
+      egress
+    );
+
+    return { controller, getVpnSelectionForIntegration };
+  };
+
+  it.each([true, false])('runs the OAuth token exchange with VPN=%s', async (vpn) => {
+    const seen: unknown[] = [];
+    const provider = makeProvider({
+      authenticate: vi.fn(async () => {
+        seen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+    });
+    const { controller, getVpnSelectionForIntegration } = build(vpn, provider);
+    redisStore.set('login:state-connect', 'verifier');
+    redisStore.set('organization:state-connect', 'org-1');
+    redisStore.set('config:state-connect', 'cfg-1');
+
+    await controller.connectSocialMedia('testprovider', body('state-connect'));
+
+    expect(seen).toEqual([vpn ? dispatcher : undefined]);
+    if (vpn) {
+      expect(getVpnSelectionForIntegration).toHaveBeenCalledWith(
+        'org-1',
+        'cfg-1',
+        'testprovider'
+      );
+    }
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it.each([true, false])('runs reconnect with VPN=%s', async (vpn) => {
+    const authenticateSeen: unknown[] = [];
+    const reconnectSeen: unknown[] = [];
+    const provider = makeProvider({
+      isBetweenSteps: true,
+      authenticate: vi.fn(async () => {
+        authenticateSeen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+      reConnect: vi.fn(async () => {
+        reconnectSeen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+    });
+    const { controller } = build(vpn, provider);
+    redisStore.set('login:state-reconnect', 'verifier');
+    redisStore.set('organization:state-reconnect', 'org-1');
+    redisStore.set('config:state-reconnect', 'cfg-1');
+    redisStore.set('refresh:state-reconnect', authDetails.id);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-reconnect', { refresh: authDetails.id })
+    );
+
+    const expected = vpn ? dispatcher : undefined;
+    expect(authenticateSeen).toEqual([expected]);
+    expect(reconnectSeen).toEqual([expected]);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it.each([true, false])('lists pages after connect with VPN=%s', async (vpn) => {
+    const pagesSeen: unknown[] = [];
+    const provider = makeProvider({
+      isBetweenSteps: true,
+      pages: vi.fn(async () => {
+        pagesSeen.push(getVpnDispatcher());
+        return [{ id: 'page-1' }];
+      }),
+    });
+    const { controller } = build(vpn, provider);
+    redisStore.set('login:state-pages', 'verifier');
+    redisStore.set('organization:state-pages', 'org-1');
+    redisStore.set('config:state-pages', 'cfg-1');
+
+    const result = await controller.connectSocialMedia(
+      'testprovider',
+      body('state-pages')
+    );
+
+    expect(result.pages).toEqual([{ id: 'page-1' }]);
+    expect(pagesSeen).toEqual([vpn ? dispatcher : undefined]);
+    expect(getVpnDispatcher()).toBeUndefined();
   });
 });
