@@ -70,6 +70,12 @@ const PROVIDER_CONFIGS = new Set([
   'CommsProviderConfig',
   'ContentPackConfig',
 ]);
+const ENUM_VALUES = new Map<string, Set<string>>(
+  Prisma.dmmf.datamodel.enums.map((enumeration) => [
+    enumeration.name,
+    new Set(enumeration.values.map((value) => value.name)),
+  ]),
+);
 const sha256File = async (filePath: string): Promise<string> => {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(filePath)) hash.update(chunk);
@@ -713,8 +719,13 @@ export class OrgImportService {
     if (!definition) throw new BadRequestException(`Archive model ${model} is not supported.`);
     const row: Record<string, any> = { id: maps.ids[model].get(source.id) };
     for (const field of definition.fields) {
-      if (field.kind !== 'scalar' || field.name === 'id' || source[field.name] === undefined) continue;
+      if ((field.kind !== 'scalar' && field.kind !== 'enum') || field.name === 'id' || source[field.name] === undefined) continue;
       let value = source[field.name];
+      if (field.kind === 'enum' && value !== null && !ENUM_VALUES.get(field.type)?.has(value)) {
+        throw new BadRequestException(
+          `Archive value ${JSON.stringify(value)} for ${model}.${field.name} is not supported by this version.`
+        );
+      }
       if (value !== null && field.type === 'DateTime') value = new Date(value);
       if (value !== null && field.type === 'Json') value = this._mapJson(value, maps);
       if (value !== null && field.type === 'Bytes') value = Buffer.from(value, 'base64');
