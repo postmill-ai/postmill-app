@@ -426,7 +426,14 @@ export class AuthService {
       return null;
     }
     if (user.id && !user.activated) {
-      const getUserAgain = await this._userService.getUserByEmail(user.email);
+      // The activation token identifies the account by id: the email may have
+      // been reused by a newly registered user after this account was deleted.
+      // A missing row means the link is stale — treat it like an invalid token
+      // instead of dereferencing null (500) or activating a different account.
+      const getUserAgain = await this._userService.getUserById(user.id);
+      if (!getUserAgain) {
+        return null;
+      }
       if (getUserAgain.activated) {
         return false;
       }
