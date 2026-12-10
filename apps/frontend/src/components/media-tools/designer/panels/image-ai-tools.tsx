@@ -2,7 +2,7 @@
 
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- custom pointer-driven mask painting surface */
 
-import React, { FC, useCallback, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -60,6 +60,18 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const maskSourceRef = useRef(element.src);
+
+  useEffect(() => {
+    maskSourceRef.current = element.src;
+    setInpaintMaskUrl(null);
+    setInpaintPrompt('');
+    setMasking(false);
+    setIsDrawingMask(false);
+    maskCanvasRef.current = null;
+    overlayCanvasRef.current = null;
+    previewImgRef.current = null;
+  }, [element.src]);
 
   const toggle = (id: string) => setExpanded((current) => current === id ? null : id);
   const outdated = () => toaster.show(
@@ -308,6 +320,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const uploadMask = async () => {
     const mask = maskCanvasRef.current;
     if (!mask) return;
+    const requestedSource = maskSourceRef.current;
     setAiLoading('mask-upload');
     try {
       const blob = await new Promise<Blob | null>((resolve) => mask.toBlob(resolve, 'image/png'));
@@ -320,6 +333,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
       const data = await res.json();
       const url = data.path || data.url;
       if (!url) throw new Error('No mask URL');
+      if (maskSourceRef.current !== requestedSource) return;
       setInpaintMaskUrl(url);
       setMasking(false);
     } catch {

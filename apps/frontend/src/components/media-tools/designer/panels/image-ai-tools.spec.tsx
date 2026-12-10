@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageAiTools } from './image-ai-tools';
 import type { DesignerElement } from '../designer.store';
@@ -156,6 +156,55 @@ describe('ImageAiTools', () => {
     const body = mocks.fetch.mock.calls[0][1].body as FormData;
     expect(body.get('file')).toBeInstanceOf(Blob);
     expect(body.get('internal')).toBe('design-asset');
+  });
+
+  it('clears an uploaded inpaint mask and prompt after same-ID source replacement', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+      callback(new Blob(['mask'], { type: 'image/png' }));
+    });
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ path: '/uploads/mask-a.png' }) });
+    const original = element();
+    const { rerender } = render(<ImageAiTools element={original} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.load(document.querySelector('img')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
+    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    await waitFor(() => expect(generate.disabled).toBe(false));
+
+    rerender(<ImageAiTools element={{ ...original, src: '/uploads/replacement.png' }} store={store} />);
+
+    expect(screen.getByRole('textbox', { name: 'Inpaint' })).toHaveProperty('value', '');
+    expect(generate.disabled).toBe(true);
+    fireEvent.click(generate);
+    expect(mocks.aiInpaint).not.toHaveBeenCalled();
+  });
+
+  it('does not attach a late mask upload to a replacement source', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+      callback(new Blob(['mask'], { type: 'image/png' }));
+    });
+    let finishUpload!: (response: { ok: boolean; json: () => Promise<{ path: string }> }) => void;
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => {
+      finishUpload = resolve;
+    }));
+    const original = element();
+    const { rerender } = render(<ImageAiTools element={original} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.load(document.querySelector('img')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
+
+    rerender(<ImageAiTools element={{ ...original, src: '/uploads/replacement.png' }} store={store} />);
+    await act(async () => finishUpload({ ok: true, json: async () => ({ path: '/uploads/mask-a.png' }) }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
+
+    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    expect(generate.disabled).toBe(true);
+    fireEvent.click(generate);
+    expect(mocks.aiInpaint).not.toHaveBeenCalled();
   });
 
   it('auto-detects the subject for the selected image when AI is active', async () => {
