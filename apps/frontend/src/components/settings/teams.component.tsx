@@ -79,14 +79,21 @@ const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const form = useForm({ values: { email: '', roleId: '', sendEmail: true }, resolver, mode: 'onChange' });
 
   const submit = useCallback(async (values: { email: string; roleId: string; sendEmail: boolean }) => {
-    const { url } = await (await fetch('/settings/team', {
+    const res = await fetch('/settings/team', {
       method: 'POST',
       body: JSON.stringify({
         email: values.email,
         sendEmail: values.sendEmail,
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
-    })).json();
+    });
+    const body = await res.json().catch(() => ({} as any));
+    if (!res.ok) {
+      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+      toast.show(msg || t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+      return;
+    }
+    const { url } = body;
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else {
@@ -256,7 +263,7 @@ export const TeamsComponent = () => {
   return (
     <div className="flex flex-col">
       <div className="flex items-center justify-end gap-[8px] mb-[16px]">
-        <Button onClick={openInvite}>{t('invite_member', 'Invite Member')}</Button>
+        {canManageMembers && <Button onClick={openInvite}>{t('invite_member', 'Invite Member')}</Button>}
         {canManageMembers && <Button secondary onClick={openCreateUser}>{t('create_user', 'Create User')}</Button>}
         {canManageRoles && <Button secondary onClick={openManageRoles}>{t('manage_roles', 'Manage roles')}</Button>}
       </div>
@@ -318,7 +325,7 @@ export const TeamsComponent = () => {
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
             <div className="text-newTableText text-[14px]">{t('no_team_members', 'No team members yet')}</div>
-            <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>
+            {canManageMembers && <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>}
           </div>
         )}
 
