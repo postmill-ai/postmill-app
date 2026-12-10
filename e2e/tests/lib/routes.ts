@@ -714,8 +714,8 @@ export const ROUTES: RouteDef[] = [
     "memberGated": true
   },
   {
-    "name": "settings › ai › brands",
-    "path": "/settings/ai/brands",
+    "name": "brands",
+    "path": "/brands",
     "area": "settings",
     "publicRoute": false,
     "expectsContent": true,
@@ -723,8 +723,8 @@ export const ROUTES: RouteDef[] = [
     "memberGated": true
   },
   {
-    "name": "settings › ai › brands › cmrcwb57d001vp3bxv8rqqm0y",
-    "path": "/settings/ai/brands/cmrcwb57d001vp3bxv8rqqm0y",
+    "name": "brands › cmrcwb57d001vp3bxv8rqqm0y",
+    "path": "/brands/cmrcwb57d001vp3bxv8rqqm0y",
     "area": "settings",
     "publicRoute": false,
     "expectsContent": true,
@@ -732,8 +732,8 @@ export const ROUTES: RouteDef[] = [
     "memberGated": true
   },
   {
-    "name": "settings › ai › brands › cmrcwb57d001vp3bxv8rqqm0y › kit",
-    "path": "/settings/ai/brands/cmrcwb57d001vp3bxv8rqqm0y/kit",
+    "name": "brands › cmrcwb57d001vp3bxv8rqqm0y › kit",
+    "path": "/brands/cmrcwb57d001vp3bxv8rqqm0y/kit",
     "area": "settings",
     "publicRoute": false,
     "expectsContent": true,
@@ -741,8 +741,8 @@ export const ROUTES: RouteDef[] = [
     "memberGated": true
   },
   {
-    "name": "settings › ai › brands › cmrcwb57d001vp3bxv8rqqm0y › knowledge",
-    "path": "/settings/ai/brands/cmrcwb57d001vp3bxv8rqqm0y/knowledge",
+    "name": "brands › cmrcwb57d001vp3bxv8rqqm0y › knowledge",
+    "path": "/brands/cmrcwb57d001vp3bxv8rqqm0y/knowledge",
     "area": "settings",
     "publicRoute": false,
     "expectsContent": true,
@@ -750,8 +750,8 @@ export const ROUTES: RouteDef[] = [
     "memberGated": true
   },
   {
-    "name": "settings › ai › brands › cmrcwb57d001vp3bxv8rqqm0y › voice",
-    "path": "/settings/ai/brands/cmrcwb57d001vp3bxv8rqqm0y/voice",
+    "name": "brands › cmrcwb57d001vp3bxv8rqqm0y › voice",
+    "path": "/brands/cmrcwb57d001vp3bxv8rqqm0y/voice",
     "area": "settings",
     "publicRoute": false,
     "expectsContent": true,
