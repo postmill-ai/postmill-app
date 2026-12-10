@@ -1,6 +1,6 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -47,6 +47,20 @@ describe('Login', () => {
     const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
+  });
+
+  it('keeps the submit button busy after a successful login', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ login: true }),
+    });
+    render(<Login />);
+
+    submitCredentials();
+
+    await waitFor(() => expect(mocks.storageSet).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-busy')).toBe('true');
   });
 
   it.each([

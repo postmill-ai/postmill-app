@@ -90,6 +90,7 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
+    let signedIn = false;
     try {
       const login = await fetchData('/auth/login', {
         method: 'POST',
@@ -117,12 +118,15 @@ export function Login() {
         return;
       }
       storageSet('local', 'lastLogin', new Date().toISOString());
+      signedIn = true;
     } catch {
       form.setError('email', {
         message: t('error_occurred', 'An error occurred. Please try again.'),
       });
     } finally {
-      setLoading(false);
+      if (!signedIn) {
+        setLoading(false);
+      }
     }
   };
 
