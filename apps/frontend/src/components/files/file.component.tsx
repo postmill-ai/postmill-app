@@ -250,6 +250,7 @@ export const MultiFileComponent: FC<{
   const [pendingMedia, setPendingMedia] = useState<
     { key: string; url: string; thumbnail?: string }[]
   >([]);
+  const canceledPendingMedia = useRef(new Set<string>());
 
   const mediaDirectory = useMediaDirectory();
   const photoOnly =
@@ -350,6 +351,7 @@ export const MultiFileComponent: FC<{
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
+            if (canceledPendingMedia.current.delete(key)) return;
             changeMedia([
               {
                 id: imported.id,
@@ -361,6 +363,7 @@ export const MultiFileComponent: FC<{
             return imported.id;
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
+            if (canceledPendingMedia.current.delete(key)) return;
             toaster.show(
               t(
                 'stock_import_failed_with_message',
@@ -568,6 +571,7 @@ export const MultiFileComponent: FC<{
 
   const clearPending = useCallback(
     (key: string) => () => {
+      canceledPendingMedia.current.add(key);
       setPendingMedia((prev) => prev.filter((p) => p.key !== key));
     },
     []
