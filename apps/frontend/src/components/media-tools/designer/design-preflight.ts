@@ -121,6 +121,7 @@ export const analyzeDesignerPreflight = (
     groupId?: string;
     originId?: string;
     text?: string;
+    activeRanges?: Array<[number, number]>;
   };
 
   const addTextOverlaps = (
@@ -129,6 +130,14 @@ export const analyzeDesignerPreflight = (
     outputIndex: number,
     pageNumber: number,
   ) => {
+    const timeIntersects = (a: TextTarget, b: TextTarget) => {
+      const aRanges = a.activeRanges;
+      const bRanges = b.activeRanges;
+      if (!aRanges || !bRanges) return true;
+      return aRanges.some(([aStart, aEnd]) =>
+        bRanges.some(([bStart, bEnd]) => aStart < bEnd && bStart < aEnd)
+      );
+    };
     const measured = targets.map((target) => ({
       ...target,
       box: target.rotation ? rotatedBox(target.box, target.rotation) : target.box,
@@ -140,7 +149,7 @@ export const analyzeDesignerPreflight = (
         if ((a.groupId && a.groupId === b.groupId) ||
             (a.originId && a.originId === b.originId) ||
             (a.text !== undefined && a.text === b.text) ||
-            !intersects(a.box, b.box)) continue;
+            !timeIntersects(a, b) || !intersects(a.box, b.box)) continue;
         add('text-overlap', 'designer_preflight_text_overlap', {
           target: targetName(output, pageNumber),
         }, outputIndex, pageNumber, b.elementId, b.clip);
@@ -398,6 +407,16 @@ export const analyzeDesignerPreflight = (
     const textTargets: TextTarget[] = [];
     output.tracks.forEach((track) => {
       if (track.hidden) return;
+      const transitionLeadIns = new Map<string, [number, number]>();
+      const sorted = [...track.clips].sort((a, b) => a.startMs - b.startMs);
+      for (let index = 0; index < sorted.length - 1; index++) {
+        const from = sorted[index];
+        const to = sorted[index + 1];
+        const duration = Math.min(from.transitionOut?.durationMs ?? 0, to.transitionIn?.durationMs ?? 0);
+        if (duration > 0 && from.endMs <= to.startMs) {
+          transitionLeadIns.set(to.id, [from.endMs - duration, from.endMs]);
+        }
+      }
       track.clips.forEach((clip) => {
         if ((clip.opacity ?? 1) <= 0) return;
         if (['video', 'image', 'sticker', 'raster'].includes(track.type) && !clip.src && !clip.fileId && !clip.frames?.length) {
@@ -412,6 +431,7 @@ export const analyzeDesignerPreflight = (
           output
         );
         const clipTarget = { trackId: track.id, clipId: clip.id };
+        const leadIn = transitionLeadIns.get(clip.id);
         if (layout) textTargets.push({
           box: layout.box,
           rotation: clip.rotation,
@@ -419,6 +439,12 @@ export const analyzeDesignerPreflight = (
           groupId: clip.groupId,
           originId: clip.originId,
           text: clip.text,
+          activeRanges: Number.isFinite(clip.startMs) && Number.isFinite(clip.endMs)
+            ? [
+                [clip.startMs, clip.endMs + (clip.freezeAtMs || 0)],
+                ...(leadIn ? [leadIn] : []),
+              ]
+            : undefined,
         });
         safeZone(output, layout?.box || null, clip.rotation, outputIndex, 0, undefined, clipTarget);
         if (visualMedia) unassess('contrast', 'designer_preflight_unassessed_contrast_image', output, outputIndex, 0, undefined, clipTarget);
