@@ -143,6 +143,85 @@ describe('SocialAbstract.fetch', () => {
     }
     expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
   });
+
+  it('strips credential headers on a cross-origin redirect hop', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://b.example.com/y' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { Authorization: 'secret', 'x-trace': '1' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[0][1].headers).toEqual({
+      Authorization: 'secret',
+      'x-trace': '1',
+    });
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://b.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+  });
+
+  it.each([
+    [
+      'a Headers instance',
+      () => new Headers({ Authorization: 'secret', 'x-trace': '1' }),
+    ],
+    [
+      'an array of pairs',
+      () => [['Authorization', 'secret'], ['x-trace', '1']] as [string, string][],
+    ],
+  ])(
+    'strips credential headers from %s on a cross-origin hop',
+    async (_label, makeHeaders) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://b.example.com/y' },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch);
+
+      await new TestProvider().fetch('https://a.example.com/x', {
+        validateRedirects: true,
+        headers: makeHeaders(),
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+    }
+  );
+
+  it('keeps credential headers on a same-origin redirect hop', async () => {    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: '/y' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { authorization: 'secret' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://a.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+      authorization: 'secret',
+    });
+  });
 });
 
 

@@ -51,7 +51,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   user-influenced URL routed through that transport (e.g. Bluesky post image/video
   downloads) must first pass `isSafePublicHttpsUrl` (exported by the kernel) and
   set `validateRedirects` so every manually followed hop is validated through the
-  same channel dispatcher. `safeFetch` remains the requirement for other user URLs.
+  same channel dispatcher and strips credential headers when a hop leaves the
+  original origin. `safeFetch` remains the requirement for other user URLs.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that

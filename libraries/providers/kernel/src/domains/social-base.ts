@@ -171,6 +171,43 @@ export class NotEnoughScopes {
   ) {}
 }
 
+// Credential-class headers that must NOT survive a cross-origin redirect. Manual
+// redirect following bypasses undici's own stripping, so `validateRedirects`
+// replicates it here. Mirrors safeFetch's list (`safe.fetch.ts`).
+const CREDENTIAL_HEADER_NAMES = [
+  'authorization',
+  'cookie',
+  'x-api-key',
+  'api-key',
+  'apikey',
+  'x-goog-api-key',
+  'x-amz-security-token',
+];
+
+// Return the caller's headers without the credential-class entries. Accepts the
+// same shapes as fetch: a `Headers` instance, an array of pairs, or a plain
+// object (case-insensitive match on the header name).
+function stripCredentialHeaders(
+  headers: HeadersInit | undefined | null
+): Record<string, string> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  const entries: Iterable<[string, string]> =
+    headers instanceof Headers
+      ? (headers as any).entries()
+      : Array.isArray(headers)
+        ? (headers as [string, string][])
+        : Object.entries(headers as Record<string, string>);
+  for (const [key, value] of entries) {
+    if (!CREDENTIAL_HEADER_NAMES.includes(key.toLowerCase())) {
+      out[key] = value as string;
+    }
+  }
+  return out;
+}
+
 function safeStringify(obj: any) {
   const seen = new WeakSet();
 
@@ -414,6 +451,11 @@ export abstract class SocialAbstract {
           currentUrl = new URL(location, currentUrl).toString();
         } catch {
           throw new Error('Invalid redirect target');
+        }
+        // Manual redirect following skips undici's credential handling: drop
+        // credential-class headers as soon as a hop leaves the original origin.
+        if (new URL(currentUrl).origin !== new URL(url).origin) {
+          headers = stripCredentialHeaders(headers);
         }
       }
     } catch (err: any) {
