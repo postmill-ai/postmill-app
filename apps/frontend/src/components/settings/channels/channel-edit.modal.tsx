@@ -144,10 +144,9 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     () => web3List.find((item) => item.identifier === identifier)?.component,
     [identifier]
   );
-  // In-progress token connect: the issued state nonce plus the saved set id
-  // (needed to flip the set enabled after a successful connect). Renders
-  // Web3Connect when the provider has an interactive connect component.
-  const [tokenNonce, setTokenNonce] = useState<{ nonce: string; id: string } | null>(null);
+  // In-progress token connect: the issued state nonce. Renders Web3Connect
+  // when the provider has an interactive connect component.
+  const [tokenNonce, setTokenNonce] = useState<string | null>(null);
 
   // Connected channels for this provider (the composer list) — after a
   // successful Connect the modal must SAY so, not silently offer Connect again.
@@ -191,8 +190,8 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     return out;
   });
   const [editSetupNotes, setEditSetupNotes] = useState(config?.setupNotes || '');
-  // A set must not be enabled before it is set up — BYO sets need their keys,
-  // platform-app sets become enabled after a successful Connect.
+  // Platform-app OAuth sets become enabled after a successful Connect; token
+  // and direct Connect save the set enabled first because initiation requires it.
   const [enabled, setEnabled] = useState(config?.enabled || false);
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -353,7 +352,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
   // real reason invisible (observed live: the Telegram /connect word outlived
   // the 1h OAuth-state TTL and the callback 400'd "Invalid or expired state").
   const completeTokenConnect = useCallback(
-    async (code: string | number, state: string, id: string) => {
+    async (code: string | number, state: string) => {
       setConnecting(true);
       try {
         const res = await fetch(`/integrations/social-connect/${identifier}`, {
@@ -387,15 +386,6 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
           toaster.show(msg, 'warning');
           return;
         }
-        // Connected — the set is fully set up now, so enable it (a set must
-        // not be enabled before it is set up).
-        if (!enabled) {
-          await fetch(`/channels/config/${id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: true }),
-          }).catch(() => undefined);
-        }
         toaster.show(t('channel_connected', 'Channel Connected!'), 'success');
         onSaved();
         onClose();
@@ -408,7 +398,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         setConnecting(false);
       }
     },
-    [fetch, identifier, enabled, toaster, t, onSaved, onClose]
+    [fetch, identifier, toaster, t, onSaved, onClose]
   );
 
   // Token-provider connect (Telegram/LINE bot tokens): save the set enabled
@@ -438,11 +428,11 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
       if (Web3Connect) {
         // Render the interactive connect (e.g. Telegram: add the bot to the
         // channel, post /connect <word>) inside this modal.
-        setTokenNonce({ nonce: data.url, id });
+        setTokenNonce(data.url);
         return;
       }
       // LINE's authenticate ignores `code` — the bot token IS the credential.
-      await completeTokenConnect('connect', data.url, id);
+      await completeTokenConnect('connect', data.url);
     } finally {
       setConnecting(false);
     }
@@ -486,7 +476,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
       for (const field of directFields) {
         payload[field.key] = (directValues[field.key] || '').trim();
       }
-      await completeTokenConnect(btoa(JSON.stringify(payload)), data.url, id);
+      await completeTokenConnect(btoa(JSON.stringify(payload)), data.url);
     } finally {
       setConnecting(false);
     }
@@ -974,9 +964,9 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     return (
       <div className="flex flex-col gap-[16px] min-w-[460px] mobile:min-w-0">
         <Web3Connect
-          nonce={tokenNonce.nonce}
+          nonce={tokenNonce}
           onComplete={(code, newState) => {
-            void completeTokenConnect(code, newState, tokenNonce.id);
+            void completeTokenConnect(code, newState);
           }}
         />
         <div className="flex gap-[8px]">

@@ -505,15 +505,14 @@ describe('ChannelConfigForm token connect', () => {
       code: 'connect',
       timezone: expect.any(String),
     });
-    // Success: the set is flipped enabled and the modal reports it.
+    // The initial save enables the set; completion sends no redundant update.
+    const createCall = mockFetch.mock.calls.find(([u]) => u === '/channels/config');
+    expect(JSON.parse(createCall![1].body)).toMatchObject({ enabled: true });
     expect(
       mockFetch.mock.calls.some(
-        ([u, o]) =>
-          u === '/channels/config/cfg-tok' &&
-          o?.method === 'PUT' &&
-          JSON.parse(o.body).enabled === true
+        ([u, o]) => u === '/channels/config/cfg-tok' && o?.method === 'PUT'
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(onSaved).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith('Channel Connected!', 'success');
     expect(screen.queryByTestId('web3-connect')).toBeNull();
