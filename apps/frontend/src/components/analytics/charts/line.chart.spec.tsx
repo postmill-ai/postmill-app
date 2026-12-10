@@ -1,6 +1,7 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render } from '@testing-library/react';
+import i18next from 'i18next';
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -19,14 +20,20 @@ vi.mock('chart.js/auto', () => ({
 import { LineChart } from './line.chart';
 
 const gradient = { addColorStop: vi.fn() };
+const originalLanguage = i18next.resolvedLanguage;
 
 describe('LineChart', () => {
   beforeEach(() => {
+    i18next.resolvedLanguage = 'en';
     instances.length = 0;
     // jsdom has no canvas — stub the 2d context the component needs.
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
       createLinearGradient: vi.fn(() => gradient),
     })) as any;
+  });
+
+  afterEach(() => {
+    i18next.resolvedLanguage = originalLanguage;
   });
 
   const lastConfig = () => instances[instances.length - 1].config;
@@ -137,6 +144,21 @@ describe('LineChart', () => {
   it('falls back to the default analytics date format without formatDate', () => {
     render(<LineChart series={[{ date: '2026-12-09', value: 1 }]} />);
     expect(lastConfig().options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('Dec 9, 2026');
+  });
+
+  it('refreshes default tick labels when the UI language changes', () => {
+    const series = [{ date: '2026-06-01', value: 1 }];
+    render(<LineChart series={series} />);
+
+    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+
+    act(() => {
+      i18next.resolvedLanguage = 'ru';
+      i18next.emit('languageChanged', 'ru');
+    });
+
+    expect(instances).toHaveLength(2);
+    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
   });
 
   it('forces integer ticks for count metrics', () => {
