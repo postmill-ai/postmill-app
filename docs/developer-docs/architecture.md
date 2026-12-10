@@ -196,7 +196,7 @@ The email layer is a pluggable adapter system:
 The `User` table keeps identity/auth columns only: `email`, `password`, `providerName`, `providerId`, `isSuperAdmin`, `activated`, `lastOnline`, `ip`, `agent`, `lastReadNotifications`. The `@@unique([email, providerName])` key is preserved — the same email may exist once per login provider.
 
 - **`UserProfile`** (1:1, cascade) carries profile fields: `name`, `lastName`, `bio`, `avatarUrl` (external avatar with Gravatar fallback), `pictureId` (user-uploaded image), IANA `timezone`, `preferredLanguage` (the persisted UI language), and notification preferences.
-- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes all sessions. The JWT access token is unchanged (HS256, sliding renewal).
+- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes the current device's session. Browser access JWTs (HS256) carry the session id (`sid`) and stop working once that session is revoked or expires; sliding renewal extends the session.
 
 See [Data Model](./data-model.md) for the full schema breakdown.
 

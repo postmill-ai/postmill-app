@@ -279,10 +279,9 @@ static verifyJWT(token: string) {
 Login also issues a **refresh token** backed by a `Session` row. The token itself is never
 stored — only its SHA-256 hash (`Session.tokenHash`). `POST /auth/refresh` rotates the hash on
 every use; **reuse of an already-rotated token revokes the session** (theft detection). Logout
-revokes all of the user's sessions. Users see an active-device list (user agent, IP, last used)
+revokes only the current device's session. Users see an active-device list (user agent, IP, last used)
 with per-session revoke under Profile → Security (`GET /user/sessions`,
-`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). The JWT access token above
-is unchanged.
+`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token.
 
 ## Sentry scrubbing
 
