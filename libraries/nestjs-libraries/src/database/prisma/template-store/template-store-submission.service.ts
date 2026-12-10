@@ -779,6 +779,9 @@ export class TemplateStoreSubmissionService {
   private async cleanup(orgId: string, id: string, status: string) {
     const submission = await this._repository.findSubmission(orgId, id);
     if (!submission) return;
+    const originalErrorCode = submission.errorCode === 'cleanup_pending'
+      ? submission.cleanupErrorCode
+      : submission.errorCode;
     try {
       if (submission.archivePath) {
         const adapter = await this._storage.getLocalAdapterForOrg(orgId, true);
@@ -811,19 +814,25 @@ export class TemplateStoreSubmissionService {
         await this._files.hardDeleteFileRecord(orgId, render.fileId);
         render.status = 'deleted';
       }
+      const requiresCleanup = cleanupPending || retained.some((render) => render.fileId && render.status !== 'deleted');
       await this._repository.updateSubmission(orgId, id, {
         status,
         archivePath: null,
         archiveSha256: null,
         archiveBytes: 0,
         renders: retained,
-        errorCode: cleanupPending || retained.some((render) => render.fileId && render.status !== 'deleted')
+        errorCode: requiresCleanup
           ? 'cleanup_pending'
-          : ['failed', 'needs_reconciliation'].includes(status) ? submission.errorCode : null,
+          : ['failed', 'needs_reconciliation'].includes(status) ? originalErrorCode : null,
+        cleanupErrorCode: requiresCleanup ? originalErrorCode : null,
       });
     } catch (error) {
       this._logger.warn(`Submission ${id} cleanup will be retried: ${(error as Error).message}`);
-      await this._repository.updateSubmission(orgId, id, { status, errorCode: 'cleanup_pending' });
+      await this._repository.updateSubmission(orgId, id, {
+        status,
+        errorCode: 'cleanup_pending',
+        cleanupErrorCode: originalErrorCode,
+      });
     }
   }
 

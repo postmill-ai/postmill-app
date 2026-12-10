@@ -796,6 +796,47 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     });
   });
 
+  it('restores the original error after re-cleanup and allows the submission to resume', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc: videoDoc,
+      renders: [{ outputId: 'output-1', jobId: 'job-old', status: 'rendering' }],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.files.getSubmissionFileByJob.mockResolvedValue(null);
+    f.video.getJob
+      .mockResolvedValueOnce({ id: 'job-old', status: 'processing' })
+      .mockResolvedValue({ id: 'job-old', status: 'failed' });
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+
+    await f.service.processPending();
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    const preservedErrorCode = f.submission.cleanupErrorCode;
+
+    await f.service.processPending();
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(preservedErrorCode).toBe('handler_unavailable');
+    expect(f.submission.cleanupErrorCode).toBeNull();
+    expect(f.submission.renders[0].status).toBe('deleted');
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, vi.fn(async () => undefined));
+
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.renders).toEqual([{
+      outputId: 'output-1',
+      jobId: 'job-new',
+      status: 'rendering',
+    }]);
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
   it('reserves replacement renders when resuming a cleaned-up video submission', async () => {
     inngestState.enabled = true;
     const sourceDoc = {
