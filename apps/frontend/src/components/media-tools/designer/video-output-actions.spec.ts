@@ -279,6 +279,84 @@ describe('video output actions', () => {
     }
   });
 
+  it('resumes a looping emphasis at the phase the hold froze', () => {
+    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+    const pulse = { name: 'Pulse', category: 'emphasis' as const, loop: true, base };
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      keyframes: [
+        { tMs: 0, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: pulse },
+        { tMs: 300, props: { width: 691.2, height: 388.8 }, ease: 'easeInOut', animationPreset: pulse },
+        { tMs: 600, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: pulse },
+      ],
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
+    for (let timeMs = 2500; timeMs <= 4000; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2500);
+      expect(actual.width).toBeCloseTo(expected.width, 6);
+      expect(actual.height).toBeCloseTo(expected.height, 6);
+    }
+  });
+
+  it('keeps a finished entrance and an unstarted exit that still set the opacity', () => {
+    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+    const freeze = (keyframes: VideoClip['keyframes']) => {
+      const { store, trackId } = videoStore({ opacity: 0.6, keyframes });
+      store.getState().setPlayhead(1000);
+      expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+      return (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    };
+
+    const entranceClip: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: { name: 'Pop', category: 'entrance', base } },
+        { tMs: 400, props: { opacity: 1 }, ease: 'easeOut', animationPreset: { name: 'Pop', category: 'entrance', base } },
+      ],
+    };
+    const [entranceFirst, , entranceResumed] = freeze(entranceClip.keyframes);
+    for (let timeMs = 0; timeMs < 1000; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(entranceClip, timeMs);
+      const actual = interpolateClipWithMotionPath(entranceFirst, timeMs);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+    for (let timeMs = 3000; timeMs <= 4000; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(entranceClip, timeMs);
+      const actual = interpolateClipWithMotionPath(entranceResumed, timeMs - 3000);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+
+    const exitClip: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 3500, props: { opacity: 1 }, ease: 'easeIn', animationPreset: { name: 'Fade Out', category: 'exit', base } },
+        { tMs: 4000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: { name: 'Fade Out', category: 'exit', base } },
+      ],
+    };
+    const [exitFirst, , exitResumed] = freeze(exitClip.keyframes);
+    for (let timeMs = 0; timeMs < 1000; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(exitClip, timeMs);
+      const actual = interpolateClipWithMotionPath(exitFirst, timeMs);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+    for (let timeMs = 3000; timeMs <= 4000; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(exitClip, timeMs);
+      const actual = interpolateClipWithMotionPath(exitResumed, timeMs - 3000);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+  });
+
   it('splits eased manual segments without changing their curve', () => {
     const original: VideoClip = {
       id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
