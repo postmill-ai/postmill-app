@@ -84,6 +84,15 @@ export function parseCompare(compare?: string): boolean {
   return compare?.toLowerCase() === 'true';
 }
 
+function parseShortLinkDateRange(fromStr?: string, toStr?: string) {
+  const from = fromStr ?? dayjs().subtract(30, 'day').toISOString();
+  const to = toStr ?? dayjs().toISOString();
+  validateDateRange(from, to);
+  validateToGteFrom(from, to);
+  validateWindowCap(from, to);
+  return { from: new Date(from), to: new Date(to) };
+}
+
 export interface BestTimeResponse {
   heatmap: BestTimeEntry[];
   bestSlots: { day: number; hour: number; avgEngagement: number }[];
@@ -557,9 +566,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinks(org.id, from, to);
   }
 
@@ -569,9 +576,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinkTimeseries(org.id, from, to);
   }
 }
