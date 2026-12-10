@@ -79,9 +79,11 @@ Cross-table data moves that need application code (JSON slice → columns, re-en
 not in `tools/db`. `BackfillService` runs at every boot; register a one-time step with
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
-throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
-operator-invoked one-shots that a runbook names.
+throw on missing targets (`updateMany`, not `update`). A step that performs slow per-row work
+(FS/network or crypto) must use `_runOneTimeStepOutsideTransaction(label, fn)` instead: Prisma's
+interactive transaction has a 5 s default timeout and would abort it (P2028) on every boot. Precedents:
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last
+one-time step. `tools/db` is for operator-invoked one-shots that a runbook names.
 
 ## Rollback
 

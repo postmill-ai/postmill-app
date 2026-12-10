@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import crypto from 'crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
@@ -11,25 +14,42 @@ type Tx = {
     update: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
-  storageProviderConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
-  orgShortLinkConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+  storageProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  orgShortLinkConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
-  aIOrgProviderConfig: { findMany: ReturnType<typeof vi.fn> };
-  mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
+  aIOrgProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  mediaProviderConfig: {
+    upsert: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
-  integration: { findMany: ReturnType<typeof vi.fn> };
-  orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn> };
-  contentPackConfig: { findMany: ReturnType<typeof vi.fn> };
-  orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
-  authProviderConfig: { findMany: ReturnType<typeof vi.fn> };
-  usedCodes: { findMany: ReturnType<typeof vi.fn> };
+  integration: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  contentPackConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  orgVpnConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  authProviderConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  usedCodes: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  file: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
 };
 
 const makeTx = (): Tx => ({
@@ -40,31 +60,55 @@ const makeTx = (): Tx => ({
     update: vi.fn(),
   },
   aIBrandProfile: { updateMany: vi.fn() },
-  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
-  orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
+  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn(), updateMany: vi.fn() },
+  orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn(), updateMany: vi.fn() },
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
     update: vi.fn(),
+    updateMany: vi.fn(),
   },
-  aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+  aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-  integration: { findMany: vi.fn().mockResolvedValue([]) },
-  orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
-  contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  authProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
+  integration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  contentPackConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  authProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  usedCodes: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  file: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn(),
+  },
 });
 
 const makeService = (tx: Tx) => {
+  // One-time steps that do slow per-row work run on the client directly (no
+  // interactive transaction); the others still receive `tx` as their callback
+  // argument. Give the client its own empty delegates so per-test fixtures on
+  // `tx` (e.g. RAG orgs) cannot leak into the re-encryption/file-size scans.
+  const emptyDelegate = () => ({
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn(),
+  });
   const prisma = {
+    ...tx,
+    integration: emptyDelegate(),
+    orgProviderConfiguration: emptyDelegate(),
+    aIOrgProviderConfig: emptyDelegate(),
+    aISystemSettings: emptyDelegate(),
+    storageProviderConfig: emptyDelegate(),
+    orgShortLinkConfig: emptyDelegate(),
+    mediaProviderConfig: emptyDelegate(),
+    contentPackConfig: emptyDelegate(),
+    orgVpnConfig: emptyDelegate(),
+    authProviderConfig: emptyDelegate(),
+    usedCodes: emptyDelegate(),
+    file: emptyDelegate(),
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
-  // The service only touches prisma.$transaction; the tx shape above covers
-  // every model the backfill reads/writes.
   return new BackfillService(prisma as never);
 };
 
@@ -234,12 +278,17 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
   }
 
   const makeDelegate = (rows: Array<{ id: string; [k: string]: unknown }>) => ({
-    findMany: vi.fn().mockResolvedValue(rows),
-    update: vi.fn().mockResolvedValue({}),
+    // Respect the id cursor so the loop's next page is empty; each model is
+    // queried once per target column, so do not consume the rows with once().
+    findMany: vi.fn(async (args: { where?: { AND?: any[] } }) => {
+      const cursor = args.where?.AND?.find((clause) => clause.id?.gt)?.id.gt;
+      return cursor ? rows.filter((row) => row.id > cursor) : rows;
+    }),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   });
 
-  // A tx carrying every delegate the step touches (all empty), overridable per test.
-  const makeReencryptTx = (
+  // A db carrying every delegate the step touches (all empty), overridable per test.
+  const makeReencryptDb = (
     overrides: Record<string, ReturnType<typeof makeDelegate>> = {},
   ) => ({
     integration: makeDelegate([]),
@@ -261,38 +310,55 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     delete process.env.ENCRYPTION_KEY;
   });
 
-  const runStep = (tx: Record<string, unknown>) => {
-    const prisma = {
-      $transaction: vi.fn(async (fn: (t: unknown) => Promise<void>) => fn(tx)),
-    };
-    const service = new BackfillService(prisma as never);
-    return (service as any).reencryptLegacySecrets(tx);
+  const runStep = (db: Record<string, unknown>) => {
+    const service = new BackfillService({} as never);
+    return (service as any).reencryptLegacySecrets(db);
   };
 
   it('scans only non-v2:, non-empty values (v2: rows are filtered out in the query)', async () => {
     const delegate = makeDelegate([]);
-    const tx = { integration: delegate };
-    // Only the models present on the tx are exercised here; call the column
+    const db = { integration: delegate };
+    // Only the models present on the db are exercised here; call the column
     // helper directly to assert the filter shape for one column.
     const service = new BackfillService({} as never);
-    await (service as any)._reencryptColumn(tx, 'integration', 'token', true);
+    await (service as any)._reencryptColumn(db, 'integration', 'token', true);
 
     const where = delegate.findMany.mock.calls[0][0].where;
     expect(where.AND).toEqual([
       { token: { not: '' } },
       { NOT: { token: { startsWith: 'v2:' } } },
     ]);
-    expect(delegate.update).not.toHaveBeenCalled();
+    expect(delegate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('pages rows and never opens an interactive transaction', async () => {
+    const delegate = makeDelegate([
+      { id: 'int-paged', token: encryptLegacyCbc('paged') },
+    ]);
+    const transactions = vi.fn();
+    const db = { integration: delegate, $transaction: transactions };
+
+    await (new BackfillService({} as never) as any)._reencryptColumn(
+      db,
+      'integration',
+      'token',
+      true,
+    );
+
+    expect(transactions).not.toHaveBeenCalled();
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    // First page has the row, second page is empty.
+    expect(delegate.findMany).toHaveBeenCalledTimes(2);
   });
 
   it('rewrites a legacy CBC ciphertext to v2: GCM', async () => {
     const delegate = makeDelegate([
       { id: 'int-1', token: encryptLegacyCbc('secret-token') },
     ]);
-    await runStep(makeReencryptTx({ integration: delegate }));
+    await runStep(makeReencryptDb({ integration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
     expect(update.where).toEqual({ id: 'int-1' });
     expect(update.data.token.startsWith('v2:')).toBe(true);
     expect(AuthService.fixedDecryption(update.data.token)).toBe('secret-token');
@@ -300,20 +366,20 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
 
   it('treats an undecryptable Integration.token as legacy plaintext and encrypts it as-is', async () => {
     const delegate = makeDelegate([{ id: 'int-2', token: 'plain-raw-token' }]);
-    await runStep(makeReencryptTx({ integration: delegate }));
+    await runStep(makeReencryptDb({ integration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
     expect(AuthService.fixedDecryption(update.data.token)).toBe('plain-raw-token');
   });
 
   it('treats an undecryptable additionalConfig blob as legacy plaintext JSON', async () => {
     const blob = JSON.stringify({ botToken: 'discord-bot-token' });
     const delegate = makeDelegate([{ id: 'cfg-1', additionalConfig: blob }]);
-    await runStep(makeReencryptTx({ orgProviderConfiguration: delegate }));
+    await runStep(makeReencryptDb({ orgProviderConfiguration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
     expect(AuthService.fixedDecryption(update.data.additionalConfig)).toBe(blob);
   });
 
@@ -321,14 +387,15 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     const delegate = makeDelegate([
       { id: 'spc-1', credentials: 'not-cbc-not-plaintext!!' },
     ]);
-    await runStep(makeReencryptTx({ storageProviderConfig: delegate }));
+    await runStep(makeReencryptDb({ storageProviderConfig: delegate }));
 
-    expect(delegate.update).not.toHaveBeenCalled();
+    expect(delegate.updateMany).not.toHaveBeenCalled();
   });
 
   it('is ledger-gated under the "backfill:legacy secret re-encryption" key', async () => {
     const tx = makeTx();
     const prisma = {
+      ...tx,
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
     };
     const ledger = {
@@ -357,13 +424,15 @@ describe('BackfillService — AI/media default models', () => {
 
   function makeServiceWithSeed() {
     const prisma = {
-      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
+      ...tx,
       organization: {
+        ...tx.organization,
         findMany: vi.fn().mockResolvedValue([
           { id: 'org-1' },
           { id: 'org-2' },
         ]),
       },
+      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
     };
     const ledger = {
       wasApplied: mockWasApplied,
@@ -396,6 +465,82 @@ describe('BackfillService — AI/media default models', () => {
     await makeServiceWithSeed().backfill();
 
     expect(mockMarkApplied).toHaveBeenCalledWith('backfill:AI/media default models');
+  });
+});
+
+describe('BackfillService — zero-size file backfill outside transactions', () => {
+  const makeFileDelegate = (
+    rows: Array<{ id: string; path: string; metadata: unknown }>,
+  ) => ({
+    // One page only: the loop stops when the delegate returns an empty page.
+    findMany: vi.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  });
+
+  it('resolves a local file size before writing and never opens an interactive transaction', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([
+        {
+          id: 'file-1',
+          path,
+          metadata: { mimeType: 'application/octet-stream' },
+        },
+      ]);
+      const transactions = vi.fn();
+      const db = { file, $transaction: transactions };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(transactions).not.toHaveBeenCalled();
+      expect(file.updateMany).toHaveBeenCalledTimes(1);
+      expect(file.updateMany).toHaveBeenCalledWith({
+        where: { id: 'file-1', deletedAt: null },
+        data: {
+          fileSize: 7,
+          metadata: { mimeType: 'application/octet-stream', fileSize: 7 },
+        },
+      });
+      // One page of rows, then the empty page that ends the loop.
+      expect(file.findMany).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('completes and marks a slow step applied without a transaction', async () => {
+    vi.useFakeTimers();
+    try {
+      // Stand-in for per-row FS/network work longer than Prisma's default 5 s
+      // interactive-transaction timeout; the step still finishes and is marked.
+      const transactions = vi.fn(() => {
+        throw new Error('per-row work must not run in a transaction');
+      });
+      const ledger = {
+        wasApplied: vi.fn().mockResolvedValue(false),
+        markApplied: vi.fn().mockResolvedValue(undefined),
+      };
+      const service = new BackfillService(
+        { $transaction: transactions } as never,
+        ledger as never,
+      );
+
+      const run = (service as any)._runOneTimeStepOutsideTransaction(
+        'slow per-row step',
+        () => new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      await run;
+
+      expect(transactions).not.toHaveBeenCalled();
+      expect(ledger.markApplied).toHaveBeenCalledWith(
+        'backfill:slow per-row step',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
