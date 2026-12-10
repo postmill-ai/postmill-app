@@ -166,6 +166,49 @@ describe('PublicIntegrationsController.createPost — 4.2d disabled-channel guar
     await ctrl.createPost(org, body('schedule'));
     expect(postsService.validateAndCreatePost).toHaveBeenCalled();
   });
+
+  // KAN-715: the documented Idempotency-Key used to be ignored entirely.
+  it('forwards the Idempotency-Key header to the service', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody, 'key-1');
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      'key-1'
+    );
+  });
+
+  it('passes undefined when the header is absent', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody);
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      undefined
+    );
+  });
 });
 
 describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refresh loop', () => {

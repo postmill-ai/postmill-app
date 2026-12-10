@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpException,
   Param,
   Post,
@@ -219,7 +220,7 @@ export class PublicIntegrationsController {
 
   @Post('/posts')
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: false,
     description:
       'Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.',
@@ -231,7 +232,8 @@ export class PublicIntegrationsController {
   )
   async createPost(
     @GetOrgFromRequest() org: Organization,
-    @Body() rawBody: CreatePostDto
+    @Body() rawBody: CreatePostDto,
+    @Headers('idempotency-key') idempotencyKey?: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
 
@@ -269,16 +271,12 @@ export class PublicIntegrationsController {
       rawBody,
       creationMethod,
       true,
+      undefined,
+      idempotencyKey,
     );
   }
 
   @Delete('/posts/:id')
-  @ApiHeader({
-    name: 'Idempotency-Key',
-    required: false,
-    description:
-      'Optional. Repeats with the same key within 24h replay the first response.',
-  })
   async deletePost(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
