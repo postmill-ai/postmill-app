@@ -49,6 +49,32 @@ describe('IntegrationService.getIntegrationsHealth', () => {
   });
 });
 
+describe('IntegrationService.existsByInternalId', () => {
+  it('resolves the provider account ID within the requested organization', async () => {
+    const integration = { id: 'int-1' };
+    const repository = {
+      existsByInternalId: vi.fn().mockResolvedValue(integration),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      service.existsByInternalId('org-1', 'provider-account-1'),
+    ).resolves.toBe(integration);
+    expect(repository.existsByInternalId).toHaveBeenCalledWith(
+      'org-1',
+      'provider-account-1',
+    );
+  });
+});
+
 describe('IntegrationService.findFreeDateTime', () => {
   it('returns per-channel parsed schedules for the selected channels', async () => {
     const repository = {

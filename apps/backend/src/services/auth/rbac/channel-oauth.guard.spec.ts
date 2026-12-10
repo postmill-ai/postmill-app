@@ -9,12 +9,18 @@ const context = (request: Record<string, unknown>): ExecutionContext =>
 
 describe('ChannelOAuthGuard', () => {
   let rolesService: { getEffectivePermissions: ReturnType<typeof vi.fn> };
-  let integrationService: { getIntegrationById: ReturnType<typeof vi.fn> };
+  let integrationService: {
+    getIntegrationById: ReturnType<typeof vi.fn>;
+    existsByInternalId: ReturnType<typeof vi.fn>;
+  };
   let guard: ChannelOAuthGuard;
 
   beforeEach(() => {
     rolesService = { getEffectivePermissions: vi.fn() };
-    integrationService = { getIntegrationById: vi.fn() };
+    integrationService = {
+      getIntegrationById: vi.fn(),
+      existsByInternalId: vi.fn().mockResolvedValue(null),
+    };
     guard = new ChannelOAuthGuard(
       rolesService as never,
       integrationService as never,
@@ -89,6 +95,33 @@ describe('ChannelOAuthGuard', () => {
     },
   );
 
+  it('allows reconnecting an owned channel by provider internal ID', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['channels:update'],
+    });
+    integrationService.getIntegrationById.mockResolvedValue(null);
+    integrationService.existsByInternalId.mockResolvedValue({ id: 'channel-1' });
+
+    await expect(
+      guard.canActivate(
+        context({
+          user: { id: 'u1' },
+          org: { id: 'o1' },
+          query: { refresh: 'provider-account-1' },
+        }),
+      ),
+    ).resolves.toBe(true);
+    expect(integrationService.getIntegrationById).toHaveBeenCalledWith(
+      'o1',
+      'provider-account-1',
+    );
+    expect(integrationService.existsByInternalId).toHaveBeenCalledWith(
+      'o1',
+      'provider-account-1',
+    );
+  });
+
   it('rejects an unknown or cross-organization reconnect target', async () => {
     rolesService.getEffectivePermissions.mockResolvedValue({
       role: 'editor',
@@ -105,6 +138,10 @@ describe('ChannelOAuthGuard', () => {
         }),
       ),
     ).rejects.toThrow(BadRequestException);
+    expect(integrationService.existsByInternalId).toHaveBeenCalledWith(
+      'o1',
+      'foreign-channel',
+    );
   });
 
   it('keeps super-admin RBAC bypass but still validates reconnect ownership', async () => {
