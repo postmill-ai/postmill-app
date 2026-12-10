@@ -54,6 +54,22 @@ describe('ForgotReturn', () => {
     ).not.toBe('true');
   });
 
+  it('shows the success view when reset succeeds', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ reset: true }),
+    });
+    render(<ForgotReturn token="reset-token" />);
+
+    submitValidPasswords();
+
+    await screen.findByText(/We successfully reset your password/);
+    expect(
+      screen.queryByText('Your password reset link has expired. Please try again.')
+    ).toBeNull();
+    expect(screen.queryByPlaceholderText('Password')).toBeNull();
+  });
+
   it.each([
     ['non-OK response', { ok: false, status: 500, json: async () => ({}) }],
     ['network failure', new Error('offline')],
