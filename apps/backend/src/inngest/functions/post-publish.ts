@@ -465,6 +465,10 @@ const runPostPublish = (postActivity: PostActivity) =>
       postActivity.globalPlugs(post.integration)
     );
 
+    // Keep the repeat slot for any nonzero interval (including legacy negative
+    // values) so the plug list's step ids stay identical to v1.6.0/release.
+    // The send below is gated on a positive interval (KAN-635): a stored zero
+    // or negative value publishes once and stops, like null.
     const repeatPost = !post.intervalInDays
       ? []
       : [
@@ -571,7 +575,7 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
       }
 
-      if (todo.type === 'repeat-post') {
+      if (todo.type === 'repeat-post' && post.intervalInDays > 0) {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
           post.intervalInDays,
           'day'

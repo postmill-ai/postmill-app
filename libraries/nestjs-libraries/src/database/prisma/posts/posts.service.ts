@@ -1976,7 +1976,7 @@ export class PostsService {
     if (
       action === 'schedule' &&
       getPostById.state === 'PUBLISHED' &&
-      !(getPostById.pausedAt && getPostById.intervalInDays)
+      !(getPostById.pausedAt && (getPostById.intervalInDays ?? 0) > 0)
     ) {
       throw new BadRequestException(
         'Published posts cannot be rescheduled; duplicate the post instead'
@@ -1995,7 +1995,7 @@ export class PostsService {
       action === 'schedule' &&
       getPostById.state === 'PUBLISHED' &&
       getPostById.pausedAt &&
-      getPostById.intervalInDays
+      (getPostById.intervalInDays ?? 0) > 0
     ) {
       const newDate = await this._postRepository.changeHeldRepeatDate(
         orgId,

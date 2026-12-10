@@ -470,6 +470,90 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
   });
 
+  it('KAN-635 — a stored negative repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublished).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(0);
+  });
+
+  it('KAN-635 — a negative interval keeps the plug step ids of the release list shape', async () => {
+    // A negative interval must not remove the repeat-post slot: doing so would
+    // shift every plug down one index and renumber the step ids of an in-flight
+    // v1.6.0/release run whose memoized steps are keyed by that index.
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      globalPlugs: vi.fn(async () => [
+        { type: 'global', plugId: 'plug-a', delay: 60_000, totalRuns: 1 },
+      ]),
+      processPlug: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    const sleepIds = step.sleep.mock.calls.map(([id]: [string]) => id);
+    expect(sleepIds).toContain('wait-plug-delay-0');
+    expect(sleepIds).toContain('wait-plug-delay-1');
+
+    const runIds = step.run.mock.calls.map(([id]: [string]) => id);
+    expect(runIds).toContain('process-global-plug-1');
+    expect(runIds).not.toContain('process-global-plug-0');
+    expect(activity.processPlug).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a stored zero repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 0 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a positive repeat interval still sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 7 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(repeatSends[0][1].data).toEqual(
+      expect.objectContaining({ repeat: true, postNow: true })
+    );
+  });
+
   it('resumed repeat-post advances from the scheduled occurrence cursor', async () => {
     const post = rootPost({
       publishDate: '2026-07-01T00:00:00.000Z',
