@@ -119,4 +119,64 @@ describe('LineChart', () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith('2026-06-01');
   });
+
+  it('formats ticks and the tooltip title with a caller formatDate, keeping ISO labels', () => {
+    const formatDate = vi.fn((date: string, compact: boolean) => `${compact ? 'c' : 'f'}:${date}`);
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={formatDate}
+      />
+    );
+    const config = lastConfig();
+    expect(config.data.labels).toEqual(['2026-12-09']);
+    expect(config.options.scales.x.ticks.callback(0)).toMatch(/^[cf]:2026-12-09$/);
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('f:2026-12-09');
+  });
+
+  it('falls back to the default analytics date format without formatDate', () => {
+    render(<LineChart series={[{ date: '2026-12-09', value: 1 }]} />);
+    expect(lastConfig().options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe('Dec 9, 2026');
+  });
+
+  it('forces integer ticks for count metrics', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="number" />);
+
+    expect(lastConfig().options.scales.y.ticks.precision).toBe(0);
+  });
+
+  it('does not force integer ticks for percent metrics', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="percent" />);
+
+    expect(lastConfig().options.scales.y.ticks.precision).toBeUndefined();
+  });
+
+  it('uses integer ticks for counts and preserves decimal ticks for rates', () => {
+    const { rerender } = render(
+      <LineChart series={[{ date: '2026-06-01', value: 0.2 }]} format="count" />
+    );
+    expect(lastConfig().options.scales.y.ticks.precision).toBe(0);
+    expect(lastConfig().options.scales.y.ticks.callback(0.2)).toBe('0');
+    rerender(<LineChart series={[{ date: '2026-06-01', value: 0.2 }]} format="percent" />);
+    expect(lastConfig().options.scales.y.ticks.precision).toBeUndefined();
+  });
+
+  it('formats tick and tooltip dates while retaining ISO data labels', () => {
+    render(<LineChart series={[{ date: '2026-06-01', value: 1 }]} />);
+    const config = lastConfig();
+    expect(config.data.labels).toEqual(['2026-06-01']);
+    expect(config.options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-06-01' }])).toBe(
+      'Jun 1, 2026'
+    );
+  });
+
+  it('keeps the current year in December tooltip dates', () => {
+    render(<LineChart series={[{ date: '2026-12-09', value: 1 }]} />);
+    const config = lastConfig();
+
+    expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
+      'Dec 9, 2026'
+    );
+  });
 });

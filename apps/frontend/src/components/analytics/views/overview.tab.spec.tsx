@@ -1,6 +1,7 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import dayjs from 'dayjs';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
@@ -10,6 +11,16 @@ vi.mock('../hooks/useCountUp', () => ({
 
 const mockUseMetricDrill = vi.fn().mockReturnValue({ data: undefined });
 const mockUseDayDrill = vi.fn().mockReturnValue({ data: undefined });
+const mockUseHealth = vi.fn();
+
+vi.mock('../hooks/useHealth', () => ({
+  useHealth: () => mockUseHealth(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (value: string) => dayjs(value),
+  getTimezoneAbbr: () => 'UTC',
+}));
 
 vi.mock('../hooks/useMetricDrill', () => ({
   useMetricDrill: (...args: any[]) => mockUseMetricDrill(...args),
@@ -31,8 +42,15 @@ vi.mock('../hooks/useAnomalies', () => ({
   }),
 }));
 
+const { chartConfigs } = vi.hoisted(() => ({
+  chartConfigs: [] as any[],
+}));
+
 vi.mock('chart.js/auto', () => ({
   default: class {
+    constructor(_element: unknown, config: any) {
+      chartConfigs.push(config);
+    }
     destroy() {}
   },
 }));
@@ -80,7 +98,8 @@ const sampleData: OverviewResponse = {
     {
       integrationId: 'i1',
       name: 'Twitter',
-      identifier: '@twitter',
+      identifier: 'x',
+      providerName: 'X',
       picture: '/tw.png',
       kpis: [
         {
@@ -95,11 +114,92 @@ const sampleData: OverviewResponse = {
     },
   ],
   breakdown: {
-    byPlatform: [{ identifier: 'twitter', value: 50 }],
+    byPlatform: [{ identifier: 'x', providerName: 'X', value: 50 }],
   },
 };
 
+const makeGroup = (
+  id: string,
+  label: string,
+  primary: boolean,
+  extraUnreported = false
+): import('../utils').OverviewMetricGroup => ({
+  metric: `group:${id}`,
+  label,
+  definition: `${label} definition`,
+  format: 'count',
+  primary,
+  sources: id === 'comments' ? ['comments', 'replies'] : [id],
+  total: 10,
+  previousTotal: 5,
+  percentageChange: 100,
+  series: [
+    { date: '2024-01-01', value: 4, previousValue: 2 },
+    { date: '2024-01-02', value: 6, previousValue: 3 },
+  ],
+  byChannel: [
+    {
+      integrationId: 'i1',
+      name: 'Instagram',
+      identifier: 'instagram',
+      picture: null,
+      value: 10,
+      previousValue: 5,
+      percentageChange: 100,
+      reported: true,
+      series: [],
+    },
+    ...(extraUnreported
+      ? [{
+          integrationId: 'i2',
+          name: 'X',
+          identifier: 'x',
+          picture: null,
+          value: 0,
+          previousValue: null,
+          percentageChange: null,
+          reported: false,
+          series: [],
+        }]
+      : []),
+  ],
+});
+
+const groupedData: OverviewResponse = {
+  ...sampleData,
+  groups: [
+    makeGroup('followers_gained', 'Followers gained', true),
+    makeGroup('views', 'Views', true, true),
+    makeGroup('reach', 'Reach', true),
+    makeGroup('engagement', 'Engagement', true),
+    makeGroup('link_clicks', 'Link clicks', true),
+    makeGroup('posts_published', 'Posts published', true),
+    makeGroup('comments', 'Comments', false),
+  ],
+};
+
 describe('OverviewTab', () => {
+  beforeEach(() => {
+    chartConfigs.length = 0;
+    mockUseHealth.mockReturnValue({
+      data: [
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
+      ],
+      isLoading: false,
+    });
+  });
+
   it('renders loading skeletons', () => {
     const { container } = render(
       <OverviewTab {...baseProps} loading={true} />
@@ -142,13 +242,115 @@ describe('OverviewTab', () => {
     expect(screen.getByText('No channels connected')).toBeTruthy();
   });
 
+  it('shows the oldest selected-channel update and delayed-reporting note', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
+    expect(screen.getByText(
+      'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
+    )).toBeTruthy();
+  });
+
+  it('ignores unsupported or unsynced channels when computing the oldest update', () => {
+    mockUseHealth.mockReturnValue({
+      data: [
+        {
+          integrationId: 'i1',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(5, 'hour').toISOString(),
+        },
+        {
+          integrationId: 'i2',
+          supportsAnalytics: true,
+          disabled: false,
+          lastSyncedAt: dayjs().subtract(2, 'day').toISOString(),
+        },
+        {
+          integrationId: 'i3',
+          supportsAnalytics: false,
+          disabled: false,
+          lastSyncedAt: null,
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(
+      <OverviewTab
+        {...baseProps}
+        integrations={['i1', 'i2', 'i3']}
+        loading={false}
+        data={sampleData}
+      />
+    );
+
+    expect(screen.getByText('Updated 2 days ago')).toBeTruthy();
+  });
+
   it('renders KPI cards from data', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('Engagement')).toBeTruthy();
+    expect(screen.getAllByText('Impressions').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Engagement').length).toBeGreaterThan(0);
     // StatTile compacts so values fit narrow tiles; the exact figure is on hover.
     expect(screen.getByText('50.0K')).toBeTruthy();
     expect(screen.getByText('2.5K')).toBeTruthy();
+  });
+
+  it('shows a refresh note when fallback or provider failure affects the response', () => {
+    const { unmount } = render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: true, failed: false },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+
+    unmount();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          refresh: { fallbackUsed: false, failed: true },
+        }}
+      />
+    );
+    expect(screen.getByText('Some channels could not be refreshed')).toBeTruthy();
+  });
+
+  it('does not show a refresh note for a fully persisted response', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(screen.queryByText('Some channels could not be refreshed')).toBeNull();
+  });
+
+  it('explains that Overview includes activity outside Postmill', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
+    expect(
+      screen.getByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeTruthy();
+  });
+
+  it('omits the channel-activity note for campaign-scoped post metrics', () => {
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, scope: 'campaign-posts' }}
+      />
+    );
+    expect(
+      screen.queryByText(
+        'Totals cover all activity on connected channels, including posts made outside Postmill.'
+      )
+    ).toBeNull();
   });
 
   it('renders chart containers', () => {
@@ -159,9 +361,9 @@ describe('OverviewTab', () => {
     expect(canvases.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders pie and bar chart sections', () => {
+  it('renders horizontal platform and channel bar chart sections', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
-    expect(screen.getByText('By Platform')).toBeTruthy();
+    expect(screen.getByText('Impressions by platform')).toBeTruthy();
     expect(screen.getByText('Channel Comparison')).toBeTruthy();
   });
 
@@ -175,7 +377,7 @@ describe('OverviewTab', () => {
         onSelectMetric={onSelectMetric}
       />
     );
-    screen.getByText('Impressions').click();
+    screen.getByRole('button', { name: 'View Impressions details' }).click();
     expect(onSelectMetric).toHaveBeenCalledWith('impressions');
   });
 
@@ -252,5 +454,122 @@ describe('OverviewTab', () => {
     expect(dialogs).toHaveLength(1);
     // The one open drawer is the day panel (aria-label = the day's metric).
     expect(dialogs[0].getAttribute('aria-label')).toBe('impressions');
+  });
+
+  it('renders six primary groups and expands generalized secondary metrics', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    for (const label of [
+      'Followers gained',
+      'Views',
+      'Reach',
+      'Engagement',
+      'Link clicks',
+      'Posts published',
+    ]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+    expect(screen.queryByRole('button', { name: 'View Comments details' })).toBeNull();
+    expect(screen.queryByText('Replies')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More metrics' }));
+    expect(screen.getByRole('button', { name: 'View Comments details' })).toBeTruthy();
+    expect(screen.getByText('Comments and replies across the selected platforms.')).toBeTruthy();
+  });
+
+  it('shows partial platform coverage and switches the selected chart metric', () => {
+    render(<OverviewTab {...baseProps} loading={false} data={groupedData} />);
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    expect(screen.getByText('Followers gained over time')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Chart metric' }), {
+      target: { value: 'group:reach' },
+    });
+    expect(screen.getByText('Reach over time')).toBeTruthy();
+    expect(screen.getByText('Reach by platform')).toBeTruthy();
+  });
+
+  it('drills grouped tiles and chart days with the group metric', () => {
+    const onSelectMetric = vi.fn();
+    const onSelectDate = vi.fn();
+    const { container } = render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={groupedData}
+        onSelectMetric={onSelectMetric}
+        onSelectDate={onSelectDate}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'View Views details' }));
+    expect(onSelectMetric).toHaveBeenCalledWith('group:views');
+    expect(container.querySelector('canvas')).toBeTruthy();
+  });
+
+  it('uses platform names for different-platform comparison bars', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill AI',
+        identifier: 'instagram',
+        providerName: 'Instagram',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    const comparisonBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis !== 'y')
+      .at(-1);
+    expect(comparisonBar?.data.labels).toEqual(['X', 'Instagram']);
+  });
+
+  it('appends account names to comparison bars sharing a platform', () => {
+    const channels = [
+      { ...sampleData.byChannel[0], name: 'Postmill AI' },
+      {
+        ...sampleData.byChannel[0],
+        integrationId: 'i2',
+        name: 'Postmill Dev',
+      },
+    ];
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={{ ...sampleData, byChannel: channels }}
+      />
+    );
+
+    const comparisonBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis !== 'y')
+      .at(-1);
+    expect(comparisonBar?.data.labels).toEqual([
+      'X · Postmill AI',
+      'X · Postmill Dev',
+    ]);
+  });
+
+  it('keeps provider identifiers as platform bar keys while displaying platform names', () => {
+    const onSelectChannel = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectChannel={onSelectChannel}
+      />
+    );
+
+    const platformBar = chartConfigs
+      .filter((config) => config.type === 'bar' && config.options?.indexAxis === 'y')
+      .at(-1);
+    expect(platformBar?.data.labels).toEqual(['X']);
+    platformBar?.options.onClick(null, [{ index: 0 }]);
+    expect(onSelectChannel).toHaveBeenCalledWith('i1');
   });
 });

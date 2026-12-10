@@ -330,9 +330,13 @@ actually take effect (unlike earlier versions where most routes bypassed the thr
 Organization portability (export an organization, or import an archive into a new workspace)
 carries every tenant secret in the archive, so it is locked down:
 
-- **Owner-only.** The routes require the `organization:manage` permission, and the service also
-  checks that the caller is an active member holding the system `owner` role. Admins and custom
-  roles cannot export or import, and each owner sees only the jobs they created.
+- **Owner-only export, owner-or-admin import.** The export routes require the `organization:manage`
+  permission, and the service also checks that the caller is an active member holding the system
+  `owner` role. The setup-import routes require `organization:update`, and the service checks for an
+  active member holding the system `owner` or `admin` role. Custom roles cannot export or import, a
+  platform super admin without such a membership is rejected, and each owner sees only the jobs they
+  created. An admin-run import never grants an imported member a role the admin could not assign
+  through the normal invite flow; such roles are skipped and listed on the completed job.
 - **Encrypted archive.** Each export gets a random archive key. Secret fields (channel tokens,
   provider credentials, storage, AI, media, short-link, VPN, comms and content-pack credentials)
   are decrypted from the database and sealed inside the archive with AES-256-GCM, and the manifest
@@ -396,6 +400,18 @@ rechecks token validity, enablement, expiry and design soft-delete state; commen
 additional throttles. Organization import does not carry these capabilities over: imported sharing is
 disabled and share tokens are regenerated.
 
+### Calendar sharing
+
+Client calendar links (one per campaign, brand or whole organization) are managed through
+`/calendar-share`, which requires `posts:update` and a plan with campaigns. Each link uses a 32-byte
+CSPRNG token, expires at its configured date (default seven days, maximum one year) and can be
+disabled; re-enabling a disabled link rotates the token. The logged-out
+`/public/calendar-share/:token` routes return `private, no-store` responses with sanitized
+previews and per-link opaque post references instead of database ids, and answer 404 for unknown,
+disabled or expired links. They are throttled (60 reads and 10 reviews per minute). Approve and
+request-changes work only when the link has approvals turned on, apply only to pending campaign
+drafts in scope, are recorded in the audit log, and never schedule or publish a post.
+
 ### Validation pipe
 
 Global `ValidationPipe` with `whitelist: true` and `forbidNonWhitelisted: true` rejects unknown
@@ -415,4 +431,4 @@ fields on all DTOs. Declare new optional fields explicitly on their DTO.
 - [Configuration](./configuration.md) — `ENCRYPTION_KEY`, `SSRF_ALLOWED_PRIVATE_CIDRS`,
   `INTEGRATION_RETURN_URL_ALLOWLIST`, `NOT_SECURED`
 
-> Verified against v1.6.0
+> Verified against v1.7.0

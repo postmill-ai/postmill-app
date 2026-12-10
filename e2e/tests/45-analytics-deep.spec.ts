@@ -8,33 +8,41 @@ import { brokenImages, mainTextLength } from './lib/crawl';
  * 45 — Analytics v2 deep audit (author-only; do NOT run as part of authoring).
  *
  * Single test, robust + non-fatal: every probe is wrapped in try/catch and the test
- * always PASSES while recording findings. We exercise the six tabs of the
- * /analytics dashboard, the date-range control, and per-post drill-down, and we
- * flag tabs that are not clickable, return 4xx/5xx, or render silently blank (no
- * charts/tables AND no empty-state message). 429s are recorded as throttle.
+ * always PASSES while recording findings. We exercise the seven tabs of the
+ * /analytics dashboard, the range control in the Filters drawer, and per-post
+ * drill-down, and we flag tabs that are not clickable, return 4xx/5xx, or render
+ * silently blank (no charts/tables AND no empty-state message). 429s are recorded
+ * as throttle.
  *
- * UI facts sourced from analytics-v2/analytics.dashboard.tsx + filters/date.range.picker.tsx:
+ * UI facts sourced from analytics-v2/analytics.dashboard.tsx + filters/filter.bar.tsx:
  *  - Route /analytics (the unified analytics page; /analytics/v2 is only a redirect shim).
- *  - Six <button> tabs: Overview, Channels, Posts, Best time, Recommendations, Watchlist.
- *  - Top controls: DateRangePicker (preset buttons "7 days"/"30 days"/"90 days"/...),
- *    a channel multiselect, and an Export button.
- *  - API: GET /public/v1/analytics/{overview,channels,posts,best-time,recommendations,watchlist}
- *    each taking from/to query params.
+ *  - Seven tabs rendered by OverflowTabs with role="tab": Overview, Channels, Posts,
+ *    Insights, Links, Watchlist, Usage. Insights (KAN-100) absorbed the former Best time
+ *    and Recommendations top-level tabs; its default section still hits best-time.
+ *  - Top controls: a Filter button (aria-label "Filter" / "Filter (N applied)") that
+ *    opens a drawer with Timeframe (Day/Week/Month/Custom + date picker), Channels,
+ *    Campaigns, Done. KAN-103 reworked this bar and the inline range chip.
+ *  - API: GET /public/v1/analytics/{overview,posts,best-time,content-insights,shortlinks,
+ *    watchlist,...} — the client calls the backend origin directly (no /api prefix).
  */
 
-const TABS = ['Overview', 'Channels', 'Posts', 'Best time', 'Recommendations', 'Watchlist'] as const;
+interface TabSpec {
+  name: string;
+  /** Endpoint slug(s) this tab is expected to request; [] = no analytics request. */
+  endpoints: string[];
+}
 
-// Map the visible tab label to the analytics endpoint slug it is expected to hit.
-const TAB_ENDPOINT: Record<string, string> = {
-  Overview: 'overview',
-  Channels: 'channels',
-  Posts: 'posts',
-  'Best time': 'best-time',
-  Recommendations: 'recommendations',
-  Watchlist: 'watchlist',
-};
+const TABS: TabSpec[] = [
+  { name: 'Overview', endpoints: ['overview'] },
+  { name: 'Channels', endpoints: ['overview'] },
+  { name: 'Posts', endpoints: ['posts'] },
+  { name: 'Insights', endpoints: ['best-time', 'content-insights', 'recommendations'] },
+  { name: 'Links', endpoints: ['shortlinks'] },
+  { name: 'Watchlist', endpoints: ['watchlist'] },
+  { name: 'Usage', endpoints: [] },
+];
 
-const EMPTY_RE = /no data|not enough|no analytics|collected yet|nothing/i;
+const EMPTY_RE = /no data|not enough|no analytics|collected yet|nothing|appears after/i;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, '-');
 
 test('analytics v2 deep audit', async ({ page }) => {
@@ -54,15 +62,12 @@ test('analytics v2 deep audit', async ({ page }) => {
     flags: [],
   };
 
-  // ---- helper: click a tab via role=button, fall back to getByText ----
+  // ---- helper: click a tab via role=tab (OverflowTabs), then fall back to text ----
   const clickTab = async (name: string): Promise<boolean> => {
-    // All six tabs are real <button>s always in the DOM with exact labels. Anchor on
-    // the exact name first to avoid ambiguous/loose matches (e.g. "Posts" inside other
-    // strings), then fall back to an anchored regex, then to text.
     try {
-      const exactBtn = page.getByRole('button', { name, exact: true }).first();
-      if (await exactBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await exactBtn.click({ timeout: 5000 });
+      const exactTab = page.getByRole('tab', { name, exact: true }).first();
+      if (await exactTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+        await exactTab.click({ timeout: 5000 });
         return true;
       }
     } catch {
@@ -70,9 +75,9 @@ test('analytics v2 deep audit', async ({ page }) => {
     }
     const rx = new RegExp(`^${name}$`, 'i');
     try {
-      const btn = page.getByRole('button', { name: rx }).first();
-      if (await btn.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await btn.click({ timeout: 5000 });
+      const tab = page.getByRole('tab', { name: rx }).first();
+      if (await tab.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await tab.click({ timeout: 5000 });
         return true;
       }
     } catch {
@@ -141,8 +146,9 @@ test('analytics v2 deep audit', async ({ page }) => {
     return;
   }
 
-  // ===== 2. Walk each of the six tabs =====
-  for (const name of TABS) {
+  // ===== 2. Walk each of the seven tabs =====
+  for (const spec of TABS) {
+    const name = spec.name;
     const tab: any = {
       name,
       clicked: false,
@@ -164,12 +170,13 @@ test('analytics v2 deep audit', async ({ page }) => {
 
       // analytics API call(s) that fired for this tab
       const snap = auditor.snapshot();
-      const analyticsCalls = snap.apiCalls.filter((c) => c.url.includes('/public/v1/analytics/'));
+      const analyticsCalls = snap.apiCalls.filter((c) => c.url.includes('/public/v1/analytics/') || c.url.includes('/analytics/'));
       tab.apiCalls = analyticsCalls.map((c) => ({ url: c.url, status: c.status, query: c.query }));
 
       // status for *this* tab's own endpoint (best-effort; else any analytics call)
-      const slugEp = TAB_ENDPOINT[name];
-      const own = analyticsCalls.find((c) => c.url.includes(`/public/v1/analytics/${slugEp}`));
+      const own = analyticsCalls.find((c) =>
+        spec.endpoints.some((ep) => c.url.includes(`/public/v1/analytics/${ep}`) || c.url.includes(`/analytics/${ep}`))
+      );
       tab.apiStatus = own ? own.status : analyticsCalls.length ? analyticsCalls[0].status : null;
 
       const heur = await dataHeuristic();
@@ -203,43 +210,45 @@ test('analytics v2 deep audit', async ({ page }) => {
     findings.perTab.push(tab);
   }
 
-  // ===== 3. Date-range control: pick a preset, verify a refetch =====
-  // DateRangePicker renders preset <button>s ("7 days", "30 days", "90 days", ...).
+  // ===== 3. Date range control: change the window and verify a refetch =====
   try {
-    // Land on a tab that fetches on load so a date change should refetch.
+    // Land on a tab that fetches on load so a range change should refetch.
     await clickTab('Overview');
     await settle();
 
-    auditor.reset();
-    let interacted = false;
-    // Prefer a preset different from the likely-default; try a few labels.
-    for (const label of ['90 days', '7 days', '30 days', '365 days']) {
-      try {
-        const preset = page.getByRole('button', { name: new RegExp(`^${label}$`, 'i') }).first();
-        if (await preset.isVisible({ timeout: 2000 }).catch(() => false)) {
-          findings.dateRange.found = true;
-          await preset.click({ timeout: 4000 });
-          interacted = true;
-          findings.dateRange.preset = label;
-          break;
-        }
-      } catch {
-        /* try next label */
-      }
-    }
-
-    if (!interacted) {
-      // soft flag — control not found / not interactable
-      findings.dateRange.note = 'date-range control not found';
+    const filterBtn = page.getByRole('button', { name: /^filter/i }).first();
+    const filterVisible = await filterBtn.isVisible({ timeout: 3000 }).catch(() => false);
+    if (!filterVisible) {
+      findings.dateRange.note = 'filter button not found';
       findings.flags.push('date-range: soft-not-found');
     } else {
-      await settle();
+      findings.dateRange.found = true;
+      await filterBtn.click({ timeout: 4000 });
+      await page.waitForTimeout(500);
+
+      auditor.reset();
+      // Window presets in the Filters drawer (KAN-103): Day / Week / Month.
+      const week = page.getByRole('button', { name: /^week$/i }).first();
+      const interacted = await week.isVisible({ timeout: 2000 }).catch(() => false);
+      if (interacted) {
+        findings.dateRange.preset = 'Week';
+        await week.click({ timeout: 4000 });
+        await settle();
+      }
+
       const snap = auditor.snapshot();
-      const refetch = snap.apiCalls.filter((c) => c.url.includes('/public/v1/analytics/'));
+      const refetch = snap.apiCalls.filter(
+        (c) => c.url.includes('/public/v1/analytics/') || c.url.includes('/analytics/')
+      );
       findings.dateRange.refetched = refetch.length > 0;
       findings.dateRange.refetchCalls = refetch.map((c) => ({ url: c.url, status: c.status, query: c.query }));
       findings.dateRangeWorks = refetch.length > 0;
       if (!findings.dateRangeWorks) findings.flags.push('date-range: no-refetch');
+
+      const done = page.getByRole('button', { name: /^done$/i }).first();
+      if (await done.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await done.click({ timeout: 3000 }).catch(() => {});
+      }
     }
   } catch (e: any) {
     findings.dateRange.note = String(e?.message || e).slice(0, 150);
@@ -297,6 +306,9 @@ test('analytics v2 deep audit', async ({ page }) => {
         findings.postDrillWorks = findings.postDrill.opened;
         await page.screenshot({ path: 'analytics-post-drill.png' }).catch(() => {});
         if (!findings.postDrillWorks) findings.flags.push('post-drill: no-view-opened');
+        if (drillCall && drillCall.status >= 400) {
+          findings.flags.push(`post-drill: api-${drillCall.status}`);
+        }
       }
     }
   } catch (e: any) {
@@ -319,6 +331,12 @@ function finish(findings: any, auditor: PageAuditor) {
   findings.consoleErrors = snap.consoleErrors.slice(0, 25);
   findings.pageErrors = snap.pageErrors.slice(0, 25);
   findings.failedRequests = snap.failedRequests.slice(0, 25);
+
+  // A caught render crash is a product finding, not a silent pass.
+  if (findings.pageErrors.length) findings.flags.push('PAGE-ERROR');
+  if (findings.consoleErrors.some((e: string) => /Cannot convert undefined or null to object/.test(e))) {
+    findings.flags.push('RENDER-CRASH');
+  }
 
   findings.summary = {
     tabsClickable: findings.perTab.filter((t: any) => t.clicked).length + '/' + findings.perTab.length,

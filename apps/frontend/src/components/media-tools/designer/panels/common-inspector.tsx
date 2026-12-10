@@ -92,7 +92,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           ? canvasW - derivedBounds.width
           : Math.round((canvasW - derivedBounds.width) / 2);
       setGeometry({ x });
-      pushHistory();
+      pushHistory('align_layers');
       return;
     }
     if (isMulti) {
@@ -114,7 +114,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         updateElement(el.id, { x });
       });
     }
-    pushHistory();
+    pushHistory('align_layers');
   };
 
   const alignV = (pos: 'top' | 'middle' | 'bottom') => {
@@ -125,7 +125,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           ? canvasH - derivedBounds.height
           : Math.round((canvasH - derivedBounds.height) / 2);
       setGeometry({ y });
-      pushHistory();
+      pushHistory('align_layers');
       return;
     }
     if (isMulti) {
@@ -147,7 +147,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         updateElement(el.id, { y });
       });
     }
-    pushHistory();
+    pushHistory('align_layers');
   };
 
   const distributeHorizontal = () => {
@@ -161,7 +161,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       updateElement(s.id, { x });
       x += s.width + gap;
     }
-    pushHistory();
+    pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
@@ -175,7 +175,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       updateElement(s.id, { y });
       y += s.height + gap;
     }
-    pushHistory();
+    pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {
@@ -187,7 +187,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         });
       }
     });
-    pushHistory();
+    pushHistory('reset_layer_size');
   };
 
   const hasImageWithNatural = selected.some(
@@ -202,19 +202,19 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           label={t('designer_label_x', 'X')}
           value={Math.round(geometryPrimary.x)}
           onChange={(n) => setGeometry({ x: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('move_layer')}
         />
         <Stepper
           label={t('designer_label_y', 'Y')}
           value={Math.round(geometryPrimary.y)}
           onChange={(n) => setGeometry({ y: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('move_layer')}
         />
       </div>
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-textColor/50">{t('size', 'Size')}</span>
+          <span className="text-[11px] text-newTableText">{t('size', 'Size')}</span>
           <button
             onClick={() => setAspectLocked((v) => !v)}
             className={`text-[10px] px-2 py-0.5 rounded transition-colors ${
@@ -232,14 +232,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             min={1}
             value={Math.round(geometryPrimary.width)}
             onChange={handleWidthChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('resize_layer')}
           />
           <Stepper
             label={t('designer_label_h', 'H')}
             min={1}
             value={Math.round(geometryPrimary.height)}
             onChange={handleHeightChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('resize_layer')}
           />
         </div>
       </div>
@@ -251,7 +251,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={360}
         value={Math.round(primary.rotation)}
         onChange={(n) => updateElementsSilent(ids, { rotation: n })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('rotate_layer')}
       />
 
       </InspectorTabGroup>
@@ -264,11 +264,11 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={100}
         value={Math.round((primary.opacity ?? 1) * 100)}
         onChange={(n) => updateElementsSilent(ids, { opacity: n / 100 })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('change_opacity')}
       />
 
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-textColor/50">{t('layer_blend_mode', 'Blend mode')}</span>
+        <span className="text-[11px] text-newTableText">{t('layer_blend_mode', 'Blend mode')}</span>
         <select
           aria-label={t('layer_blend_mode', 'Blend mode')}
           value={primary.blendMode || 'normal'}
@@ -284,7 +284,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
       <InspectorTabGroup for="layout" active={tab}>
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">{t('designer_label_lock', 'Lock')}</span>
+        <span className="text-[11px] text-newTableText">{t('designer_label_lock', 'Lock')}</span>
         <button
           type="button"
           role="switch"
@@ -303,7 +303,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </div>
 
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_flip', 'Flip')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_flip', 'Flip')}</div>
         <SegmentedControl
           value={primary.flipX ? 'h' : primary.flipY ? 'v' : 'none'}
           options={[
@@ -386,7 +386,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </InspectorSection>
 
       <InspectorSection id="layer-order" title={t('designer_label_layer_order', 'Layer order')}>
-        <div className="flex gap-1">
+        <div className="grid grid-cols-2 gap-1">
           <button
             onClick={() => reorder(ids, 'back')}
             aria-label={t('designer_send_to_back', 'Send to back')}
@@ -399,14 +399,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             aria-label={t('designer_send_backward', 'Send backward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_bwd', '↓ Bwd')}
+            {t('designer_layer_btn_bwd', '↓ Backward')}
           </button>
           <button
             onClick={() => reorder(ids, 'forward')}
             aria-label={t('designer_bring_forward', 'Bring forward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_fwd', '↑ Fwd')}
+            {t('designer_layer_btn_fwd', '↑ Forward')}
           </button>
           <button
             onClick={() => reorder(ids, 'front')}

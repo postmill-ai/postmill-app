@@ -36,6 +36,17 @@ type ConvertedDesign = {
   id: string;
   name: string;
   doc: ReturnType<Store['getState']>['doc'];
+  folder: { id: string; name: string } | null;
+  isUserNamed: boolean;
+  updatedAt?: string;
+};
+
+export const loadConvertedDesign = (store: Store, design: ConvertedDesign) => {
+  store.getState().loadDesign(design.doc, design.id, design.name, null, null, {
+    folder: design.folder,
+    updatedAt: design.updatedAt,
+    isUserNamed: design.isUserNamed,
+  });
 };
 
 interface EditAsVideoDialogProps {

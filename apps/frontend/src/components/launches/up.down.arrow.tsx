@@ -32,8 +32,11 @@ export const UpDownArrow: FC<{
   return (
     <div className="flex flex-col gap-[8px] pt-[8px]">
       <button
+        type="button"
         onClick={changePosition('up')}
         aria-label={t('move_up', 'Move up')}
+        data-tooltip-id="tooltip"
+        data-tooltip-content={t('move_up', 'Move up')}
         className={clsx(
           'outline-hidden w-[20px] h-[20px] flex justify-center items-center',
           isUp
@@ -44,8 +47,11 @@ export const UpDownArrow: FC<{
         <Arrow flip={true} />
       </button>
       <button
+        type="button"
         onClick={changePosition('down')}
         aria-label={t('move_down', 'Move down')}
+        data-tooltip-id="tooltip"
+        data-tooltip-content={t('move_down', 'Move down')}
         className={clsx(
           'outline-hidden rounded-bl-[20px] w-[20px] h-[20px] flex justify-center items-center',
           isDown

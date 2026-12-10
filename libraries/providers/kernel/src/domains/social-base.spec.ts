@@ -3,6 +3,10 @@ import { SocialAbstract, setSocialFetchPorts } from './social-base';
 
 class TestProvider extends SocialAbstract {
   identifier = 'test';
+
+  dimensions(path: string) {
+    return this.getImageDimensions(path);
+  }
 }
 
 class TestBadBodyError extends Error {
@@ -16,11 +20,15 @@ class TestBadBodyError extends Error {
   }
 }
 
-function setPorts(undiciFetch: any) {
+function setPorts(
+  undiciFetch: any,
+  vpnDispatcher?: any,
+  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true
+) {
   setSocialFetchPorts({
-    getVpnDispatcher: () => undefined,
+    getVpnDispatcher: () => vpnDispatcher,
     ssrfSafeDispatcher: undefined,
-    isSafePublicHttpsUrl: async () => true,
+    isSafePublicHttpsUrl,
     undiciFetch,
     RefreshTokenError: class RefreshTokenError extends Error {} as any,
     BadBodyError: TestBadBodyError as any,
@@ -49,5 +57,283 @@ describe('SocialAbstract.fetch', () => {
     await expect(
       new TestProvider().fetch('https://api.example.com/x')
     ).rejects.toBeInstanceOf(TestBadBodyError);
+  });
+
+  it('preserves non-2xx responses for SDK transports', async () => {
+    const response = new Response('{"error":"invalid_grant"}', {
+      status: 400,
+    });
+    setPorts(vi.fn(async () => response));
+
+    await expect(
+      (new TestProvider() as any).fetchRaw('https://api.example.com/x')
+    ).resolves.toBe(response);
+    await expect(response.text()).resolves.toBe('{"error":"invalid_grant"}');
+  });
+
+  it('honours a per-call timeoutMs instead of the 30s default', async () => {
+    setPorts(
+      vi.fn(
+        (_url: string, init: any) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+            );
+          })
+      )
+    );
+
+    await expect(
+      new TestProvider().fetch('https://api.example.com/x', {
+        timeoutMs: 20,
+      } as any)
+    ).rejects.toThrow('timed out after 20ms');
+  });
+
+  it('strips the transport-only timeoutMs from the request init', async () => {
+    const undiciFetch = vi.fn(
+      async () => new Response('{}', { status: 200 })
+    );
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://api.example.com/x', {
+      timeoutMs: 60_000,
+      headers: { 'x-test': '1' },
+    } as any);
+
+    const init = undiciFetch.mock.calls[0][1] as any;
+    expect(init.timeoutMs).toBeUndefined();
+    expect(init.headers).toEqual({ 'x-test': '1' });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('validates every redirect hop and preserves the VPN dispatcher', async () => {
+    const vpnDispatcher = { vpn: true };
+    const targetUrl = 'https://cdn.example.com/image.png';
+    const isSafePublicHttpsUrl = vi.fn(async () => true);
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: targetUrl },
+        })
+      )
+      .mockResolvedValueOnce(new Response('image', { status: 200 }));
+    setPorts(undiciFetch, vpnDispatcher, isSafePublicHttpsUrl);
+
+    const response = await new TestProvider().fetch(
+      'https://media.example.com/image.png',
+      { validateRedirects: true } as any
+    );
+
+    expect(response.status).toBe(200);
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(
+      1,
+      'https://media.example.com/image.png'
+    );
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, targetUrl);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of undiciFetch.mock.calls) {
+      expect(init).toMatchObject({
+        dispatcher: vpnDispatcher,
+        redirect: 'manual',
+      });
+      expect(init.validateRedirects).toBeUndefined();
+    }
+    expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
+  });
+
+  it('strips credential headers on a cross-origin redirect hop', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://b.example.com/y' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { Authorization: 'secret', 'x-trace': '1' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[0][1].headers).toEqual({
+      Authorization: 'secret',
+      'x-trace': '1',
+    });
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://b.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+  });
+
+  it.each([
+    [
+      'a Headers instance',
+      () => new Headers({ Authorization: 'secret', 'x-trace': '1' }),
+    ],
+    [
+      'an array of pairs',
+      () => [['Authorization', 'secret'], ['x-trace', '1']] as [string, string][],
+    ],
+  ])(
+    'strips credential headers from %s on a cross-origin hop',
+    async (_label, makeHeaders) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://b.example.com/y' },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch);
+
+      await new TestProvider().fetch('https://a.example.com/x', {
+        validateRedirects: true,
+        headers: makeHeaders(),
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({ 'x-trace': '1' });
+    }
+  );
+
+  it('keeps credential headers on a same-origin redirect hop', async () => {    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: '/y' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch);
+
+    await new TestProvider().fetch('https://a.example.com/x', {
+      validateRedirects: true,
+      headers: { authorization: 'secret' },
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][0]).toBe('https://a.example.com/y');
+    expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+      authorization: 'secret',
+    });
+  });
+});
+
+
+function setDimensionPorts(
+  readOrFetch: any,
+  metadata = async () => ({ width: 400, height: 300 })
+) {
+  setSocialFetchPorts({
+    getVpnDispatcher: () => undefined,
+    ssrfSafeDispatcher: undefined,
+    isSafePublicHttpsUrl: async () => true,
+    undiciFetch: vi.fn(),
+    RefreshTokenError: class RefreshTokenError extends Error {} as any,
+    BadBodyError: TestBadBodyError as any,
+    timer: async () => undefined,
+    sharp: () => ({ metadata }),
+    readOrFetch,
+    safeFetch: vi.fn() as any,
+  });
+}
+
+describe('SocialAbstract image dimensions', () => {
+  it('reuses successful dimensions by resolved path', async () => {
+    const readOrFetch = vi.fn(async () => Buffer.from('image'));
+    setDimensionPorts(readOrFetch);
+    const previousFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://frontend.test';
+
+    try {
+      const provider = new TestProvider();
+      await expect(provider.dimensions('uploads/image.png')).resolves.toEqual({
+        width: 400,
+        height: 300,
+      });
+      await provider.dimensions('uploads/image.png');
+
+      expect(readOrFetch).toHaveBeenCalledTimes(1);
+      expect(readOrFetch).toHaveBeenCalledWith(
+        'https://frontend.test/uploads/image.png'
+      );
+    } finally {
+      if (previousFrontendUrl === undefined) {
+        delete process.env.FRONTEND_URL;
+      } else {
+        process.env.FRONTEND_URL = previousFrontendUrl;
+      }
+    }
+  });
+
+  it('coalesces concurrent reads of the same image', async () => {
+    let resolveRead!: (value: Buffer) => void;
+    const readOrFetch = vi.fn(
+      () => new Promise<Buffer>((resolve) => (resolveRead = resolve))
+    );
+    setDimensionPorts(readOrFetch);
+    const provider = new TestProvider();
+    const first = provider.dimensions('https://media.test/image.png');
+    const second = provider.dimensions('https://media.test/image.png');
+
+    expect(readOrFetch).toHaveBeenCalledTimes(1);
+    resolveRead(Buffer.from('image'));
+    await expect(first).resolves.toEqual({ width: 400, height: 300 });
+    await expect(second).resolves.toEqual({ width: 400, height: 300 });
+  });
+
+  it('expires cached dimensions', async () => {
+    vi.useFakeTimers();
+    try {
+      const readOrFetch = vi.fn(async () => Buffer.from('image'));
+      setDimensionPorts(readOrFetch);
+      const provider = new TestProvider();
+      await provider.dimensions('https://media.test/image.png');
+      await provider.dimensions('https://media.test/image.png');
+      expect(readOrFetch).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+      await provider.dimensions('https://media.test/image.png');
+      expect(readOrFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the oldest entry and keeps different paths independent', async () => {
+    const readOrFetch = vi.fn(async () => Buffer.from('image'));
+    setDimensionPorts(readOrFetch);
+    const provider = new TestProvider();
+    for (let index = 0; index < 101; index += 1) {
+      await provider.dimensions(`https://media.test/${index}.png`);
+    }
+    expect(readOrFetch).toHaveBeenCalledTimes(101);
+
+    await provider.dimensions('https://media.test/0.png');
+    expect(readOrFetch).toHaveBeenCalledTimes(102);
+    await provider.dimensions('https://media.test/100.png');
+    expect(readOrFetch).toHaveBeenCalledTimes(102);
+  });
+
+  it('does not cache failed reads', async () => {
+    const readOrFetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary failure'))
+      .mockResolvedValue(Buffer.from('image'));
+    setDimensionPorts(readOrFetch);
+    const provider = new TestProvider();
+
+    await expect(
+      provider.dimensions('https://media.test/image.png')
+    ).rejects.toThrow('temporary failure');
+    await expect(
+      provider.dimensions('https://media.test/image.png')
+    ).resolves.toEqual({ width: 400, height: 300 });
+    expect(readOrFetch).toHaveBeenCalledTimes(2);
   });
 });

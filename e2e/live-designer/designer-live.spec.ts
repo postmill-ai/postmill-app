@@ -4,7 +4,6 @@ import {
   collectBrowserFailures,
   exportCurrentOutput,
   installPaidOperationGuard,
-  openMenuAction,
   openSavedDesign,
   persistedImage,
   requiredEnv,
@@ -72,7 +71,8 @@ test.describe('Opt-in live Designer acceptance', () => {
       new URL(response.url()).pathname.replace(/^\/api(?=\/)/, '') === '/media/remove-background'
     );
     await expect(page.getByRole('button', { name: 'AI: Remove background', exact: true })).toBeVisible();
-    await openMenuAction(page, 'Tools', 'Remove Background');
+    await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Background', exact: true }).click();
     const generationResponse = await generationResponsePromise;
     expect(generationResponse.ok(), 'background removal must succeed').toBe(true);
     const generationPayload = await generationResponse.json() as { url?: unknown };
