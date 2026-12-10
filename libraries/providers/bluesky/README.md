@@ -19,6 +19,8 @@ Callers choose between two levels of checks:
   download) — routed through the same channel transport, so VPN egress applies.
   Before fetching, `isSafePublicHttpsUrl(url)` must pass, so a media URL can
   never use plain `http:` or resolve to a private address even without a VPN.
+  Media downloads set `validateRedirects`, which repeats that check at every
+  manually followed redirect hop while retaining the channel VPN dispatcher.
 - **Fixed first-party hosts** (the `video.bsky.app` upload and the
   `plc.directory` DID lookup) — routed through the same channel transport, so
   VPN egress applies. The hosts are constants, so no URL pre-check is needed.
