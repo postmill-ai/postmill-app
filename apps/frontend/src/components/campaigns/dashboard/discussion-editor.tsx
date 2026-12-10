@@ -9,7 +9,11 @@ import { Node, mergeAttributes } from '@tiptap/core';
 import { useEditor, EditorContent } from '@tiptap/react';
 import EmojiPicker, { Theme } from 'emoji-picker-react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
+import { isContentPackSource } from '@postmill-ai/frontend/components/media-tools/content-pack-sources';
+import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { suggestion } from '@postmill-ai/frontend/components/composer/mention.component';
 import { usePromptModal } from '@postmill-ai/frontend/components/layout/new-modal';
 
@@ -96,13 +100,10 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
   loadList,
 }) => {
   const t = useT();
+  const toaster = useToaster();
+  const importStockMedia = useImportStockMedia();
   const prompt = usePromptModal();
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const mediaPicker = useMediaPicker({
-    title: t('insert_media', 'Insert media'),
-    kinds: ['image', 'video'],
-    onSelect: (item) => insertMedia(item as any),
-  });
   const resolvedSubmitLabel = submitLabel ?? t('send', 'Send');
 
   const editor = useEditor({
@@ -151,6 +152,29 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
     },
     [editor]
   );
+
+  const mediaPicker = useMediaPicker({
+    title: t('insert_media', 'Insert media'),
+    kinds: ['image', 'video'],
+    onSelect: async (item) => {
+      let resolved = item;
+      if (item.source === 'stock' && isContentPackSource(item.stockSource)) {
+        try {
+          // Content-pack search results are previews/comps. Mint the licensed
+          // download so the note embeds (and stores) the real asset.
+          resolved = await importStockMedia(item as MediaSelectorItem);
+        } catch (error) {
+          toaster.show(
+            (error as Error).message || t('import_failed', 'Import failed'),
+            'warning'
+          );
+          return false;
+        }
+      }
+      insertMedia(resolved as MediaSelectorItem);
+      return resolved.fileId ? [resolved.fileId] : true;
+    },
+  });
 
   const setLink = useCallback(async () => {
     if (!editor) return;
