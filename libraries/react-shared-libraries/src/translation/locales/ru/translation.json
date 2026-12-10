@@ -4261,7 +4261,7 @@
   "design_save_conflict_version_name": "Перед сохранением конфликта",
   "design_saved": "Дизайн сохранён",
   "saved_as_template": "Сохранено как шаблон",
-  "new_template_created_after_delete": "Исходный шаблон был удалён. Создан новый шаблон.",
+  "new_template_created_original_unavailable": "Исходный шаблон больше недоступен, поэтому создан новый шаблон.",
   "failed_to_save_as_template": "Не удалось сохранить как шаблон",
   "could_not_add_media_to_timeline": "Не удалось добавить медиа на таймлайн",
   "discard_unsaved_changes_confirm": "Отменить несохранённые изменения? Текущий дизайн будет заменён.",

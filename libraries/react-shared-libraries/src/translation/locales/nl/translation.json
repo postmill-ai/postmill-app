@@ -4280,7 +4280,7 @@
   "design_save_conflict_version_name": "Voor conflictopslag",
   "design_saved": "Ontwerp opgeslagen",
   "saved_as_template": "Opgeslagen als sjabloon",
-  "new_template_created_after_delete": "Het oorspronkelijke sjabloon is verwijderd. Er is een nieuw sjabloon gemaakt.",
+  "new_template_created_original_unavailable": "Het oorspronkelijke sjabloon is niet meer beschikbaar, dus er is een nieuw sjabloon gemaakt.",
   "failed_to_save_as_template": "Opslaan als sjabloon mislukt",
   "could_not_add_media_to_timeline": "Media kon niet aan de tijdlijn worden toegevoegd",
   "discard_unsaved_changes_confirm": "Niet-opgeslagen wijzigingen verwerpen? Je huidige ontwerp wordt vervangen.",
