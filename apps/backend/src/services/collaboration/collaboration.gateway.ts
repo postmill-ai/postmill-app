@@ -1,46 +1,78 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as http from 'http';
-import * as ws from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
+import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 
 interface RoomClients {
-  clients: Set<ws.WebSocket>;
+  clients: Set<WebSocket>;
   ydoc: Y.Doc;
   cleanupTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface CollaborationIdentity {
+  userId: string;
+  orgId: string;
 }
 
 @Injectable()
 export class CollaborationGateway {
   private readonly logger = new Logger(CollaborationGateway.name);
-  private wss: ws.Server | null = null;
+  private wss: WebSocketServer | null = null;
   private rooms = new Map<string, RoomClients>();
-  private clientRoom = new WeakMap<ws.WebSocket, string>();
+  private clientRoom = new WeakMap<WebSocket, string>();
 
-  initialize(server: http.Server, auth?: (token: string) => Promise<{userId: string; orgId: string} | null>) {
-    this.wss = new ws.Server({ server, path: '/collaboration' });
+  constructor(private readonly _authContext: AuthContextResolver) {}
+
+  initialize(server: http.Server) {
+    this.wss = new WebSocketServer({ server, path: '/collaboration' });
 
     this.wss.on('connection', (socket, req) => {
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
-      const token = url.searchParams.get('token') || this._extractTokenFromCookie(req);
+      const cookies = this._parseCookies(req);
+      const token = url.searchParams.get('token') || cookies.auth;
 
-      if (auth) {
-        if (!token) {
-          socket.close(4001, 'Authentication required');
+      if (!token) {
+        socket.close(4001, 'Authentication required');
+        return;
+      }
+
+      this._authenticate(token, req, cookies).then((identity) => {
+        if (!identity) {
+          socket.close(4002, 'Invalid token');
           return;
         }
-        auth(token).then((user) => {
-          if (!user) {
-            socket.close(4002, 'Invalid token');
-            return;
-          }
-          this._handleConnection(socket, req, url, user.orgId);
-        }).catch(() => {
-          socket.close(4002, 'Invalid token');
-        });
-      } else {
-        this._handleConnection(socket, req, url, undefined);
-      }
+        this._handleConnection(socket, req, url, identity.orgId);
+      }).catch(() => {
+        socket.close(4002, 'Invalid token');
+      });
     });
+  }
+
+  /**
+   * Socket auth goes through the same resolver as HTTP requests so account
+   * activation, membership state, and requested-org selection cannot drift
+   * between transports. Resolver failures are collapsed into one close code
+   * to avoid revealing whether an account exists or is activated.
+   */
+  private async _authenticate(
+    token: string,
+    req: http.IncomingMessage,
+    cookies: Record<string, string>
+  ): Promise<CollaborationIdentity | null> {
+    const result = await this._authContext.resolve({
+      jwt: token,
+      showOrgId: cookies.showorg || this._header(req, 'showorg'),
+      impersonateOrgUserId:
+        cookies.impersonate || this._header(req, 'impersonate'),
+    });
+    if (result.ok === false) {
+      return null;
+    }
+    return {
+      userId: result.context.user.id,
+      orgId: result.context.org.id,
+    };
   }
 
   async close() {
@@ -53,9 +85,9 @@ export class CollaborationGateway {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
 
-  private _handleConnection(socket: ws.WebSocket, req: http.IncomingMessage, url: URL, orgId?: string) {
+  private _handleConnection(socket: WebSocket, req: http.IncomingMessage, url: URL, orgId: string) {
       const rawRoom = url.searchParams.get('room') || 'default';
-      const roomName = orgId ? `${orgId}:${rawRoom}` : rawRoom;
+      const roomName = `${orgId}:${rawRoom}`;
 
       this.logger.log(`Collaboration: client joined room=${roomName}`);
 
@@ -86,7 +118,7 @@ export class CollaborationGateway {
           Y.applyUpdate(r.ydoc, update);
 
           r.clients.forEach((client) => {
-            if (client !== socket && client.readyState === ws.WebSocket.OPEN) {
+            if (client !== socket && client.readyState === WebSocket.OPEN) {
               client.send(data);
             }
           });
@@ -122,20 +154,28 @@ export class CollaborationGateway {
     const room = this.rooms.get(roomName);
     if (!room) return 0;
     return Array.from(room.clients).filter(
-      (c) => c.readyState === ws.WebSocket.OPEN
+      (c) => c.readyState === WebSocket.OPEN
     ).length;
   }
 
-  private _extractTokenFromCookie(req: http.IncomingMessage): string | null {
+  private _parseCookies(req: http.IncomingMessage): Record<string, string> {
+    const cookies: Record<string, string> = {};
     const cookieHeader = req.headers.cookie;
-    if (!cookieHeader) return null;
+    if (!cookieHeader) return cookies;
     for (const part of cookieHeader.split(';')) {
       const trimmed = part.trim();
       const eq = trimmed.indexOf('=');
       if (eq === -1) continue;
       const key = trimmed.slice(0, eq);
-      if (key === 'auth') return trimmed.slice(eq + 1);
+      if (key && !(key in cookies)) {
+        cookies[key] = trimmed.slice(eq + 1);
+      }
     }
-    return null;
+    return cookies;
+  }
+
+  private _header(req: http.IncomingMessage, name: string): string | undefined {
+    const value = req.headers[name];
+    return Array.isArray(value) ? value[0] : value;
   }
 }
