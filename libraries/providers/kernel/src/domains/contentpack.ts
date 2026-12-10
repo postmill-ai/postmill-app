@@ -79,6 +79,16 @@ export interface StockSearchResponse<T> {
   source?: string;
 }
 
+/**
+ * A minted licensed download. `url` is used immediately to fetch the bytes;
+ * `attribution` carries any licensing/credit metadata the provider disclosed on
+ * the download response so the importer can persist it on the saved file.
+ */
+export interface ContentPackDownload {
+  url: string;
+  attribution?: Record<string, unknown>;
+}
+
 // Thrown when a pack's provider returns a rate/quota error (HTTP 429). The
 // import controller maps this to a 402 so the user sees a clear "limit reached".
 export class ContentPackDailyCapError extends Error {
@@ -104,5 +114,8 @@ export interface ContentPackCapability {
     filters?: Record<string, string>,
   ): Promise<StockSearchResponse<any>>;
 
-  resolveDownload(id: string, capability: ContentPackCapabilityName): Promise<string>;
+  resolveDownload(
+    id: string,
+    capability: ContentPackCapabilityName,
+  ): Promise<ContentPackDownload>;
 }

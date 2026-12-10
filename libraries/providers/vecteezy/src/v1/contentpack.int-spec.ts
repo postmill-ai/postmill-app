@@ -2,14 +2,31 @@ import { describe, it, expect } from 'vitest';
 import { makeCtx, res } from '@postmill-ai/provider-kernel/testing/media-int-helpers';
 import { vecteezyContentPackModule } from './contentpack.adapter';
 
-// Recorded-fixture integration test (plan B4) — no network. Vecteezy is a BYOK content pack:
-// `search(capability, ...)` GETs /v1/resources with a Bearer key and parses the data/total_count
-// shape; `resolveDownload(id, capability)` mints a licensed URL from /resources/{id}/download.
-// The module's create reads ctx.credentials.apiKey, so we seed it on the recording ctx.
+// Recorded-fixture integration test (plan B4) — no network.
 //
-// UNVERIFIED vs live key: Vecteezy's content/download API is partner-gated; the /v1/resources
-// search/download endpoints, the `content_type` query value, and the data/total_count response
-// shape are modelled on the common stock-API pattern and must be confirmed against a live key.
+// Shapes below are copied from Vecteezy's published v1 OpenAPI spec
+// (https://www.vecteezy.com/api-docs/api/v1/swagger.json):
+//
+//   GET /v1/resources?term=&content_type=&page=&per_page=
+//     -> { page, last_page, per_page, total_resources, resources[], message }
+//   GET /v1/resources/{id}
+//     -> { id, content_type, title, file_types[], files_info[], dimensions, preview_url, … }
+//   GET /v1/resources/{id}/download?file_type=
+//     -> { url, inline_url, download_status_url, requires_attribution, required_attribution_url }
+//
+// Vecteezy is a BYOK content pack: `search(capability, …)` GETs /v1/resources with a
+// Bearer key; `resolveDownload(id, capability)` discovers the resource's `file_types`
+// (the download contract requires `file_type` when a resource has more than one),
+// mints a licensed URL, and carries the response's attribution requirement back to the
+// import so it is persisted on the saved file.
+//
+// UNVERIFIED vs live key: the response shapes and query names are taken from the
+// published spec (v1); no live key was available to confirm the values Vecteezy
+// actually returns. The API exposes no contributor/author field, so search results
+// credit "Vecteezy" and link to the public resource page.
+//
+// Video: the v1 spec has no video file URL field (only image previews), so the pack
+// declares photos + vectors only; free stock videos (Pexels) serve that capability.
 
 function pack(handler: Parameters<typeof makeCtx>[0]) {
   const { recs, ctx } = makeCtx(handler);
@@ -18,24 +35,58 @@ function pack(handler: Parameters<typeof makeCtx>[0]) {
 }
 
 const SEARCH_RESPONSE = {
-  data: [
+  page: 1,
+  last_page: 3,
+  per_page: 20,
+  total_resources: 57,
+  resources: [
     {
-      id: 99,
-      title: 'Mountain',
-      preview_url: 'https://cdn.vecteezy/preview.jpg',
+      id: 123456,
+      content_type: 'photo',
+      tags: ['ocean', 'beach'],
+      title: 'Ocean sunset',
+      file_types: ['jpg'],
+      files_info: [{ extension: 'jpg', size: 102400 }],
+      file_sizes: [{ id: 'small', width: 640, height: 360 }],
+      ai_generated: false,
+      dimensions: { width: 1920, height: 1080 },
+      thumbnail_dimensions: { width: 320, height: 180 },
       thumbnail_url: 'https://cdn.vecteezy/thumb.jpg',
-      contributor: 'Ana',
-      contributor_url: 'https://www.vecteezy.com/members/ana',
-      page_url: 'https://www.vecteezy.com/photo/99',
-      width: 1920,
-      height: 1080,
+      thumbnail_2x_url: 'https://cdn.vecteezy/thumb2x.jpg',
+      preview_dimensions: { width: 1280, height: 720 },
+      preview_url: 'https://cdn.vecteezy/preview.jpg',
+      preview_2x_url: 'https://cdn.vecteezy/preview2x.jpg',
     },
   ],
-  total_count: 1,
+  message: null,
+};
+
+const VECTOR_RESOURCE = {
+  id: 987654,
+  content_type: 'vector',
+  tags: ['nature'],
+  title: 'Mountain badge',
+  file_types: ['eps', 'svg', 'png'],
+  files_info: [
+    { extension: 'eps', size: 2048 },
+    { extension: 'svg', size: 1024 },
+    { extension: 'png', size: 512 },
+  ],
+  dimensions: { width: 1000, height: 800 },
+  thumbnail_url: 'https://cdn.vecteezy/vector-thumb.png',
+  preview_url: 'https://cdn.vecteezy/vector-preview.png',
+};
+
+const DOWNLOAD_RESPONSE = {
+  url: 'https://cdn.vecteezy/full.jpg',
+  inline_url: 'https://cdn.vecteezy/inline.jpg',
+  download_status_url: null,
+  requires_attribution: true,
+  required_attribution_url: 'https://www.vecteezy.com/photo/123456?utm_source=api',
 };
 
 describe('vecteezy content pack adapter', () => {
-  it('searches photos at /v1/resources with the Bearer header and parses the data/total_count shape', async () => {
+  it('searches photos at /v1/resources with the Bearer header and parses resources/total_resources', async () => {
     const { recs, adapter } = pack(() => res(SEARCH_RESPONSE));
 
     const out = await adapter.search('photos', 'cat', 1);
@@ -50,14 +101,15 @@ describe('vecteezy content pack adapter', () => {
     expect(out.source).toBe('vecteezy');
     expect(out.configured).toBe(true);
     expect(out.page).toBe(1);
-    expect(out.totalPages).toBe(1);
+    expect(out.totalPages).toBe(3);
     expect(out.results[0]).toMatchObject({
-      id: '99',
+      id: '123456',
       url: 'https://cdn.vecteezy/preview.jpg',
       thumbUrl: 'https://cdn.vecteezy/thumb.jpg',
-      author: 'Ana',
-      authorUrl: 'https://www.vecteezy.com/members/ana',
-      sourceUrl: 'https://www.vecteezy.com/photo/99',
+      description: 'Ocean sunset',
+      author: 'Vecteezy',
+      authorUrl: 'https://www.vecteezy.com/photo/123456',
+      sourceUrl: 'https://www.vecteezy.com/photo/123456',
       width: 1920,
       height: 1080,
       source: 'vecteezy',
@@ -65,28 +117,36 @@ describe('vecteezy content pack adapter', () => {
     });
   });
 
-  it('routes each capability to its content_type and merges filters into the query', async () => {
-    const { recs, adapter } = pack(() => res({ data: [], total_count: 0 }));
+  it('routes vectors to content_type=vector and merges filters into the query', async () => {
+    const { recs, adapter } = pack(() => res({ page: 1, last_page: 1, per_page: 20, total_resources: 1, resources: [VECTOR_RESOURCE] }));
 
     await adapter.search('vectors', 'arrow', 2, { orientation: 'horizontal' });
     expect(recs[0].url).toBe(
       'https://api.vecteezy.com/v1/resources?term=arrow&content_type=vector&page=2&per_page=20&orientation=horizontal'
     );
-
-    await adapter.search('videos', 'intro', 1);
-    expect(recs[1].url).toBe(
-      'https://api.vecteezy.com/v1/resources?term=intro&content_type=video&page=1&per_page=20'
-    );
   });
 
-  it('resolveDownload mints the licensed URL from /resources/{id}/download', async () => {
-    const { recs, adapter } = pack(() => res({ data: { url: 'https://cdn.vecteezy/full.jpg' } }));
+  it('mints a vector download with the discovered file_type and returns attribution', async () => {
+    const { recs, adapter } = pack((url) =>
+      res(url.includes('/download') ? DOWNLOAD_RESPONSE : VECTOR_RESOURCE)
+    );
 
-    const url = await adapter.resolveDownload('99', 'photos');
+    const download = await adapter.resolveDownload('987654', 'vectors');
 
-    expect(recs[0].url).toBe('https://api.vecteezy.com/v1/resources/99/download');
+    expect(recs[0].url).toBe('https://api.vecteezy.com/v1/resources/987654');
     expect(recs[0].headers['Authorization']).toBe('Bearer vecteezy-key');
-    expect(url).toBe('https://cdn.vecteezy/full.jpg');
+    expect(recs[1].url).toBe(
+      'https://api.vecteezy.com/v1/resources/987654/download?file_type=svg'
+    );
+    expect(recs[1].headers['Authorization']).toBe('Bearer vecteezy-key');
+    expect(download).toEqual({
+      url: 'https://cdn.vecteezy/full.jpg',
+      attribution: {
+        provider: 'Vecteezy',
+        requiresAttribution: true,
+        attributionUrl: 'https://www.vecteezy.com/photo/123456?utm_source=api',
+      },
+    });
   });
 
   it('maps a 429 to the daily-cap error', async () => {
