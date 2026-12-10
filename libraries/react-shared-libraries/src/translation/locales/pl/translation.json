@@ -978,6 +978,7 @@
   "already_activated": "Konto już aktywne?",
   "resend_activation_email": "Wyślij ponownie e-mail aktywacyjny",
   "user_already_activated": "Ten użytkownik jest już aktywny,",
+  "invalid_activation_link": "Ten link aktywacyjny jest nieprawidłowy lub wygasł. Poproś o nowy.",
   "wallet": "Portfel",
   "account_not_activated": "Twoje konto nie jest jeszcze aktywne. Sprawdź skrzynkę e-mail i kliknij link aktywacyjny.",
   "billing_50_discount_applied_successfully": "Zastosowano 50% rabatu",

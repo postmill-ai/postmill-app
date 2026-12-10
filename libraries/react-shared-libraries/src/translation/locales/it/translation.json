@@ -973,6 +973,7 @@
   "already_activated": "Già attivato?",
   "resend_activation_email": "Invia di nuovo l'email di attivazione",
   "user_already_activated": "Questo utente è già attivato,",
+  "invalid_activation_link": "Questo link di attivazione non è valido o è scaduto. Richiedine uno nuovo.",
   "wallet": "Portafoglio",
   "account_not_activated": "Il tuo account non è ancora attivato. Controlla la tua email per il link di attivazione.",
   "billing_50_discount_applied_successfully": "Sconto del 50% applicato con successo",

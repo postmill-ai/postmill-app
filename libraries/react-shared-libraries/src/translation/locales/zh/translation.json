@@ -970,6 +970,7 @@
   "already_activated": "已经激活？",
   "resend_activation_email": "重新发送激活邮件",
   "user_already_activated": "该用户已激活，",
+  "invalid_activation_link": "此激活链接无效或已过期。请申请新的链接。",
   "wallet": "钱包",
   "account_not_activated": "您的账户尚未激活。请查收邮箱中的激活链接。",
   "billing_50_discount_applied_successfully": "已成功应用 50% 折扣",

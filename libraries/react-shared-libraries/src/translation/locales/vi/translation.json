@@ -970,6 +970,7 @@
   "already_activated": "Đã kích hoạt?",
   "resend_activation_email": "Gửi lại email kích hoạt",
   "user_already_activated": "Người dùng này đã được kích hoạt,",
+  "invalid_activation_link": "Liên kết kích hoạt này không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu liên kết mới.",
   "wallet": "Ví",
   "account_not_activated": "Tài khoản của bạn chưa được kích hoạt. Vui lòng kiểm tra email để lấy liên kết kích hoạt.",
   "billing_50_discount_applied_successfully": "Đã áp dụng thành công giảm giá 50%",

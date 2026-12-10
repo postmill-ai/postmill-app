@@ -976,6 +976,7 @@
   "already_activated": "Уже активировано?",
   "resend_activation_email": "Отправить письмо активации повторно",
   "user_already_activated": "Этот пользователь уже активирован,",
+  "invalid_activation_link": "Эта ссылка для активации недействительна или истекла. Запросите новую.",
   "wallet": "Кошелёк",
   "account_not_activated": "Ваш аккаунт ещё не активирован. Проверьте почту — там ссылка для активации.",
   "billing_50_discount_applied_successfully": "Скидка 50% успешно применена",

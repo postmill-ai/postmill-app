@@ -982,6 +982,7 @@
   "already_activated": "مفعّل بالفعل؟",
   "resend_activation_email": "إعادة إرسال بريد التفعيل",
   "user_already_activated": "هذا المستخدم مفعّل بالفعل،",
+  "invalid_activation_link": "رابط التفعيل هذا غير صالح أو منتهي الصلاحية. يرجى طلب رابط جديد.",
   "wallet": "المحفظة",
   "account_not_activated": "لم يتم تفعيل حسابك بعد. يرجى التحقق من بريدك الإلكتروني للحصول على رابط التفعيل.",
   "billing_50_discount_applied_successfully": "تم تطبيق خصم 50٪ بنجاح",

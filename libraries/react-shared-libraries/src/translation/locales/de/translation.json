@@ -970,6 +970,7 @@
   "already_activated": "Bereits aktiviert?",
   "resend_activation_email": "Aktivierungs-E-Mail erneut senden",
   "user_already_activated": "Dieser Benutzer ist bereits aktiviert,",
+  "invalid_activation_link": "Dieser Aktivierungslink ist ungültig oder abgelaufen. Bitte fordern Sie einen neuen an.",
   "wallet": "Wallet",
   "account_not_activated": "Ihr Konto ist noch nicht aktiviert. Bitte überprüfen Sie Ihre E-Mail auf den Aktivierungslink.",
   "billing_50_discount_applied_successfully": "50 % Rabatt erfolgreich angewendet",

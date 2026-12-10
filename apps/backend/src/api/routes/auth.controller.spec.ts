@@ -225,6 +225,28 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
     });
 
+    it('preserves pending activation only after the service verifies credentials', async () => {
+      const { controller } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue(false),
+          routeAuth: vi.fn().mockRejectedValue(new Error('User is not activated')),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.login(
+        { cookies: {} } as any,
+        { provider: 'LOCAL', email: 'a@b.com', password: 'verified' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith('User is not activated');
+      expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
+    });
+
     it('logs in without joining and clears an invalid invite', async () => {
       const { controller, authService } = makeController({
         authService: {
@@ -254,6 +276,50 @@ describe('AuthController — F1 behavioural tests', () => {
       );
       expect(res.clearCookie).toHaveBeenCalledWith('org', expect.objectContaining({ path: '/' }));
       expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+  });
+
+  describe('activation outcomes', () => {
+    it.each([
+      [null, 'invalid'],
+      [false, 'already_activated'],
+    ])('returns the additive reason for activation result %s', async (activation, reason) => {
+      const { controller } = makeController({
+        authService: { activate: vi.fn().mockResolvedValue(activation) } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate('code', 'visitor', res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: false, reason });
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('preserves the already-active resend outcome', async () => {
+      const { controller } = makeController({
+        authService: {
+          resendActivationEmail: vi.fn().mockRejectedValue(new Error('Account is already activated')),
+        } as any,
+      });
+
+      await expect(controller.resendActivation({ email: 'a@b.com' } as any)).resolves.toEqual({
+        success: false,
+        message: 'Account is already activated',
+      });
+    });
+
+    it('keeps other resend failures generic', async () => {
+      const { controller } = makeController({
+        authService: {
+          resendActivationEmail: vi.fn().mockRejectedValue(new Error('User not found')),
+        } as any,
+      });
+
+      await expect(controller.resendActivation({ email: 'a@b.com' } as any)).resolves.toEqual({
+        success: false,
+        message: 'Resend activation failed',
+      });
     });
   });
 

@@ -423,7 +423,7 @@ export class AuthService {
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
-      return false;
+      return null;
     }
     if (user.id && !user.activated) {
       const getUserAgain = await this._userService.getUserByEmail(user.email);

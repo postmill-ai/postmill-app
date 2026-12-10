@@ -980,6 +980,7 @@
   "already_activated": "Already activated?",
   "resend_activation_email": "Resend Activation Email",
   "user_already_activated": "This user is already activated,",
+  "invalid_activation_link": "This activation link is invalid or has expired. Please request a new one.",
   "wallet": "Wallet",
   "account_not_activated": "Your account is not activated yet. Please check your email for the activation link.",
   "billing_50_discount_applied_successfully": "50% discount applied successfully",

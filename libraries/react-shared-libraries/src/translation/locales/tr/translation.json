@@ -970,6 +970,7 @@
   "already_activated": "Zaten aktifleştirildi mi?",
   "resend_activation_email": "Aktivasyon E-postasını Yeniden Gönder",
   "user_already_activated": "Bu kullanıcı zaten aktifleştirilmiş,",
+  "invalid_activation_link": "Bu aktivasyon bağlantısı geçersiz veya süresi dolmuş. Lütfen yeni bir bağlantı isteyin.",
   "wallet": "Cüzdan",
   "account_not_activated": "Hesabınız henüz aktifleştirilmedi. Lütfen aktivasyon bağlantısı için e-postanızı kontrol edin.",
   "billing_50_discount_applied_successfully": "%50 indirim başarıyla uygulandı",
