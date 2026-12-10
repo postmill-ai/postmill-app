@@ -49,9 +49,14 @@ const existingData = {
   ],
 };
 
-const renderComposer = () =>
+const renderComposer = (intervalInDays?: number) =>
   render(
-    <ExistingDataContextProvider value={existingData}>
+    <ExistingDataContextProvider
+      value={{
+        ...existingData,
+        posts: existingData.posts.map((post) => ({ ...post, intervalInDays })),
+      }}
+    >
       <Composer allIntegrations={[channel]} integrations={[channel]} />
     </ExistingDataContextProvider>
   );
@@ -126,5 +131,24 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  // Regression (KAN-748): after editing a repeating post and closing the
+  // composer, a brand-new post inherited the repeat interval. `ManageModal`
+  // only adds `inter` to the create payload when the store's `repeater` is
+  // truthy (manage.modal.tsx), so the new post was silently created repeating.
+  it('does not carry the previous post repeat interval into a new post', async () => {
+    const edited = renderComposer(7);
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
+
+    // Closing the composer unmounts it and runs the init effect's cleanup.
+    edited.unmount();
+
+    renderNewComposer();
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBeUndefined();
   });
 });
