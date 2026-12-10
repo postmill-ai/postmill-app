@@ -422,3 +422,61 @@ describe('BackfillService — fal Kling default models', () => {
     }
   });
 });
+
+describe('BackfillService — agent design preview visibility', () => {
+  const makeFileTx = (rows: Array<{ id: string; metadata: unknown }>) => ({
+    file: {
+      findMany: vi.fn().mockResolvedValue(rows),
+      update: vi.fn().mockResolvedValue({}),
+    },
+  });
+
+  const runStep = (tx: ReturnType<typeof makeFileTx>) => {
+    const service = new BackfillService({} as never);
+    return (service as any).backfillAgentDesignPreviews(tx);
+  };
+
+  it('stamps legacy design-preview files as internal without dropping metadata', async () => {
+    const tx = makeFileTx([
+      { id: 'file-1', metadata: { mimeType: 'image/png', originalName: 'design-preview-1.png' } },
+      { id: 'file-2', metadata: null },
+    ]);
+
+    await runStep(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          deletedAt: null,
+          type: 'image',
+          metadata: { path: ['internal'], equals: expect.anything() },
+          OR: [
+            { name: { startsWith: 'design-preview-' } },
+            { originalName: { startsWith: 'design-preview-' } },
+          ],
+        }),
+      })
+    );
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-1' },
+      data: {
+        metadata: {
+          mimeType: 'image/png',
+          originalName: 'design-preview-1.png',
+          internal: 'design-preview',
+        },
+      },
+    });
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-2' },
+      data: { metadata: { internal: 'design-preview' } },
+    });
+  });
+
+  it('is a no-op when there are no legacy rows', async () => {
+    const tx = makeFileTx([]);
+
+    await expect(runStep(tx)).resolves.toBeUndefined();
+    expect(tx.file.update).not.toHaveBeenCalled();
+  });
+});

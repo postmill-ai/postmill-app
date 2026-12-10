@@ -5,8 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { parseOrg, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { DesignerDocStrictSchema } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
@@ -21,8 +20,7 @@ export class DesignerDesignTool implements AgentToolInterface {
     private _designerDocService: DesignerDocService,
     private _designService: DesignService,
     private _designRenderService: DesignRenderService,
-    private _storageService: StorageService,
-    private _fileService: FileService,
+    private _designPreviewService: DesignPreviewService,
   ) {}
 
   run() {
@@ -103,10 +101,9 @@ Prefer the generateImageTool first if you only need a single image; use this too
           let previewUrl: string | null = null;
           if (doc.mode === 'image') {
             const buffer = await this._designRenderService.renderPage(doc, 0, { orgId: org.id });
-            const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
-            const path = await adapter.writeBuffer(buffer, 'image/png');
-            const fileName = `design-preview-${Date.now()}.png`;
-            const file = await this._fileService.saveFile(org.id, fileName, path, fileName);
+            // Persist through DesignPreviewService so the preview carries the
+            // internal marker that keeps it out of the user's Files library.
+            const file = await this._designPreviewService.savePreview(org.id, buffer);
             previewFileId = file.id;
             previewUrl = file.path;
           }

@@ -80,6 +80,11 @@ export class BackfillService {
       true,
     );
     await this._runStep(
+      'agent design preview visibility',
+      (tx) => this.backfillAgentDesignPreviews(tx),
+      true,
+    );
+    await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
       true,
@@ -546,6 +551,42 @@ export class BackfillService {
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
+    }
+  }
+
+  /**
+   * The agent design tool used to save its rendered previews through
+   * FileService.saveFile without the `internal: 'design-preview'` stamp, so
+   * each run added a visible `design-preview-<timestamp>.png` to the user's
+   * Files library. Stamp those legacy rows as internal; new previews are
+   * written through DesignPreviewService, which sets the marker itself.
+   */
+  private async backfillAgentDesignPreviews(tx: Prisma.TransactionClient) {
+    const rows = await tx.file.findMany({
+      where: {
+        deletedAt: null,
+        type: 'image',
+        metadata: { path: ['internal'], equals: Prisma.AnyNull },
+        OR: [
+          { name: { startsWith: 'design-preview-' } },
+          { originalName: { startsWith: 'design-preview-' } },
+        ],
+      },
+      select: { id: true, metadata: true },
+    });
+
+    for (const row of rows) {
+      const metadata =
+        typeof row.metadata === 'object' &&
+        row.metadata !== null &&
+        !Array.isArray(row.metadata)
+          ? { ...(row.metadata as Record<string, unknown>) }
+          : {};
+      metadata.internal = 'design-preview';
+      await tx.file.update({
+        where: { id: row.id },
+        data: { metadata: metadata as Prisma.InputJsonValue },
+      });
     }
   }
 }
