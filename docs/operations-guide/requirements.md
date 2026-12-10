@@ -66,6 +66,10 @@ The platform base can be local or operator-managed S3 via environment variables.
 - **Outbound HTTPS** is required — all provider API calls and webhook dispatches go through
   `safeFetch`, which enforces HTTPS and blocks private/internal IPs (unless explicitly allowlisted
   via `SSRF_ALLOWED_PRIVATE_CIDRS` for self-hosted provider instances).
+- **WebSocket upgrades** must reach the app for `/api/collaboration` (Designer collaboration) and
+  `/api/socket.io/` (AI Designer). If a reverse proxy terminates TLS, forward the `Upgrade` and
+  `Connection` headers and allow long-lived idle connections — see
+  [Docker → TLS reverse proxy](./docker.md#tls-reverse-proxy).
 - Ensure your public IP is in the allow-list for any API tokens you create via the Public API
   settings.
 
