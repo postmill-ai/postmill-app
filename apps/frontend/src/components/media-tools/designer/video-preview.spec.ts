@@ -29,32 +29,50 @@ const voWith = (clips: VideoClip[]): VideoOutput =>
     tracks: [{ id: 't1', type: 'video', clips }],
   }) as VideoOutput;
 
-describe('composeClipsAtPlayhead boundary inclusivity', () => {
+describe('composeClipsAtPlayhead half-open boundaries', () => {
   it('includes a clip at t=0 (its very first frame)', () => {
     const composed = composeClipsAtPlayhead(voWith([clip()]), 0);
     expect(composed.map((c) => c.clip.id)).toEqual(['c1']);
   });
 
-  it('keeps the clip visible at exactly its endMs — last-frame hold, never blank', () => {
-    const composed = composeClipsAtPlayhead(voWith([clip()]), 4000);
-    expect(composed.map((c) => c.clip.id)).toEqual(['c1']);
+  it('excludes the clip at exactly its endMs', () => {
+    expect(composeClipsAtPlayhead(voWith([clip()]), 4000)).toHaveLength(0);
   });
 
   it('drops the clip one millisecond past its end', () => {
     expect(composeClipsAtPlayhead(voWith([clip()]), 4001)).toHaveLength(0);
   });
 
-  it('freeze extension stays visible through the freeze window', () => {
+  it('keeps the freeze extension visible until its exclusive end', () => {
     const frozen = clip({ freezeAtMs: 2000 });
-    expect(composeClipsAtPlayhead(voWith([frozen]), 6000).length).toBe(1);
-    expect(composeClipsAtPlayhead(voWith([frozen]), 6001).length).toBe(0);
+    expect(composeClipsAtPlayhead(voWith([frozen]), 4000)).toHaveLength(1);
+    expect(composeClipsAtPlayhead(voWith([frozen]), 5999)).toHaveLength(1);
+    expect(composeClipsAtPlayhead(voWith([frozen]), 6000)).toHaveLength(0);
   });
 
-  it('at a hard cut the outgoing last frame and the incoming first frame both resolve', () => {
+  it('resolves only the incoming clip at a hard cut', () => {
     const a = clip({ id: 'a', startMs: 0, endMs: 4000 });
     const b = clip({ id: 'b', startMs: 4000, endMs: 8000 });
     const composed = composeClipsAtPlayhead(voWith([a, b]), 4000);
-    expect(composed.map((c) => c.clip.id)).toEqual(['a', 'b']);
+    expect(composed.map((c) => c.clip.id)).toEqual(['b']);
+  });
+
+  it('holds a clip ending at the output duration on the final timestamp', () => {
+    // Playback and End/`.` scrubbing stop exactly at durationMs; a clip that
+    // ends with the timeline must stay visible there rather than blanking.
+    const full = clip({ startMs: 0, endMs: 10000 });
+    expect(composeClipsAtPlayhead(voWith([full]), 10000).map((c) => c.clip.id)).toEqual(['c1']);
+  });
+
+  it('does not hold a clip that ends before the output duration', () => {
+    expect(composeClipsAtPlayhead(voWith([clip()]), 10000)).toHaveLength(0);
+  });
+
+  it('still draws both clips through a crossfade window', () => {
+    const a = clip({ id: 'a', startMs: 0, endMs: 4000, transitionOut: { type: 'fade', durationMs: 500 } });
+    const b = clip({ id: 'b', startMs: 4000, endMs: 8000, transitionIn: { type: 'fade', durationMs: 500 } });
+    expect(composeClipsAtPlayhead(voWith([a, b]), 3800).map((c) => c.clip.id)).toEqual(['a', 'b']);
+    expect(composeClipsAtPlayhead(voWith([a, b]), 4000).map((c) => c.clip.id)).toEqual(['a', 'b']);
   });
 });
 
@@ -717,6 +735,7 @@ describe('VideoPreviewEngine — failed media demotion', () => {
 describe('motion path preview composition', () => {
   it('applies path displacement at several preview timestamps', () => {
     const moving = clip({
+      endMs: 4001,
       x: 10, y: 20,
       motionPath: {
         points: [{ x: 10, y: 20, tMs: 0 }, { x: 110, y: 120, tMs: 4000 }],

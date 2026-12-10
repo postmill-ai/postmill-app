@@ -329,7 +329,10 @@ ${stripExportsNamespace(mediaGeometrySource())}
       const windows = findTransitionWindows(track);
       for (const clip of sorted) {
         const effectiveEnd = getEffectiveEnd(clip);
-        let visible = playheadMs >= clip.startMs && playheadMs <= effectiveEnd;
+        // Half-open [startMs, effectiveEnd): at a hard cut only the incoming
+        // clip draws. Matches the preview's end-of-output last-frame hold.
+        let visible = playheadMs >= clip.startMs
+          && (playheadMs < effectiveEnd || (playheadMs >= vo.durationMs && playheadMs <= effectiveEnd));
         let transitionProgress;
         let isIncoming = false;
         const outgoing = windows.find((w) => w.fromClip.id === clip.id);

@@ -200,6 +200,33 @@ describe('FRAME_RENDERER_SCRIPT', () => {
     expect(fills).toEqual(['#0000ff', '#ff0000']);
   });
 
+  it('paints only the incoming clip at a hard-cut frame', async () => {
+    const fills: string[] = [];
+    const state: Record<string, unknown> = {
+      canvas: { width: 100, height: 100 },
+      fill: () => fills.push(String(state.fillStyle)),
+    };
+    const context = new Proxy(state, {
+      get: (target, prop) => prop in target ? target[prop as string] : () => undefined,
+      set: (target, prop, value) => { target[prop as string] = value; return true; },
+    });
+    const hardCut = {
+      ...output,
+      durationMs: 10000,
+      tracks: [{
+        id: 'hard-cut',
+        type: 'shape',
+        clips: [
+          { id: 'a', startMs: 0, endMs: 5000, shape: 'rect', fill: '#ff0000', x: 0, y: 0, width: 100, height: 100 },
+          { id: 'b', startMs: 5000, endMs: 10000, shape: 'rect', fill: '#00ff00', x: 0, y: 0, width: 100, height: 100 },
+        ],
+      }],
+    };
+
+    await run(hardCut, context as never).renderFrame(150 * 1000 / 30);
+    expect(fills).toEqual(['#00ff00']);
+  });
+
   it('uses shared Konva-style wrapping, centered baselines and keyframed font size', async () => {
     const calls: { text: string; x: number; y: number }[] = [];
     const state: Record<string, unknown> = {
@@ -925,7 +952,7 @@ describe('FRAME_RENDERER_SCRIPT', () => {
           width: 100,
           height: 100,
           fps: 30,
-          durationMs: 1000,
+          durationMs: 1001,
           background: '#000000',
           tracks: [
             {
@@ -935,7 +962,7 @@ describe('FRAME_RENDERER_SCRIPT', () => {
                 {
                   id: 'c',
                   startMs: 0,
-                  endMs: 1000,
+                  endMs: 1001,
                   text: '0123456789',
                   x: 0, y: 0, width: 100, height: 40,
                   // 10 chars over a 1000ms window → one char per 100ms.
@@ -1505,7 +1532,7 @@ describe('motion path frame rendering', () => {
       set: (target, prop, value) => { target[prop as string] = value; return true; },
     });
     const clip = {
-      id: 'moving-shape', startMs: 0, endMs: 1000, shape: 'rect', fill: '#ff0000',
+      id: 'moving-shape', startMs: 0, endMs: 1001, shape: 'rect', fill: '#ff0000',
       x: 0, y: 0, width: 50, height: 50,
       motionPath: {
         points: [{ x: 0, y: 0, tMs: 0 }, { x: 100, y: 0, tMs: 500 }, { x: 100, y: 100, tMs: 1000 }],
@@ -1516,7 +1543,7 @@ describe('motion path frame rendering', () => {
       const win: Record<string, unknown> = {
         __DATA: {
           output: {
-            id: 'motion-output', width: 200, height: 200, fps: 30, durationMs: 1000,
+            id: 'motion-output', width: 200, height: 200, fps: 30, durationMs: 1001,
             background: '#000000', renderScale,
             tracks: [{ id: 'shape-track', type: 'shape', clips: [clip] }],
           },
