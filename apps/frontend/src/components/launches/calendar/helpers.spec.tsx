@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openModal: vi.fn(),
   composerProps: undefined as any,
+  calendar: {
+    integrations: [],
+    posts: [] as any[],
+    allPosts: [] as any[],
+    reloadCalendarView: vi.fn(),
+  },
 }));
 
 vi.mock('next/navigation', () => ({
@@ -28,15 +34,15 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('./context', () => ({
-  useCalendar: () => ({
-    integrations: [],
-    posts: [],
-    reloadCalendarView: vi.fn(),
-  }),
+  useCalendar: () => mocks.calendar,
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -73,12 +79,55 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
 vi.mock('copy-to-clipboard', () => ({ default: vi.fn() }));
 
 import { usePostActions } from './helpers';
+import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 
 const sourcePost = {
   id: 'post-1',
   group: 'group-1',
   publishDate: new Date('2030-01-01T09:00:00.000Z'),
 } as any;
+
+describe('usePostActions filtered group deletion', () => {
+  const visiblePost = {
+    id: 'post-1',
+    group: 'group-1',
+    state: 'QUEUE',
+    releaseId: null,
+    integration: { id: 'int-1', providerIdentifier: 'x' },
+  };
+  const hiddenPublishedPost = {
+    id: 'post-2',
+    group: 'group-1',
+    state: 'PUBLISHED',
+    releaseId: 'release-2',
+    integration: { id: 'int-2', providerIdentifier: 'facebook' },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.calendar.posts = [visiblePost];
+    mocks.calendar.allPosts = [visiblePost, hiddenPublishedPost];
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.mocked(deleteDialog).mockResolvedValue(true);
+  });
+
+  it('uses hidden group siblings for published and all-channel confirmation', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.deletePost(visiblePost)!();
+
+    expect(deleteDialog).toHaveBeenCalledWith(
+      'Remove this post from Postmill only? It stays live on every platform, and this removes all of its channels from Postmill.'
+    );
+    expect(mocks.fetch).toHaveBeenCalledWith('/posts/group-1', { method: 'DELETE' });
+  });
+
+  it('offers platform deletion when only a hidden sibling has a release', () => {
+    const { result } = renderHook(() => usePostActions());
+
+    expect(result.current.deletePostFromPlatforms(visiblePost)).toEqual(expect.any(Function));
+  });
+});
 
 describe('usePostActions duplicate date', () => {
   beforeEach(() => {
