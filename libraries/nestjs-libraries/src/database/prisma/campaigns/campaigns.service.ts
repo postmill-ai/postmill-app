@@ -175,7 +175,12 @@ export class CampaignsService {
       );
     }
     this._validateDateOrder(data.startDate, data.endDate);
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   remove(id: string, organizationId: string) {

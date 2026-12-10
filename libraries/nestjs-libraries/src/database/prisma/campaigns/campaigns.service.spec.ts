@@ -226,6 +226,16 @@ describe('CampaignsService', () => {
     );
   });
 
+  it('returns not found when an update matches a soft-deleted or foreign campaign', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: { update: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(
+      service.update('c1', 'org1', { archived: true })
+    ).rejects.toThrow('Campaign not found');
+  });
+
   it('rejects create when endDate is not after startDate', async () => {
     const { service, campaignsRepository } = makeService();
     await expect(
