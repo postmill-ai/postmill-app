@@ -7,6 +7,8 @@ import { usePosts } from './hooks/usePosts';
 import type { OverviewResponse, PostsResponse } from './utils';
 
 const mockReplace = vi.fn();
+const mockFetch = vi.fn();
+const mockUseSWR = vi.fn();
 let mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
 
 vi.mock('next/navigation', () => ({
@@ -15,7 +17,10 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => mockFetch,
+}));
+vi.mock('swr', () => ({
+  default: (...args: any[]) => mockUseSWR(...args),
 }));
 
 vi.mock('./hooks/useOverview');
@@ -132,6 +137,8 @@ beforeEach(() => {
     removeItem: vi.fn(),
   });
   mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
+  mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve([]) });
+  mockUseSWR.mockReturnValue({ data: undefined, error: undefined });
 
   mockUseOverview.mockReturnValue({
     data: overviewData,
@@ -415,6 +422,30 @@ describe('AnalyticsDashboard', () => {
     const url = mockReplace.mock.calls[mockReplace.mock.calls.length - 1][0] as string;
     expect(url).not.toContain('focusPost');
     expect(url).not.toContain('metric');
+  });
+
+  it('rejects a non-OK campaign response instead of resolving its error object', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: () => Promise.resolve({ message: 'Internal server error' }),
+    });
+    render(<AnalyticsDashboard />);
+
+    const load = mockUseSWR.mock.calls[0][1];
+    await expect(load('/campaigns')).rejects.toMatchObject({
+      messageKey: 'campaigns_fetch_failed',
+      message: 'Failed to load campaigns',
+    });
+  });
+
+  it('does not map a malformed non-array campaign payload', () => {
+    mockUseSWR.mockReturnValue({
+      data: { message: 'Internal server error' },
+      error: undefined,
+    });
+
+    render(<AnalyticsDashboard />);
+    expect(screen.getByTestId('overview-tab')).toBeTruthy();
   });
 
   it('passes error state to the active tab', () => {
