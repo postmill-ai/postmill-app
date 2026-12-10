@@ -764,10 +764,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           (existingData?.posts?.[0]?.state === 'QUEUE' &&
             dayjs().isAfter(date.utc())))
       ) {
-        const whatToDo = await new Promise((resolve) => {
+        const whatToDo = await new Promise<
+          'update' | 'republish' | 'cancel'
+        >((resolve) => {
           modal.openModal({
             title: t('what_do_you_want_to_do', 'What do you want to do?'),
-            children: (
+            onClose: () => resolve('cancel'),
+            children: (close) => (
               <div className="flex flex-col">
                 <div className="text-[20px] mb-[20px]">
                   {t(
@@ -780,7 +783,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('update')}
+                      onClick={() => {
+                        resolve('update');
+                        close();
+                      }}
                     >
                       Just update the post details
                     </Button>
@@ -789,7 +795,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('republish')}
+                      onClick={() => {
+                        resolve('republish');
+                        close();
+                      }}
                     >
                       Republish the post
                     </Button>
@@ -800,6 +809,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           });
         });
 
+        if (whatToDo === 'cancel') {
+          setLoading(false);
+          return;
+        }
         if (whatToDo === 'update') {
           type = 'update';
         }

@@ -894,6 +894,60 @@ describe('ManageModal', () => {
     expect(scheduleButton().textContent).toBe('Post now');
   });
 
+  const openPublishedChoice = async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: { id: 'int1' },
+      posts: [{ state: 'PUBLISHED' }],
+    };
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(h.openModal).toHaveBeenCalledTimes(1));
+    return h.openModal.mock.calls[0][0];
+  };
+
+  it('releases the loading lock without saving when the published choice is dismissed', async () => {
+    const options = await openPublishedChoice();
+    expect(options.onClose).toBeTypeOf('function');
+
+    await act(async () => {
+      options.onClose();
+    });
+
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { choice: 'Just update the post details', expectedType: 'update' },
+    { choice: 'Republish the post', expectedType: 'now' },
+  ])(
+    'closes the published choice after $choice',
+    async ({ choice, expectedType }) => {
+      const options = await openPublishedChoice();
+      expect(options.children).toBeTypeOf('function');
+      const close = vi.fn(() => options.onClose());
+      render(options.children(close));
+
+      fireEvent.click(screen.getByRole('button', { name: choice }));
+
+      await waitFor(() => expect(postCalls()).toBe(1));
+      expect(close).toHaveBeenCalledTimes(1);
+      const postCall = (h.fetchImpl as any).mock.calls.find(
+        (call: any[]) => call[0] === '/posts'
+      );
+      expect(JSON.parse(postCall[1].body).type).toBe(expectedType);
+    }
+  );
+
   it('applies a resolved default only when automatic dating is enabled', async () => {
     h.defaultPostDate = { date: '2026-06-01T01:20:00' };
     renderModal({ autoDate: true });
