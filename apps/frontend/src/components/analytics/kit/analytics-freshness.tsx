@@ -3,11 +3,13 @@
 import { FC } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   getTimezoneAbbr,
   newDayjs,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
 
@@ -25,7 +27,12 @@ export const AnalyticsFreshness: FC<AnalyticsFreshnessProps> = ({
   className,
 }) => {
   const t = useT();
-  const exact = lastSyncedAt ? newDayjs(lastSyncedAt) : null;
+  // Format with the selected UI language on the instance itself. Dayjs's global
+  // locale is shared with other pages (the calendar sets it), so reading it here
+  // would make Analytics render in whatever language was visited last.
+  const exact = lastSyncedAt
+    ? dayjsForLanguage(newDayjs(lastSyncedAt), i18next.resolvedLanguage)
+    : null;
 
   return (
     <div
@@ -43,9 +50,9 @@ export const AnalyticsFreshness: FC<AnalyticsFreshnessProps> = ({
               }
             : {})}
         >
-          {lastSyncedAt
+          {lastSyncedAt && exact
             ? t('analytics_updated_relative', 'Updated {{time}}', {
-                time: dayjs(lastSyncedAt).fromNow(),
+                time: exact.fromNow(),
               })
             : t('analytics_not_collected_yet', 'Not collected yet')}
         </span>
