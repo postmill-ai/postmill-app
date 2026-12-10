@@ -22,6 +22,7 @@ model Organization {
   pausedAt            DateTime?
   resumeDispatchPausedAt DateTime?
   resumeDispatchPendingAt DateTime?
+  resumeDispatchClaimedAt DateTime?
   pausedById          String?
   pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)

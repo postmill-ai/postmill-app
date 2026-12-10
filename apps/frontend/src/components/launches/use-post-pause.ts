@@ -19,6 +19,7 @@ export interface MissedPausedPost {
 export interface PostPauseStatus {
   organizationName: string;
   paused: boolean;
+  resumeDispatchPending: boolean;
   pausedAt: string | null;
   pausedById: string | null;
   pausedByName: string | null;

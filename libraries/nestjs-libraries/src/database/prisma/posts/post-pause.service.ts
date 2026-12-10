@@ -15,6 +15,8 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
+const RESUME_DISPATCH_CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
+
 @Injectable()
 export class PostPauseService {
   private readonly logger = new Logger(PostPauseService.name);
@@ -47,6 +49,7 @@ export class PostPauseService {
     return {
       organizationName: organization.name,
       paused: !!organization.pausedAt,
+      resumeDispatchPending: !!organization.resumeDispatchPausedAt,
       pausedAt: organization.pausedAt,
       pausedById: organization.pausedById,
       pausedByName: pausedByName || null,
@@ -89,38 +92,71 @@ export class PostPauseService {
       throw new NotFoundException('Organization not found');
     }
     const recovering =
-      !organization.pausedAt &&
-      !!organization.resumeDispatchPausedAt &&
-      !!organization.resumeDispatchPendingAt;
+      !organization.pausedAt && !!organization.resumeDispatchPausedAt;
     if (!organization.pausedAt && !recovering) {
       return this.getStatus(orgId);
     }
 
-    const pausedAt = recovering
-      ? organization.resumeDispatchPausedAt!
-      : organization.pausedAt!;
-    const resumedAt = recovering
-      ? organization.resumeDispatchPendingAt!
-      : new Date();
+    const resumedAt = new Date();
+    let pausedAt = organization.resumeDispatchPausedAt!;
+    let pendingAt = organization.resumeDispatchPendingAt;
+    let previousClaim = organization.resumeDispatchClaimedAt;
     if (!recovering) {
+      pausedAt = organization.pausedAt!;
       await this._postsRepository.markMissedQueuedPosts(
         orgId,
         resumedAt,
         pausedAt
       );
-    }
-
-    let transitionedAt = resumedAt;
-    if (!recovering) {
       const transitioned = await this._organizationService.resume(
         orgId,
         pausedAt
       );
-      if (!transitioned.count) {
+      if (!transitioned.count || !transitioned.pendingAt) {
         return this.getStatus(orgId);
       }
-      transitionedAt = transitioned.pendingAt!;
+      pausedAt = transitioned.pausedAt ?? pausedAt;
+      pendingAt = transitioned.pendingAt;
+      previousClaim = transitioned.claimedAt ?? null;
     }
+
+    if (
+      previousClaim &&
+      resumedAt.getTime() - previousClaim.getTime() <
+        RESUME_DISPATCH_CLAIM_TIMEOUT_MS
+    ) {
+      const status = await this.getStatus(orgId);
+      if (!recovering) {
+        await this._recordTransition(
+          orgId,
+          userId,
+          'resume',
+          organization.name,
+          status.scheduledCount
+        );
+      }
+      return status;
+    }
+    const claimedAt = await this._organizationService.claimResumeDispatch(
+      orgId,
+      pausedAt,
+      pendingAt,
+      previousClaim
+    );
+    if (!claimedAt) {
+      const status = await this.getStatus(orgId);
+      if (!recovering) {
+        await this._recordTransition(
+          orgId,
+          userId,
+          'resume',
+          organization.name,
+          status.scheduledCount
+        );
+      }
+      return status;
+    }
+    pendingAt ??= claimedAt;
 
     let dispatchFailed = false;
     if (isInngestEnabled()) {
@@ -172,20 +208,19 @@ export class PostPauseService {
         post.intervalInDays!,
         new Date(pausedAt.getTime() - 1)
       );
-      if (firstAfterPause.isAfter(dayjs(transitionedAt))) {
+      if (firstAfterPause.isAfter(dayjs(pendingAt))) {
         continue;
       }
 
       await this._postsRepository.markPostPaused(post.id, orgId, pausedAt);
-      // KAN-442: schedule the restart after the transition commit, not after
-      // `resumedAt`. An occurrence in `(resumedAt, transitionedAt]` is already
-      // in the past; replaying it would double-publish when its chain did not
-      // actually stop. Skipping it resumes the series at the next occurrence,
-      // while `markPostPaused` above still surfaces it as missed.
+      // KAN-442: schedule after the post-commit cutoff on the first resume and
+      // after the current claim on recovery. Replaying an earlier occurrence
+      // could double-publish when its chain did not actually stop; the stored
+      // cursors above only decide which stopped chains need a restart.
       const nextOccurrence = this._nextOccurrence(
         post.publishDate,
         post.intervalInDays!,
-        transitionedAt
+        recovering ? claimedAt : pendingAt
       );
       await this._postsService
         .startRepeatWorkflow(
@@ -203,11 +238,15 @@ export class PostPauseService {
         });
     }
 
-    if (!dispatchFailed) {
+    if (dispatchFailed) {
+      await this._organizationService.releaseResumeDispatch(orgId, claimedAt);
+    } else {
       await this._organizationService.completeResumeDispatch(
         orgId,
-        transitionedAt
+        pendingAt,
+        claimedAt
       );
+      await this._organizationService.releaseResumeDispatch(orgId, claimedAt);
     }
 
     if (!recovering) {

@@ -126,9 +126,11 @@ Organization posting pause uses nullable `Organization.pausedAt`/`pausedById` fo
 transition. Nullable `Post.pausedAt` is a durable hold on missed work: the recovery finder and
 atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history is
 in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically. The
-nullable `Organization.resumeDispatchPausedAt`/`resumeDispatchPendingAt` pair retains the original
-pause and transition cursors until every resume dispatch succeeds; an already-unpaused Resume retries
-that pending intent, and completion clears it only when the pending timestamp still matches.
+nullable `Organization.resumeDispatchPausedAt`/`resumeDispatchPendingAt` cursors retain the earliest
+unfinished pause and latest post-commit transition until every resume dispatch succeeds. Later pause
+cycles preserve that intent; an already-unpaused Resume retries it, and completion clears it only when
+both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
+serializes retries, with a five-minute stale-claim recovery window.
 
 ## Checklist
 

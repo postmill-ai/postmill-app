@@ -122,6 +122,27 @@ describe('post pause controls', () => {
     );
   });
 
+  it('offers a retry when resume dispatch is still pending', async () => {
+    calendarState.pauseStatus = {
+      paused: false,
+      resumeDispatchPending: true,
+    };
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ resumeDispatchPending: true, missedPosts: [] }),
+    });
+
+    render(<PauseBanner />);
+    expect(screen.getByText('Posting did not fully resume')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry resume' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/posts/resume', { method: 'POST' })
+    );
+    expect(toastShow).toHaveBeenCalledWith('Could not resume posting', 'warning');
+    expect(calendarState.reloadPauseStatus).toHaveBeenCalled();
+  });
+
   it('keeps remaining missed posts available and refreshes after each reschedule', async () => {
     calendarState.pauseStatus = { paused: true };
     fetchMock

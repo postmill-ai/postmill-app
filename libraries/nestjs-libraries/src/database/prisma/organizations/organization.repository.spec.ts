@@ -6,6 +6,7 @@ const mockOrganization = {
     update: vi.fn(),
     updateMany: vi.fn(),
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     create: vi.fn(),
     $transaction: vi.fn((callback) => callback({
       user: mockUser.user,
@@ -350,12 +351,18 @@ describe('OrganizationRepository', () => {
   });
 
   describe('resume dispatch persistence', () => {
-    it('atomically replaces the active pause with its dispatch intent', async () => {
+    it('atomically replaces the active pause with an unfinalized dispatch intent', async () => {
+      orgModel.findUnique.mockResolvedValue({
+        resumeDispatchPausedAt: null,
+        resumeDispatchClaimedAt: null,
+      });
       orgModel.updateMany.mockResolvedValue({ count: 1 });
       const pausedAt = new Date('2026-06-01T00:00:00.000Z');
 
       await expect(repository.resume('org-1', pausedAt)).resolves.toEqual({
         count: 1,
+        pausedAt,
+        claimedAt: null,
         pendingAt: expect.any(Date),
       });
       expect(orgModel.updateMany).toHaveBeenNthCalledWith(1, {
@@ -364,24 +371,123 @@ describe('OrganizationRepository', () => {
           pausedAt: null,
           pausedById: null,
           resumeDispatchPausedAt: pausedAt,
-          resumeDispatchPendingAt: pausedAt,
+          resumeDispatchPendingAt: null,
         },
       });
       expect(orgModel.updateMany).toHaveBeenNthCalledWith(2, {
-        where: { id: 'org-1', resumeDispatchPendingAt: pausedAt },
+        where: {
+          id: 'org-1',
+          pausedAt: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: null,
+        },
         data: { resumeDispatchPendingAt: expect.any(Date) },
+      });
+    });
+
+    it('takes the transition cutoff after the transaction commits', async () => {
+      vi.useFakeTimers();
+      try {
+        const beforeCommit = new Date('2026-06-10T12:00:00.000Z');
+        const afterCommit = new Date('2026-06-10T12:00:00.050Z');
+        vi.setSystemTime(beforeCommit);
+        orgModel.findUnique.mockResolvedValue({
+          resumeDispatchPausedAt: null,
+          resumeDispatchClaimedAt: null,
+        });
+        orgModel.updateMany.mockResolvedValue({ count: 1 });
+        orgModel.$transaction.mockImplementationOnce(async (callback) => {
+          const result = await callback({ organization: orgModel });
+          vi.setSystemTime(afterCommit);
+          return result;
+        });
+
+        const result = await repository.resume(
+          'org-1',
+          new Date('2026-06-01T00:00:00.000Z')
+        );
+
+        expect(result.pendingAt).toEqual(afterCommit);
+        expect(orgModel.updateMany).toHaveBeenNthCalledWith(2, {
+          where: expect.any(Object),
+          data: { resumeDispatchPendingAt: afterCommit },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('preserves the earliest unfinished pause and existing claim across cycles', async () => {
+      const originalPause = new Date('2026-06-01T00:00:00.000Z');
+      const claimedAt = new Date('2026-06-09T12:00:00.000Z');
+      orgModel.findUnique.mockResolvedValue({
+        resumeDispatchPausedAt: originalPause,
+        resumeDispatchClaimedAt: claimedAt,
+      });
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await repository.resume(
+        'org-1',
+        new Date('2026-06-09T12:00:00.000Z')
+      );
+
+      expect(result.pausedAt).toEqual(originalPause);
+      expect(result.claimedAt).toEqual(claimedAt);
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(1, {
+        where: expect.any(Object),
+        data: expect.objectContaining({
+          resumeDispatchPausedAt: originalPause,
+          resumeDispatchPendingAt: null,
+        }),
+      });
+    });
+
+    it('claims only the exact pending intent and previous claimant', async () => {
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+      const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+      const previousClaim = new Date('2026-06-10T12:05:00.000Z');
+
+      await repository.claimResumeDispatch(
+        'org-1',
+        pausedAt,
+        pendingAt,
+        previousClaim
+      );
+
+      expect(orgModel.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'org-1',
+          pausedAt: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: previousClaim,
+        },
+        data: {
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: expect.any(Date),
+        },
       });
     });
 
     it('clears only the matching completed dispatch intent', async () => {
       orgModel.updateMany.mockResolvedValue({ count: 1 });
       const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+      const claimedAt = new Date('2026-06-10T12:05:00.000Z');
 
-      await repository.completeResumeDispatch('org-1', pendingAt);
+      await repository.completeResumeDispatch('org-1', pendingAt, claimedAt);
 
       expect(orgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: 'org-1', resumeDispatchPendingAt: pendingAt },
-        data: { resumeDispatchPausedAt: null, resumeDispatchPendingAt: null },
+        where: {
+          id: 'org-1',
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: claimedAt,
+        },
+        data: {
+          resumeDispatchPausedAt: null,
+          resumeDispatchPendingAt: null,
+          resumeDispatchClaimedAt: null,
+        },
       });
     });
   });

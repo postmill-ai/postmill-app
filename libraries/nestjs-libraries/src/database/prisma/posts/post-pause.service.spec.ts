@@ -32,6 +32,7 @@ const build = (overrides: Record<string, any> = {}) => {
     pausedById: null as string | null,
     resumeDispatchPausedAt: null as Date | null,
     resumeDispatchPendingAt: null as Date | null,
+    resumeDispatchClaimedAt: null as Date | null,
     pausedBy: {
       profile: { name: 'Joanna', lastName: 'Guzman-Lastimosa' },
     },
@@ -60,16 +61,33 @@ const build = (overrides: Record<string, any> = {}) => {
     pause: vi.fn().mockResolvedValue(1),
     resume: vi.fn().mockImplementation(async (_id, pausedAt) => {
       const pendingAt = new Date();
+      const dispatchPausedAt = organization.resumeDispatchPausedAt ?? pausedAt;
       organization.pausedAt = null;
       organization.pausedById = null;
-      organization.resumeDispatchPausedAt = pausedAt;
+      organization.resumeDispatchPausedAt = dispatchPausedAt;
       organization.resumeDispatchPendingAt = pendingAt;
-      return { count: 1, pendingAt };
+      return {
+        count: 1,
+        pendingAt,
+        pausedAt: dispatchPausedAt,
+        claimedAt: organization.resumeDispatchClaimedAt,
+      };
+    }),
+    claimResumeDispatch: vi.fn().mockImplementation(async () => {
+      const claimedAt = new Date();
+      organization.resumeDispatchPendingAt ??= claimedAt;
+      organization.resumeDispatchClaimedAt = claimedAt;
+      return claimedAt;
     }),
     completeResumeDispatch: vi.fn().mockImplementation(async () => {
       organization.resumeDispatchPausedAt = null;
       organization.resumeDispatchPendingAt = null;
-      return { count: 1, pendingAt: new Date() };
+      organization.resumeDispatchClaimedAt = null;
+      return 1;
+    }),
+    releaseResumeDispatch: vi.fn().mockImplementation(async () => {
+      organization.resumeDispatchClaimedAt = null;
+      return 1;
     }),
     getTeam: vi.fn().mockResolvedValue({
       users: [
@@ -114,6 +132,20 @@ describe('PostPauseService', () => {
     expect(status.scheduledCount).toBe(2);
     expect(status.channelCount).toBe(1);
     expect(status.pausedByName).toBe('Joanna Guzman-Lastimosa');
+  });
+
+  it('exposes an unfinished resume dispatch in the pause status', async () => {
+    const { service } = build({
+      organization: {
+        resumeDispatchPausedAt: new Date('2026-06-01T00:00:00.000Z'),
+        resumeDispatchPendingAt: new Date('2026-06-10T12:00:00.000Z'),
+      },
+    });
+
+    await expect(service.getStatus('org-1')).resolves.toMatchObject({
+      paused: false,
+      resumeDispatchPending: true,
+    });
   });
 
   it('audits a real pause and notifies only active owners and admins', async () => {
@@ -408,6 +440,7 @@ describe('PostPauseService', () => {
 
     expect(organizationService.completeResumeDispatch).toHaveBeenCalledWith(
       'org-1',
+      pendingAt,
       pendingAt
     );
   });
@@ -434,11 +467,12 @@ describe('PostPauseService', () => {
     expect(auditService.record).toHaveBeenCalledTimes(1);
     expect(organizationService.completeResumeDispatch).toHaveBeenCalledWith(
       'org-1',
+      new Date('2026-06-10T12:00:00.000Z'),
       new Date('2026-06-10T12:00:00.000Z')
     );
   });
 
-  it('retries a failed recurring restart at the original occurrence cursor', async () => {
+  it('retries a failed recurring restart after the retry time', async () => {
     const pausedAt = new Date('2026-06-01T00:00:00.000Z');
     const recurring = {
       id: 'repeat-1',
@@ -459,6 +493,7 @@ describe('PostPauseService', () => {
     await service.resume('org-1', 'admin');
     expect(organizationService.completeResumeDispatch).not.toHaveBeenCalled();
 
+    vi.setSystemTime(new Date('2026-06-13T12:00:00.000Z'));
     await service.resume('org-1', 'admin');
 
     expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(2);
@@ -467,11 +502,90 @@ describe('PostPauseService', () => {
       'x',
       'repeat-1',
       'org-1',
-      '2026-06-11T00:00:00.000Z',
+      '2026-06-14T00:00:00.000Z',
       'v1'
     );
     expect(auditService.record).toHaveBeenCalledTimes(1);
     expect(organizationService.completeResumeDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows only one concurrent recovery claim to restart a repeat', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+    const recurring = {
+      id: 'repeat-1',
+      publishDate: pausedAt,
+      intervalInDays: 1,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, postsService, organizationService } = build({
+      organization: {
+        resumeDispatchPausedAt: pausedAt,
+        resumeDispatchPendingAt: pendingAt,
+      },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+    organizationService.claimResumeDispatch
+      .mockResolvedValueOnce(pendingAt)
+      .mockResolvedValueOnce(null);
+
+    await Promise.all([
+      service.resume('org-1', 'admin'),
+      service.resume('org-1', 'admin'),
+    ]);
+
+    expect(organizationService.claimResumeDispatch).toHaveBeenCalledTimes(2);
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledTimes(1);
+    expect(organizationService.completeResumeDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an earlier unfinished intent through a new pause and resume cycle', async () => {
+    const originalPause = new Date('2026-06-01T00:00:00.000Z');
+    const newPause = new Date('2026-06-09T12:00:00.000Z');
+    const oldPendingAt = new Date('2026-06-02T00:00:00.000Z');
+    const recurring = {
+      id: 'repeat-1',
+      publishDate: originalPause,
+      intervalInDays: 10,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    };
+    const { service, postsRepository, postsService, organizationService } = build({
+      organization: {
+        pausedAt: newPause,
+        resumeDispatchPausedAt: originalPause,
+        resumeDispatchPendingAt: oldPendingAt,
+      },
+      postsRepository: {
+        getRecurringPublishedPosts: vi.fn().mockResolvedValue([recurring]),
+      },
+    });
+
+    await service.resume('org-1', 'admin');
+
+    expect(postsRepository.markPostPaused).toHaveBeenCalledWith(
+      'repeat-1',
+      'org-1',
+      originalPause
+    );
+    expect(postsService.startRepeatWorkflow).toHaveBeenCalledWith(
+      'x',
+      'repeat-1',
+      'org-1',
+      '2026-06-11T00:00:00.000Z',
+      'v1'
+    );
+    expect(organizationService.completeResumeDispatch).toHaveBeenCalledWith(
+      'org-1',
+      new Date('2026-06-10T12:00:00.000Z'),
+      new Date('2026-06-10T12:00:00.000Z')
+    );
+    expect(organizationService.completeResumeDispatch).not.toHaveBeenCalledWith(
+      'org-1',
+      oldPendingAt,
+      expect.anything()
+    );
   });
 
   it('returns immediately without side effects when the organization is not paused and has no pending dispatch', async () => {
