@@ -494,7 +494,13 @@ export class AnalyticsService {
 
     const dateMap = new Map<string, number>();
     for (const snap of snapshots) {
-      const previous = previousByLink.get(snap.shortLinkId) || 0;
+      const createdInWindow =
+        !snap.shortLink?.createdAt || snap.shortLink.createdAt >= from;
+      const previous = previousByLink.has(snap.shortLinkId)
+        ? previousByLink.get(snap.shortLinkId)!
+        : createdInWindow
+          ? 0
+          : snap.clicks;
       const clicks = Math.max(0, snap.clicks - previous);
       previousByLink.set(snap.shortLinkId, snap.clicks);
 

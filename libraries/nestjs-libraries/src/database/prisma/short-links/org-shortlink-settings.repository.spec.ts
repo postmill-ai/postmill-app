@@ -3,6 +3,7 @@ import { OrgShortLinkSettingsRepository } from './org-shortlink-settings.reposit
 
 function createMockPrismaRepo() {
   return {
+    $queryRaw: vi.fn().mockResolvedValue([]),
     model: {
       orgShortLinkConfig: {
         findMany: vi.fn().mockResolvedValue([]),
@@ -393,18 +394,22 @@ describe('OrgShortLinkSettingsRepository', () => {
   });
 
   describe('getLatestClicksBefore', () => {
-    it('gets the latest pre-window level per link within the organization', async () => {
+    it('gets the latest pre-window level per link in the database', async () => {
       const from = new Date('2024-01-01');
       const mockData = [{ shortLinkId: 'l1', clicks: 90 }];
-      snapshot.model.shortLinkSnapshot.findMany.mockResolvedValue(mockData);
+      snapshot.$queryRaw.mockResolvedValue(mockData);
 
       const result = await repo.getLatestClicksBefore(orgId, from);
 
-      expect(snapshot.model.shortLinkSnapshot.findMany).toHaveBeenCalledWith({
-        where: { organizationId: orgId, date: { lt: from } },
-        orderBy: [{ shortLinkId: 'asc' }, { date: 'desc' }],
-        distinct: ['shortLinkId'],
-      });
+      expect(snapshot.$queryRaw).toHaveBeenCalledTimes(1);
+      const [strings, ...values] = snapshot.$queryRaw.mock.calls[0] as any[];
+      const sql = strings.join('?');
+      expect(sql).toContain('DISTINCT ON ("shortLinkId")');
+      expect(sql).toContain('"organizationId" = ?');
+      expect(sql).toContain('"date" < ?');
+      expect(sql).toContain('ORDER BY "shortLinkId", "date" DESC');
+      expect(values).toEqual([orgId, from]);
+      expect(snapshot.model.shortLinkSnapshot.findMany).not.toHaveBeenCalled();
       expect(result).toEqual(mockData);
     });
   });

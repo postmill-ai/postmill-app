@@ -1760,6 +1760,45 @@ describe('AnalyticsService', () => {
       ]);
     });
 
+    it('does not attribute pre-window lifetime levels to older links after retention pruning', async () => {
+      const from = new Date('2024-01-01');
+      const to = new Date('2024-01-07');
+      (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 5000,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 40,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 5012,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 45,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+      ]);
+      (shortLinkSettingsService.getLatestClicksBefore as any).mockResolvedValue([]);
+
+      const result = await service.getShortLinkTimeseries('org1', from, to);
+
+      expect(result).toEqual([
+        { date: '2024-01-01', clicks: 40 },
+        { date: '2024-01-02', clicks: 17 },
+      ]);
+    });
+
     it('returns empty array when no snapshots exist', async () => {
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([]);
 

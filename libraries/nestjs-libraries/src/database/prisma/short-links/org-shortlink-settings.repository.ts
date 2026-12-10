@@ -243,13 +243,14 @@ export class OrgShortLinkSettingsRepository {
   }
 
   getLatestClicksBefore(orgId: string, from: Date) {
-    return this._shortLinkSnapshot.model.shortLinkSnapshot.findMany({
-      where: {
-        organizationId: orgId,
-        date: { lt: from },
-      },
-      orderBy: [{ shortLinkId: 'asc' }, { date: 'desc' }],
-      distinct: ['shortLinkId'],
-    });
+    return this._shortLinkSnapshot.$queryRaw<
+      Array<{ shortLinkId: string; clicks: number }>
+    >`
+      SELECT DISTINCT ON ("shortLinkId") "shortLinkId", "clicks"
+      FROM "ShortLinkSnapshot"
+      WHERE "organizationId" = ${orgId}
+        AND "date" < ${from}
+      ORDER BY "shortLinkId", "date" DESC
+    `;
   }
 }
