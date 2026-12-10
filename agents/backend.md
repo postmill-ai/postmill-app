@@ -129,6 +129,8 @@ Before the import transaction may write, it locks the destination `Organization`
 importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
 ordinary write or membership change that committed during staging fails the import instead of
 merging with it, and writes that arrive after the lock wait until the import commits.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written.
 
 ---
 

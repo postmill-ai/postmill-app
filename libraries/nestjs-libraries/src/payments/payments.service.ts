@@ -917,6 +917,7 @@ export class PaymentsService {
         .filter(
           (member) =>
             member.roleRef?.key === 'owner' &&
+            member.roleRef.isSystem &&
             !member.disabled &&
             member.user.activated !== false,
         )
