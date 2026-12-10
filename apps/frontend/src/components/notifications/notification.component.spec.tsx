@@ -1,6 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
@@ -56,6 +59,7 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
 
 import NotificationComponent, {
   NotificationOpenComponent,
+  NotificationRow,
 } from './notification.component';
 
 const throttled = {
@@ -155,5 +159,43 @@ describe('NotificationOpenComponent list (C4)', () => {
     expect(screen.getByText('Notification preferences').getAttribute('href')).toBe(
       '/user/me/notifications'
     );
+  });
+});
+
+describe('NotificationRow full date localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The component must not depend on the global Dayjs locale, which the app
+    // only sets when the calendar has been visited.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders the full date for old notifications in the selected UI language', () => {
+    render(
+      <NotificationRow
+        notification={{
+          id: 'n1',
+          type: 'post_published',
+          content: 'Your post went out',
+          createdAt: '2026-03-07T12:00:00Z',
+        }}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/7\. März 2026/)).toBeTruthy();
+    expect(screen.queryByText(/Mar 7, 2026/)).toBeNull();
+    expect(dayjs.locale()).toBe('en');
   });
 });

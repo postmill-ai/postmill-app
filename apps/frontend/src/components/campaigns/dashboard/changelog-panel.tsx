@@ -4,8 +4,12 @@ import { FC, useMemo } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
+dayjs.extend(localizedFormat);
 
 interface AuditLog {
   id: string;
@@ -32,6 +36,7 @@ const parseDetails = (details?: string | null): Record<string, any> => {
 
 export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
 
   const items = useMemo(() => {
     return (logs || []).map((log) => {
@@ -138,10 +143,12 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
         id: log.id,
         text,
         date: dayjs(log.createdAt).fromNow(),
-        fullDate: dayjs(log.createdAt).format(t('changelog_date_format', 'MMM D, YYYY h:mm A')),
+        // Pin the tooltip to the selected UI language instead of Dayjs's global
+        // locale, which only follows the UI after the calendar has been visited.
+        fullDate: dayjsForLanguage(log.createdAt, language).format('lll'),
       };
     });
-  }, [logs, t]);
+  }, [logs, t, language]);
 
   return (
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
