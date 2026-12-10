@@ -73,8 +73,10 @@ describe('OrgShortLinkSettingsService', () => {
     repository = {
       getByOrg: vi.fn().mockResolvedValue([]),
       getByIdentifier: vi.fn().mockResolvedValue(null),
+      getById: vi.fn().mockResolvedValue(null),
       getActive: vi.fn().mockResolvedValue(null),
       upsert: vi.fn().mockResolvedValue({}),
+      updateById: vi.fn().mockResolvedValue({}),
       delete: vi.fn().mockResolvedValue({}),
       setActive: vi.fn().mockResolvedValue({}),
       recordLink: vi.fn(),
@@ -361,6 +363,60 @@ describe('OrgShortLinkSettingsService', () => {
       expect(repository.upsert).toHaveBeenCalledWith(orgId, 'bitly', expect.objectContaining({
         extraConfig: undefined,
       }));
+    });
+  });
+
+  describe('update fingerprints', () => {
+    const storedCredentials = { accessToken: 'stored-token', groupGuid: 'group-1' };
+
+    beforeEach(() => {
+      register(createMockAdapter('bitly'));
+      (repository.getById as any).mockResolvedValue({
+        ...dbConfig('bitly', {
+          credentials: `encrypted:${JSON.stringify(storedCredentials)}`,
+          customDomain: 'old.link',
+        }),
+        id: 'cfg-1',
+        version: 'v1',
+      });
+    });
+
+    it.each([
+      { action: 'changed', customDomain: 'new.link' },
+      { action: 'cleared', customDomain: '' },
+    ])('recomputes when the domain is $action using stored credentials', async ({ customDomain }) => {
+      await service.updateConfigById(orgId, 'cfg-1', 'bitly', { customDomain });
+
+      expect(encryption.decrypt).toHaveBeenCalledWith(
+        `encrypted:${JSON.stringify(storedCredentials)}`,
+      );
+      expect(repository.updateById).toHaveBeenCalledWith(orgId, 'cfg-1', {
+        enabled: true,
+        customDomain,
+        accountFingerprint: service.computeAccountFingerprint(
+          'bitly',
+          storedCredentials,
+          customDomain,
+        ),
+        version: 'v1',
+      });
+    });
+
+    it('keeps the stored domain when only credentials change', async () => {
+      const credentials = { accessToken: 'rotated-token', groupGuid: 'group-1' };
+
+      await service.updateById(orgId, 'cfg-1', { credentials }, 'bitly');
+
+      expect(repository.updateById).toHaveBeenCalledWith(orgId, 'cfg-1', {
+        enabled: true,
+        credentials: `encrypted:${JSON.stringify(credentials)}`,
+        accountFingerprint: service.computeAccountFingerprint(
+          'bitly',
+          credentials,
+          'old.link',
+        ),
+        version: 'v1',
+      });
     });
   });
 

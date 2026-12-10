@@ -12,7 +12,7 @@ import { ExtraFieldProps } from './extra-field.types';
  * when `meta.authType === 'oauth2'`. Writes `extra.clientId` / `extra.clientSecret`.
  * The Connect button mints an authorize URL from `${basePath}/config/:id/oauth/url`,
  * stashes the identifier in sessionStorage (read back by `useOAuthReturn`) and
- * redirects. Mirrors `shortlink-provider-form.tsx`.
+ * redirects. Used by the shared provider settings form.
  */
 export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
   state,
@@ -47,6 +47,11 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
         return;
       }
       const { url } = await res.json();
+      if (!url) {
+        toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
+        setConnecting(false);
+        return;
+      }
       if (!storageSet('session', sessionKey, identifier)) {
         toaster.show(
           t(

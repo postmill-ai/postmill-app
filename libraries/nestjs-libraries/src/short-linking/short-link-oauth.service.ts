@@ -130,13 +130,7 @@ export class ShortLinkOAuthService {
       await this._orgShortLinkSettings.updateById(
         orgId,
         existingId,
-        {
-          credentials,
-          accountFingerprint: this._orgShortLinkSettings.computeAccountFingerprint(
-            identifier,
-            credentials,
-          ),
-        },
+        { credentials },
         identifier,
       );
       return { identifier, success: true };
