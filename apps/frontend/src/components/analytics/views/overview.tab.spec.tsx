@@ -19,6 +19,7 @@ vi.mock('../hooks/useHealth', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (value: string) => dayjs(value),
+  getTimezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
   getTimezoneAbbr: () => 'UTC',
 }));
 
