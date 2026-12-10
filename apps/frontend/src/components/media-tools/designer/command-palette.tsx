@@ -146,7 +146,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
       >
         <input
           ref={inputRef}
-          className="w-full px-4 py-3 bg-transparent text-textColor text-lg outline-hidden border-b border-studioBorder placeholder:text-textColor/50"
+          className="w-full px-4 py-3 bg-transparent text-textColor text-lg outline-hidden border-b border-studioBorder placeholder:text-newTableText"
           placeholder={t('designer_type_a_command', 'Type a command...')}
           value={query}
           onChange={(e) => {
@@ -157,7 +157,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
         <div className="flex-1 overflow-y-auto p-2">
           {Object.entries(grouped).map(([category, items]) => (
             <div key={category}>
-              <div className="px-3 py-1.5 text-xs font-semibold text-textColor/50 uppercase tracking-wider">
+              <div className="px-3 py-1.5 text-xs font-semibold text-newTableText uppercase tracking-wider">
                 {category}
               </div>
               {items.map((action) => {
@@ -186,16 +186,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                       {t(actionLabelKey(action), actionLabel(action))}
                     </span>
                     {action.shortcut && (
-                      <span className="text-xs text-textColor/50">{formatShortcut(action.shortcut, shortcutPlatform)}</span>
+                      <span className="text-xs text-newTableText">{formatShortcut(action.shortcut, shortcutPlatform)}</span>
                     )}
-                    <span className="text-xs text-textColor/50">{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
+                    <span className="text-xs text-newTableText">{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
                   </button>
                 );
               })}
             </div>
           ))}
           {filtered.length === 0 && (
-            <div className="px-3 py-6 text-center text-sm text-textColor/50">
+            <div className="px-3 py-6 text-center text-sm text-newTableText">
               {t('designer_no_matching_commands', 'No matching commands')}
             </div>
           )}

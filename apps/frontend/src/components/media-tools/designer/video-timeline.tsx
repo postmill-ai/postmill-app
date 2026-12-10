@@ -966,7 +966,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         placeholder={t('describe_the_video_you_want_to_generate', 'Describe the video you want to generate...')}
         className="w-full bg-newBgColor border border-studioBorder rounded-sm p-2 text-[12px] text-textColor placeholder:text-textColor/40 outline-hidden min-h-[80px]"
       />
-      <p className="text-[10px] text-textColor/50">
+      <p className="text-[10px] text-newTableText">
         {t(
           'designer_video_text_baked_hint',
           "Text rendered inside a generated video is baked into the video — it can't be edited as text afterwards."

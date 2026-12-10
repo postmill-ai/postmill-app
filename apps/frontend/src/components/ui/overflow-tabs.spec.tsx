@@ -70,6 +70,15 @@ describe('splitOverflowItems', () => {
 });
 
 describe('OverflowTabs', () => {
+  it('uses white text on the active solid pill in every theme', () => {
+    render(<OverflowTabs items={items(3)} activeKey="k0" variant="pill" ariaLabel="Tabs" />);
+
+    const active = screen.getByRole('tab', { name: 'Tab 0' });
+    expect(active.className).toContain('bg-btnPrimary');
+    expect(active.className).toContain('text-white');
+    expect(active.className).not.toContain('text-btnText');
+  });
+
   it('renders three inline and the rest behind the ⋮', () => {
     render(<OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />);
 
