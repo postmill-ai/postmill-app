@@ -7,6 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
   ANALYTICS_USAGE_HREF,
   MEDIA_QUEUE_HREF,
@@ -288,6 +289,12 @@ const AllClear: FC = () => {
 
 export const AttentionFeed: FC = () => {
   const { data, isLoading, retryPost, dismissAnomaly } = useAttention();
+  const permissions = usePermissions();
+  // POST /posts/:id/retry requires posts:update. Match the calendar card and
+  // post-detail modal: stay optimistic until permissions resolve, then hide
+  // the action rather than letting a read-only role hit a 403.
+  const canRetry =
+    !permissions.isResolved || permissions.hasPermission('posts', 'update');
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;
@@ -310,7 +317,7 @@ export const AttentionFeed: FC = () => {
         <AttentionRow
           key={item.id}
           item={item}
-          onRetry={item.kind === 'failed-posts' ? retryPost : undefined}
+          onRetry={item.kind === 'failed-posts' && canRetry ? retryPost : undefined}
           onDismiss={item.kind === 'anomalies' ? dismissAnomaly : undefined}
         />
       ))}
