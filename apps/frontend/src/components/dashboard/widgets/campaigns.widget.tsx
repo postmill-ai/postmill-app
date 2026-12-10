@@ -8,6 +8,10 @@ import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analyt
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
 import { TagIcon } from '@postmill-ai/frontend/components/ui/icons';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 
 const BAR_COLORS: Record<string, string> = {
   queue: 'bg-(--chart-5,#ffac30)',
@@ -41,14 +45,15 @@ const GoalBar: FC<{ target: number; current: number; metric: string }> = ({
   current,
   metric,
 }) => {
+  const t = useT();
   const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
   const color = pct >= 100 ? 'bg-(--positive,#32d583)' : 'bg-btnPrimary';
   return (
     <div className="flex flex-col gap-[4px]">
       <div className="flex justify-between text-[11px] text-newTableText">
-        <span className="capitalize">{metric}</span>
+        <span>{campaignGoalLabel(metric, t)}</span>
         <span>
-          {current.toLocaleString()} / {target.toLocaleString()}
+          {formatGoalValue(metric, current)} / {formatGoalValue(metric, target)}
         </span>
       </div>
       <div className="h-[4px] w-full rounded-full bg-newTableBorder overflow-hidden">
