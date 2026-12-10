@@ -82,6 +82,24 @@ describe('FileRepository — metadata storage', () => {
     expect(typeof data.metadata).not.toBe('string');
   });
 
+  it('returns the stored media category so upload callers can spot videos', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'clip.mp4',
+      'https://cdn.example.com/clip.mp4',
+      'clip.mp4',
+      undefined,
+      1000,
+    );
+
+    const args = model.file.create.mock.calls[0][0];
+    expect(args.data.type).toBe('video');
+    expect(args.select.type).toBe(true);
+  });
+
   it('stamps referenced expansion compositions as internal design assets', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'expansion-file' });
