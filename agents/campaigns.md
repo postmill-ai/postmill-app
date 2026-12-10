@@ -154,5 +154,8 @@ Two unrelated "utm" codepaths — do not conflate:
   `CampaignItemResolverRepository`, skip orphans, let the purge cron reap them.
 - Changing the UTM format requires editing both `post.activity.ts` and
   `posts.service.ts` implementations plus their specs.
+- `ShortLinkSnapshot.clicks` is a link's **lifetime level**, not a daily delta. Campaign click
+  totals take the latest level per link (`DISTINCT ON`); windowed goals use the gain from the
+  pre-window baseline. Never `_sum` snapshots — that inflates totals by collection frequency.
 - Schema changes to campaign models follow the migration workflow in
   `agents/database.md`; new DTO fields must be declared or the global pipe 400s.
