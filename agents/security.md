@@ -110,12 +110,25 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
 - New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
-  collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
+  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, including
+  the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+
+## Collaboration design permissions
+
+- `/collaboration` rooms named `design_<id>` resolve an active, non-deleted design in the
+  authenticated organization before joining. Unknown, foreign, and unreadable designs are refused
+  with close code `4003`; members need `media:read` or `media:manage` to join.
+- Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
+  Read-only members still receive the initial document and peers' updates, but their outbound
+  updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
+- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
+  member who loses read access, or whose design is deleted, is closed with `4003`.
+  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
+  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)
 
