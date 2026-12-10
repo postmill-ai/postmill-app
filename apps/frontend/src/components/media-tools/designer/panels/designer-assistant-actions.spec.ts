@@ -77,6 +77,38 @@ describe('designer assistant actions', () => {
     expect(children(store).find((element: any) => element.id === group.id)).toMatchObject({ x: 0, y: 0, width: 0, height: 0 });
   });
 
+  it('leaves locked layers in place like Layer ▸ Arrange', () => {
+    store.getState().updateElement('one', { locked: true });
+    store.getState().setSelectedIds(['one', 'two']);
+    const scope = captureDesignerSuggestionScope(store);
+    expect(applyDesignerSuggestionAction(store, { type: 'align', position: 'right' }, scope)).toBe('ready');
+    expect(children(store).find((e: any) => e.id === 'one')).toMatchObject({ x: 100 });
+    expect(children(store).find((e: any) => e.id === 'two')).toMatchObject({ x: 300 });
+  });
+
+  it('adds no Undo entry when every selected layer is locked', () => {
+    store.getState().updateElement('one', { locked: true });
+    store.getState().pushHistory();
+    store.getState().markSaved();
+    const before = store.getState();
+    const scope = captureDesignerSuggestionScope(store);
+    expect(applyDesignerSuggestionAction(store, { type: 'align', position: 'center' }, scope)).toBe('ready');
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves members of a locked group in place', () => {
+    store.getState().groupSelection(['one', 'two']);
+    const group = children(store).find((element: any) => element.type === 'group');
+    store.getState().updateElement(group.id, { locked: true });
+    store.getState().setSelectedIds([group.id]);
+    const scope = captureDesignerSuggestionScope(store);
+    applyDesignerSuggestionAction(store, { type: 'align', position: 'left' }, scope);
+    expect(children(store).find((e: any) => e.id === 'one')).toMatchObject({ x: 100 });
+    expect(children(store).find((e: any) => e.id === 'two')).toMatchObject({ x: 300 });
+  });
+
   it('uses the shared equal-gap distribution for three elements', () => {
     store.getState().setSelectedIds(['one', 'two', 'three']);
     const scope = captureDesignerSuggestionScope(store);
