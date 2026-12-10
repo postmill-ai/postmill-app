@@ -515,7 +515,9 @@ export class NoAuthIntegrationsController {
       undefined,
       AuthService.signJWT(
         JSON.parse(Buffer.from(body.cookies, 'base64').toString())
-      )
+      ),
+      undefined,
+      integration.providerVersion ?? undefined
     );
 
     return { success: true };
