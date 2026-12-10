@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 const mockFetch = vi.fn();
 const mockT = (key: string, fallback: string) => fallback;
@@ -18,7 +21,7 @@ import {
 } from './campaign.hooks';
 
 describe('resolveCampaignAnalyticsRange', () => {
-  const today = dayjs().format('YYYY-MM-DD');
+  const today = dayjs.utc().format('YYYY-MM-DD');
 
   it('ongoing campaign (no endDate) → start date through today', () => {
     const { from, to } = resolveCampaignAnalyticsRange('2020-01-01', null);
@@ -30,21 +33,21 @@ describe('resolveCampaignAnalyticsRange', () => {
     const { from, to } = resolveCampaignAnalyticsRange(null, null);
     expect(to).toBe(today);
     expect(from).toBe(
-      dayjs().subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day').format('YYYY-MM-DD')
+      dayjs.utc().subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day').format('YYYY-MM-DD')
     );
   });
 
   it('keeps a start earlier than 90 days (rows survive via weekly rollup)', () => {
     const { from } = resolveCampaignAnalyticsRange(
       '2000-01-01',
-      dayjs().add(5, 'day').format('YYYY-MM-DD')
+      dayjs.utc().add(5, 'day').format('YYYY-MM-DD')
     );
     expect(from).toBe('2000-01-01');
   });
 
   it('campaign ended >90 days ago → from ≤ to, not an inverted empty range', () => {
-    const start = dayjs().subtract(150, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(150, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(120, 'day').format('YYYY-MM-DD');
     const { from, to } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(start);
@@ -53,8 +56,8 @@ describe('resolveCampaignAnalyticsRange', () => {
 
   it('clamps from down to to when the start is after the (past) end', () => {
     // Pathological: start after end. from must collapse to to, never invert.
-    const start = dayjs().subtract(100, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(100, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(120, 'day').format('YYYY-MM-DD');
     const { from, to } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(end);
@@ -62,8 +65,8 @@ describe('resolveCampaignAnalyticsRange', () => {
 
   it('clamps an end in the future down to today', () => {
     const { to } = resolveCampaignAnalyticsRange(
-      dayjs().subtract(10, 'day').format('YYYY-MM-DD'),
-      dayjs().add(30, 'day').format('YYYY-MM-DD')
+      dayjs.utc().subtract(10, 'day').format('YYYY-MM-DD'),
+      dayjs.utc().add(30, 'day').format('YYYY-MM-DD')
     );
     expect(to).toBe(today);
   });
@@ -87,8 +90,8 @@ describe('resolveCampaignAnalyticsRange', () => {
   });
 
   it('keeps an in-window start/end unchanged', () => {
-    const start = dayjs().subtract(20, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(2, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(20, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(2, 'day').format('YYYY-MM-DD');
     const { from, to } = resolveCampaignAnalyticsRange(start, end);
     expect(from).toBe(start);
     expect(to).toBe(end);

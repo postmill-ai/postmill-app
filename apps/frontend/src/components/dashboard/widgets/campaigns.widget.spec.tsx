@@ -2,8 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { CampaignsWidget } from './campaigns.widget';
 import { CampaignSummary } from '../hooks/useDashboardCampaigns';
+
+dayjs.extend(utc);
 
 const push = vi.fn();
 let permissionAllowed = true;
@@ -131,13 +134,11 @@ describe('CampaignsWidget', () => {
   });
 
   it('shows "Ends today" for a campaign ending today and days-left otherwise', () => {
-    const endToday = new Date();
-    endToday.setHours(23, 59, 59, 999);
-
-    const endLater = dayjs().add(5, 'day').startOf('day').toISOString();
+    const endToday = dayjs.utc().startOf('day').toISOString();
+    const endLater = dayjs.utc().add(5, 'day').startOf('day').toISOString();
 
     const campaigns = [
-      makeCampaign({ id: 'campaign-today', name: 'Ends Today', endDate: endToday.toISOString() }),
+      makeCampaign({ id: 'campaign-today', name: 'Ends Today', endDate: endToday }),
       makeCampaign({
         id: 'campaign-later',
         name: 'Ends Later',
