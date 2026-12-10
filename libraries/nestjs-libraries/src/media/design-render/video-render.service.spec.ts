@@ -270,7 +270,7 @@ describe('VideoRenderService', () => {
     encoder.cleanup(tmpDir);
   });
 
-  it('processes a pending job and names the rendered artifact after the design and output', async () => {
+  it('processes a pending job, names the artifact, and persists the default midpoint poster timestamp', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({
@@ -344,7 +344,7 @@ describe('VideoRenderService', () => {
       undefined,
       {
         baseName: 'Instagram Post Nov 18 - Reel',
-        poster: { customPath: undefined, timestamp: 0 },
+        poster: { customPath: undefined, timestamp: 1500 },
       },
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
@@ -408,6 +408,36 @@ describe('VideoRenderService', () => {
       expect.any(Buffer),
       undefined,
       { poster: { customPath: '/uploads/org/custom.png', timestamp: 1250 } },
+    );
+    encoder.cleanup(tmpDir);
+  });
+
+  it('persists the nearest captured frame timestamp for an animated-WebP poster', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(JSON.stringify({
+      organizationId: orgId,
+      composition,
+      format: 'webp-animated',
+      fps: 12,
+      posterTimeMs: 1050,
+    }));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const videoPath = path.join(tmpDir, 'output.webp');
+    const thumbPath = path.join(tmpDir, 'thumbnail.jpg');
+    fs.writeFileSync(videoPath, Buffer.from('fake-video'));
+    fs.writeFileSync(thumbPath, Buffer.from('fake-thumb'));
+    vi.mocked(encoder.encode).mockResolvedValue({ videoPath, thumbnailPath: thumbPath });
+
+    await service.processVideoRender('job-1');
+
+    expect(lifecycle.completeJobWithBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'job-1' }),
+      expect.any(Buffer),
+      'image/webp',
+      expect.any(Object),
+      expect.any(Buffer),
+      undefined,
+      { poster: { customPath: undefined, timestamp: 1083 } },
     );
     encoder.cleanup(tmpDir);
   });
@@ -644,7 +674,7 @@ describe('VideoRenderService', () => {
       expect.objectContaining({ provider: 'chromium-ffmpeg' }),
       undefined,
       'folder-9',
-      { poster: { customPath: undefined, timestamp: 0 } },
+      { poster: { customPath: undefined, timestamp: 1500 } },
     );
 
     encoder.cleanup(tmpDir);
@@ -700,7 +730,7 @@ describe('VideoRenderService', () => {
       expect.objectContaining({ width: 2160, height: 2160, fps: 60 }),
       expect.any(Buffer),
       undefined,
-      { poster: { customPath: undefined, timestamp: 0 } },
+      { poster: { customPath: undefined, timestamp: 1500 } },
     );
 
     encoder.cleanup(tmpDir);

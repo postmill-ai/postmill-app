@@ -2,7 +2,11 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
-import { FfmpegVideoEncoderService } from './ffmpeg-video-encoder.service';
+import {
+  FfmpegVideoEncoderService,
+  posterCaptureFrameNumber,
+  posterSeekSeconds,
+} from './ffmpeg-video-encoder.service';
 import { PodmanRenderService } from './podman-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
@@ -489,6 +493,11 @@ export class VideoRenderService {
       const format = ['webm', 'gif', 'webp-animated'].includes(input.format)
         ? input.format
         : 'mp4';
+      const posterTimestampMs = Math.round(
+        format === 'webp-animated'
+          ? ((posterCaptureFrameNumber(durationMs, fps, input.posterTimeMs) - 1) / fps) * 1000
+          : posterSeekSeconds(durationMs, input.posterTimeMs) * 1000,
+      );
       const options = {
         fps,
         scale,
@@ -615,7 +624,7 @@ export class VideoRenderService {
                 : {}),
               poster: {
                 customPath: input.posterUrl,
-                timestamp: input.posterTimeMs ?? 0,
+                timestamp: posterTimestampMs,
               },
             },
           );
