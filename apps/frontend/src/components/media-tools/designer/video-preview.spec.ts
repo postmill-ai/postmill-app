@@ -56,6 +56,24 @@ describe('composeClipsAtPlayhead half-open boundaries', () => {
     const composed = composeClipsAtPlayhead(voWith([a, b]), 4000);
     expect(composed.map((c) => c.clip.id)).toEqual(['b']);
   });
+
+  it('holds a clip ending at the output duration on the final timestamp', () => {
+    // Playback and End/`.` scrubbing stop exactly at durationMs; a clip that
+    // ends with the timeline must stay visible there rather than blanking.
+    const full = clip({ startMs: 0, endMs: 10000 });
+    expect(composeClipsAtPlayhead(voWith([full]), 10000).map((c) => c.clip.id)).toEqual(['c1']);
+  });
+
+  it('does not hold a clip that ends before the output duration', () => {
+    expect(composeClipsAtPlayhead(voWith([clip()]), 10000)).toHaveLength(0);
+  });
+
+  it('still draws both clips through a crossfade window', () => {
+    const a = clip({ id: 'a', startMs: 0, endMs: 4000, transitionOut: { type: 'fade', durationMs: 500 } });
+    const b = clip({ id: 'b', startMs: 4000, endMs: 8000, transitionIn: { type: 'fade', durationMs: 500 } });
+    expect(composeClipsAtPlayhead(voWith([a, b]), 3800).map((c) => c.clip.id)).toEqual(['a', 'b']);
+    expect(composeClipsAtPlayhead(voWith([a, b]), 4000).map((c) => c.clip.id)).toEqual(['a', 'b']);
+  });
 });
 
 describe('composeClipsAtPlayhead arranged track order', () => {
