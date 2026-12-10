@@ -2,6 +2,7 @@
 
 import { FC, useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useClickOutside } from '@mantine/hooks';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -133,7 +134,7 @@ export const BestTimePicker: FC<{
                       {formatBestTimeSlot(slot, t)}
                     </span>
                     <span className="text-[12px] font-[400] text-newTableText">
-                      {nextDate.format('MMM D')} · {getTimezoneLabel(nextDate, timezone)}{' '}
+                      {formatDateForLanguage(nextDate, 'MMM D')} · {getTimezoneLabel(nextDate, timezone)}{' '}
                       · {formatBestTimeSample(slot.postCount || 0, t)}
                     </span>
                   </Button>
