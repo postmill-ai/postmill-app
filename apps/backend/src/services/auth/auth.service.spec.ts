@@ -1220,6 +1220,27 @@ describe('AuthService (backend)', () => {
       );
     });
 
+    it('checkExists still signs in when the invite join throws', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockRejectedValue(
+        new BadRequestException('Role not found in organization')
+      );
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+        addedOrg: false,
+      });
+    });
+
     it('checkExists returns the provider token when no account exists yet', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({

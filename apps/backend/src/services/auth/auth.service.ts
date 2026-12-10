@@ -515,13 +515,23 @@ export class AuthService {
     if (checkExists) {
       let addedOrg: UserOrganization | false = false;
       if (addToOrg && typeof addToOrg !== 'boolean') {
-        addedOrg = await this._organizationService.addUserToOrg(
-          checkExists.id,
-          addToOrg.id,
-          addToOrg.orgId,
-          addToOrg.role,
-          addToOrg.roleId,
-        );
+        // A stale invite (deleted role or org) must not block a normal sign-in.
+        // addUserToOrg throws in those cases; treat it as a skipped join.
+        try {
+          addedOrg = await this._organizationService.addUserToOrg(
+            checkExists.id,
+            addToOrg.id,
+            addToOrg.orgId,
+            addToOrg.role,
+            addToOrg.roleId,
+          );
+        } catch (err) {
+          Logger.warn(
+            `Invite join failed at OAuth sign-in: ${(err as Error)?.message ?? String(err)}`,
+            AuthService.name
+          );
+          addedOrg = false;
+        }
         if (!addedOrg) {
           Logger.warn(
             `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId}`,
