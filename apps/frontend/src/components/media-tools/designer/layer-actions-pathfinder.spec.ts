@@ -96,4 +96,20 @@ describe('multi-shape Pathfinder document edits', () => {
     expect(onFailure).toHaveBeenCalledTimes(1);
     expect(store.getState().doc.outputs[0].children).toEqual(before);
   });
+
+  it('does not expose a Blending Options command that resets the selected blend mode', () => {
+    const selected = { ...shape('selected'), blendMode: 'multiply' as const };
+    const store = storeWith(selected);
+    store.getState().setSelectedIds([selected.id]);
+    const actions = layerActions(store, () => ({
+      selectedEls: [selected],
+      hasSelection: true,
+      children: [selected],
+    }));
+
+    actions.find((action) => action.id === 'layer-style-blending')?.run();
+
+    expect(actions.some((action) => action.id === 'layer-style-blending')).toBe(false);
+    expect(store.getState().doc.outputs[0].children[0].blendMode).toBe('multiply');
+  });
 });
