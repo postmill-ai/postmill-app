@@ -1376,6 +1376,26 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     // Raw URL tagged; trailing '.' preserved outside the query string.
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
   });
+
+  it('applies UTM when the short domain appears only in a long URL query', async () => {
+    const { service } = makePostsService({
+      shortLinkService: {
+        shouldShortlink: vi.fn().mockResolvedValue({ ask: false, domain: 'short.io' }),
+      },
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+    const url = 'https://example.com/redirect?target=https://short.io/example';
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [`Read ${url}`], 'camp-1', 'org-1', 'x',
+    );
+
+    expect(out).toBe(
+      `Read ${url}&utm_campaign=my-campaign&utm_source=x&utm_medium=social`,
+    );
+  });
 });
 
 describe('1.7 — reject scheduling in the past', () => {
