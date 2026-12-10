@@ -23,12 +23,12 @@ vi.mock('mime-types', () => ({ lookup: vi.fn() }));
 
 import { LinkedinProvider } from './linkedin.provider';
 
-function resp(data: any) {
+function resp(data: any, headerId = 'urn:li:post:abc') {
   return {
     status: 200, ok: true,
     json: vi.fn().mockResolvedValue(data),
     text: vi.fn().mockResolvedValue(JSON.stringify(data)),
-    headers: new Map([['x-restli-id', 'urn:li:post:abc'], ['get', (k: string) => k === 'x-restli-id' ? 'urn:li:post:abc' : undefined]]),
+    headers: new Map([['x-restli-id', headerId], ['get', (k: string) => k === 'x-restli-id' ? headerId : undefined]]),
   };
 }
 
@@ -106,7 +106,7 @@ describe('LinkedIn - comment capabilities', () => {
 
   describe('replyToComment', () => {
     it('returns a SocialCommentDTO with correct fields', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({ object: 'urn:li:comment:reply-123' }));
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ object: 'urn:li:post:abc' }, 'urn:li:comment:reply-123'));
       const result = await provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Thanks!', mockIntegration);
       expect(result.platformCommentId).toBe('urn:li:comment:reply-123');
       expect(result.parentPlatformCommentId).toBe('parent-1');
