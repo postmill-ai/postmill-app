@@ -549,6 +549,11 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncPostsService: any;
     let integrationService: any;
     let syncService: SocialCommentsService;
+    let syncRefresh: ReturnType<typeof vi.fn>;
+    let syncEgressConfig: {
+      getVpnSelectionForIntegration: ReturnType<typeof vi.fn>;
+    };
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
     const post = {
       id: 'post-1',
       organizationId: 'org-1',
@@ -589,11 +594,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
       };
+      syncRefresh = vi.fn();
+      syncEgressConfig = {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(null),
+      };
       syncService = new SocialCommentsService(
         syncRepository,
         syncPostsService,
         integrationManager,
-        { refresh: vi.fn() },
+        { refresh: syncRefresh },
         integrationService,
         { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
         {},
@@ -601,7 +610,46 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { getBrand: vi.fn() } as any,
         undefined,
         undefined,
+        new ChannelEgressService(
+          syncEgressConfig as any,
+          {
+            resolveProxyForChannel: vi
+              .fn()
+              .mockResolvedValue({ region: { id: 'region-1' } }),
+          } as any,
+          { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+        )
       );
+    });
+
+    it('fetches comments on the channel VPN dispatcher', async () => {
+      syncEgressConfig.getVpnSelectionForIntegration.mockResolvedValue({
+        identifier: 'custom-proxy',
+        regionId: 'region-1',
+        vpnVersion: 'v1',
+      });
+      let refreshSeenDispatcher: unknown;
+      let fetchSeenDispatcher: unknown;
+      syncRefresh.mockImplementation(async () => {
+        refreshSeenDispatcher = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      provider.fetchComments.mockImplementation(async () => {
+        fetchSeenDispatcher = getVpnDispatcher();
+        return { comments: [] };
+      });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          tokenExpiration: new Date(Date.now() - 60_000),
+        },
+      });
+
+      expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+      expect(fetchSeenDispatcher).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
     });
 
     it('does not reconcile deletions after a transient fetch failure', async () => {
