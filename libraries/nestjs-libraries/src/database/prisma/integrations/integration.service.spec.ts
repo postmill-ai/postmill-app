@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationService } from './integration.service';
+import { IntegrationRepository } from './integration.repository';
 import {
   inngest,
   isInngestEnabled,
@@ -561,5 +563,73 @@ describe('IntegrationService published-post import enqueue', () => {
     vi.mocked(inngest.send).mockRejectedValue(new Error('queue unavailable'));
 
     await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
+  });
+});
+
+describe('IntegrationService.processPlugs', () => {
+  it('passes the decrypted channel token to the plug provider function', async () => {
+    const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+    const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+
+    // Use the real repository here so the test exercises the repository's
+    // decryption contract end to end, not just a pre-decrypted mock row.
+    const repository = new IntegrationRepository(
+      {} as any,
+      {} as any,
+      {
+        model: {
+          plugs: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: 'plug-1',
+              plugFunction: 'autoRepostPost',
+              data: JSON.stringify([{ name: 'likesAmount', value: '10' }]),
+              integration: {
+                id: 'int-1',
+                organizationId: 'org-1',
+                providerIdentifier: 'x',
+                token: encryptedToken,
+                refreshToken: encryptedRefreshToken,
+              },
+            }),
+          },
+        },
+      } as any,
+      {} as any,
+    );
+
+    const autoRepostPost = vi.fn().mockResolvedValue(true);
+    const integrationManager = {
+      getSocialIntegration: vi.fn().mockReturnValue({ autoRepostPost }),
+      getClientInformation: vi.fn().mockResolvedValue({}),
+    };
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      service.processPlugs({
+        plugId: 'plug-1',
+        postId: 'post-1',
+        delay: 0,
+        totalRuns: 1,
+        currentRun: 1,
+      })
+    ).resolves.toBe(true);
+
+    expect(autoRepostPost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'int-1',
+        token: 'decrypted-access-token',
+        refreshToken: 'decrypted-refresh-token',
+      }),
+      'post-1',
+      { likesAmount: '10' }
+    );
   });
 });

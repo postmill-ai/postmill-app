@@ -7,6 +7,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationRepository } from './integration.repository';
 
 describe('IntegrationRepository', () => {
@@ -212,6 +213,29 @@ describe('IntegrationRepository', () => {
           where: { id: 'plug-1' },
         })
       );
+    });
+
+    it('returns the included integration with decrypted tokens', async () => {
+      const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+      const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+      mockPlugs.findFirst.mockResolvedValue({
+        id: 'plug-1',
+        integration: {
+          id: 'int-1',
+          token: encryptedToken,
+          refreshToken: encryptedRefreshToken,
+        },
+      });
+
+      const plug = await repository.getPlugForSystem('plug-1');
+
+      expect(encryptedToken).toMatch(/^v2:/);
+      expect(encryptedRefreshToken).toMatch(/^v2:/);
+      expect(plug?.integration).toEqual({
+        id: 'int-1',
+        token: 'decrypted-access-token',
+        refreshToken: 'decrypted-refresh-token',
+      });
     });
   });
 
