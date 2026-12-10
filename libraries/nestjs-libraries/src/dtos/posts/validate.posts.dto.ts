@@ -15,8 +15,9 @@ import { IntegrationRequiredUnlessDraft } from './create.post.dto';
 /**
  * Lenient DTO for `POST /posts/valid` and `POST /posts/preflight`.
  *
- * These two endpoints only run content/media/settings checks and consume nothing
- * but `body.posts` (see `PostsService.validatePosts` / `preflightCheck`). The strict
+ * These two endpoints only run content/media/settings checks and consume `body.posts`
+ * plus the outer `body.type` for channelless drafts (see `PostsService.validatePosts` /
+ * `preflightCheck`). The strict
  * `CreatePostDto` — which `@IsDefined()`s `shortLink`/`date`/`tags` and types per-post
  * `settings` as a `__type`-discriminated union — rejected the composer's partial
  * pre-check payload with a 400, so no post could be saved/scheduled through the UI (#7).
@@ -99,7 +100,7 @@ export class ValidatePostsDto {
   @Allow()
   tags?: any[];
 
-  // The only field actually consumed by /valid and /preflight.
+  // Nested posts validated by /valid and /preflight.
   @IsDefined()
   @IsArray()
   @ArrayMinSize(1)
