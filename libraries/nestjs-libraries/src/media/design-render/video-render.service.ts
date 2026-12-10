@@ -211,6 +211,7 @@ export class VideoRenderService {
       folderId?: string;
       sourceDesignName?: string;
       templateStoreSubmissionId?: string;
+      uncharged?: boolean;
     },
   ) {
     const composition = body.composition || {};
@@ -245,7 +246,7 @@ export class VideoRenderService {
       provider: 'chromium-ffmpeg',
       operation: 'video',
       costUsd: 0,
-      creditType: 'video_export',
+      creditType: body.uncharged ? NO_CREDIT : 'video_export',
     });
 
     const payload = {

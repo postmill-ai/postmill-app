@@ -405,10 +405,22 @@ export class TemplateStoreSubmissionService {
     const doc = submission.sourceDoc as DesignerDoc;
     let renders = submission.renders as RenderArtifact[];
     for (const [index, render] of renders.entries()) {
-      if (render.jobId) continue;
+      if (render.jobId && render.status !== 'deleted') continue;
+      let uncharged = false;
       try {
-        if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
-        await ensureAllowance();
+        if (render.status === 'deleted' && render.jobId) {
+          const previousJob = await this._video.getJob(submission.organizationId, render.jobId);
+          uncharged = previousJob?.status === 'completed';
+        }
+      } catch (error) {
+        await this.fail(submission, 'render_enqueue_failed', (error as Error).message || 'A video render could not be queued');
+        return false;
+      }
+      try {
+        if (!uncharged) {
+          if (!ensureAllowance) throw new Error('Video-export allowance must be rechecked');
+          await ensureAllowance();
+        }
       } catch {
         await this._repository.transitionSubmission(submission.organizationId, submission.id, RENDER_RESERVATION_STATUSES, {
           status: 'awaiting_credits',
@@ -426,8 +438,9 @@ export class TemplateStoreSubmissionService {
           format: 'mp4',
           scale: 1,
           templateStoreSubmissionId: submission.id,
+          uncharged,
         });
-        const reserved = renders.map((item, itemIndex) => itemIndex === index ? { ...item, jobId: job.id, status: 'rendering' as const } : item);
+        const reserved = renders.map((item, itemIndex) => itemIndex === index ? { outputId: item.outputId, jobId: job.id, status: 'rendering' as const } : item);
         const written = await this._repository.transitionSubmission(
           submission.organizationId,
           submission.id,
@@ -451,7 +464,7 @@ export class TemplateStoreSubmissionService {
     const latest = await this._repository.findSubmission(submission.organizationId, submission.id);
     if (!latest) return;
     const renders = (latest.renders as unknown as RenderArtifact[]).map((item) =>
-      item.outputId === outputId && !item.jobId ? { ...item, jobId, status: 'rendering' as const } : item
+      item.outputId === outputId && (!item.jobId || item.status === 'deleted') ? { outputId, jobId, status: 'rendering' as const } : item
     );
     await this._repository.updateSubmission(submission.organizationId, submission.id, { renders });
     if (!ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
@@ -953,6 +966,16 @@ export class TemplateStoreSubmissionService {
         nextAttemptAt: null,
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+      if (submission.mode === 'video') {
+        const current = await this._repository.findSubmission(org.id, id);
+        const reserved = await this.reserveRenders(current, ensureVideoAllowance);
+        if (!reserved) {
+          const latest = await this._repository.findSubmission(org.id, id);
+          if (!latest || !ACTIVE_SUBMISSION_STATUSES.includes(latest.status)) {
+            throw new BadRequestException('This submission can no longer be retried');
+          }
+        }
+      }
     } else {
       throw new BadRequestException('Create a new intent after a terminal refusal');
     }
