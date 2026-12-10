@@ -182,18 +182,37 @@ with TLS termination (nginx, Caddy, Traefik, or your cloud load balancer).
 
 ```nginx
 # Example nginx
+# Add this map to the http {} block of your nginx.conf.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 443 ssl;
     server_name postmill.example.com;
 
     location / {
         proxy_pass http://127.0.0.1:4007;
+        proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
+        # Forward WebSocket upgrades for designer collaboration.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        # Idle collaboration sockets outlive nginx's 60-second default.
+        proxy_read_timeout 3600s;
     }
 }
 ```
+
+**WebSocket requirements.** Designer collaboration uses a WebSocket at `/api/collaboration`. Other
+real-time features, such as the AI Designer, also use WebSockets. Your reverse proxy must speak
+HTTP/1.1 and forward the `Upgrade` and `Connection` headers as shown above, and it must not close
+idle connections before the user's next edit. Collaboration has no polling fallback, so a proxy
+that strips the upgrade headers (or uses a short read timeout) leaves it unable to connect. Caddy
+and Traefik forward WebSocket upgrades by default; for nginx, use the configuration above.
 
 ### Secrets management
 
