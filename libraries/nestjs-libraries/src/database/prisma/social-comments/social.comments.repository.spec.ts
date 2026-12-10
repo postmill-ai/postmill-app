@@ -665,6 +665,44 @@ describe('SocialCommentsRepository', () => {
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
     });
+
+    it('marks an existing row as own when the sync proves it', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'new' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        isOwn: true,
+        platformCreatedAt: new Date('2024-01-01'),
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update.isOwn).toBe(true);
+    });
+
+    it('never clears isOwn on an existing row', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'new' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        isOwn: false,
+        platformCreatedAt: new Date('2024-01-01'),
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).not.toHaveProperty('isOwn');
+    });
   });
 
   describe('getActiveCommentIds', () => {

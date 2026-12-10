@@ -532,6 +532,56 @@ export class SocialCommentsService {
     return this._socialCommentsRepository.assignComment(commentId, orgId, assigneeId);
   }
 
+  // A synced comment authored by the connected account itself must never show
+  // up as unread incoming work. Match the provider's platform author id against
+  // the integration's platform id; LinkedIn reports the author as an actor URN
+  // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
+  // bare id. When a provider can only expose the author's handle (Threads), the
+  // channel profile is the fallback.
+  private _isOwnComment(
+    comment: SocialCommentDTO,
+    integration: Integration,
+  ): boolean {
+    const authorId = (comment.author?.id || '').trim();
+    const internalId = (integration.internalId || '').trim();
+
+    if (authorId && internalId) {
+      if (authorId === internalId) return true;
+
+      // Reddit fullnames carry a `t2_` prefix; the integration stores the bare
+      // base-36 account id returned by `/api/v1/me`.
+      if (
+        integration.providerIdentifier === 'reddit' &&
+        authorId === `t2_${internalId}`
+      ) {
+        return true;
+      }
+
+      if (integration.providerIdentifier.startsWith('linkedin')) {
+        const actor = integration.providerIdentifier === 'linkedin-page'
+          ? `urn:li:organization:${internalId}`
+          : `urn:li:person:${internalId}`;
+        if (authorId.toLowerCase() === actor.toLowerCase()) return true;
+      }
+
+      // TikTok's authenticate strips dashes from the open_id it stores.
+      if (integration.providerIdentifier === 'tiktok') {
+        if (authorId.replace(/-/g, '') === internalId.replace(/-/g, '')) return true;
+      }
+    }
+
+    const normalizeHandle = (value?: string) =>
+      (value || '').trim().replace(/^@/, '').toLowerCase();
+    // Only Threads replies expose a handle but no usable author id. WordPress
+    // and Slack also put free text in `username`, so a guest commenter who
+    // types the channel's name must never be marked own (and `isOwn` is
+    // one-way, so a wrong match could not be corrected by a later sync).
+    if (integration.providerIdentifier !== 'threads') return false;
+    const profile = normalizeHandle(integration.profile || undefined);
+    const username = normalizeHandle(comment.author?.username);
+    return !!profile && profile === username;
+  }
+
   async syncComments(orgId: string, post: Post & { integration: Integration }) {
     if (!post.releaseId || post.releaseId === 'missing') return;
 
@@ -611,6 +661,7 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
+            isOwn: this._isOwnComment(comment, post.integration) || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });

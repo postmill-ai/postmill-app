@@ -263,7 +263,9 @@ export class SocialCommentsRepository {
         ...(data.likeCount !== undefined ? { likeCount: data.likeCount } : {}),
         ...(data.replyCount !== undefined ? { replyCount: data.replyCount } : {}),
         ...(data.likedByMe !== undefined ? { likedByMe: data.likedByMe } : {}),
-        ...(data.isOwn !== undefined ? { isOwn: data.isOwn } : {}),
+        // Ownership is a one-way flag: a comment first seen as the connected
+        // account's own must stay own even if a later sync cannot prove it.
+        ...(data.isOwn ? { isOwn: true } : {}),
         ...(data.raw !== undefined ? { raw: data.raw } : {}),
         deletedAt: null,
       },

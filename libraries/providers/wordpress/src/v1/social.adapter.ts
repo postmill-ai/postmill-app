@@ -293,7 +293,9 @@ export class WordpressProvider
         platformCommentId: String(c.id),
         parentPlatformCommentId: c.parent ? String(c.parent) : undefined,
         author: {
-          id: String(c.author_name),
+          // Registered commenters expose their user id as `author`;
+          // integration.internalId is `<domain>_<user id>`.
+          id: c.author ? `${body.domain}_${c.author}` : '',
           name: c.author_name || '',
           username: c.author_name,
           picture: c.author_avatar_urls?.['96'],
