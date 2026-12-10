@@ -114,6 +114,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
+- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`. `activate`
+  accepts that purpose or a legacy purpose-free pending-activation link (`activated: false`);
+  reset, session and malformed tokens return the invalid-link result before any user lookup.
+  `UsersRepository.getUserByEmail` returns `null` for an empty email without querying Prisma.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 

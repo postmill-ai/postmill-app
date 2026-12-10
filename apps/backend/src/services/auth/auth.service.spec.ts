@@ -35,16 +35,34 @@ vi.mock('@postmill-ai/nestjs-libraries/newsletter/newsletter.service', () => ({
 }));
 
 const authCheckerMock = {
-  signJWT: vi.fn((payload: { id: string }) => `jwt:${payload.id}`),
+  signJWT: vi.fn(
+    (payload: { id: string }, _expiresIn?: string) => `jwt:${payload.id}`
+  ),
+  signPurposeJWT: vi.fn(
+    (purpose: string, payload: { id: string }, expiresIn: string) =>
+      authCheckerMock.signJWT({ ...payload, purpose }, expiresIn)
+  ),
   verifyJWT: vi.fn(),
   comparePassword: vi.fn(),
 };
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: {
-    signJWT: (payload: { id: string }) => authCheckerMock.signJWT(payload),
+    signJWT: (payload: { id: string }, expiresIn?: string) =>
+      expiresIn === undefined
+        ? authCheckerMock.signJWT(payload)
+        : authCheckerMock.signJWT(payload, expiresIn),
+    signPurposeJWT: (
+      purpose: string,
+      payload: { id: string },
+      expiresIn: string
+    ) => authCheckerMock.signPurposeJWT(purpose, payload, expiresIn),
     verifyJWT: (token: string) => authCheckerMock.verifyJWT(token),
     comparePassword: (password: string, hash: string) =>
       authCheckerMock.comparePassword(password, hash),
+  },
+  AUTH_TOKEN_PURPOSE: {
+    PASSWORD_RESET: 'password_reset',
+    ACTIVATION: 'activation',
   },
 }));
 
@@ -89,6 +107,7 @@ const ENV_KEYS = [
   'DATAFAST_API_KEY',
   'FRONTEND_URL',
   'ADMIN_NOTIFICATIONS_EMAIL',
+  'JWT_SECRET',
 ] as const;
 const originalEnv = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 
@@ -458,6 +477,15 @@ describe('AuthService (backend)', () => {
         'new@example.com',
         'Activate your account',
         expect.stringContaining('jwt:user-1')
+      );
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'new@example.com',
+          activated: false,
+        }),
+        '7d'
       );
       expect(result.addedOrg).toBe(false);
       expect(result.jwt).toBe('jwt:user-1');
@@ -1021,11 +1049,12 @@ describe('AuthService (backend)', () => {
   });
 
   describe('activate', () => {
-    it('activates a pending user and returns a fresh jwt', async () => {
+    it('activates a pending user with an activation-purpose token and returns a fresh jwt', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
@@ -1038,6 +1067,92 @@ describe('AuthService (backend)', () => {
       // verified activation payload, whose exp claim makes sign({expiresIn})
       // throw (live-probed 500 on prod before this fix).
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('purpose');
+    });
+
+    it('still activates with a link mailed before the purpose claim existed', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
+
+      expect(await service.activate('code', 'visitor-1')).toBe('jwt:user-1');
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+    });
+
+    it('rejects a real session token used as an activation code', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      const code = RealAuthService.signJWT({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: true,
+      });
+      authCheckerMock.verifyJWT.mockImplementationOnce((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(await service.activate(code, 'visitor-1')).toBeNull();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('rejects a purpose-scoped password-reset token used as an activation code', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        purpose: 'password_reset',
+      });
+
+      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('rejects a real forgot-signed reset token without another user lookup or session', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.signJWT.mockImplementationOnce((payload) =>
+        RealAuthService.signJWT(payload)
+      );
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'reset-user',
+        email: 'reset@example.com',
+        providerName: Provider.LOCAL,
+      });
+
+      await service.forgot('reset@example.com');
+
+      const emailBody = notificationService.sendEmail.mock.calls[0][2] as string;
+      const resetToken = emailBody.match(/\/auth\/forgot\/([^\"]+)/)?.[1];
+      expect(resetToken).toBeTruthy();
+
+      usersService.getUserByEmail.mockClear();
+      usersService.getUserById.mockResolvedValue({
+        id: 'pending-user',
+        email: 'pending@example.com',
+        activated: false,
+      });
+      notificationService.sendEmail.mockClear();
+      authCheckerMock.signJWT.mockClear();
+      authCheckerMock.verifyJWT.mockImplementationOnce((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(await service.activate(resetToken!, 'visitor-1')).toBeNull();
+      expect(usersService.getUserByEmail).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('returns false when the account was already activated meanwhile', async () => {
@@ -1071,7 +1186,10 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.activate('garbage', 'visitor-1')).toBeNull();
+      expect(usersService.getUserByEmail).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
       expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('sends the welcome email and admin alert on first activation', async () => {
@@ -1120,6 +1238,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: true,
         email: 'x@example.com',
+        purpose: 'activation',
       });
 
       await service.activate('code', 'visitor-1');
@@ -1166,6 +1285,15 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'x@example.com',
+          activated: false,
+        }),
+        '7d'
+      );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
         'Activate your account',

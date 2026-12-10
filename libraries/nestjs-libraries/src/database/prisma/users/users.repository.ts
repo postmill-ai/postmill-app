@@ -142,7 +142,11 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
+  async getUserByEmail(email: string) {
+    if (!email) {
+      return null;
+    }
+
     return this._user.model.user.findFirst({
       where: {
         email,
