@@ -18,6 +18,7 @@ import {
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const MB = 1024 * 1024;
@@ -208,6 +209,7 @@ export function useUppyUploader(props: {
     preserveFilesOnError = false,
     validateBeforeAdd = false,
   } = props;
+  useUppyDashboardA11y();
   const setLocked = useLaunchStore((state) => state.setLocked);
   const toast = useToaster();
   const t = useT();

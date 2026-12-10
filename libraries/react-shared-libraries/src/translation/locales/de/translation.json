@@ -7930,6 +7930,7 @@
   "oauth_failure": "OAuth-Verbindung fehlgeschlagen",
   "oauth_lost_context": "Die Verbindung konnte nicht fortgesetzt werden — bitte versuche es erneut.",
   "oauth_save_first": "Speichere zuerst Client-ID und Client-Secret oben, dann verbinde.",
+  "oauth_storage_unavailable": "Browserspeicher ist nicht verfügbar. Aktiviere Website-Speicher und versuche es erneut.",
   "oauth_success": "Anbieter erfolgreich verbunden",
   "object_selection_failed": "Objektauswahl fehlgeschlagen",
   "one_channel": "1 Kanal",

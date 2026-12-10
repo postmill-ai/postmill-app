@@ -277,7 +277,7 @@ const ProgressMessage: React.FC<{
     <div className="flex flex-col gap-2 min-w-[220px]">
       <div className="flex items-center justify-between text-[12px] text-textColor/80">
         <span className="font-medium">{content.agent}</span>
-        <span className="text-textColor/50">{content.phase}</span>
+        <span className="text-newTableText">{content.phase}</span>
       </div>
       <div className="h-2 w-full rounded-full bg-studioBorder overflow-hidden">
         <div

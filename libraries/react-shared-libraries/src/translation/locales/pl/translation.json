@@ -8084,6 +8084,7 @@
   "oauth_failure": "Połączenie OAuth nie powiodło się",
   "oauth_lost_context": "Nie udało się wznowić połączenia — spróbuj ponownie.",
   "oauth_save_first": "Najpierw zapisz Client ID i Client Secret powyżej, a następnie połącz.",
+  "oauth_storage_unavailable": "Pamięć przeglądarki jest niedostępna. Włącz pamięć witryny i spróbuj ponownie.",
   "oauth_success": "Dostawca połączony pomyślnie",
   "object_selection_failed": "Zaznaczanie obiektów nie powiodło się",
   "one_channel": "1 kanał",

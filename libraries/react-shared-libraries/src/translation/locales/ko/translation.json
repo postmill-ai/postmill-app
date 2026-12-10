@@ -7930,6 +7930,7 @@
   "oauth_failure": "OAuth 연결 실패",
   "oauth_lost_context": "연결을 재개할 수 없습니다. 다시 시도해 주세요.",
   "oauth_save_first": "먼저 위에서 클라이언트 ID와 클라이언트 시크릿을 저장한 후 연결하세요.",
+  "oauth_storage_unavailable": "브라우저 저장소를 사용할 수 없습니다. 사이트 저장소를 활성화한 후 다시 시도해 주세요.",
   "oauth_success": "공급자가 연결되었습니다",
   "object_selection_failed": "개체 선택 실패",
   "one_channel": "채널 1개",

@@ -199,12 +199,16 @@ export const CommentInbox: FC = () => {
     );
   }, [comments, search]);
 
-  // Group the loaded replies under their post, newest activity first. Grouping
-  // happens after pagination accumulation, so a group grows as more pages load
-  // instead of forking into a second copy of the same post.
+  // Group the loaded replies under their post, newest activity first by default.
+  // Active priority sorting retains the API's priority/date ordering. Grouping
+  // happens after pagination accumulation, so a group grows instead of forking.
   const groups = useMemo(
-    () => groupCommentsByPost(visibleComments),
-    [visibleComments]
+    () =>
+      groupCommentsByPost(
+        visibleComments,
+        filters.sortBy === 'priority' && filters.status !== 'handled'
+      ),
+    [visibleComments, filters.sortBy, filters.status]
   );
 
   const moreCursor = extraPages.length

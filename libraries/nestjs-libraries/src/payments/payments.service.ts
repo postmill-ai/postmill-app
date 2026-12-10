@@ -981,77 +981,89 @@ export class PaymentsService {
       }
     }
 
-    const candidates = (await this._subscriptionService.findReminderCandidates(
-      now,
-      trialBefore,
-      renewalBefore,
-    )) as ReminderSubscription[];
+    const pageSize = 200;
+    let checked = 0;
     let reminded = 0;
-    for (const subscription of candidates) {
-      try {
-        const live = await this._liveReminderState(subscription);
-        const state = live?.state;
-        if (
-          !live ||
-          !state ||
-          state.cancelAt ||
-          (state.status !== 'active' && state.status !== 'trialing')
-        ) {
-          continue;
-        }
-        const trialEndsAt = state.trialEndsAt ?? null;
-        const currentPeriodEnd = state.currentPeriodEnd ?? state.expiresAt ?? null;
-        await this._subscriptionService.updateSchedule(subscription.organizationId, {
-          trialEndsAt,
-          currentPeriodEnd,
-        });
+    let afterId: string | undefined;
+    while (true) {
+      const candidates = (await this._subscriptionService.findReminderCandidates(
+        now,
+        trialBefore,
+        renewalBefore,
+        pageSize,
+        afterId,
+      )) as ReminderSubscription[];
+      checked += candidates.length;
+      for (const subscription of candidates) {
+        try {
+          const live = await this._liveReminderState(subscription);
+          const state = live?.state;
+          if (
+            !live ||
+            !state ||
+            state.cancelAt ||
+            (state.status !== 'active' && state.status !== 'trialing')
+          ) {
+            continue;
+          }
+          const trialEndsAt = state.trialEndsAt ?? null;
+          const currentPeriodEnd = state.currentPeriodEnd ?? state.expiresAt ?? null;
+          await this._subscriptionService.updateSchedule(subscription.organizationId, {
+            trialEndsAt,
+            currentPeriodEnd,
+          });
 
-        const trialDue =
-          state.isTrialing &&
-          trialEndsAt &&
-          trialEndsAt.getTime() >= now.getTime() &&
-          trialEndsAt.getTime() <= trialBefore.getTime();
-        const renewalDue =
-          state.period === 'YEARLY' &&
-          currentPeriodEnd &&
-          currentPeriodEnd.getTime() >= now.getTime() &&
-          currentPeriodEnd.getTime() <= renewalBefore.getTime();
-        const kind = trialDue ? 'trial_end' : renewalDue ? 'renewal' : null;
-        const chargeDate = trialDue ? trialEndsAt : renewalDue ? currentPeriodEnd : null;
-        if (!kind || !chargeDate) {
-          continue;
-        }
+          const trialDue =
+            state.isTrialing &&
+            trialEndsAt &&
+            trialEndsAt.getTime() >= now.getTime() &&
+            trialEndsAt.getTime() <= trialBefore.getTime();
+          const renewalDue =
+            state.period === 'YEARLY' &&
+            currentPeriodEnd &&
+            currentPeriodEnd.getTime() >= now.getTime() &&
+            currentPeriodEnd.getTime() <= renewalBefore.getTime();
+          const kind = trialDue ? 'trial_end' : renewalDue ? 'renewal' : null;
+          const chargeDate = trialDue ? trialEndsAt : renewalDue ? currentPeriodEnd : null;
+          if (!kind || !chargeDate) {
+            continue;
+          }
 
-        const plan = this._plan(state.tier);
-        const result = await this.applyEvent(
-          subscription.provider,
-          {
-            type: 'subscription.renewal_upcoming',
-            customerRef: subscription.organization.paymentId!,
-            providerSubscriptionRef: state.providerSubscriptionRef,
-            kind,
-            amountCents:
-              state.upcomingAmountCents ?? planUnitAmountCents(plan, state.period),
-            currency: state.upcomingCurrency ?? plan.currency,
-            chargeDate,
-            tier: state.tier,
-            period: state.period,
-          },
-          live.capability,
-        );
-        if (
-          result &&
-          typeof result === 'object' &&
-          'reminded' in result &&
-          result.reminded
-        ) {
-          reminded += 1;
+          const plan = this._plan(state.tier);
+          const result = await this.applyEvent(
+            subscription.provider,
+            {
+              type: 'subscription.renewal_upcoming',
+              customerRef: subscription.organization.paymentId!,
+              providerSubscriptionRef: state.providerSubscriptionRef,
+              kind,
+              amountCents:
+                state.upcomingAmountCents ?? planUnitAmountCents(plan, state.period),
+              currency: state.upcomingCurrency ?? plan.currency,
+              chargeDate,
+              tier: state.tier,
+              period: state.period,
+            },
+            live.capability,
+          );
+          if (
+            result &&
+            typeof result === 'object' &&
+            'reminded' in result &&
+            result.reminded
+          ) {
+            reminded += 1;
+          }
+        } catch {
+          failed += 1;
         }
-      } catch {
-        failed += 1;
       }
+      if (candidates.length < pageSize) {
+        break;
+      }
+      afterId = candidates[candidates.length - 1].id;
     }
-    return { checked: candidates.length, synced, reminded, failed };
+    return { checked, synced, reminded, failed };
   }
 
   /**

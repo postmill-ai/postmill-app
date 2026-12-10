@@ -2,6 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CalendarWeekProvider, useCalendar } from './calendar.context';
+import { NO_CAMPAIGN_FILTER } from './calendar/model';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -40,7 +41,11 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 
 vi.mock('swr', () => ({
   default: (key: string) => ({
-    data: key.startsWith('/posts-') ? { posts: [], comments: [] } : [],
+    data: key.startsWith('/posts-')
+      ? { posts: [], comments: [] }
+      : key === 'undated-drafts'
+      ? [{ id: 'undated-1', campaignId: null, tags: [] }]
+      : [],
     isLoading: false,
     error: undefined,
     mutate: vi.fn(),
@@ -61,6 +66,12 @@ const Consumer = () => {
     <div>
       <span data-testid="timezone">{calendar.timezone}</span>
       <span data-testid="brand">{calendar.activeBrandId}</span>
+      <span data-testid="undated-posts">
+        {calendar.undatedPosts.map((post) => post.id).join(',')}
+      </span>
+      <button onClick={() => calendar.setCampaignFilter([NO_CAMPAIGN_FILTER])}>
+        No campaign
+      </button>
       <button onClick={() => calendar.setActiveBrandId('brand-2')}>Second brand</button>
       <button onClick={() => void calendar.setTimezone('Asia/Manila')}>Save zone</button>
     </div>
@@ -111,5 +122,23 @@ describe('CalendarWeekProvider brand timezone', () => {
       })
     );
     expect(mocks.mutateBrands).toHaveBeenCalled();
+  });
+});
+
+describe('CalendarWeekProvider undated draft campaign filters', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('keeps undated drafts without a campaign when No campaign is selected', () => {
+    render(
+      <CalendarWeekProvider integrations={[]}>
+        <Consumer />
+      </CalendarWeekProvider>
+    );
+
+    expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
+    fireEvent.click(screen.getByText('No campaign'));
+    expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
   });
 });

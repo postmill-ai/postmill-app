@@ -139,7 +139,8 @@ const auditableSafeZoneElement = (element: DesignerElement, output: DesignerOutp
   if (!visible(element) || element.type === 'group') return false;
   if (element.type === 'text' && !element.text?.trim() && !element.richText?.length) return false;
   if (!['text', 'image', 'icon', 'path', 'shape', 'symbol', 'raster'].includes(element.type)) return false;
-  return element.width < output.width * 0.95 && element.height < output.height * 0.95;
+  return element.type === 'text' ||
+    (element.width < output.width * 0.95 && element.height < output.height * 0.95);
 };
 
 export const findSafeZoneOverlaps = (doc: DesignerDoc): SafeZoneOverlapFinding[] => {

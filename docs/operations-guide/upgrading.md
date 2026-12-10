@@ -251,6 +251,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See
   [Platform channel apps → Reddit](./platform-channel-apps.md#reddit).
+- **Threads asks for a new `threads_delete` permission.** Postmill uses it to delete published posts
+  from Threads. Add it to the Threads use case of your Meta app before upgrading. Threads channels
+  connected before v1.7.0 were authorized without it, so platform deletion fails for them until they
+  are reconnected. Posting is unaffected. See
+  [Platform channel apps → Threads](./platform-channel-apps.md#threads).
 - **Blank-canvas sweep follows the name flag.** `retention-purge` now soft-deletes content-free
   designs that were never renamed (`isUserNamed = false`) as well as legacy `Untitled Design` rows.
   A renamed blank design is kept.

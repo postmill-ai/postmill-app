@@ -103,6 +103,29 @@ describe('computeGoalProgress analytics metrics', () => {
     );
     expect(goal.current).toBe(50);
   });
+
+  it('zeroes every metric before the campaign starts', () => {
+    const goals = [
+      'impressions', 'reach', 'likes', 'comments', 'shares', 'saves',
+      'clicks', 'followers', 'engagement_rate', 'video_views', 'posts',
+    ].map((metric) => ({ metric, target: 100 }));
+    const analytics = {
+      kpis: [{ metric: 'reach', total: 300 }],
+      byChannel: [{ kpis: [{ metric: 'views', total: 400 }] }],
+      derived: { engagementRate: 0.125 },
+    };
+
+    expect(computeGoalProgress(
+      goals,
+      engagement,
+      { PUBLISHED: 100 },
+      42,
+      8,
+      analytics,
+      7,
+      false,
+    )).toEqual(goals.map((goal) => ({ ...goal, current: 0, pct: 0 })));
+  });
 });
 
 describe('resolveCampaignGoalWindow', () => {
@@ -128,13 +151,14 @@ describe('resolveCampaignGoalWindow', () => {
     expect(to.toISOString()).toBe('2026-06-15T23:59:59.999Z');
   });
 
-  it('does not return an inverted range', () => {
-    const { from, to } = resolveCampaignGoalWindow(
+  it.each([
+    new Date('2026-07-31T00:00:00.000Z'),
+    null,
+  ])('returns no window before a future campaign starts (end: %s)', (endDate) => {
+    expect(resolveCampaignGoalWindow(
       new Date('2026-07-01T00:00:00.000Z'),
-      new Date('2026-06-01T00:00:00.000Z'),
+      endDate,
       now,
-    );
-    expect(from.toISOString()).toBe('2026-06-01T00:00:00.000Z');
-    expect(to.toISOString()).toBe('2026-06-01T23:59:59.999Z');
+    )).toBeNull();
   });
 });

@@ -194,7 +194,7 @@ export const GradientEditor: FC<{
               aria-label={t('designer_remove_stop', 'Remove stop')}
               disabled={stops.length <= 2}
               onClick={() => removeStop(i)}
-              className="text-textColor/50 hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
+              className="text-newTableText hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
             >
               ×
             </button>

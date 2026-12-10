@@ -1,10 +1,11 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Integration, Post } from '@prisma/client';
+import { CreationMethod, Integration, Post } from '@prisma/client';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
@@ -188,6 +189,9 @@ export class PostDeletionService {
     if (!posts.length) {
       throw new NotFoundException('Post not found');
     }
+    if (posts.some((post) => post.creationMethod === CreationMethod.IMPORT)) {
+      throw new BadRequestException('Imported posts are read-only');
+    }
     return posts;
   }
 
@@ -195,7 +199,13 @@ export class PostDeletionService {
     group: string,
     posts: PostWithIntegration[]
   ): RemoteDeletionPreview {
-    const integrationIds = [...new Set(posts.map((post) => post.integrationId))];
+    const integrationIds = [
+      ...new Set(
+        posts
+          .filter((post) => post.integrationId && post.integration)
+          .map((post) => post.integrationId)
+      ),
+    ];
     const channels = integrationIds.map((integrationId): RemoteDeletionChannel => {
       const integrationPosts = posts.filter(
         (post) => post.integrationId === integrationId

@@ -193,6 +193,21 @@ describe('CalendarItem card layout (C2)', () => {
       expect(container.querySelector('span[title="Likes"]')).toBeTruthy();
       expect(container.querySelector('span[title="Replies"]')).toBeTruthy();
     });
+
+    it('does not put aria-label on the generic metric span (a11y)', () => {
+      const { container } = render(
+        <CalendarItem {...baseProps()} post={statsPost()} />
+      );
+
+      // A bare <span> is generic, whose role prohibits aria-label
+      // (axe: aria-prohibited-attr). The metric name must be real text instead.
+      for (const title of ['Views', 'Likes', 'Replies']) {
+        const metric = container.querySelector(`span[title="${title}"]`)!;
+        expect(metric).toBeTruthy();
+        expect(metric.getAttribute('aria-label')).toBeNull();
+        expect(metric.textContent).toContain(title);
+      }
+    });
   });
 
   it('shows the client time and the exact user time under an override', () => {
@@ -384,6 +399,46 @@ describe('CalendarItem card layout (C2)', () => {
       const dot = container.querySelector('[data-tooltip-content="boom"]');
       expect(dot).toBeTruthy();
       expect(dot!.className).toContain('bg-red-500');
+    });
+
+    it('uses the failed channel for grouped error display and reconnect state', () => {
+      const published = basePost({
+        id: 'published-post',
+        state: 'PUBLISHED',
+        integration: {
+          id: 'published-channel',
+          providerIdentifier: 'instagram',
+          name: 'Instagram',
+        },
+      });
+      const failed = basePost({
+        id: 'failed-post',
+        state: 'ERROR',
+        error: 'Facebook token expired',
+        integration: {
+          id: 'failed-channel',
+          providerIdentifier: 'facebook',
+          name: 'Facebook',
+          refreshNeeded: true,
+        },
+      });
+      const card = createCalendarCard(published, [published, failed]);
+
+      render(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            integrations: [
+              { id: 'failed-channel', refreshNeeded: true } as any,
+            ],
+          })}
+          post={published}
+          card={card}
+        />
+      );
+
+      expect(screen.getByText('Facebook token expired')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
     });
   });
 
@@ -623,9 +678,11 @@ describe('CalendarItem card layout (C2)', () => {
       );
 
       expect(screen.getByText('Weekend cookie drop')).toBeTruthy();
+      // The strip is decorative — a bare div cannot be named (aria-prohibited-attr).
       const bar = container.querySelector(
-        '[aria-label="Weekend cookie drop"]'
+        '[data-testid="campaign-color-bar"]'
       ) as HTMLElement;
+      expect(bar.getAttribute('aria-hidden')).toBe('true');
       expect(bar.style.backgroundColor).toBe('rgb(0, 145, 255)');
     });
   });

@@ -99,17 +99,54 @@ export class PostPauseService {
       organization.pausedAt
     );
 
+    const transitioned = await this._organizationService.resume(orgId);
+    if (!transitioned) {
+      return this.getStatus(orgId);
+    }
+
+    // KAN-442: a repeat occurrence that landed between `resumedAt` and the
+    // commit above observed the organization as still paused and stopped its
+    // chain. Use the moment the transition committed as the restart cutoff so
+    // those occurrences are recovered, not just ones at/before `resumedAt`.
+    const transitionedAt = new Date();
+
+    if (isInngestEnabled()) {
+      await inngest
+        .send({
+          name: 'post/resume',
+          data: { organizationId: orgId },
+          id: `post_resume_${orgId}_${uuidv4()}`,
+        })
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to send post/resume for organization ${orgId}: ${(error as Error)?.message}`
+          );
+        });
+    }
+
     const futurePosts = await this._postsRepository.getFutureQueuedPosts(
       orgId,
       resumedAt
     );
     for (const post of futurePosts) {
+      // KAN-442: a post due between the transition and this redispatch can
+      // already be claimed by its original run (QUEUE -> PUBLISHING). Never
+      // cancel/restart an in-flight publish — the new run would cancel it and
+      // then mark it "Already posted". Re-read the live claim state first, and
+      // dispatch without a cancel so a claim that lands after this read still
+      // leaves the original run alone.
+      const claim = await this._postsRepository.getPublishState(post.id, orgId);
+      if (!claim || claim.state !== 'QUEUE' || claim.pausedAt) {
+        continue;
+      }
+
       await this._postsService.startWorkflow(
         post.integration.providerIdentifier,
         post.id,
         orgId,
         'QUEUE',
-        post.integration.providerVersion ?? undefined
+        post.integration.providerVersion ?? undefined,
+        { cancelExisting: false }
       );
     }
 
@@ -121,7 +158,7 @@ export class PostPauseService {
         post.intervalInDays!,
         new Date(organization.pausedAt.getTime() - 1)
       );
-      if (firstAfterPause.isAfter(dayjs(resumedAt))) {
+      if (firstAfterPause.isAfter(dayjs(transitionedAt))) {
         continue;
       }
 
@@ -130,37 +167,38 @@ export class PostPauseService {
         orgId,
         organization.pausedAt
       );
+      // KAN-442: schedule the restart after the transition commit, not after
+      // `resumedAt`. An occurrence in `(resumedAt, transitionedAt]` is already
+      // in the past; replaying it would double-publish when its chain did not
+      // actually stop. Skipping it resumes the series at the next occurrence,
+      // while `markPostPaused` above still surfaces it as missed.
       const nextOccurrence = this._nextOccurrence(
         post.publishDate,
         post.intervalInDays!,
-        resumedAt
+        transitionedAt
       );
-      await this._postsService.startRepeatWorkflow(
-        post.integration.providerIdentifier,
-        post.id,
-        orgId,
-        nextOccurrence.toISOString(),
-        post.integration.providerVersion ?? undefined
-      );
+      await this._postsService
+        .startRepeatWorkflow(
+          post.integration.providerIdentifier,
+          post.id,
+          orgId,
+          nextOccurrence.toISOString(),
+          post.integration.providerVersion ?? undefined
+        )
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to resume repeat workflow for post ${post.id}: ${(error as Error)?.message}`
+          );
+        });
     }
 
-    const transitioned = await this._organizationService.resume(orgId);
-    if (transitioned) {
-      if (isInngestEnabled()) {
-        await inngest.send({
-          name: 'post/resume',
-          data: { organizationId: orgId },
-          id: `post_resume_${orgId}_${uuidv4()}`,
-        });
-      }
-      await this._recordTransition(
-        orgId,
-        userId,
-        'resume',
-        organization.name,
-        futurePosts.length
-      );
-    }
+    await this._recordTransition(
+      orgId,
+      userId,
+      'resume',
+      organization.name,
+      futurePosts.length
+    );
 
     return this.getStatus(orgId);
   }
