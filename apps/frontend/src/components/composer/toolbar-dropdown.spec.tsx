@@ -89,6 +89,50 @@ describe('ToolbarDropdown', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('does not steal focus back to a persistent menu on outside scroll', () => {
+    render(
+      <>
+        <textarea aria-label="Composer" />
+        <ToolbarDropdown label="Text style" icon={<span />} closeOnSelect={false}>
+          <MenuItem label="Normal text">
+            <button type="button">Normal text</button>
+          </MenuItem>
+        </ToolbarDropdown>
+      </>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text style' }));
+    const editor = screen.getByRole('textbox', { name: 'Composer' });
+    editor.focus();
+    fireEvent.scroll(document);
+
+    expect(screen.getByRole('menu', { name: 'Text style' })).toBeTruthy();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it('preserves the roving menu position on outside scroll', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem label="First">
+          <button type="button">First action</button>
+        </MenuItem>
+        <MenuItem label="Second">
+          <button type="button">Second action</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    const first = screen.getByRole('menuitem', { name: 'First action' });
+    const second = screen.getByRole('menuitem', { name: 'Second action' });
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    fireEvent.scroll(document);
+
+    expect(document.activeElement).toBe(second);
+    expect(first.tabIndex).toBe(-1);
+    expect(second.tabIndex).toBe(0);
+  });
+
   it('keeps the Prompt Library inline panel open inside the menu', () => {
     render(
       <ToolbarDropdown label="AI" icon={<span />}>

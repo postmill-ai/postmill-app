@@ -100,7 +100,7 @@ export const ToolbarDropdown: FC<{
     if (!first) return;
     first.tabIndex = 0;
     first.focus();
-  }, [open, pos, getMenuItems]);
+  }, [open, getMenuItems]);
 
   const toggle = useCallback(() => {
     setOpen((o) => {
