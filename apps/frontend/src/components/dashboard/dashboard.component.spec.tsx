@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
@@ -127,8 +127,12 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
 }));
 
 let mockOverview: any = { data: undefined, isLoading: false };
+const overviewCalls = vi.hoisted(() => [] as any[]);
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: () => mockOverview,
+  useOverview: (args: any) => {
+    overviewCalls.push(args);
+    return mockOverview;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
@@ -176,6 +180,7 @@ describe('DashboardComponent shell', () => {
     mockPermissions.isAdmin = false;
     mockPermissions.hasPermission.mockReturnValue(true);
     mockOverview = { data: undefined, isLoading: false };
+    overviewCalls.length = 0;
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -188,6 +193,22 @@ describe('DashboardComponent shell', () => {
         removeEventListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requests an inclusive seven-day engagement window ending today', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-31T12:00:00Z'));
+
+    render(<DashboardComponent />);
+
+    expect(overviewCalls[0]).toMatchObject({
+      from: '2026-01-25',
+      to: '2026-01-31',
     });
   });
 

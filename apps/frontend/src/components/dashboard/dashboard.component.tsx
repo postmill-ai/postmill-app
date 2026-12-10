@@ -118,7 +118,7 @@ export const DashboardComponent = () => {
     [integrations]
   );
 
-  const from = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
+  const from = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
   const to = dayjs().format('YYYY-MM-DD');
 
   const { data: overviewData, isLoading: overviewLoading } = useOverview({
