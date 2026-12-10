@@ -95,7 +95,7 @@ export class TinyccAdapter implements ShortLinkCapability {
           results.push({ short: link, original: data.url || data.long_url || '', clicks: String(data.clicks || data.link_clicks || '0') });
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;

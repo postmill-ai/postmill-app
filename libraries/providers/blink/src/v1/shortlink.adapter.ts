@@ -36,7 +36,7 @@ export class BlinkAdapter extends BaseShortLinkAdapter {
   }
 
   // Canonical per-link click count (base linkStatistics contract). BL.INK keeps its own
-  // linkStatistics override below to preserve skip-on-non-ok semantics and the `original` field.
+  // linkStatistics override below to preserve the `original` field.
   protected async _clicksFor(ctx: ShortLinkContext, shortUrl: string): Promise<number> {
     const slug = shortUrl.replace(/https?:\/\//, '').split('/').pop() || '';
     const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
@@ -95,7 +95,7 @@ export class BlinkAdapter extends BaseShortLinkAdapter {
           results.push({ short: link, original: data.url || data.destination || '', clicks: String(data.clicks || data.total_clicks || '0') });
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;

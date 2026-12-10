@@ -221,7 +221,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       mockGetLinksForOrg.mockResolvedValue(links);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/abc', original: 'https://example.com/a', clicks: '150' },
-        { short: 'https://bit.ly/def', original: 'https://example.com/b', clicks: '75' },
+        { short: 'https://bit.ly/def', original: 'https://example.com/b', clicks: '0' },
       ]);
       mockUpsertSnapshotsBatch.mockResolvedValue(undefined);
 
@@ -239,7 +239,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledTimes(1);
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledWith([
         { shortLinkId: 'link-1', organizationId: orgId, date: today, clicks: 150 },
-        { shortLinkId: 'link-2', organizationId: orgId, date: today, clicks: 75 },
+        { shortLinkId: 'link-2', organizationId: orgId, date: today, clicks: 0 },
       ]);
     });
 
@@ -339,6 +339,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       expect(Logger.prototype.warn).toHaveBeenCalledWith(
         expect.stringContaining('short-link snapshot batch failed'),
       );
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
     });
 
     it('propagates errors from getLinksForOrg (outside the inner try/catch)', async () => {

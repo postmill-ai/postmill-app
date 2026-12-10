@@ -100,7 +100,7 @@ export class TlyAdapter implements ShortLinkCapability {
           results.push({ short: link, original: data.long_url || '', clicks: String(data.total_clicks || data.clicks || '0') });
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;
