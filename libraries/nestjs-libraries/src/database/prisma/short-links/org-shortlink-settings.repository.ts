@@ -241,4 +241,15 @@ export class OrgShortLinkSettingsRepository {
       orderBy: { date: 'asc' },
     });
   }
+
+  getLatestClicksBefore(orgId: string, from: Date) {
+    return this._shortLinkSnapshot.model.shortLinkSnapshot.findMany({
+      where: {
+        organizationId: orgId,
+        date: { lt: from },
+      },
+      orderBy: [{ shortLinkId: 'asc' }, { date: 'desc' }],
+      distinct: ['shortLinkId'],
+    });
+  }
 }

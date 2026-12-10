@@ -391,4 +391,21 @@ describe('OrgShortLinkSettingsRepository', () => {
       expect(result).toEqual(mockData);
     });
   });
+
+  describe('getLatestClicksBefore', () => {
+    it('gets the latest pre-window level per link within the organization', async () => {
+      const from = new Date('2024-01-01');
+      const mockData = [{ shortLinkId: 'l1', clicks: 90 }];
+      snapshot.model.shortLinkSnapshot.findMany.mockResolvedValue(mockData);
+
+      const result = await repo.getLatestClicksBefore(orgId, from);
+
+      expect(snapshot.model.shortLinkSnapshot.findMany).toHaveBeenCalledWith({
+        where: { organizationId: orgId, date: { lt: from } },
+        orderBy: [{ shortLinkId: 'asc' }, { date: 'desc' }],
+        distinct: ['shortLinkId'],
+      });
+      expect(result).toEqual(mockData);
+    });
+  });
 });

@@ -442,6 +442,10 @@ export class OrgShortLinkSettingsService {
     return this._repository.getAggregatedClicks(orgId, from, to);
   }
 
+  getLatestClicksBefore(orgId: string, from: Date) {
+    return this._repository.getLatestClicksBefore(orgId, from);
+  }
+
   // Resolve the version pinned for this org+identifier (the same way upsert /
   // set-active do): the stored config's version, else the latest active version,
   // else v1. Used by the OAuth subroutes so authorize/callback resolve the same
