@@ -1243,10 +1243,18 @@ describe('AuthService (backend)', () => {
         sid: 'session-1',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-1',
+        revokedAt: null,
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
 
       const result = await service.activate('code', 'visitor-1');
 
       expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
+      expect(usersService.createSession).not.toHaveBeenCalled();
       expect(result).toBe('jwt:user-1');
       // The session JWT must be signed from the fresh DB row — never the
       // verified activation payload, whose exp claim makes sign({expiresIn})
@@ -1255,6 +1263,55 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
         'sid',
         'session-1'
+      );
+    });
+
+    it('binds a pre-binding activation link to a new session', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
+
+      await service.activate('code', 'visitor-1');
+
+      expect(usersService.getSessionById).not.toHaveBeenCalled();
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
+      );
+    });
+
+    it('binds activation to a new session when the registration session was revoked', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        sid: 'session-revoked',
+      });
+      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getSessionById.mockResolvedValue({
+        id: 'session-revoked',
+        userId: 'user-1',
+        revokedAt: new Date(),
+        expiresAt: dayjs().add(30, 'day').toDate(),
+      });
+      usersService.createSession.mockResolvedValue({ id: 'session-new' });
+
+      await service.activate('code', 'visitor-1');
+
+      expect(usersService.getSessionById).toHaveBeenCalledWith('session-revoked');
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1' })
+      );
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-new'
       );
     });
 
