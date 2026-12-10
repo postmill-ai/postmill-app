@@ -28,6 +28,11 @@ import { Readable } from 'stream';
 import { Rules } from '../social-rules-decorator';
 import { runSocialDelete } from '../social-delete';
 
+// The Linkedin-Version header for every LinkedIn request. LinkedIn supports
+// each monthly version for one year, then rejects it: 202611 sunsets on
+// 2027-11-16 (learn.microsoft.com/linkedin/marketing/versioning).
+export const LINKEDIN_API_VERSION = '202611';
+
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
 )
@@ -244,7 +249,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'Content-Type': 'application/json',
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${token}`,
           },
         }
@@ -289,7 +294,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'Content-Type': 'application/json',
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
@@ -325,7 +330,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'PUT',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/octet-stream',
             },
@@ -349,7 +354,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           method: 'PUT',
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
             ...(isPdf ? { 'Content-Type': 'application/pdf' } : {}),
           },
@@ -375,7 +380,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           }),
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'Content-Type': 'application/json',
             Authorization: `Bearer ${accessToken}`,
           },
@@ -439,7 +444,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'GET',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
@@ -729,7 +734,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     const response = await this.fetch(`https://api.linkedin.com/rest/posts`, {
       method: 'POST',
       headers: {
-        'LinkedIn-Version': '202601',
+        'LinkedIn-Version': LINKEDIN_API_VERSION,
         'X-Restli-Protocol-Version': '2.0.0',
         'Content-Type': 'application/json',
         Authorization: `Bearer ${accessToken}`,
@@ -759,7 +764,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       {
         method: 'POST',
         headers: {
-        'LinkedIn-Version': '202601',
+        'LinkedIn-Version': LINKEDIN_API_VERSION,
         'X-Restli-Protocol-Version': '2.0.0',
         'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
@@ -812,7 +817,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       this.fetch(endpoint, {
         method: 'DELETE',
         headers: {
-          'LinkedIn-Version': '202601',
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
           'X-Restli-Protocol-Version': '2.0.0',
           Authorization: `Bearer ${accessToken}`,
         },
@@ -969,7 +974,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       headers: {
         'X-Restli-Protocol-Version': '2.0.0',
         'Content-Type': 'application/json',
-        'LinkedIn-Version': '202601',
+        'LinkedIn-Version': LINKEDIN_API_VERSION,
         Authorization: `Bearer ${integration.token}`,
       },
     });
@@ -985,7 +990,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${token}`,
           },
         }
@@ -1036,7 +1041,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         {
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
           },
         }
@@ -1107,7 +1112,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         {
           method: 'POST',
           headers: {
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
             Authorization: `Bearer ${accessToken}`,
@@ -1173,7 +1178,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'POST',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
@@ -1191,7 +1196,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'DELETE',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               Authorization: `Bearer ${accessToken}`,
             },
           }

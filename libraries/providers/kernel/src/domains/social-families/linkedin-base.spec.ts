@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { LinkedinProvider } from './linkedin-base';
+import { LINKEDIN_API_VERSION, LinkedinProvider } from './linkedin-base';
 
 describe('LinkedinProvider.fetchComments', () => {
   it('propagates fetch failures instead of returning an authoritative empty result', async () => {
@@ -45,7 +47,7 @@ describe('LinkedinProvider comment API version', () => {
 
     const [, init] = fetchMock.mock.calls[0];
     expect((init as RequestInit).headers).toMatchObject({
-      'LinkedIn-Version': '202601',
+      'LinkedIn-Version': LINKEDIN_API_VERSION,
     });
   });
 
@@ -66,7 +68,22 @@ describe('LinkedinProvider comment API version', () => {
 
     const [, init] = fetchMock.mock.calls[0];
     expect((init as RequestInit).headers).toMatchObject({
-      'LinkedIn-Version': '202601',
+      'LinkedIn-Version': LINKEDIN_API_VERSION,
     });
+  });
+});
+
+describe('LINKEDIN_API_VERSION', () => {
+  it('is a version LinkedIn still supports', () => {
+    expect(LINKEDIN_API_VERSION).toBe('202611');
+  });
+
+  it.each([
+    join(__dirname, 'linkedin-base.ts'),
+    join(__dirname, '../../../../linkedin-page/src/v1/social.adapter.ts'),
+  ])('is the only LinkedIn-Version value in %s', (file) => {
+    expect(readFileSync(file, 'utf8')).not.toMatch(
+      /linkedin-version['"]?\s*:\s*['"]\d{6}['"]/i,
+    );
   });
 });
