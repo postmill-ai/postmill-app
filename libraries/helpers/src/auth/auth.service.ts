@@ -85,6 +85,34 @@ export class AuthService {
     return AuthService.signJWT({ ...value, purpose }, expiresIn);
   }
 
+  /**
+   * True when a verified payload may act as a session.
+   *
+   * Purpose-scoped tokens (reset/activation) must be rejected everywhere a
+   * session is accepted. Two shapes minted before the purpose claim existed are
+   * also not sessions and must be rejected here:
+   *   - reset links: `{ id, expires }` (signed by forgot() with the old 30-day
+   *     signJWT; `expires` was a display-only field, so this is the only marker)
+   *   - activation links: `{ id, email, activated: false }` (signed from the
+   *     pending row). Real sessions are always signed from an activated row, so
+   *     `activated: false` never appears in one.
+   */
+  static isSessionPayload(payload: unknown): boolean {
+    if (!payload || typeof payload !== 'object') {
+      return false;
+    }
+    const claims = payload as {
+      purpose?: unknown;
+      expires?: unknown;
+      activated?: unknown;
+    };
+    return (
+      !claims.purpose &&
+      claims.expires === undefined &&
+      claims.activated !== false
+    );
+  }
+
   static fixedEncryption(value: string) {
     return encryptGcm(value);
   }
