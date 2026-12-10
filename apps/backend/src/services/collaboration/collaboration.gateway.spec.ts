@@ -1,0 +1,371 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as http from 'http';
+import { AddressInfo } from 'net';
+import WebSocket from 'ws';
+import * as Y from 'yjs';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
+import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { CollaborationGateway } from './collaboration.gateway';
+
+const makeUser = (overrides: Record<string, unknown> = {}) =>
+  ({
+    id: 'user-1',
+    email: 'user@example.com',
+    activated: true,
+    isSuperAdmin: false,
+    password: 'hashed',
+    ...overrides,
+  }) as any;
+
+const makeOrg = (id: string, membership: Record<string, unknown> = {}) =>
+  ({
+    id,
+    name: `Org ${id}`,
+    createdAt: new Date(),
+    users: [
+      {
+        userId: 'user-1',
+        disabled: false,
+        roleId: 'role-1',
+        roleRef: { key: 'member' },
+        ...membership,
+      },
+    ],
+  }) as any;
+
+describe('CollaborationGateway socket auth', () => {
+  let gateway: CollaborationGateway;
+  let server: http.Server;
+  let port: number;
+  let users: { getUserById: ReturnType<typeof vi.fn> };
+  let orgs: {
+    getUserOrg: ReturnType<typeof vi.fn>;
+    getOrgsByUserId: ReturnType<typeof vi.fn>;
+  };
+  let designs: { getDesign: ReturnType<typeof vi.fn> };
+  let roles: { getEffectivePermissions: ReturnType<typeof vi.fn> };
+
+  beforeEach(async () => {
+    vi.spyOn(AuthService, 'verifyJWT').mockImplementation((token: string) => {
+      const userIds: Record<string, string> = {
+        'valid-token': 'user-1',
+        'editor-token': 'user-editor',
+        'viewer-token': 'user-viewer',
+      };
+      if (userIds[token]) {
+        return { id: userIds[token], exp: 1_000_000_000 } as any;
+      }
+      throw new Error('invalid jwt');
+    });
+
+    users = { getUserById: vi.fn() };
+    orgs = { getUserOrg: vi.fn(), getOrgsByUserId: vi.fn() };
+    designs = { getDesign: vi.fn() };
+    roles = { getEffectivePermissions: vi.fn() };
+
+    gateway = new CollaborationGateway(
+      new AuthContextResolver(users as any, orgs as any),
+      designs as unknown as DesignService,
+      roles as unknown as RolesService
+    );
+    server = http.createServer();
+    gateway.initialize(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve())
+    );
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await gateway.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    // The last client's close schedules the room's five-minute cleanup timer.
+    for (const room of (gateway as any).rooms.values()) {
+      if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+    }
+    (gateway as any).rooms.clear();
+    vi.restoreAllMocks();
+  });
+
+  const connect = (
+    opts: { token?: string; cookie?: string; room?: string } = {}
+  ): {
+    socket: WebSocket;
+    closed: Promise<{ code: number; reason: string }>;
+    firstMessage: Promise<void>;
+  } => {
+    const params = new URLSearchParams({ room: opts.room ?? 'design' });
+    if (opts.token) params.set('token', opts.token);
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${port}/collaboration?${params}`,
+      opts.cookie ? { headers: { cookie: opts.cookie } } : undefined
+    );
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      socket.once('close', (code, reason) =>
+        resolve({ code, reason: reason.toString() })
+      );
+    });
+    socket.on('error', (): void => {});
+    const firstMessage = new Promise<void>((resolve) =>
+      socket.once('message', () => resolve())
+    );
+    return { socket, closed, firstMessage };
+  };
+
+  const mockDesignMembers = () => {
+    users.getUserById.mockImplementation((id: string) =>
+      Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+  };
+
+  it('rejects a socket for an inactive user', async () => {
+    users.getUserById.mockResolvedValue(makeUser({ activated: false }));
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4002 });
+    expect(orgs.getOrgsByUserId).not.toHaveBeenCalled();
+  });
+
+  it('closes with a retryable code when the user lookup fails', async () => {
+    users.getUserById.mockRejectedValue(new Error('connection pool timeout'));
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
+  });
+
+  it("does not join an org room when the member's membership is disabled", async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([
+      makeOrg('org-disabled', { disabled: true }),
+    ]);
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4002 });
+    expect(gateway.getConnectedCount('org-disabled:design')).toBe(0);
+  });
+
+  it('keeps room join behaviour for a valid user', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, firstMessage } = connect({ token: 'valid-token' });
+    await firstMessage;
+
+    expect(gateway.getConnectedCount('org-1:design')).toBe(1);
+    socket.close();
+  });
+
+  it('honours the requested org cookie like HTTP requests', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([
+      makeOrg('org-a'),
+      makeOrg('org-b'),
+    ]);
+
+    const { socket, firstMessage } = connect({
+      token: 'valid-token',
+      cookie: 'showorg=org-b',
+    });
+    await firstMessage;
+
+    expect(gateway.getConnectedCount('org-b:design')).toBe(1);
+    expect(gateway.getConnectedCount('org-a:design')).toBe(0);
+    socket.close();
+  });
+
+  it('refuses an unknown or cross-org design id', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue(null);
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_missing-design',
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(designs.getDesign).toHaveBeenCalledWith(
+      'org-1',
+      'missing-design'
+    );
+    expect(gateway.getConnectedCount('org-1:design_missing-design')).toBe(0);
+  });
+
+  it('closes with a retryable code when the design lookup fails', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockRejectedValue(new Error('connection pool timeout'));
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_d1',
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
+  });
+
+  it('refuses a design room without media read permission', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'restricted',
+      permissions: ['posts:read'],
+    });
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(0);
+  });
+
+  it('does not broadcast a viewer update but does broadcast an editor update', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockImplementation(
+      (_orgId: string, userId: string) =>
+        Promise.resolve({
+          role: userId === 'user-viewer' ? 'viewer' : 'editor',
+          permissions:
+            userId === 'user-viewer'
+              ? ['media:read']
+              : ['media:read', 'media:update'],
+        })
+    );
+
+    const editor = connect({ token: 'editor-token', room: 'design_design-1' });
+    const viewer = connect({ token: 'viewer-token', room: 'design_design-1' });
+    editor.socket.on('error', (): void => {});
+    viewer.socket.on('error', (): void => {});
+    await Promise.all([editor.firstMessage, viewer.firstMessage]);
+
+    const editorMessages: Buffer[] = [];
+    editor.socket.on('message', (data) =>
+      editorMessages.push(Buffer.from(data as Buffer))
+    );
+
+    const viewerDoc = new Y.Doc();
+    viewerDoc.getText('content').insert(0, 'viewer');
+    viewer.socket.send(Y.encodeStateAsUpdate(viewerDoc));
+    viewerDoc.destroy();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(editorMessages).toHaveLength(0);
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+
+    const editorDoc = new Y.Doc();
+    editorDoc.getText('content').insert(0, 'editor');
+    const editorUpdate = Y.encodeStateAsUpdate(editorDoc);
+    editorDoc.destroy();
+    const viewerReceived = new Promise<Buffer>((resolve) =>
+      viewer.socket.once('message', (data) =>
+        resolve(Buffer.from(data as Buffer))
+      )
+    );
+    editor.socket.send(editorUpdate);
+
+    await expect(viewerReceived).resolves.toEqual(Buffer.from(editorUpdate));
+    expect(room.ydoc.getText('content').toString()).toBe('editor');
+    expect(editorMessages).toHaveLength(0);
+    viewer.socket.close();
+    editor.socket.close();
+  });
+
+  it('stops applying an editor update after the editor loses media:update', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    let permissions = ['media:read', 'media:update'];
+    roles.getEffectivePermissions.mockImplementation(() =>
+      Promise.resolve({ role: 'editor', permissions })
+    );
+
+    const editor = connect({ token: 'editor-token', room: 'design_design-1' });
+    editor.socket.on('error', (): void => {});
+    await editor.firstMessage;
+
+    permissions = ['media:read'];
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const editorDoc = new Y.Doc();
+    editorDoc.getText('content').insert(0, 'demoted');
+    editor.socket.send(Y.encodeStateAsUpdate(editorDoc));
+    editorDoc.destroy();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+    editor.socket.close();
+  });
+
+  it('closes a design socket when the design disappears during re-authorization', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+
+    const { socket, closed, firstMessage } = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await firstMessage;
+
+    designs.getDesign.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+  });
+
+  it('does not join a room when the client disconnects while authorization is pending', async () => {
+    mockDesignMembers();
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+    let resolveDesign!: (value: unknown) => void;
+    designs.getDesign.mockReturnValue(
+      new Promise((resolve) => {
+        resolveDesign = resolve;
+      })
+    );
+
+    const { socket, closed } = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await vi.waitFor(() => expect(designs.getDesign).toHaveBeenCalled());
+
+    socket.close();
+    await closed;
+    resolveDesign({ id: 'design-1' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect((gateway as any).rooms.has('org-1:design_design-1')).toBe(false);
+  });
+});

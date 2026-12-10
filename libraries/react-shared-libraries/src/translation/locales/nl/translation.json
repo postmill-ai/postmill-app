@@ -5626,6 +5626,8 @@
   "designer_client_preview_link": "Voorbeeldlink voor klant",
   "designer_collaboration_hint": "Indien ingeschakeld kunnen teamleden met bewerkingsrechten elkaars cursors en wijzigingen in realtime zien.",
   "designer_collaboration_off": "Samenwerking is uitgeschakeld",
+  "designer_collaboration_too_large": "Te groot voor live samenwerking",
+  "designer_collaboration_unavailable": "Samenwerking niet beschikbaar",
   "designer_comment_failed": "Opmerking kon niet worden geplaatst. Probeer opnieuw.",
   "designer_design_preview": "Ontwerpvoorbeeld",
   "designer_disable_client_link": "Link uitschakelen",

@@ -15,19 +15,29 @@ import {
   formatDesignShareDate,
   useDesignShare,
 } from './design-sharing';
+import type { CollaborationUnavailableReason } from './collaboration';
 
 export { designShareUrl } from './design-sharing';
 
 export const ShareDialog: FC<{
   designId: string;
   initialCollabEnabled: boolean;
+  collaborationUnavailable?: CollaborationUnavailableReason | null;
   connectedCount: number;
   onToggleCollaboration: (enabled: boolean) => void;
-}> = ({ designId, initialCollabEnabled, connectedCount, onToggleCollaboration }) => {
+}> = ({
+  designId,
+  initialCollabEnabled,
+  collaborationUnavailable = null,
+  connectedCount,
+  onToggleCollaboration,
+}) => {
   const t = useT();
   const i18next = useTranslationSettings();
   const fetch = useFetch();
   const [collabEnabled, setCollabEnabled] = useState(initialCollabEnabled);
+  const [unavailable, setUnavailable] =
+    useState<CollaborationUnavailableReason | null>(collaborationUnavailable);
   const [teamAccess, setTeamAccess] = useState<'edit' | 'view'>('edit');
   const [copied, setCopied] = useState<'team' | 'client' | null>(null);
   const [defaultExpiry] = useState(() => dayjs().add(7, 'day').format('YYYY-MM-DD'));
@@ -56,6 +66,9 @@ export const ShareDialog: FC<{
   const toggle = () => {
     const next = !collabEnabled;
     setCollabEnabled(next);
+    // Re-enabling retries the socket; the hook clears its unavailable flag
+    // when the effect restarts, so drop the dialog's copy immediately.
+    if (next) setUnavailable(null);
     onToggleCollaboration(next);
   };
 
@@ -252,11 +265,19 @@ export const ShareDialog: FC<{
           <p className="max-w-[310px] text-[11px] text-newTextColor/60">
             {t('designer_collaboration_hint', 'When enabled, team members with Can edit can see each other’s cursors and changes in real time.')}
           </p>
-          <p className="mt-1 text-[11px] text-newTextColor/60">
-            {collabEnabled
-              ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
-              : t('designer_collaboration_off', 'Collaboration is off')}
-          </p>
+          {collabEnabled && unavailable ? (
+            <p role="status" className="mt-1 text-[11px] text-dangerText">
+              {unavailable === 'too_large'
+                ? t('designer_collaboration_too_large', 'Too large for live collaboration')
+                : t('designer_collaboration_unavailable', 'Collaboration unavailable')}
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-newTextColor/60">
+              {collabEnabled
+                ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : t('designer_collaboration_off', 'Collaboration is off')}
+            </p>
+          )}
         </div>
         <Button secondary onClick={toggle}>
           {collabEnabled ? t('designer_stop_sharing', 'Stop Sharing') : t('designer_enable_sharing', 'Enable collaboration')}

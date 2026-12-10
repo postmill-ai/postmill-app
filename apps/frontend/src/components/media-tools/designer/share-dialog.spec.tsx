@@ -99,6 +99,56 @@ describe('design sharing', () => {
     expect(screen.getByText(/team members with Can edit can see each other’s cursors/)).toBeTruthy();
   });
 
+  it('shows when collaboration is unavailable after a permanent refusal', () => {
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable="refused"
+        connectedCount={0}
+        onToggleCollaboration={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Collaboration unavailable');
+    expect(screen.queryByText('0 connected')).toBeNull();
+  });
+
+  it('says the design is too large when the server closed with 1009', () => {
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable="too_large"
+        connectedCount={0}
+        onToggleCollaboration={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Too large for live collaboration');
+  });
+
+  it('clears the unavailable state when collaboration is re-enabled', () => {
+    const onToggleCollaboration = vi.fn();
+    render(
+      <ShareDialog
+        designId="design-123"
+        initialCollabEnabled
+        collaborationUnavailable="refused"
+        connectedCount={0}
+        onToggleCollaboration={onToggleCollaboration}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop Sharing' }));
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable collaboration' }));
+
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('0 connected')).toBeTruthy();
+  });
+
   it('switches the team link to the read-only preview route', () => {
     renderDialog();
     fireEvent.change(screen.getByLabelText('Team access'), { target: { value: 'view' } });

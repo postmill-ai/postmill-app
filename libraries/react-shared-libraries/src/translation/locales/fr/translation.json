@@ -5631,6 +5631,8 @@
   "designer_client_preview_link": "Lien d’aperçu client",
   "designer_collaboration_hint": "Lorsque cette option est activée, les membres pouvant modifier voient les curseurs et les changements des autres en temps réel.",
   "designer_collaboration_off": "La collaboration est désactivée",
+  "designer_collaboration_too_large": "Trop volumineux pour la collaboration en direct",
+  "designer_collaboration_unavailable": "Collaboration indisponible",
   "designer_comment_failed": "Impossible de publier le commentaire. Veuillez réessayer.",
   "designer_design_preview": "Aperçu du design",
   "designer_disable_client_link": "Désactiver le lien",

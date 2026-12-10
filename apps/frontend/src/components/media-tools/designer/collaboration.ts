@@ -32,11 +32,14 @@ export interface ImageAwareness {
   selectedIds: string[];
 }
 
+export type CollaborationUnavailableReason = 'refused' | 'too_large';
+
 interface UseCollaborationOptions {
   designId: string | null;
   enabled: boolean;
   onRemoteDoc: (doc: DesignerDoc) => void;
   onConnectedChange?: (count: number) => void;
+  onUnavailableChange?: (reason: CollaborationUnavailableReason | null) => void;
   onPeerTimeline?: (awareness: TimelineAwareness[]) => void;
   onPeerImage?: (awareness: ImageAwareness[]) => void;
 }
@@ -48,6 +51,16 @@ const Y_VERSION = 'version';
 const Y_ATTRIBUTION = 'attribution';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
+const PERMANENT_REFUSAL_CLOSE_CODES = new Set([
+  1009, // message too big (oversized frame or pre-auth buffer)
+  4001, // authentication required
+  4002, // invalid token
+  4003, // forbidden: origin, design access, or deleted design
+  4004, // room full
+  4005, // organization full
+]);
+const RECONNECT_INITIAL_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
 
 let clientCounter = 0;
 
@@ -586,6 +599,7 @@ export function useCollaboration({
   enabled,
   onRemoteDoc,
   onConnectedChange,
+  onUnavailableChange,
   onPeerTimeline,
   onPeerImage,
 }: UseCollaborationOptions) {
@@ -609,6 +623,7 @@ export function useCollaboration({
   useEffect(() => {
     mountedRef.current = true;
     if (!enabled || !designId) return;
+    onUnavailableChange?.(null);
 
     const roomName = `design_${designId}`;
     const ydoc = new Y.Doc();
@@ -701,6 +716,7 @@ export function useCollaboration({
     const protocol = wsSecure ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${wsHost}/collaboration?room=${roomName}`;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
 
     const connect = () => {
       if (!mountedRef.current) return;
@@ -721,25 +737,39 @@ export function useCollaboration({
       };
 
       ws.onmessage = (event) => {
+        // The socket upgrades before the server authenticates it, so `onopen`
+        // also fires for connections that are refused later. Reset the backoff
+        // only once the server's first frame (the room state sent after the
+        // join) arrives, otherwise early refusals keep retrying at 2 s.
+        reconnectAttempt = 0;
         if (event.data instanceof ArrayBuffer && ydocRef.current) {
           Y.applyUpdate(ydocRef.current, new Uint8Array(event.data));
         }
       };
 
       ws.onerror = () => {
-        // no-op: onclose will schedule reconnect
+        // no-op: onclose handles permanent refusals and reconnects
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         wsConnectedRef.current = false;
         onConnectedChange?.(0);
         awarenessMapRef.current.clear();
         wsRef.current = null;
+        if (PERMANENT_REFUSAL_CLOSE_CODES.has(event.code)) {
+          onUnavailableChange?.(event.code === 1009 ? 'too_large' : 'refused');
+          return;
+        }
         if (mountedRef.current && !reconnectTimer) {
+          const delay = Math.min(
+            RECONNECT_INITIAL_DELAY_MS * 2 ** reconnectAttempt,
+            RECONNECT_MAX_DELAY_MS
+          );
+          reconnectAttempt += 1;
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
-          }, 2000);
+          }, delay);
         }
       };
     };
@@ -772,6 +802,7 @@ export function useCollaboration({
     enabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   ]);

@@ -7,7 +7,7 @@ import { manualSaveToastKind, runManualSave } from './manual-save';
 import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
-import type { TimelineAwareness, ImageAwareness } from './collaboration';
+import type { TimelineAwareness, ImageAwareness, CollaborationUnavailableReason } from './collaboration';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
@@ -535,11 +535,13 @@ const DesignerContent: FC<
   );
 
   const [collabEnabled, setCollabEnabled] = useState(false);
+  const [collabUnavailable, setCollabUnavailable] =
+    useState<CollaborationUnavailableReason | null>(null);
   const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
 
-  // 4.4: memoize the four collaboration callbacks so `useCollaboration`'s effect
+  // 4.4: memoize the collaboration callbacks so `useCollaboration`'s effect
   // deps are stable. Inline arrows here got a new identity on every doc/selection
   // render, tearing down and rebuilding the socket + Y.Doc on every keystroke/drag.
   const onRemoteDoc = useCallback((remoteDoc: any) => {
@@ -548,6 +550,12 @@ const DesignerContent: FC<
   const onConnectedChange = useCallback((count: number) => {
     setConnectedCount(count);
   }, []);
+  const onCollaborationUnavailableChange = useCallback(
+    (reason: CollaborationUnavailableReason | null) => {
+      setCollabUnavailable(reason);
+    },
+    [],
+  );
   const onPeerTimeline = useCallback((peers: TimelineAwareness[]) => {
     setPeerTimelines(
       peers.map((p, i) => ({
@@ -566,6 +574,7 @@ const DesignerContent: FC<
     enabled: collabEnabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange: onCollaborationUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   });
@@ -580,12 +589,13 @@ const DesignerContent: FC<
         <ShareDialog
           designId={id}
           initialCollabEnabled={collabEnabled}
+          collaborationUnavailable={collabUnavailable}
           connectedCount={connectedCount}
           onToggleCollaboration={setCollabEnabled}
         />
       ),
     });
-  }, [collabEnabled, connectedCount, modals, store, translate]);
+  }, [collabEnabled, collabUnavailable, connectedCount, modals, store, translate]);
 
   useEffect(() => {
     if (!collabEnabled || !currentDesignId) return;
@@ -1783,14 +1793,28 @@ const DesignerContent: FC<
           {currentDesignId && (
             <button
               className={`px-2.5 py-1 text-xs rounded border transition-colors ${
-                collabEnabled
-                  ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
-                  : 'border-studioBorder text-textColor/70 hover:text-textColor'
+                collabEnabled && collabUnavailable
+                  ? 'bg-dangerText/10 border-dangerText/30 text-dangerText'
+                  : collabEnabled
+                    ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
+                    : 'border-studioBorder text-textColor/70 hover:text-textColor'
               }`}
               onClick={handleShare}
-              title={collabEnabled ? translate('peers_connected_count', '{{count}} connected', { count: connectedCount }) : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
+              title={collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : translate('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
             >
-              {collabEnabled ? `👥 ${connectedCount}` : translate('share', 'Share')}
+              {collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : `👥 ${connectedCount}`
+                : translate('share', 'Share')}
             </button>
           )}
           <div className="w-px h-6 bg-studioBorder mx-1" />

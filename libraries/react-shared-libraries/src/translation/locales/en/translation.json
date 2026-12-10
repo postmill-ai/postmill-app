@@ -5638,6 +5638,8 @@
   "designer_client_preview_link": "Client preview link",
   "designer_collaboration_hint": "When enabled, team members with Can edit can see each other’s cursors and changes in real time.",
   "designer_collaboration_off": "Collaboration is off",
+  "designer_collaboration_too_large": "Too large for live collaboration",
+  "designer_collaboration_unavailable": "Collaboration unavailable",
   "designer_comment_failed": "Could not post the comment. Please try again.",
   "designer_design_preview": "Design preview",
   "designer_disable_client_link": "Disable link",

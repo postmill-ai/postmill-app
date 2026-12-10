@@ -5631,6 +5631,8 @@
   "designer_client_preview_link": "Link de pré-visualização do cliente",
   "designer_collaboration_hint": "Quando ativada, os membros da equipe com permissão de edição podem ver os cursores e as alterações uns dos outros em tempo real.",
   "designer_collaboration_off": "A colaboração está desativada",
+  "designer_collaboration_too_large": "Demasiado grande para colaboração ao vivo",
+  "designer_collaboration_unavailable": "Colaboração indisponível",
   "designer_comment_failed": "Não foi possível publicar o comentário. Tente novamente.",
   "designer_design_preview": "Pré-visualização do design",
   "designer_disable_client_link": "Desativar link",
