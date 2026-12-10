@@ -8,6 +8,11 @@ type DesignerStoreApi = ReturnType<typeof createDesignerStore>;
  * Move a design between folders. The PUT bumps the row's `updatedAt` without
  * touching the document, so adopt the returned revision — otherwise the next
  * autosave sends the pre-move revision and the server rejects it with 409.
+ *
+ * Unsaved edits are landed before the move: the unconditional folder PUT would
+ * bump the row underneath an autosave already on the wire, turning the user's
+ * own save into a false conflict. `saveNow` joins an in-flight write for the
+ * same document instead of sending a second PUT.
  */
 export const moveDesignToFolder = async ({
   store,
@@ -22,7 +27,7 @@ export const moveDesignToFolder = async ({
   folder: { id: string; name: string } | null;
   moveFailedMessage: string;
 }): Promise<boolean> => {
-  if (!store.getState().designId) {
+  if (!store.getState().designId || store.getState().isDirty) {
     const current = store.getState();
     if (!current.isDirty) current.setDesignName(current.designName);
     await runManualSave(store, designAutosave);
