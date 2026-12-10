@@ -26,8 +26,6 @@ import { fitWithin } from './panels/fit-within';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
-import { isContentPackSource } from '@postmill-ai/frontend/components/media-tools/content-pack-sources';
 import type { DesignerElement, DesignerOutput, VideoOutput } from './designer.store';
 import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { pageChildren, pageBackground } from './designer.store';
@@ -75,6 +73,7 @@ import {
   type ImageDropResolution,
 } from './image-drop';
 import { textureFillProps } from './textures';
+import { useContentPackImport } from './use-content-pack-import';
 import { svgToPathElements } from '@postmill-ai/nestjs-libraries/media/designer-doc/svg-import';
 import {
   type PenDraft,
@@ -354,7 +353,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const toaster = useToaster();
   const fetch = useFetch();
   const t = useT();
-  const importStockMedia = useImportStockMedia();
+  const importContentPack = useContentPackImport();
 
   const doc = store((s) => s.doc);
   const selectedIds = store((s) => s.selectedIds);
@@ -2113,13 +2112,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             // Content packs only expose preview URLs from search, so mint the
             // licensed asset before it replaces the target. Free stock replaces
             // directly, as before.
-            if (item.source === 'stock' && isContentPackSource(item.stockSource)) {
-              try {
-                item = await importStockMedia(item);
-              } catch (error) {
-                toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
-                return;
-              }
+            try {
+              item = await importContentPack(item);
+            } catch (error) {
+              toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+              return;
             }
             try {
               const replaced = await replaceMediaImageAtDropTarget({
@@ -2292,7 +2289,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           toaster.show(t('failed_to_upload_file', 'Failed to upload file'), 'warning');
         });
     },
-    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia, importStockMedia]
+    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia, importContentPack]
   );
 
   const bg = pageOutput?.bg;
