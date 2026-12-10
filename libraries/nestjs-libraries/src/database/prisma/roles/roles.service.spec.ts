@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, HttpException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+} from '@nestjs/common';
 import { RolesService } from './roles.service';
 
 interface MockRolesRepository {
@@ -170,6 +174,49 @@ describe('RolesService', () => {
           permissionIds: [],
         })
       ).rejects.toThrow(HttpException);
+    });
+
+    it('returns a conflict when the role key already exists', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.createRole.mockRejectedValue({ code: 'P2002' });
+
+      const result = service.createRole('o1', ownerActor, {
+        key: 'content-lead',
+        name: 'Content Lead',
+        permissionIds: ['p1'],
+      });
+
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toMatchObject({
+        status: 409,
+        message: 'A role with this name already exists',
+      });
+    });
+
+    it('creates each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.createRole.mockResolvedValue({ id: 'r1' });
+
+      await service.createRole('o1', ownerActor, {
+        key: 'content-lead',
+        name: 'Content Lead',
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.createRole).toHaveBeenCalledWith(
+        'o1',
+        expect.objectContaining({ permissionIds: ['p1'] })
+      );
     });
 
     it('rejects unknown permission ids', async () => {
