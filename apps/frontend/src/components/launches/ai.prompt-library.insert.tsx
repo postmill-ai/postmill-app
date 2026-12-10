@@ -256,6 +256,7 @@ export const AiPromptLibraryInsert: FC<{
     >
       <button
         type="button"
+        aria-label={t('prompt_library', 'Prompt Library')}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         className={clsx(
