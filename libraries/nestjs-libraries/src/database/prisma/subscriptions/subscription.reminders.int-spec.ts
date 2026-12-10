@@ -60,6 +60,64 @@ describe('Subscription reminder schedules (integration)', () => {
     }
   });
 
+  it('pages beyond 200 due candidates with an immutable ID cursor', async () => {
+    const prisma = getTestPrisma(inject('dbUrl')) as PrismaService;
+    const repo = makeRepo(prisma);
+    const chargeDate = new Date('2030-01-15T00:00:00Z');
+    const rows = Array.from({ length: 201 }, (_, index) => {
+      const suffix = index.toString().padStart(3, '0');
+      return {
+        id: `zz-kan-405-sub-${suffix}`,
+        organizationId: `zz-kan-405-org-${suffix}`,
+        paymentId: `zz-kan-405-payment-${suffix}`,
+      };
+    });
+    try {
+      await prisma.organization.createMany({
+        data: rows.map((row) => ({
+          id: row.organizationId,
+          name: row.organizationId,
+          paymentId: row.paymentId,
+          paymentProvider: 'paypal',
+        })),
+      });
+      await prisma.subscription.createMany({
+        data: rows.map((row) => ({
+          id: row.id,
+          organizationId: row.organizationId,
+          subscriptionTier: 'PRO',
+          totalChannels: pricing.PRO.channel,
+          period: 'YEARLY',
+          provider: 'paypal',
+          currentPeriodEnd: chargeDate,
+        })),
+      });
+
+      const found: string[] = [];
+      let afterId: string | undefined;
+      let pages = 0;
+      while (true) {
+        const page = await repo.findReminderCandidates(
+          new Date('2030-01-12T00:00:00Z'),
+          new Date('2030-01-15T00:00:00Z'),
+          new Date('2030-01-19T00:00:00Z'),
+          200,
+          afterId,
+        );
+        found.push(...page.map((row) => row.id));
+        pages += 1;
+        if (page.length < 200) break;
+        afterId = page[page.length - 1].id;
+      }
+
+      expect(pages).toBeGreaterThan(1);
+      expect(new Set(found).size).toBe(found.length);
+      expect(found).toEqual(expect.arrayContaining(rows.map((row) => row.id)));
+    } finally {
+      await prisma.$disconnect();
+    }
+  });
+
   it('rotates the missing-schedule backfill: unchecked first, recent checks skipped', async () => {
     const prisma = getTestPrisma(inject('dbUrl')) as PrismaService;
     const repo = makeRepo(prisma);
