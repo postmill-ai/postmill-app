@@ -4,9 +4,6 @@ import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
-import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AllProvidersSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/all.providers.settings';
 import { Integration } from '@prisma/client';
@@ -22,7 +19,6 @@ import {
   ValidUrlExtension,
   ValidUrlPath,
 } from '@postmill-ai/helpers/utils/valid.url.path';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 const validUrlExtension = new ValidUrlExtension();
 const validUrlPath = new ValidUrlPath();
@@ -43,50 +39,9 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
   constructor(
     private _postsService: PostsService,
     private _integrationService: IntegrationService,
-    private _guardrailService: GuardrailService,
-    private _subscriptionService: SubscriptionService
+    private _guardrailService: GuardrailService
   ) {}
   name = 'integrationSchedulePostTool';
-
-  // 1.3 — mirror the HTTP `@CheckPolicies([Create, POSTS_PER_MONTH])` gate that
-  // the dashboard/public create routes carry. The MCP entrypoints only check the
-  // AI budget, so without this a capped org can schedule unlimited posts through
-  // the agent. Returns a quota error string (for the model) when over the cap, or
-  // null when the write is allowed.
-  private async _postsBudgetError(
-    organizationId: string,
-    orgCreatedAt: Date | undefined
-  ): Promise<string | null> {
-    // No billing configured (self-hosted / dev) → no cap, same as the guard's
-    // early return when no payment provider is configured.
-    if (!billingEnabled()) {
-      return null;
-    }
-
-    const subscription =
-      await this._subscriptionService.getSubscriptionByOrganizationId(
-        organizationId
-      );
-    const tier = subscription?.subscriptionTier || 'FREE';
-    const limit = pricing[tier]?.posts_per_month ?? 0;
-
-    const createdAt =
-      (await this._subscriptionService.getSubscription(organizationId))
-        ?.createdAt ||
-      orgCreatedAt ||
-      new Date();
-    const totalMonthPast = Math.abs(dayjs(createdAt).diff(dayjs(), 'month'));
-    const checkFrom = dayjs(createdAt).add(totalMonthPast, 'month');
-    const count = await this._postsService.countPostsFromDay(
-      organizationId,
-      checkFrom.toDate()
-    );
-
-    if (count >= limit) {
-      return `Monthly post limit reached for this plan (${limit} posts/month). Upgrade the subscription to schedule more posts.`;
-    }
-    return null;
-  }
 
   run() {
     return createTool({
@@ -191,16 +146,6 @@ If the tools return errors, you would need to rerun it with the right parameters
         const organizationId = org.id;
         const userId = parseUser(toolContext).id;
         const finalOutput = [];
-
-        // 1.3 — enforce the POSTS_PER_MONTH cap before creating anything, so the
-        // agent path can't bypass the billing gate the HTTP create routes carry.
-        const quotaError = await this._postsBudgetError(
-          organizationId,
-          org.createdAt ? new Date(org.createdAt) : undefined
-        );
-        if (quotaError) {
-          return { errors: quotaError };
-        }
 
         // Apply configured output guardrails to all outbound post/comment content.
         for (const post of inputData.socialPost) {
