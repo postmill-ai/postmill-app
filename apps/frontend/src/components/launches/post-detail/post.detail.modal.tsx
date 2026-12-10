@@ -46,10 +46,8 @@ import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/h
 import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { PostMetadataEditor } from './post.metadata';
 import { PostNotes } from './post.notes';
-import type {
-  BestTimeResponse,
-  BestTimeSlot,
-} from '@postmill-ai/frontend/components/analytics/hooks/useBestTime';
+import { nextBestTimeDate } from '@postmill-ai/frontend/components/analytics/best-time.utils';
+import type { BestTimeResponse } from '@postmill-ai/frontend/components/analytics/hooks/useBestTime';
 
 interface PostDetailModalProps {
   postId: string;
@@ -212,21 +210,6 @@ const platformLabel = (identifier?: string) => {
       .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
       .join(' ')
   );
-};
-
-export const nextBestTimeDate = (slot: BestTimeSlot, now = newDayjs()) => {
-  const daysAhead = (slot.day - now.day() + 7) % 7;
-  let candidate = now
-    .startOf('day')
-    .add(daysAhead, 'day')
-    .hour(slot.hour)
-    .minute(0)
-    .second(0)
-    .millisecond(0);
-  if (!candidate.isAfter(now)) {
-    candidate = candidate.add(7, 'day');
-  }
-  return candidate;
 };
 
 const formatDateTime = (value?: string | Date | null) =>
