@@ -580,7 +580,7 @@ export class BackfillService {
           deletedAt: null,
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
-        select: { id: true, path: true, metadata: true },
+        select: { id: true, path: true },
         orderBy: { id: 'asc' },
         take: BACKFILL_BATCH_SIZE,
       });
@@ -594,7 +594,9 @@ export class BackfillService {
             size = s.size;
           } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
             const res = await safeFetch(row.path, { method: 'HEAD' });
-            const len = res.headers.get('content-length');
+            // safeFetch does not throw on 4xx/5xx: an error page's length is not
+            // the file size, and the ledger gate would never revisit it.
+            const len = res.ok ? res.headers.get('content-length') : null;
             if (len) size = parseInt(len, 10);
           }
         } catch (err) {
@@ -605,12 +607,24 @@ export class BackfillService {
         }
 
         if (size > 0) {
+          // The page was read before up to BACKFILL_BATCH_SIZE slow stat/HEAD
+          // calls. Re-read the row right before writing so a concurrent metadata
+          // save is merged instead of overwritten. If the row is no longer a
+          // zero-size live file, someone else already handled it: skip.
+          const current = await db.file.findFirst({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            select: { metadata: true },
+          });
+          if (!current) continue;
+
           const metadata =
-            typeof row.metadata === 'object' && row.metadata !== null
-              ? { ...(row.metadata as Record<string, unknown>), fileSize: size }
+            typeof current.metadata === 'object' && current.metadata !== null
+              ? { ...(current.metadata as Record<string, unknown>), fileSize: size }
               : { fileSize: size };
+          // The `fileSize: 0` predicate keeps the write compare-and-set: a row
+          // rewritten since the page was read is not clobbered.
           await db.file.updateMany({
-            where: { id: row.id, deletedAt: null },
+            where: { id: row.id, fileSize: 0, deletedAt: null },
             data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
           });
         }

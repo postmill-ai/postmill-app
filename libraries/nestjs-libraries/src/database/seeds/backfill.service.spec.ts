@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(),
+}));
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
@@ -470,11 +475,21 @@ describe('BackfillService — AI/media default models', () => {
 
 describe('BackfillService — zero-size file backfill outside transactions', () => {
   const makeFileDelegate = (
-    rows: Array<{ id: string; path: string; metadata: unknown }>,
+    rows: Array<{ id: string; path: string; metadata?: unknown }>,
+    fresh: { metadata: unknown } | null = {
+      metadata: { mimeType: 'application/octet-stream' },
+    },
   ) => ({
     // One page only: the loop stops when the delegate returns an empty page.
     findMany: vi.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+    // Re-read immediately before the write so metadata saved during the slow
+    // per-row work is merged instead of overwritten.
+    findFirst: vi.fn().mockResolvedValue(fresh),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  });
+
+  beforeEach(() => {
+    vi.mocked(safeFetch).mockReset();
   });
 
   it('resolves a local file size before writing and never opens an interactive transaction', async () => {
@@ -482,22 +497,20 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
     try {
       const path = join(dir, 'f.bin');
       await writeFile(path, Buffer.alloc(7));
-      const file = makeFileDelegate([
-        {
-          id: 'file-1',
-          path,
-          metadata: { mimeType: 'application/octet-stream' },
-        },
-      ]);
+      const file = makeFileDelegate([{ id: 'file-1', path }]);
       const transactions = vi.fn();
       const db = { file, $transaction: transactions };
 
       await (new BackfillService({} as never) as any).backfillFileSize(db);
 
       expect(transactions).not.toHaveBeenCalled();
+      expect(file.findFirst).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        select: { metadata: true },
+      });
       expect(file.updateMany).toHaveBeenCalledTimes(1);
       expect(file.updateMany).toHaveBeenCalledWith({
-        where: { id: 'file-1', deletedAt: null },
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
         data: {
           fileSize: 7,
           metadata: { mimeType: 'application/octet-stream', fileSize: 7 },
@@ -508,6 +521,109 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('merges the size into metadata re-read just before the write', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate(
+        [
+          {
+            id: 'file-1',
+            path,
+            // Stale page metadata: the write must not reuse it.
+            metadata: { mimeType: 'stale/type' },
+          },
+        ],
+        { metadata: { mimeType: 'fresh/type', width: 12 } },
+      );
+      const db = { file, $transaction: vi.fn() };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(file.updateMany).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        data: {
+          fileSize: 7,
+          metadata: { mimeType: 'fresh/type', width: 12, fileSize: 7 },
+        },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write when the row is no longer a zero-size live file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([{ id: 'file-1', path }], null);
+      const db = { file, $transaction: vi.fn() };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(file.findFirst).toHaveBeenCalledTimes(1);
+      expect(file.updateMany).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores the content-length of a non-2xx HEAD response', async () => {
+    vi.mocked(safeFetch).mockResolvedValueOnce(
+      new Response(null, {
+        status: 404,
+        headers: { 'content-length': '243' },
+      }),
+    );
+    const file = makeFileDelegate([
+      { id: 'file-1', path: 'https://example.com/missing.bin' },
+    ]);
+    const db = { file, $transaction: vi.fn() };
+
+    await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+    expect(safeFetch).toHaveBeenCalledWith('https://example.com/missing.bin', {
+      method: 'HEAD',
+    });
+    expect(file.findFirst).not.toHaveBeenCalled();
+    expect(file.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('wires the slow one-time steps to the client, outside $transaction', async () => {
+    const tx = makeTx();
+    const clientFile = {
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn(),
+      updateMany: vi.fn(),
+    };
+    const clientIntegration = {
+      findMany: vi.fn().mockResolvedValue([]),
+      updateMany: vi.fn(),
+    };
+    const prisma = {
+      ...tx,
+      file: clientFile,
+      integration: clientIntegration,
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    expect(clientFile.findMany).toHaveBeenCalled();
+    expect(tx.file.findMany).not.toHaveBeenCalled();
+    expect(clientIntegration.findMany).toHaveBeenCalled();
+    expect(tx.integration.findMany).not.toHaveBeenCalled();
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:file size zero rows',
+    );
   });
 
   it('completes and marks a slow step applied without a transaction', async () => {
