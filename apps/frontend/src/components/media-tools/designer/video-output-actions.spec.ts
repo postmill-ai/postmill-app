@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { commitCaptionClips, freezeFrameAt } from './video-output-actions';
 
-const videoStore = () => {
+const videoStore = (patch: Partial<VideoClip> = {}) => {
   const store = createDesignerStore();
   store.getState().setMode('video');
   const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
   store.getState().addClip(0, trackId, {
     id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
     src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+    ...patch,
   });
   return { store, trackId };
 };
@@ -33,6 +34,30 @@ describe('video output actions', () => {
 
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
+  });
+
+  it('uses constant speed for the frozen source and resumed segment', () => {
+    const { store, trackId } = videoStore({ speed: 2 });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips[0].trimInMs).toBe(250);
+    expect(clips[1].trimInMs).toBe(3250);
+    expect(clips[2].trimInMs).toBe(3250);
+  });
+
+  it('mirrors the frozen source and trim ownership for a reversed clip', () => {
+    const { store, trackId } = videoStore({ speed: 2, reverse: true });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips[0].trimInMs).toBe(5250);
+    expect(clips[1].trimInMs).toBe(5250);
+    expect(clips[2].trimInMs).toBe(250);
   });
 
   it('rejects Freeze Frame on a frozen output without history changes', () => {
