@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
-import { dismissModal } from './lib/crawl';
 
 /**
  * Campaigns CRUD e2e (route /campaigns, component campaigns.page.tsx).
@@ -10,6 +9,10 @@ import { dismissModal } from './lib/crawl';
  * One sequential test: create → verify in list → edit → verify → delete → verify gone.
  * CRUD steps record findings and gaps; API errors and 429 contamination are included in
  * the report. The colour round-trip and fixture cleanup use hard acceptance assertions.
+ *
+ * Create/edit live in CreateEditCampaignModal since KAN-95 (PR #599, v1.7.0) simplified
+ * the New Campaign form — the page only exposes a "New" button, and the dialog submits
+ * with "Create campaign" / "Save changes". Colour swatches keep their hex aria-labels.
  *
  * Output: e2e/results-campaigns.json + console summary.
  */
@@ -68,19 +71,23 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     const card = page.locator(`a[href="/campaigns/${createdId}"]`);
     await card.getByRole('button', { name: /campaign actions/i }).click();
     await page.getByRole('menuitem', { name: /^edit$/i }).click();
+    await page.getByRole('button', { name: /^save changes$/i }).waitFor({ timeout: 5000 });
   };
 
-  // Track the relevant API calls live so we can attribute statuses to each step.
+  // Track mutating campaign calls live so we can attribute statuses to each step.
+  // Local runs call the backend origin directly (no /api prefix), so match the
+  // collection/item path and method rather than a URL prefix.
   const apiHits: ApiHit[] = [];
   page.on('response', (res) => {
     const url = res.url();
-    if (!url.includes('/api/')) return;
     if (!/\/campaigns(\/|\?|$)/.test(url)) return;
+    const method = res.request().method();
+    if (!['POST', 'PUT', 'DELETE'].includes(method)) return;
     try {
       const u = new URL(url);
       apiHits.push({
-        method: res.request().method(),
-        url: u.pathname.replace(/^.*\/api\//, '/api/'),
+        method,
+        url: u.pathname,
         status: res.status(),
       });
     } catch {
@@ -95,34 +102,32 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     return matched.length ? matched[matched.length - 1].status : null;
   };
 
-  // ---- Step 1: load page + confirm the create form is present -------------------------
+  // ---- Step 1: load page + open the create dialog --------------------------------
   try {
     await page.goto('/campaigns', { timeout: 30000 });
     await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
-    // Let the /campaigns SWR fetch resolve before probing the (always-rendered) form.
+    // Let the /campaigns SWR fetch resolve before probing the header actions.
     await page.waitForTimeout(1500);
 
     if (/\/auth\//.test(page.url())) {
       findings.notes.push('REDIRECTED_TO_AUTH — not authenticated');
     }
-  } catch (e: any) {
-    findings.notes.push('GOTO_ERROR: ' + String(e.message).slice(0, 100));
-  }
 
-  let nameInput = page.getByPlaceholder(/campaign name/i).first();
-  try {
-    if (!(await nameInput.isVisible({ timeout: 4000 }).catch(() => false))) {
-      const newButton = page.getByRole('button', { name: /^new$/i }).first();
-      if (await newButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await newButton.click();
-      } else {
-        // Fallback: first textbox on the page.
-        nameInput = page.getByRole('textbox').first();
-      }
+    const newButton = page.getByRole('button', { name: /^new$/i }).first();
+    if (await newButton.isVisible({ timeout: 4000 }).catch(() => false)) {
+      await newButton.click();
+    } else {
+      findings.gaps.push('GAP: New Campaign button not found on /campaigns');
     }
-    findings.formPresent = await nameInput.isVisible({ timeout: 3000 }).catch(() => false);
+    await page.getByRole('dialog').first().waitFor({ timeout: 5000 }).catch(() => {});
+
+    findings.formPresent = await page
+      .getByPlaceholder(/campaign name/i)
+      .first()
+      .isVisible({ timeout: 3000 })
+      .catch(() => false);
     if (!findings.formPresent) {
-      findings.gaps.push('GAP: create form / name input not found on /campaigns');
+      findings.gaps.push('GAP: campaign name input not found in the create dialog');
     }
   } catch (e: any) {
     findings.notes.push('FORM_PROBE_ERROR: ' + String(e.message).slice(0, 100));
@@ -131,10 +136,11 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   // ---- Step 2: CREATE ------------------------------------------------------------------
   try {
     if (findings.formPresent) {
+      const nameInput = page.getByPlaceholder(/campaign name/i).first();
       await nameInput.fill(uniqueName, { timeout: 5000 });
 
       // Optional description input.
-      const desc = page.getByPlaceholder(/description/i).first();
+      const desc = page.getByPlaceholder(/optional description/i).first();
       if (await desc.isVisible({ timeout: 1500 }).catch(() => false)) {
         await desc.fill('created by e2e').catch(() => {});
       } else {
@@ -143,9 +149,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
 
       await page.getByRole('button', { name: '#e5484d', exact: true }).click();
 
-      const saveBtn = page
-        .getByRole('button', { name: /^create$|^update$/i })
-        .first();
+      const saveBtn = page.getByRole('button', { name: /^create campaign$/i }).first();
       if (await saveBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
         const createResponsePromise = page.waitForResponse(
           (r) =>
@@ -163,13 +167,13 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
           createdId = createdCampaign.id;
         }
       } else {
-        findings.gaps.push('GAP: Save/Create button not found');
+        findings.gaps.push('GAP: Create campaign button not found');
       }
 
-      // Wait for the list refresh after the POST.
+      // Wait for the dialog to close and the list to refresh after the POST.
       await page.waitForTimeout(1500);
 
-      findings.createStatus = lastStatus(/POST/, /\/campaigns(\?|$)/);
+      findings.createStatus = lastStatus(/POST/, /\/campaigns$/);
 
       // Verify the new campaign appears in the list.
       const created = page.getByText(uniqueName).first();
@@ -198,7 +202,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
       );
 
       {
-        // The form is reused for editing — name input is now prefilled.
+        // The dialog is reused for editing — name input is now prefilled.
         const editNameInput = page.getByPlaceholder(/campaign name/i).first();
         const target = (await editNameInput.isVisible({ timeout: 2000 }).catch(() => false))
           ? editNameInput
@@ -209,9 +213,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
         );
 
         await page.getByRole('button', { name: /^default$/i }).click();
-        const updateBtn = page
-          .getByRole('button', { name: /^create$|^update$/i })
-          .first();
+        const updateBtn = page.getByRole('button', { name: /^save changes$/i }).first();
         if (await updateBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
           const updateResponsePromise = page.waitForResponse(
             (r) => /\/campaigns\//.test(r.url()) && r.request().method() === 'PUT',
@@ -223,7 +225,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
           const updateResponse = await updateResponsePromise.catch(() => null);
           findings.updateColor = updateResponse?.request().postDataJSON().color;
         } else {
-          findings.gaps.push('GAP: Update/Save button not found in edit mode');
+          findings.gaps.push('GAP: Save changes button not found in edit mode');
         }
 
         await page.waitForTimeout(1500);
@@ -245,7 +247,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
         findings.defaultSelectedAfterClear = /ring-2/.test(
           (await defaultSwatch.getAttribute('class')) || '',
         );
-        await dismissModal(page);
+        await page.getByRole('button', { name: /^cancel$/i }).first().click().catch(() => {});
       }
     } else {
       findings.notes.push('skipped UPDATE — campaign was not created');
@@ -266,18 +268,15 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
         await cardActions.click();
         await page.getByRole('menuitem', { name: /^delete$/i }).click();
 
-        const confirm = page.getByRole('button', { name: /yes|confirm|delete/i }).last();
+        const confirm = page.getByRole('button', { name: /^yes, delete it!$/i }).last();
+        const deleteResponsePromise = page.waitForResponse(
+          (r) => /\/campaigns\//.test(r.url()) && r.request().method() === 'DELETE',
+          { timeout: 10000 },
+        );
         if (await confirm.isVisible({ timeout: 1500 }).catch(() => false)) {
           await confirm.click({ timeout: 3000 }).catch(() => {});
         }
-        await dismissModal(page).catch(() => {});
-
-        await page
-          .waitForResponse(
-            (r) => /\/campaigns\//.test(r.url()) && r.request().method() === 'DELETE',
-            { timeout: 10000 },
-          )
-          .catch(() => {});
+        await deleteResponsePromise.catch(() => {});
         await page.waitForTimeout(1500);
 
         findings.deleteStatus = lastStatus(/DELETE/, /\/campaigns\//);
