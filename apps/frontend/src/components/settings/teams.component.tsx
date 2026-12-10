@@ -132,8 +132,6 @@ export const TeamsComponent = () => {
   const { hasPermission, isOwner } = usePermissions();
   const { data: rolesList } = useRoles();
   const canManageMembers = hasPermission('members', 'manage');
-  const canManageRoles =
-    hasPermission('members', 'manage') || hasPermission('settings', 'update');
 
   const roleById = useMemo(() => {
     const map = new Map<string, RoleItem>();
@@ -258,7 +256,7 @@ export const TeamsComponent = () => {
       <div className="flex items-center justify-end gap-[8px] mb-[16px]">
         <Button onClick={openInvite}>{t('invite_member', 'Invite Member')}</Button>
         {canManageMembers && <Button secondary onClick={openCreateUser}>{t('create_user', 'Create User')}</Button>}
-        {canManageRoles && <Button secondary onClick={openManageRoles}>{t('manage_roles', 'Manage roles')}</Button>}
+        {canManageMembers && <Button secondary onClick={openManageRoles}>{t('manage_roles', 'Manage roles')}</Button>}
       </div>
 
       <div className="flex items-center mobile:flex-col mobile:items-stretch gap-[12px] mb-[16px]">
