@@ -1748,6 +1748,24 @@ describe('changeGroupDate', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it.each(['update', 'schedule'] as const)(
+    'rejects an imported group for %s before writing (KAN-472)',
+    async (action) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostRootsByGroup.mockResolvedValue([
+        roots()[1],
+        { ...roots()[0], state: 'PUBLISHED', creationMethod: 'IMPORT' },
+      ]);
+      const startSpy = vi.spyOn(service, 'startWorkflow');
+
+      await expect(
+        service.changeGroupDate('org-1', 'group-1', '2030-01-01', action)
+      ).rejects.toThrow('Imported posts are read-only');
+      expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+      expect(startSpy).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects the whole group when scheduling any published root', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostRootsByGroup.mockResolvedValue([
