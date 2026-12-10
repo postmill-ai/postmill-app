@@ -42,10 +42,10 @@ describe('formatDateForLanguage', () => {
     dayjs.locale('en');
     i18next.resolvedLanguage = 'de';
 
-    expect(formatDateForLanguage('2026-03-09T12:00:00Z', 'lll')).toBe(
+    expect(formatDateForLanguage('2026-03-09T12:00:00', 'lll')).toBe(
       '9. März 2026 12:00'
     );
-    expect(formatDateForLanguage('2026-03-09T12:00:00Z', 'L')).toBe(
+    expect(formatDateForLanguage('2026-03-09T12:00:00', 'L')).toBe(
       '09.03.2026'
     );
     expect(dayjs.locale()).toBe('en');
