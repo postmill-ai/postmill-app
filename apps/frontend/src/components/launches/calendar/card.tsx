@@ -338,8 +338,12 @@ export const CalendarItem: FC<{
         </div>
       )}
       {post.campaignColor && (
+        // Decorative colour strip: the campaign name is rendered as visible text
+        // below. A bare div is generic, whose role forbids a name (axe:
+        // aria-prohibited-attr), so it must not carry an aria-label.
         <div
-          aria-label={props.campaignName || t('campaign', 'Campaign')}
+          aria-hidden="true"
+          data-testid="campaign-color-bar"
           className="h-[5px] min-h-[5px] w-full rounded-tr-[9px] rounded-tl-[9px]"
           style={{ backgroundColor: post.campaignColor }}
         />

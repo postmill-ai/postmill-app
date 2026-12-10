@@ -638,9 +638,11 @@ describe('CalendarItem card layout (C2)', () => {
       );
 
       expect(screen.getByText('Weekend cookie drop')).toBeTruthy();
+      // The strip is decorative — a bare div cannot be named (aria-prohibited-attr).
       const bar = container.querySelector(
-        '[aria-label="Weekend cookie drop"]'
+        '[data-testid="campaign-color-bar"]'
       ) as HTMLElement;
+      expect(bar.getAttribute('aria-hidden')).toBe('true');
       expect(bar.style.backgroundColor).toBe('rgb(0, 145, 255)');
     });
   });
