@@ -75,9 +75,20 @@ describe('IdempotencyFactory', () => {
       const [adapterArg, optionsArg] = mockIdempotentExpress.mock.calls[0];
       expect(adapterArg).toBeDefined();
       expect(optionsArg).toEqual({
-        ttl: 86_400,
+        ttl: 86_400_000,
         errorHandler: expect.any(Function),
       });
+    });
+
+    it('uses a 24-hour TTL in milliseconds, not seconds', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      // @reaatech/idempotency-middleware reads ttl in milliseconds; 86_400
+      // would expire replays after ~86 seconds instead of 24 hours.
+      expect(optionsArg.ttl).toBe(86_400_000);
+      expect(optionsArg.ttl).not.toBe(86_400);
     });
 
     it('sets the middleware on the instance after init', async () => {

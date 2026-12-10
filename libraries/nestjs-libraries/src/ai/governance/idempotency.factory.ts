@@ -4,6 +4,11 @@ import { RedisAdapter } from '@reaatech/idempotency-middleware-adapter-redis';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import type { Request, Response, NextFunction } from 'express';
 
+// @reaatech/idempotency-middleware reads every duration (ttl, lockTtl,
+// lockTimeout) in milliseconds. Keep this explicit so a bare `86_400` is never
+// mistaken for 24 hours again — it expires replays after ~86 seconds.
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class IdempotencyFactory implements OnModuleInit {
   private _logger = new Logger(IdempotencyFactory.name);
@@ -16,7 +21,7 @@ export class IdempotencyFactory implements OnModuleInit {
       const adapter = new RedisAdapter(ioRedis);
       await adapter.connect();
       this._middleware = idempotentExpress(adapter, {
-        ttl: 86_400,
+        ttl: IDEMPOTENCY_TTL_MS,
         errorHandler: (_err, _req, res, _next) => {
           res.status(409).json({ error: 'Idempotency conflict' });
         },
