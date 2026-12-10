@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query } from '@nestjs/common';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
+import { ParseUuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-uuid.pipe';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
@@ -85,7 +86,7 @@ export class SocialCommentsController {
   @Put('/inbox/saved-replies/:id')
   @RequirePermission('comments', 'update')
   async updateSavedReply(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidPipe) id: string,
     @GetOrgFromRequest() org: Organization,
     @Body() body: UpdateSavedReplyDto,
   ) {
@@ -95,7 +96,7 @@ export class SocialCommentsController {
   @Delete('/inbox/saved-replies/:id')
   @RequirePermission('comments', 'delete')
   async deleteSavedReply(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidPipe) id: string,
     @GetOrgFromRequest() org: Organization,
   ) {
     return this._socialCommentsService.deleteSavedReply(org.id, id);
@@ -104,7 +105,7 @@ export class SocialCommentsController {
   @Post('/inbox/saved-replies/:id/use')
   @RequirePermission('comments', 'update')
   async useSavedReply(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseUuidPipe) id: string,
     @GetOrgFromRequest() org: Organization,
   ) {
     return this._socialCommentsService.useSavedReply(org.id, id);
@@ -162,7 +163,7 @@ export class SocialCommentsController {
   @RequirePermission('comments', 'create')
   async replyToComment(
     @Param('id', ParseCuidPipe) id: string,
-    @Param('commentId', ParseUUIDPipe) commentId: string,
+    @Param('commentId', ParseUuidPipe) commentId: string,
     @Body() body: ReplyCommentDto,
     @Headers('x-idempotency-key') idempotencyKey: string | undefined,
     @GetOrgFromRequest() org: Organization,
@@ -184,7 +185,7 @@ export class SocialCommentsController {
   @RequirePermission('comments', 'update')
   async likeComment(
     @Param('id', ParseCuidPipe) id: string,
-    @Param('commentId', ParseUUIDPipe) commentId: string,
+    @Param('commentId', ParseUuidPipe) commentId: string,
     @Body() body: LikeCommentDto,
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -206,7 +207,7 @@ export class SocialCommentsController {
   @RequirePermission('comments', 'update')
   async updateCommentStatus(
     @Param('id', ParseCuidPipe) id: string,
-    @Param('commentId', ParseUUIDPipe) commentId: string,
+    @Param('commentId', ParseUuidPipe) commentId: string,
     @Body() body: UpdateCommentStatusDto,
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -218,7 +219,7 @@ export class SocialCommentsController {
   @RequirePermission('comments', 'update')
   async assignComment(
     @Param('id', ParseCuidPipe) id: string,
-    @Param('commentId', ParseUUIDPipe) commentId: string,
+    @Param('commentId', ParseUuidPipe) commentId: string,
     @Body() body: AssignCommentDto,
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
