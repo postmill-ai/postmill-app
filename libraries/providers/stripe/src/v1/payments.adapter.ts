@@ -392,6 +392,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return (await this._activeSubscriptions(customer)).filter((s) => s.metadata?.addon);
   }
 
+  // A subscription still exists at Stripe unless it was canceled or its
+  // incomplete checkout expired. Teardown paths must reach these rows too:
+  // past_due/unpaid add-ons are not "active" but still bill.
+  private _isCancelable(sub: Stripe.Subscription) {
+    return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
+  }
+
+  private async _getAddonSubscriptionsForCancellation(customer: string) {
+    const list = await this.stripe.subscriptions.list({ customer, status: 'all' });
+    return list.data.filter((s) => s.metadata?.addon && this._isCancelable(s));
+  }
+
   // ---------------------------------------------------------------- checkout
 
   async createCheckout(request: PaymentsCheckoutRequest): Promise<PaymentsCheckoutResult> {
@@ -589,7 +601,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
     const baseSub = await this._getBaseSubscription(customerRef);
-    const addonSubs = await this._getAddonSubscriptions(customerRef);
+    const addonSubs = await this._getAddonSubscriptionsForCancellation(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
     }
@@ -643,11 +655,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   async cancelNow(customerRef: string): Promise<void> {
     const subscriptions = (
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled');
+    ).data.filter((f) => this._isCancelable(f));
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
-    await this.stripe.subscriptions.cancel(subscriptions[0].id);
+    // Tear down the base AND every add-on. Cancelling one arbitrary row (the
+    // list is newest-first, so usually an add-on) left the rest billing while
+    // the caller deleted the org's subscription row (KAN-711).
+    await Promise.all(
+      subscriptions.map((s) => this.stripe.subscriptions.cancel(s.id))
+    );
   }
 
   async finishTrial(customerRef: string): Promise<void> {
