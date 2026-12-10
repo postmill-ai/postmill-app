@@ -191,3 +191,79 @@ describe('FileDetailsPanel — design previews and Designer actions', () => {
     expect(screen.queryByText('Open in Designer')).toBeNull();
   });
 });
+
+describe('FileDetailsPanel — mutation failures', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockToast.mockReset();
+  });
+
+  afterEach(cleanup);
+
+  it('keeps a failed rename editable and shows the server error', async () => {
+    mockFetch.mockResolvedValue({ ok: false, json: async () => ({ message: 'Rename is not allowed' }) });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+    const input = screen.getByLabelText('Name');
+    fireEvent.change(input, { target: { value: 'New name.png' } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Rename is not allowed', 'warning'));
+    expect(screen.getByLabelText('Name')).toHaveProperty('value', 'New name.png');
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('preserves a description draft and reports a network failure without a success toast', async () => {
+    mockFetch.mockRejectedValue(new TypeError('Network unavailable'));
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    const description = screen.getByLabelText('Description');
+    fireEvent.change(description, { target: { value: 'Draft description' } });
+    fireEvent.blur(description);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to save file', 'warning'));
+    expect(description).toHaveProperty('value', 'Draft description');
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalledWith('Description saved', 'success');
+  });
+
+  it('restores tags after failed add and remove requests', async () => {
+    mockFetch.mockResolvedValue({ ok: false, json: async () => ({ message: 'Tags are read-only' }) });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={{ ...file, tags: '["existing"]' }} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    const input = screen.getByLabelText('Tags');
+    fireEvent.change(input, { target: { value: 'new-tag' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Tags are read-only', 'warning'));
+    expect(screen.queryByText('new-tag')).toBeNull();
+    expect(input).toHaveProperty('value', 'new-tag');
+    expect(screen.getByText('existing')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('existing').querySelector('button')!);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('existing')).toBeTruthy();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the panel open after a failed delete, then closes after a successful retry', async () => {
+    const onClose = vi.fn();
+    const onRefresh = vi.fn();
+    mockFetch.mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Delete is not allowed' }) });
+    render(<FileDetailsPanel file={file} onClose={onClose} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByText('Delete'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Delete is not allowed', 'warning'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    fireEvent.click(screen.getByText('Delete'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('File moved to trash', 'success'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+});
