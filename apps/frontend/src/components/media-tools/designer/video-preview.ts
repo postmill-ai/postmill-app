@@ -168,7 +168,7 @@ export function composeClipsAtPlayhead(vo: VideoOutput, playheadMs: number): Com
     for (let i = 0; i < sorted.length; i++) {
       const clip = sorted[i];
       const effectiveEnd = getEffectiveClipEnd(clip);
-      let visible = playheadMs >= clip.startMs && playheadMs <= effectiveEnd;
+      let visible = playheadMs >= clip.startMs && playheadMs < effectiveEnd;
       let transitionProgress: number | undefined;
       let isIncoming = false;
 

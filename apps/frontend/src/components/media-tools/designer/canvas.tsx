@@ -499,7 +499,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       const clip = vo?.tracks
         .find((track) => track.id === ref.trackId)
         ?.clips.find((item) => item.id === ref.clipId);
-      return clip && s.playheadMs >= clip.startMs && s.playheadMs <= clip.endMs + (clip.freezeAtMs || 0)
+      return clip && s.playheadMs >= clip.startMs && s.playheadMs < clip.endMs + (clip.freezeAtMs || 0)
         ? `${ref.trackId}:${ref.clipId}`
         : '';
     }).join('|');

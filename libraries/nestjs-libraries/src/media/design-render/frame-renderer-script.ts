@@ -329,7 +329,7 @@ ${stripExportsNamespace(mediaGeometrySource())}
       const windows = findTransitionWindows(track);
       for (const clip of sorted) {
         const effectiveEnd = getEffectiveEnd(clip);
-        let visible = playheadMs >= clip.startMs && playheadMs <= effectiveEnd;
+        let visible = playheadMs >= clip.startMs && playheadMs < effectiveEnd;
         let transitionProgress;
         let isIncoming = false;
         const outgoing = windows.find((w) => w.fromClip.id === clip.id);
