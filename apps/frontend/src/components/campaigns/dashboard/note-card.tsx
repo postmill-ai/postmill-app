@@ -22,6 +22,7 @@ interface NoteCardProps {
   isReply?: boolean;
   loadList: (query: string) => Promise<{ id: string; label: string; image: string }[]>;
   onMutate: () => void;
+  canUpdate?: boolean;
 }
 
 const UserAvatar: FC<{ url?: string | null; name?: string; size?: number }> = ({
@@ -46,6 +47,7 @@ export const NoteCard: FC<NoteCardProps> = ({
   isReply,
   loadList,
   onMutate,
+  canUpdate = true,
 }) => {
   const fetch = useFetch();
   const toaster = useToaster();
@@ -163,10 +165,12 @@ export const NoteCard: FC<NoteCardProps> = ({
             )}
           </div>
         </div>
-        <KebabMenu ariaLabel={t('note_actions', 'Note actions')} align="right" items={kebabItems} />
+        {canUpdate && (
+          <KebabMenu ariaLabel={t('note_actions', 'Note actions')} align="right" items={kebabItems} />
+        )}
       </div>
 
-      {editing ? (
+      {canUpdate && editing ? (
         <DiscussionEditor
           initialContent={note.content}
           onSubmit={submitEdit}
@@ -189,7 +193,7 @@ export const NoteCard: FC<NoteCardProps> = ({
           <button
             key={r.emoji}
             type="button"
-            disabled={busy}
+            disabled={busy || !canUpdate}
             onClick={() => toggleReaction(r.emoji)}
             className={clsx(
               'flex items-center gap-[4px] h-[24px] px-[8px] rounded-full border text-[12px] transition-colors',
@@ -202,39 +206,43 @@ export const NoteCard: FC<NoteCardProps> = ({
             <span>{r.count}</span>
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => setEmojiOpen((v) => !v)}
-          className="h-[24px] px-[8px] rounded-full border border-newTableBorder text-[12px] text-newTableText hover:text-textColor"
-        >
-          ＋
-        </button>
-        {emojiOpen && (
-          <div className="absolute z-50 top-[28px] left-0 flex items-center gap-[4px] p-[6px] rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg">
-            {QUICK_EMOJI.map((e) => (
+        {canUpdate && (
+          <>
+            <button
+              type="button"
+              onClick={() => setEmojiOpen((v) => !v)}
+              className="h-[24px] px-[8px] rounded-full border border-newTableBorder text-[12px] text-newTableText hover:text-textColor"
+            >
+              ＋
+            </button>
+            {emojiOpen && (
+              <div className="absolute z-50 top-[28px] left-0 flex items-center gap-[4px] p-[6px] rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg">
+                {QUICK_EMOJI.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => toggleReaction(e)}
+                    className="w-[28px] h-[28px] rounded-[6px] hover:bg-boxHover text-[16px]"
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!isReply && (
               <button
-                key={e}
                 type="button"
-                onClick={() => toggleReaction(e)}
-                className="w-[28px] h-[28px] rounded-[6px] hover:bg-boxHover text-[16px]"
+                onClick={() => setReplying((v) => !v)}
+                className="h-[24px] px-[8px] text-[12px] text-newTableText hover:text-textColor ms-[4px]"
               >
-                {e}
+                {t('reply', 'Reply')}
               </button>
-            ))}
-          </div>
-        )}
-        {!isReply && (
-          <button
-            type="button"
-            onClick={() => setReplying((v) => !v)}
-            className="h-[24px] px-[8px] text-[12px] text-newTableText hover:text-textColor ms-[4px]"
-          >
-            {t('reply', 'Reply')}
-          </button>
+            )}
+          </>
         )}
       </div>
 
-      {replying && (
+      {canUpdate && replying && (
         <DiscussionEditor
           placeholder={t('write_a_reply_placeholder', 'Write a reply…')}
           onSubmit={submitReply}
@@ -257,6 +265,7 @@ export const NoteCard: FC<NoteCardProps> = ({
               isReply
               loadList={loadList}
               onMutate={onMutate}
+              canUpdate={canUpdate}
             />
           ))}
         </div>

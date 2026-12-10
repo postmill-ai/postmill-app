@@ -10,6 +10,7 @@ import {
 } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { DiscussionEditor } from '@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor';
 import { NoteCard } from '@postmill-ai/frontend/components/campaigns/dashboard/note-card';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface CampaignDiscussionSectionProps {
   campaignId: string;
@@ -21,6 +22,8 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const { data: notes, isLoading, error, mutate } = useCampaignNotes(campaignId);
   const { data: members } = useTeamMembers();
 
@@ -70,11 +73,13 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
         )}
       </div>
 
-      <DiscussionEditor
-        placeholder={t('write_a_note', 'Write a note… use @ to mention a teammate')}
-        onSubmit={createNote}
-        loadList={loadList}
-      />
+      {canUpdate && (
+        <DiscussionEditor
+          placeholder={t('write_a_note', 'Write a note… use @ to mention a teammate')}
+          onSubmit={createNote}
+          loadList={loadList}
+        />
+      )}
 
       {error ? (
         <div className="text-[13px] text-amber-600">
@@ -100,6 +105,7 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
               campaignId={campaignId}
               loadList={loadList}
               onMutate={mutate}
+              canUpdate={canUpdate}
             />
           ))}
         </div>
