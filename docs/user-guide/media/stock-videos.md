@@ -9,9 +9,12 @@
 The free default catalog is **Pexels**, gated by the operator environment variable `PEXELS_API_KEY`.
 
 If your organization has an active [Content Pack](../settings) (Settings → Content → Content Packs) that declares `videos` — currently
-**Magnific**, **Vecteezy**, **Adobe Stock**, or **Envato Elements** — that premium catalog is shown
+**Magnific**, **Adobe Stock**, or **Envato Elements** — that premium catalog is shown
 first. Otherwise Postmill falls back to Pexels. A Content Pack daily-cap error is surfaced as a 402
 instead of silently falling back.
+
+Vecteezy covers photos and vectors only: its published API has no video file URL, so it does not
+declare the `videos` capability and video searches keep using the free catalog.
 
 ## Search and filters
 

@@ -7,6 +7,9 @@ import { vecteezyContentPackModule } from './contentpack.adapter';
 // shape; `resolveDownload(id, capability)` mints a licensed URL from /resources/{id}/download.
 // The module's create reads ctx.credentials.apiKey, so we seed it on the recording ctx.
 //
+// Photos and vectors are covered. Vecteezy's published API exposes no video file URL, so the pack
+// does not declare `videos`; that capability falls back to the free stock provider.
+//
 // UNVERIFIED vs live key: Vecteezy's content/download API is partner-gated; the /v1/resources
 // search/download endpoints, the `content_type` query value, and the data/total_count response
 // shape are modelled on the common stock-API pattern and must be confirmed against a live key.
@@ -65,18 +68,23 @@ describe('vecteezy content pack adapter', () => {
     });
   });
 
-  it('routes each capability to its content_type and merges filters into the query', async () => {
+  it('routes vectors to content_type=vector and merges filters into the query', async () => {
     const { recs, adapter } = pack(() => res({ data: [], total_count: 0 }));
 
     await adapter.search('vectors', 'arrow', 2, { orientation: 'horizontal' });
     expect(recs[0].url).toBe(
       'https://api.vecteezy.com/v1/resources?term=arrow&content_type=vector&page=2&per_page=20&orientation=horizontal'
     );
+  });
 
-    await adapter.search('videos', 'intro', 1);
-    expect(recs[1].url).toBe(
-      'https://api.vecteezy.com/v1/resources?term=intro&content_type=video&page=1&per_page=20'
-    );
+  it('does not declare videos and rejects a video search', async () => {
+    const { recs, adapter } = pack(() => res({ data: [], total_count: 0 }));
+
+    expect(adapter.capabilities).not.toContain('videos');
+    expect(vecteezyContentPackModule.manifest.capabilities).not.toContain('videos');
+
+    await expect(adapter.search('videos', 'intro', 1)).rejects.toThrow(/does not support/);
+    expect(recs).toHaveLength(0);
   });
 
   it('resolveDownload mints the licensed URL from /resources/{id}/download', async () => {

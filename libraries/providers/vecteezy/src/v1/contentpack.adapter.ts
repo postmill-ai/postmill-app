@@ -8,27 +8,26 @@ import {
   StockPhotoItem,
   StockSearchResponse,
   StockVectorItem,
-  StockVideoItem,
 } from '@postmill-ai/provider-kernel';
 
 // Vecteezy Content API (https://www.vecteezy.com/api) — Bearer API key.
 // Vecteezy's content/download API is partner-gated; endpoints/shapes here are
 // modelled on the common stock-API pattern (search → resolve a licensed download
-// URL by id) and MUST be verified against the live Vecteezy API docs/key. Photos,
-// vectors and videos are covered; anything else falls back to the free provider.
+// URL by id) and MUST be verified against the live Vecteezy API docs/key. Photos
+// and vectors are covered. Vecteezy's published API exposes no video file URL, so
+// the pack does not declare `videos`; that capability falls back to the free provider.
 const BASE_URL = 'https://api.vecteezy.com/v1';
 const PER_PAGE = 20;
 
 const CONTENT_TYPE: Record<string, string> = {
   photos: 'photo',
   vectors: 'vector',
-  videos: 'video',
 };
 
 export class VecteezyContentPack implements ContentPackCapabilityContract {
   readonly identifier = 'vecteezy';
   readonly name = 'Vecteezy';
-  readonly capabilities: ContentPackCapability[] = ['photos', 'vectors', 'videos'];
+  readonly capabilities: ContentPackCapability[] = ['photos', 'vectors'];
 
   constructor(private readonly _apiKey: string, private readonly _fetch: SafeFetchPort) {}
 
@@ -42,9 +41,14 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
     page: number = 1,
     filters?: Record<string, string>
   ): Promise<StockSearchResponse<any>> {
+    const contentType = CONTENT_TYPE[capability];
+    if (!contentType) {
+      throw new Error(`Vecteezy does not support "${capability}"`);
+    }
+
     const params = new URLSearchParams({
       term: query || '',
-      content_type: CONTENT_TYPE[capability] || 'photo',
+      content_type: contentType,
       page: String(page),
       per_page: String(PER_PAGE),
     });
@@ -76,7 +80,7 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(id: string, _capability: ContentPackCapability = 'photos'): Promise<string> {
     const res = await this._fetch(`${BASE_URL}/resources/${encodeURIComponent(id)}/download`, { headers: this._headers });
     if (res.status === 429) {
       throw new ContentPackDailyCapError('Vecteezy rate limit reached. Check your Vecteezy plan.');
@@ -86,9 +90,7 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
       throw new Error(`Vecteezy download failed: ${res.status} ${text}`);
     }
     const data = (await res.json()) as any;
-    const url = capability === 'videos'
-      ? data?.data?.video_url || data?.video_url || data?.data?.url || data?.url || data?.download_url
-      : data?.data?.url || data?.url || data?.download_url;
+    const url = data?.data?.url || data?.url || data?.download_url;
     if (!url) {
       throw new Error('Vecteezy download response did not include a URL');
     }
@@ -96,7 +98,6 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
   }
 
   private _mapperFor(capability: ContentPackCapability): (item: any) => any {
-    if (capability === 'videos') return this._mapVideo;
     if (capability === 'vectors') return this._mapVector;
     return this._mapPhoto;
   }
@@ -140,25 +141,6 @@ export class VecteezyContentPack implements ContentPackCapabilityContract {
       license: 'vecteezy-byok',
     };
   };
-
-  private _mapVideo = (item: any): StockVideoItem => {
-    const url = item.video_url;
-    if (!url) throw new Error('Vecteezy video response did not include a video URL');
-    return {
-      id: String(item.id),
-      url,
-      thumbUrl: item.thumbnail_url || item.thumb_url || item.preview_url || '',
-      description: item.title || item.description || null,
-      author: item.contributor || item.author || 'Vecteezy',
-      authorUrl: item.contributor_url || '',
-      sourceUrl: item.page_url || item.url || '',
-      width: item.width || 0,
-      height: item.height || 0,
-      duration: item.duration || 0,
-      source: 'vecteezy',
-      license: 'vecteezy-byok',
-    };
-  };
 }
 
 export const vecteezyContentPackModule: ProviderModule<any, any> = {
@@ -170,7 +152,7 @@ export const vecteezyContentPackModule: ProviderModule<any, any> = {
     displayName: 'Vecteezy',
     status: 'active',
     credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
-    capabilities: ['photos', 'vectors', 'videos'],
+    capabilities: ['photos', 'vectors'],
   },
   create: (ctx) => new VecteezyContentPack(ctx.credentials.apiKey, ctx.fetch),
 };

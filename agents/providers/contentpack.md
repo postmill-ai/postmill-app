@@ -29,7 +29,7 @@ export interface ContentPackCapability {
 }
 ```
 
-- `capabilities` — declare only what the pack actually serves. Anything **not** declared falls back to the free provider for that capability (`resolveSearch` in `libraries/nestjs-libraries/src/media/stock/stock-media.service.ts`).
+- `capabilities` — declare only what the pack actually serves. Anything **not** declared falls back to the free provider for that capability (`resolveSearch` in `libraries/nestjs-libraries/src/media/stock/stock-media.service.ts`). Do not declare a capability the upstream API cannot deliver: Vecteezy's API exposes no video file URL, so its pack declares `photos` + `vectors` only.
 - `search` returns `StockSearchResponse<T>` (`{ results, page, totalPages, configured, source }`). Item shapes (`StockPhotoItem`, `StockVectorItem`, `StockVideoItem`, `StockStickerItem`, `StockIconItem`, `StockAudioItem`) are defined in the same kernel file and are structurally identical to the consumer types in `libraries/nestjs-libraries/src/media/stock/stock.types.ts`.
 - `resolveDownload(id, capability)` mints a licensed download URL from an item id (mint-then-ingest; consumed by `StockMediaService.importContentPackAsset` via `/files/import`). If the provider's entitlement flow gates full downloads, return the best preview URL and document that in the file header (see Envato's precedent).
 - Reference implementation: `libraries/providers/envato/src/v1/contentpack.adapter.ts` (`EnvatoContentPack`, exported as `envatoContentPackModule`).

@@ -3,7 +3,7 @@ import { ProviderMetadata } from '@postmill-ai/provider-kernel';
 export const metadata: ProviderMetadata = {
   "website": "https://www.vecteezy.com",
   "description": {
-    "en": "Vecteezy — a large library of stock vectors, photos, and videos."
+    "en": "Vecteezy — a large library of stock vectors and photos."
   },
   "id": "vecteezy",
   "displayName": "vecteezy",
