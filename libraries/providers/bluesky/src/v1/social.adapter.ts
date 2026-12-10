@@ -1050,7 +1050,17 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
 
       for (const item of response.data.feed || []) {
         const post = item.post;
-        const publishedAt = dayjs(post?.record?.createdAt);
+        const publishedAt = dayjs(post?.record?.createdAt as string | undefined);
+        const repostIndexedAt = item.reason && 'indexedAt' in item.reason
+          ? item.reason.indexedAt
+          : undefined;
+        const repostedAt = typeof repostIndexedAt === 'string'
+          ? dayjs(repostIndexedAt)
+          : undefined;
+        if (repostedAt?.isValid() && repostedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
         if (!post?.uri || item.reason || post.record?.reply || !publishedAt.isValid()) {
           continue;
         }

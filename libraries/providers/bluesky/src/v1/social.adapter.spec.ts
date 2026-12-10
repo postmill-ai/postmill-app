@@ -772,6 +772,41 @@ describe('BlueskyProvider.listPublishedPosts', () => {
       'at://did:plc:abc/app.bsky.feed.post/post-2',
     ]);
   });
+
+  it('stops paging at a repost older than since', async () => {
+    const cursors = ['page-2', 'page-3', 'page-4', 'page-5', undefined];
+    let page = 0;
+    h.getAuthorFeedMock.mockImplementation(async () => {
+      const cursor = cursors[page++];
+      return {
+        data: {
+          cursor,
+          feed: [{
+            reason: {
+              $type: 'app.bsky.feed.defs#reasonRepost',
+              indexedAt: '2026-01-01T00:00:00.000Z',
+            },
+            post: {
+              uri: 'at://did:plc:abc/app.bsky.feed.post/repost',
+              record: { text: 'repost', createdAt: '2026-02-15T11:00:00.000Z' },
+            },
+          }],
+        },
+      };
+    });
+    const provider = new BlueskyProvider();
+
+    const result = await provider.listPublishedPosts(
+      'did:plc:abc',
+      'unused',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual([]);
+  });
 });
 
 describe('BlueskyProvider plug metadata', () => {
