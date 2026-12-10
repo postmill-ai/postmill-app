@@ -22,6 +22,7 @@ import { randomInt } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
@@ -130,6 +131,7 @@ export class PostsService {
     private _auditService: AuditService,
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
+    private _brandsService: BrandsService,
   ) {}
 
   private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
@@ -1332,6 +1334,19 @@ export class PostsService {
     creationMethod: CreationMethod,
     createdById?: string
   ): Promise<any[]> {
+    if (body.campaignId) {
+      const campaign = await this._campaignsRepository.findById(
+        body.campaignId,
+        orgId
+      );
+      if (!campaign) {
+        throw new NotFoundException('Campaign not found');
+      }
+    }
+    if (body.brandId) {
+      await this._brandsService.getBrandOwnedStrict(orgId, body.brandId);
+    }
+
     const postList = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;

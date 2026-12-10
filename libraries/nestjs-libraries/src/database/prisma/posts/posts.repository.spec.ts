@@ -474,6 +474,38 @@ describe('PostsRepository', () => {
         },
       });
     });
+    it('org-qualifies campaign and brand relation connects', async () => {
+      const upsert = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const tagsDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { upsert } } };
+      (repository as any)._tagsPosts = {
+        model: { tagsPosts: { deleteMany: tagsDeleteMany } },
+      };
+
+      await repository.createOrUpdatePost(
+        'schedule',
+        'org-1',
+        '2030-01-01T00:00:00.000Z',
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'hello', image: [] }],
+        } as any,
+        [],
+        'WEB' as any,
+        7,
+        'campaign-1',
+        'brand-1'
+      );
+
+      expect(upsert.mock.calls[0][0].create.campaign).toEqual({
+        connect: { id: 'campaign-1', organizationId: 'org-1' },
+      });
+      expect(upsert.mock.calls[0][0].create.brand).toEqual({
+        connect: { id: 'brand-1', organizationId: 'org-1' },
+      });
+    });
   });
 });
 

@@ -1236,7 +1236,15 @@ export class PostsRepository {
             id: value.id || uuidv4(),
             organizationId: orgId,
           },
-          create: { ...updateData('create'), ...(campaignId ? { campaign: { connect: { id: campaignId } } } : {}), ...(brandId ? { brand: { connect: { id: brandId } } } : {}) },
+          create: {
+            ...updateData('create'),
+            ...(campaignId
+              ? { campaign: { connect: { id: campaignId, organizationId: orgId } } }
+              : {}),
+            ...(brandId
+              ? { brand: { connect: { id: brandId, organizationId: orgId } } }
+              : {}),
+          },
           update: {
             ...updateData('update'),
 
