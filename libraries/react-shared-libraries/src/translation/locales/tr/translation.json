@@ -1188,7 +1188,6 @@
   "generated_by_ai": "Yapay zeka tarafından oluşturuldu",
   "regenerate": "Yeniden oluştur",
   "could_not_regenerate_brief": "Özet yeniden oluşturulamadı",
-  "ai_budget_exceeded_resume": "Yapay zeka bütçesi aşıldı. Bütçeniz sıfırlandığında özetler yeniden başlayacak.",
   "no_brief_yet_today": "Bugün için henüz özet yok. Oluşturmak için yukarıya tıklayın.",
   "n_unread": "{{count}} okunmamış",
   "showing_4": "4 tanesi gösteriliyor",

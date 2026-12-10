@@ -1191,7 +1191,6 @@
   "generated_by_ai": "Gerado por IA",
   "regenerate": "Regenerar",
   "could_not_regenerate_brief": "Não foi possível regenerar o resumo",
-  "ai_budget_exceeded_resume": "Orçamento de IA excedido. Os resumos serão retomados após a redefinição do orçamento.",
   "no_brief_yet_today": "Ainda não há resumo para hoje. Clique acima para gerar um.",
   "n_unread": "{{count}} não lida(s)",
   "showing_4": "mostrando 4",

@@ -1188,7 +1188,6 @@
   "generated_by_ai": "由 AI 生成",
   "regenerate": "重新生成",
   "could_not_regenerate_brief": "无法重新生成简报",
-  "ai_budget_exceeded_resume": "AI 预算已超支,预算重置后简报将恢复。",
   "no_brief_yet_today": "今天还没有简报。点击上方生成一份。",
   "n_unread": "{{count}} 条未读",
   "showing_4": "显示 4 条",

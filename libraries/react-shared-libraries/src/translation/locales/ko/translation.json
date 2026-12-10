@@ -1188,7 +1188,6 @@
   "generated_by_ai": "AI가 생성함",
   "regenerate": "다시 생성",
   "could_not_regenerate_brief": "브리핑을 다시 생성할 수 없습니다",
-  "ai_budget_exceeded_resume": "AI 예산을 초과했습니다. 예산이 재설정되면 브리핑이 다시 생성됩니다.",
   "no_brief_yet_today": "오늘의 브리핑이 아직 없습니다. 위 버튼을 눌러 생성하세요.",
   "n_unread": "읽지 않음 {{count}}개",
   "showing_4": "4개 표시",

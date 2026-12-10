@@ -1191,7 +1191,6 @@
   "generated_by_ai": "Généré par IA",
   "regenerate": "Régénérer",
   "could_not_regenerate_brief": "Impossible de régénérer le résumé",
-  "ai_budget_exceeded_resume": "Budget IA dépassé. Les résumés reprendront après la réinitialisation de votre budget.",
   "no_brief_yet_today": "Aucun résumé pour aujourd'hui. Cliquez ci-dessus pour en générer un.",
   "n_unread": "{{count}} non lu(s)",
   "showing_4": "affichage de 4",
