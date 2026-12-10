@@ -10,6 +10,11 @@ let searchParams: Record<string, string> = {};
 // Loading by default so the heavy calendar tree stays unmounted; the deep-link
 // tests flip it to render the page body.
 let integrationsLoading = true;
+let brandsLoading = false;
+const mockFetch = vi.fn();
+const brands = [
+  { id: 'brand-1', name: 'Sunny', timezone: 'America/New_York' },
+];
 
 const createMockCalendar = () => ({
   startDate: '2026-11-16',
@@ -34,6 +39,7 @@ const createMockCalendar = () => ({
   channelFilter: [] as string[],
   setChannelFilter: vi.fn(),
   campaigns: [{ id: 'campaign-1', name: 'Winter launch' }],
+  timezone: 'Pacific/Kiritimati',
   campaignFilter: [] as string[],
   setCampaignFilter: vi.fn(),
   tags: [],
@@ -135,6 +141,15 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
     error: undefined,
   }),
 }));
+vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
+  useBrands: () => ({
+    data: brandsLoading ? undefined : brands,
+    isLoading: brandsLoading,
+  }),
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
 }));
@@ -229,6 +244,11 @@ describe('LaunchesComponent — ?post= deep link', () => {
     vi.clearAllMocks();
     searchParams = {};
     integrationsLoading = false;
+    brandsLoading = false;
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ posts: [{ brandId: 'brand-1' }] }),
+    });
   });
 
   it('opens the post detail modal for the linked post', async () => {
@@ -239,8 +259,27 @@ describe('LaunchesComponent — ?post= deep link', () => {
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
     const children = mockOpenModal.mock.calls[0][0].children;
     expect(children.props.postId).toBe('post-42');
+    expect(children.props.timezone).toBe('America/New_York');
+    expect(mockFetch).toHaveBeenCalledWith('/posts/post-42');
     // The param is dropped, so closing the modal doesn't leave a URL that reopens it.
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/posts', { scroll: false }));
+  });
+
+  it('waits for brands before resolving the linked post brand zone', async () => {
+    searchParams = { post: 'post-42' };
+    brandsLoading = true;
+    const { rerender } = render(<LaunchesComponent />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    brandsLoading = false;
+    rerender(<LaunchesComponent />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockOpenModal.mock.calls[0][0].children.props.timezone).toBe(
+      'America/New_York'
+    );
   });
 
   it('opens nothing without the param', async () => {

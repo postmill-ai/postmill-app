@@ -416,6 +416,16 @@ describe('PostDetailModal', () => {
     expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
   });
 
+  it('shows the explicitly passed brand zone outside the calendar provider', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal postId="post-1" timezone="America/New_York" />
+    );
+
+    expect(screen.getByText('Jan 15, 2024 07:00')).toBeTruthy();
+    expect(screen.getByText('{{time}} your time')).toBeTruthy();
+  });
+
   it('renders post content through the preview pane', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);

@@ -9,6 +9,7 @@ import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon'
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { TeamMemberItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 dayjs.extend(relativeTime);
 
@@ -111,8 +112,12 @@ export const CommentCard: FC<CommentCardProps> = ({
   const t = useT();
   const fetch = useFetch();
   const modal = useModals();
+  const { data: brands } = useBrands();
   const postId = comment.post?.id;
   const integration = comment.post?.integration;
+  const brandTimezone = brands?.find(
+    (brand) => brand.id === comment.post?.brandId
+  )?.timezone || undefined;
 
   // A stable callback identity matters here: an inline ref is detached and
   // re-attached on every render, so scrollIntoView would re-fire (smooth
@@ -140,10 +145,10 @@ export const CommentCard: FC<CommentCardProps> = ({
       classNames: {
         modal: 'w-[100%] max-w-[1100px] text-textColor',
       },
-      children: <PostDetailModal postId={postId} />,
+      children: <PostDetailModal postId={postId} timezone={brandTimezone} />,
       size: '80%',
     });
-  }, [modal, postId]);
+  }, [modal, postId, brandTimezone]);
 
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
