@@ -3,7 +3,10 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
-import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import {
+  InviteJoinFailureReason,
+  OrganizationService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
@@ -143,6 +146,7 @@ export class AuthService {
   ) {
     let user: User;
     let addedOrg: UserOrganization | false = false;
+    let inviteError: InviteJoinFailureReason | undefined;
 
     if (provider === Provider.LOCAL) {
       if (process.env.DISALLOW_PLUS && body.email.includes('+')) {
@@ -239,13 +243,18 @@ export class AuthService {
         addToOrg.role,
         addToOrg.roleId,
       );
-    }
 
-    if (addToOrg && typeof addToOrg !== 'boolean' && !addedOrg) {
-      Logger.warn(
-        `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId}`,
-        AuthService.name
-      );
+      if (!addedOrg) {
+        inviteError =
+          (await this._organizationService.getInviteJoinFailureReason(
+            addToOrg.id,
+            addToOrg.orgId,
+          )) ?? undefined;
+        Logger.warn(
+          `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
+          AuthService.name
+        );
+      }
     }
 
     const { refreshToken, sessionId } = await this.createSession(
@@ -255,7 +264,7 @@ export class AuthService {
     );
     const jwt = await this.jwt(user, sessionId);
 
-    return { addedOrg, jwt, refreshToken };
+    return { addedOrg, jwt, refreshToken, inviteError };
   }
 
   public getOrgFromCookie(cookie?: string) {
