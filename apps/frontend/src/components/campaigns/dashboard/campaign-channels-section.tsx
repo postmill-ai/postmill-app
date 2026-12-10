@@ -6,6 +6,7 @@ import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon'
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { Button } from '@postmill-ai/react/form/button';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface CampaignChannel {
   id: string;
@@ -21,6 +22,11 @@ export const CampaignChannelsSection: FC<{
   onMutate: () => void;
 }> = ({ campaignId, channels, onMutate }) => {
   const t = useT();
+  const permissions = usePermissions();
+  const canAddChannels =
+    !permissions.isResolved ||
+    (permissions.hasPermission('channels', 'create') &&
+      permissions.hasPermission('posts', 'update'));
   const addChannel = useAddProvider(onMutate, false, campaignId);
   const inviteClient = useAddProvider(onMutate, true, campaignId);
 
@@ -35,15 +41,17 @@ export const CampaignChannelsSection: FC<{
             {t('campaign_channels_hint', 'Channels this campaign publishes to')}
           </span>
         </div>
-        <div className="flex items-center gap-[8px]">
-          <Button onClick={addChannel} className="h-[32px]! px-[12px]! text-[13px]">
-            {t('campaign_add_channel', 'Add channel')}
-          </Button>
-          <KebabMenu
-            ariaLabel={t('channel_actions', 'Channel actions')}
-            items={[{ label: t('invite_client', 'Invite Client'), onClick: inviteClient }]}
-          />
-        </div>
+        {canAddChannels && (
+          <div className="flex items-center gap-[8px]">
+            <Button onClick={addChannel} className="h-[32px]! px-[12px]! text-[13px]">
+              {t('campaign_add_channel', 'Add channel')}
+            </Button>
+            <KebabMenu
+              ariaLabel={t('channel_actions', 'Channel actions')}
+              items={[{ label: t('invite_client', 'Invite Client'), onClick: inviteClient }]}
+            />
+          </div>
+        )}
       </div>
 
       {channels.length === 0 ? (
