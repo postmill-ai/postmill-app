@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
@@ -100,5 +100,65 @@ describe('AnalyticsFilterBar', () => {
       (view.getByRole('button', { name: 'Clear all (1)' }) as HTMLButtonElement)
         .disabled
     ).toBe(false);
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      localStorage.setItem('timezone', 'Pacific/Auckland');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+      localStorage.clear();
+    });
+
+    it('resets to a range ending on the configured-zone today', () => {
+      const onRangeChange = vi.fn();
+      const view = render(
+        <AnalyticsFilterBar
+          {...props}
+          from="2026-11-01"
+          to="2026-11-20"
+          onRangeChange={onRangeChange}
+        />
+      );
+
+      fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
+
+      expect(onRangeChange).toHaveBeenCalledWith({
+        from: '2026-11-11',
+        to: '2026-12-11',
+        compare: false,
+      });
+    });
+
+    it('jumps Today to the configured-zone today', () => {
+      const onRangeChange = vi.fn();
+      const view = render(
+        <AnalyticsFilterBar
+          {...props}
+          from="2026-11-01"
+          to="2026-11-20"
+          onRangeChange={onRangeChange}
+        />
+      );
+
+      fireEvent.click(view.getByRole('button', { name: 'Filter (1 applied)' }));
+      fireEvent.click(view.getByRole('button', { name: 'Day' }));
+      fireEvent.click(view.getByRole('button', { name: 'Today' }));
+
+      expect(onRangeChange.mock.calls.at(-1)?.[0]).toEqual({
+        from: '2026-12-11',
+        to: '2026-12-11',
+        compare: false,
+      });
+    });
   });
 });

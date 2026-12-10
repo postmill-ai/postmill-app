@@ -7544,7 +7544,12 @@ paths:
   /dashboard/attention:
     get:
       operationId: DashboardController_getAttention
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7557,7 +7562,12 @@ paths:
   /dashboard/brief:
     get:
       operationId: DashboardController_getBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7569,7 +7579,12 @@ paths:
         - Dashboard
     post:
       operationId: DashboardController_generateBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "201":
           description: ""

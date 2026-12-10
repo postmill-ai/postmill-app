@@ -76,7 +76,7 @@ Results are sorted by severity (`critical` > `warning` > `info`) then count desc
 ## Caching
 
 - `dashboard:summary:{orgId}:{userId}` — TTL 60s, single-flight miss handling.
-- `dashboard:attention:{orgId}:{userId}` — TTL 60s.
+- `dashboard:attention:{orgId}:{userId}:{timezone}` — TTL 60s; the zone scopes the schedule-gaps "today".
 - `dashboard:brief:{orgId}:{YYYY-MM-DD}` — TTL seconds until local midnight in the user's timezone; single-flight on generation.
 
 Cache write failures are swallowed so Redis downtime does not break the dashboard.

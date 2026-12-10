@@ -7,6 +7,14 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezone: () => 'Pacific/Auckland',
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback: string) => fallback,
+}));
+
 vi.mock('swr', () => ({
   default: vi.fn(),
   mutate: vi.fn(),
@@ -20,6 +28,8 @@ const mockGlobalMutate = vi.mocked(mutate);
 const mockUseSWR = vi.mocked(useSWR);
 
 describe('useAttention', () => {
+  const URL = '/dashboard/attention?timezone=Pacific%2FAuckland';
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseSWR.mockReturnValue({
@@ -39,10 +49,10 @@ describe('useAttention', () => {
     expect(result.current.dismissAnomaly).toBeTypeOf('function');
   });
 
-  it('fetches /dashboard/attention with refreshInterval 60_000', () => {
+  it('fetches attention in the configured zone with refreshInterval 60_000', () => {
     renderHook(() => useAttention());
 
-    expect(mockUseSWR.mock.calls[0][0]).toBe('/dashboard/attention');
+    expect(mockUseSWR.mock.calls[0][0]).toBe(URL);
     const options = mockUseSWR.mock.calls[0][2] as any;
     expect(options.refreshInterval).toBe(60_000);
     expect(options.revalidateOnFocus).toBe(false);
@@ -63,9 +73,9 @@ describe('useAttention', () => {
       json: vi.fn().mockResolvedValueOnce(payload),
     });
 
-    const data = await fetcher('/dashboard/attention');
+    const data = await fetcher(URL);
 
-    expect(mockFetch).toHaveBeenCalledWith('/dashboard/attention');
+    expect(mockFetch).toHaveBeenCalledWith(URL);
     expect(data).toEqual(payload);
   });
 
@@ -75,7 +85,7 @@ describe('useAttention', () => {
 
     mockFetch.mockResolvedValueOnce({ ok: false });
 
-    await expect(fetcher('/dashboard/attention')).rejects.toThrow('Failed to load attention');
+    await expect(fetcher(URL)).rejects.toThrow('Failed to load attention');
   });
 
   it('retryPost POSTs /posts/:id/retry and revalidates on success', async () => {
