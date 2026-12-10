@@ -66,7 +66,8 @@ describe('LinkedinProvider comment API version', () => {
       {} as any,
     );
 
-    const [, init] = fetchMock.mock.calls[0];
+    const [, init] = fetchMock.mock.calls.at(-1)!;
+    expect((init as RequestInit).method).toBe('POST');
     expect((init as RequestInit).headers).toMatchObject({
       'LinkedIn-Version': LINKEDIN_API_VERSION,
     });
