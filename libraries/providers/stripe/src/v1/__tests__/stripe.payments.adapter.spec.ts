@@ -14,7 +14,7 @@ const mockStripe = vi.hoisted(() => ({
   prices: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
   checkout: { sessions: { create: vi.fn() } },
   promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
-  charges: { list: vi.fn().mockResolvedValue({ data: [] }) },
+  charges: { list: vi.fn().mockResolvedValue({ data: [] }), retrieve: vi.fn() },
   invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
   refunds: { create: vi.fn() },
   paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
@@ -483,8 +483,14 @@ describe('discounts, add-ons, charges', () => {
     expect(await adapter.listCharges('cus_1')).toEqual([
       { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'pdf' },
     ]);
+    mockStripe.charges.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      customer: id === 'ch_foreign' ? 'cus_other' : 'cus_1',
+    }));
     mockStripe.refunds.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('x'));
-    expect(await adapter.refund('cus_1', ['ch_1', 'ch_2'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2'] });
+    expect(await adapter.refund('cus_1', ['ch_1', 'ch_2', 'ch_foreign'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2', 'ch_foreign'] });
+    expect(mockStripe.refunds.create).toHaveBeenCalledTimes(2);
+    expect(mockStripe.refunds.create).not.toHaveBeenCalledWith({ charge: 'ch_foreign' });
   });
 });
 
