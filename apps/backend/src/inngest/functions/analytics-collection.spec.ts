@@ -18,7 +18,6 @@ import {
   createAnalyticsSyncIntegration,
 } from './analytics-collection';
 import { createMockStep, captureFunctionHandler } from '../test/step.mock';
-import { ChannelSnapshotIntegrationRef } from '@postmill-ai/nestjs-libraries/inngest/activities/analytics.activity';
 
 const makeActivity = () => ({
   getAllOrganizationIds: vi.fn().mockResolvedValue(['org-1', 'org-2']),
@@ -135,7 +134,7 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
   });
 
   it('lists integrations, fans out per-integration events, then runs the remaining per-org steps', async () => {
-    const integration: ChannelSnapshotIntegrationRef = {
+    const integration = {
       id: 'int-1',
       type: 'social',
       disabled: false,
@@ -169,10 +168,7 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
       expect.arrayContaining([
         expect.objectContaining({
           name: 'analytics/sync-integration',
-          data: expect.objectContaining({
-            organizationId: 'org-9',
-            id: 'int-1',
-          }),
+          data: { organizationId: 'org-9', id: 'int-1' },
           id: expect.stringContaining('analytics:channel:org-9:int-1:'),
         }),
       ])
@@ -235,7 +231,26 @@ describe('createAnalyticsSyncIntegration (per-integration event handler)', () =>
     );
   });
 
-  it('collects the channel snapshot for the requested integration', async () => {
+  it('passes an id-only payload to the activity for a scoped re-read', async () => {
+    const step = createMockStep();
+    const event = {
+      data: { id: 'int-1', organizationId: 'org-9' },
+    };
+
+    await getHandler()({ step, event });
+
+    expect(step.run).toHaveBeenCalledWith(
+      'collect-channel-int-1',
+      expect.any(Function)
+    );
+    expect(analyticsActivity.collectChannelSnapshotForIntegration).toHaveBeenCalledWith(
+      'org-9',
+      { id: 'int-1', organizationId: 'org-9' },
+      7
+    );
+  });
+
+  it('accepts a legacy full-row payload during Inngest replay', async () => {
     const step = createMockStep();
     const event = {
       data: {
@@ -254,7 +269,7 @@ describe('createAnalyticsSyncIntegration (per-integration event handler)', () =>
         rootInternalId: 'fb-1',
         organizationId: 'org-9',
         providerConfigId: null,
-      } as ChannelSnapshotIntegrationRef,
+      } as any,
     };
 
     await getHandler()({ step, event });

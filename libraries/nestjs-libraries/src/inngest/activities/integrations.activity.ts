@@ -13,14 +13,25 @@ export class IntegrationsActivity {
   ) {}
 
   async getIntegrationsById(id: string, orgId: string) {
-    return this._integrationService.getIntegrationById(orgId, id);
+    const integration = await this._integrationService.getIntegrationById(orgId, id);
+    if (!integration) return null;
+
+    const { organizationId, tokenExpiration, deletedAt, refreshNeeded } = integration;
+    return { id, organizationId, tokenExpiration, deletedAt, refreshNeeded };
   }
 
   // The scheduled refresh worker runs outside a publish, so without this wrap
   // its token endpoint is reached from the server IP even for a VPN channel.
-  async refreshToken(integration: Integration) {
-    return this._channelEgressService.run(integration, () =>
+  async refreshToken(integrationRef: Pick<Integration, 'id' | 'organizationId'>) {
+    const integration = await this._integrationService.getIntegrationById(
+      integrationRef.organizationId,
+      integrationRef.id
+    );
+    if (!integration) return false;
+
+    const refreshed = await this._channelEgressService.run(integration, () =>
       this._refreshIntegrationService.refresh(integration)
     );
+    return Boolean(refreshed && refreshed.accessToken);
   }
 }

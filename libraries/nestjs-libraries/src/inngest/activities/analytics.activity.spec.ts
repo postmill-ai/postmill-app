@@ -261,6 +261,39 @@ describe('AnalyticsActivity', () => {
     });
   });
 
+  describe('getChannelSnapshotIntegrationIds', () => {
+    it('returns only id and organizationId for active social integrations', async () => {
+      integrationService.getIntegrationsList.mockResolvedValue([
+        {
+          id: 'int-1',
+          organizationId: 'org-1',
+          type: 'social',
+          disabled: false,
+          deletedAt: null,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+          customInstanceDetails: 'decrypted-instance-secret',
+        },
+        {
+          id: 'int-2',
+          organizationId: 'org-1',
+          type: 'article',
+          disabled: false,
+          deletedAt: null,
+          token: 'other-token',
+          refreshToken: 'other-refresh-token',
+        },
+      ] as any);
+
+      const result = await activity.getChannelSnapshotIntegrationIds('org-1');
+
+      expect(result).toEqual([{ id: 'int-1', organizationId: 'org-1' }]);
+      expect(result[0]).not.toHaveProperty('token');
+      expect(result[0]).not.toHaveProperty('refreshToken');
+      expect(result[0]).not.toHaveProperty('customInstanceDetails');
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // collectChannelSnapshots
   // ---------------------------------------------------------------------------
@@ -374,6 +407,33 @@ describe('AnalyticsActivity', () => {
       await activity.collectChannelSnapshots(orgId, daysBack);
 
       expect(provider.analytics).toHaveBeenCalledWith('fb-page-1', 'access-token-1', 7, expect.anything());
+    });
+
+    it('re-reads an id-only integration ref before collecting its snapshot', async () => {
+      const integration = buildIntegration({
+        organizationId: orgId,
+        refreshToken: 'stored-refresh-token',
+      });
+      const provider = stubProvider();
+      analyticsRepository.findIntegrationByIdRaw.mockResolvedValue(integration);
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider);
+      provider.analytics.mockResolvedValue([]);
+
+      await activity.collectChannelSnapshotForIntegration(orgId, {
+        id: 'int-1',
+        organizationId: orgId,
+      });
+
+      expect(analyticsRepository.findIntegrationByIdRaw).toHaveBeenCalledWith(
+        'int-1',
+        orgId
+      );
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'access-token-1',
+        7,
+        expect.anything()
+      );
     });
 
     it('uses custom daysBack argument', async () => {

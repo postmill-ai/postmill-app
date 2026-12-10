@@ -28,12 +28,15 @@ import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-
 
 dayjs.extend(isoWeek);
 
-// I-02: the fields required by the per-integration fan-out event and by
-// collectChannelSnapshotForIntegration. Matches the 'analytics/sync-integration'
-// Inngest event payload so the handler can pass event.data through directly.
 // A `type` (not an `interface`) because Inngest v4's `staticSchema<T>` requires
 // `T extends Record<string, unknown>`, which interfaces don't satisfy.
 export type ChannelSnapshotIntegrationRef = {
+  id: string;
+  organizationId: string;
+};
+
+// Pre-deploy events and memoized steps can still replay this full-row shape.
+export type LegacyChannelSnapshotIntegration = {
   id: string;
   type: string;
   disabled: boolean;
@@ -49,7 +52,7 @@ export type ChannelSnapshotIntegrationRef = {
   rootInternalId: string;
   organizationId: string;
   providerConfigId?: string | null;
-}
+};
 
 const CHANNEL_DAYS_BACK = 7;
 const POST_SNAPSHOT_BATCH_SIZE = 500;
@@ -96,7 +99,7 @@ export class AnalyticsActivity {
   // Analytics cron fetches (and the refresh they can trigger) are channel
   // egress, so they must use the channel VPN exactly like publishing does.
   private _runWithChannelEgress<T>(
-    integration: ChannelSnapshotIntegrationRef | Integration,
+    integration: LegacyChannelSnapshotIntegration | Integration,
     operation: () => Promise<T> | T
   ) {
     return this._channelEgressService
@@ -117,9 +120,9 @@ export class AnalyticsActivity {
     const integrations = await this._integrationService.getIntegrationsList(
       orgId
     );
-    return integrations.filter(
-      (i) => i.type === 'social' && !i.disabled && !i.deletedAt
-    ) as ChannelSnapshotIntegrationRef[];
+    return integrations
+      .filter((i) => i.type === 'social' && !i.disabled && !i.deletedAt)
+      .map(({ id, organizationId }) => ({ id, organizationId }));
   }
 
   async collectChannelSnapshots(
@@ -146,9 +149,20 @@ export class AnalyticsActivity {
 
   async collectChannelSnapshotForIntegration(
     orgId: string,
-    integration: ChannelSnapshotIntegrationRef,
+    integrationRef: ChannelSnapshotIntegrationRef | LegacyChannelSnapshotIntegration,
     daysBack: number = CHANNEL_DAYS_BACK
   ): Promise<void> {
+    const integration =
+      'type' in integrationRef
+        ? integrationRef
+        : decryptIntegrationTokens(
+            await this._analyticsService.findIntegrationByIdRaw(
+              integrationRef.id,
+              orgId
+            )
+          );
+    if (!integration) return;
+
     await this._orgProviderConfigManager.ensureFresh(orgId);
 
     if (
