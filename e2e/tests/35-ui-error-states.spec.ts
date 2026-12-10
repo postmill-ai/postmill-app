@@ -13,6 +13,10 @@ import * as path from 'path';
  * - Error recovery
  */
 test('error states and edge cases', async ({ page }) => {
+  // v1.7.0's full-page composer loads media-tool status, best-time data and
+  // Stripe, and this sweep visits five surfaces. Observed 27-33s across runs,
+  // so the 30s default straddles the boundary. Match the other multi-page sweeps.
+  test.setTimeout(90_000);
   const findings: any = {
     validationErrors: [],
     apiErrors: [],
