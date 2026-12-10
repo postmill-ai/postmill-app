@@ -718,6 +718,33 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
   });
 
+  it('does not widen other base-subscription lookups to past_due (KAN-650)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({
+          status: 'past_due',
+          items: { data: [{ id: 'si', price: { recurring: { interval: 'month' } } }] },
+        }),
+      ],
+    });
+
+    await expect(
+      adapter.changePlan({
+        customerRef: 'cus_1',
+        currentTier: 'TEAM',
+        plan: PLAN,
+        period: 'MONTHLY',
+        direction: 'downgrade',
+        identifier: 'id-1',
+        userId: 'u',
+        metadata: {},
+      })
+    ).rejects.toThrow('No active base subscription to downgrade');
+
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'cus_1' })).resolves.toBeNull();
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
   it('cancelNow cancels the base and every related add-on, regardless of list order', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
