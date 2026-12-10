@@ -593,9 +593,11 @@ export class AuthService {
     );
     if (checkExists) {
       let addedOrg: UserOrganization | false = false;
+      let inviteError: InviteJoinFailureReason | undefined;
       if (addToOrg && typeof addToOrg !== 'boolean') {
         // A stale invite (deleted role or org) must not block a normal sign-in.
         // addUserToOrg throws in those cases; treat it as a skipped join.
+        let joinThrew = false;
         try {
           addedOrg = await this._organizationService.addUserToOrg(
             checkExists.id,
@@ -610,10 +612,20 @@ export class AuthService {
             AuthService.name
           );
           addedOrg = false;
+          joinThrew = true;
         }
         if (!addedOrg) {
+          // A refused join (already-used invite / STARTER org) carries a reason
+          // the login page can explain. An exception has no stable reason here.
+          if (!joinThrew) {
+            inviteError =
+              (await this._organizationService.getInviteJoinFailureReason(
+                addToOrg.id,
+                addToOrg.orgId,
+              )) ?? undefined;
+          }
           Logger.warn(
-            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId}`,
+            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
             AuthService.name
           );
         }
@@ -625,7 +637,13 @@ export class AuthService {
         userAgent
       );
       const jwt = await this.jwt(checkExists, sessionId);
-      return { jwt, refreshToken, userId: checkExists.id, addedOrg };
+      return {
+        jwt,
+        refreshToken,
+        userId: checkExists.id,
+        addedOrg,
+        inviteError,
+      };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay

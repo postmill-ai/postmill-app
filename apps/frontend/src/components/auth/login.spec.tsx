@@ -67,6 +67,15 @@ const submitCredentials = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 };
 
+function parkReturnUrl(url: string) {
+  const attemptId = 'attempt-1';
+  window.localStorage.setItem(
+    `returnUrl:destination:${attemptId}`,
+    JSON.stringify({ url, expiresAt: Date.now() + 60_000 })
+  );
+  window.sessionStorage.setItem('returnUrl:attempt', attemptId);
+}
+
 function mockLoginResponse(body: unknown) {
   mocks.fetch.mockResolvedValue({
     ok: true,
@@ -87,6 +96,7 @@ describe('Login', () => {
     mocks.navigateAfterAuth.mockReset();
     mocks.providers = [];
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   it('renders a native POST form before hydration', () => {
@@ -195,7 +205,7 @@ describe('Login', () => {
   );
 
   it('sends "Continue to dashboard" through the stored returnUrl', async () => {
-    window.localStorage.setItem('returnUrl', '/oauth/authorize?client_id=x');
+    parkReturnUrl('/oauth/authorize?client_id=x');
     mockLoginResponse({
       login: true,
       inviteError: 'invitation_already_used',
@@ -230,7 +240,7 @@ describe('Login', () => {
 
   it('shows the reason an SSO sign-in did not join, and Continue honours the stored returnUrl', async () => {
     mocks.providers = [{ provider: 'GOOGLE' }];
-    window.localStorage.setItem('returnUrl', '/oauth/authorize?client_id=x');
+    parkReturnUrl('/oauth/authorize?client_id=x');
     mocks.fetch.mockImplementation(async (url: string) => {
       if (url === '/auth/oauth/GOOGLE') {
         return {

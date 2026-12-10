@@ -1796,6 +1796,37 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.objectContaining({ sid: 'session-1' })
       );
+      // A deleted role/org has no stable reason code — only a refused join does.
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).not.toHaveBeenCalled();
+    });
+
+    it('checkExists returns why an invite could not be joined', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        refreshToken: expect.stringMatching(/^[0-9a-f]{128}$/),
+        userId: 'user-1',
+        addedOrg: false,
+        inviteError: 'invitation_already_used',
+      });
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-1');
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {

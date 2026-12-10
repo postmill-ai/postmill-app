@@ -362,7 +362,7 @@ export class AuthController {
       clearInviteCookie(response);
     }
 
-    const { jwt, token, refreshToken, userId, emailRequired, addedOrg } =
+    const { jwt, token, refreshToken, userId, emailRequired, addedOrg, inviteError } =
       await this._authService.checkExists(
         provider,
         code,
@@ -426,6 +426,15 @@ export class AuthController {
     }
 
     issueCsrfToken(response);
+
+    // A skipped invite join still signs the user in, but the reason must reach
+    // the callback page (and the popup opener) instead of a bare `reload`.
+    if (inviteError) {
+      return response.status(200).json({
+        login: true,
+        inviteError,
+      });
+    }
 
     response.header('reload', 'true');
 
