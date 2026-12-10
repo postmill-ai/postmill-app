@@ -273,7 +273,9 @@ test.describe('composer — full UI walkthrough', () => {
     }
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
+    const moreChannels = page
+      .getByRole('button', { name: 'More channels', exact: true })
+      .first();
     await expect(moreChannels).toBeVisible();
     await moreChannels.click();
     await expect(page.getByRole('menu')).toBeVisible();
@@ -473,7 +475,7 @@ test.describe('composer — full UI walkthrough', () => {
       element.scrollTop = 0;
     });
 
-    await page.getByRole('button', { name: 'More channels', exact: true }).click();
+    await page.getByRole('button', { name: 'More channels', exact: true }).first().click();
     const channelMenu = page.getByRole('menu');
     await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
     await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
