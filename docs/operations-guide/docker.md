@@ -195,6 +195,8 @@ server {
     location / {
         proxy_pass http://127.0.0.1:4007;
         proxy_http_version 1.1;
+        # Media uploads and .pdesign/setup imports pass through this proxy.
+        client_max_body_size 2G;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
