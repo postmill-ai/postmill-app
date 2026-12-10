@@ -81,9 +81,11 @@ not in `tools/db`. `BackfillService` runs at every boot; register a one-time ste
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
 throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
 `migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. Reconciliation
-steps (the default) also repair rows a newer writer can still produce in an old shape: for example
-`skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool cookie rows (or clears and
-flags them for reconnect when they cannot be verified). `tools/db` is for
+steps (the default) also repair rows an older binary still running during a rolling deploy can
+produce in an old shape: for example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT
+Skool cookie rows (or flags them `refreshNeeded`, keeping the stored value, when they cannot be
+verified). Register that step **after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC
+cookie is not a signed JWT and must be rewritten by the legacy step first. `tools/db` is for
 operator-invoked one-shots that a runbook names.
 
 ## Rollback

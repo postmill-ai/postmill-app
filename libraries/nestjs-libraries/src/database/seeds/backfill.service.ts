@@ -51,13 +51,6 @@ export class BackfillService {
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
     );
-    // Skool rows written by the old extension refresh hold a signed JWT where
-    // the provider expects a `v2:`-encrypted cookie blob. Reconcile them every
-    // boot: rewrites are idempotent and any row the extension still writes in
-    // the old format (e.g. a not-yet-upgraded instance) self-heals on restart.
-    await this._runStep('skool legacy cookie rows', (tx) =>
-      this.repairLegacySkoolCookieRows(tx),
-    );
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
     // RAG media providers self-disables by stripping its blob, but ledger-gate it too so a
@@ -99,6 +92,17 @@ export class BackfillService {
       (tx) => this.reencryptLegacySecrets(tx),
       true,
     );
+
+    // Must run AFTER "legacy secret re-encryption": pre-v1.0 the Skool connect
+    // path stored the cookie with the AES-CBC writer, which this step cannot
+    // recognize as a signed JWT. Running first would flag (and look like) an
+    // unrecoverable row before the legacy step had a chance to re-encrypt it.
+    // A reconciliation step (oneTime = false) so a rolling deploy where an
+    // older binary still writes the signed-JWT shape self-heals on the next
+    // boot. Rewrites are idempotent.
+    await this._runStep('skool legacy cookie rows', (tx) =>
+      this.repairLegacySkoolCookieRows(tx),
+    );
   }
 
   // Pre-v1.7 Skool extension refreshes signed the cookie JSON instead of
@@ -106,7 +110,9 @@ export class BackfillService {
   // place so a channel whose extension is gone keeps working and organization
   // export no longer has to ship an unreadable JWT. A row that cannot prove it
   // was minted here (rotated JWT_SECRET, tampered value, or a different
-  // provider) is left alone; for Skool it is cleared and flagged for reconnect.
+  // provider) is left alone; for Skool it is flagged for reconnect and the
+  // stored value is kept (the UI already asks for a reconnect on that flag, so
+  // clearing it would only lose evidence for a manual recovery).
   private async repairLegacySkoolCookieRows(tx: Prisma.TransactionClient) {
     const rows = await tx.integration.findMany({
       where: {
@@ -131,7 +137,10 @@ export class BackfillService {
       const recovered = recoverLegacySkoolCookieJson(stored);
       if (recovered) {
         await tx.integration.updateMany({
-          where: { id: row.id },
+          // Compare-and-set: an extension refresh may have written a fresh
+          // `v2:` cookie between the scan and this write (rolling deploys are
+          // exactly when both binaries run). Never overwrite that newer value.
+          where: { id: row.id, customInstanceDetails: stored },
           data: { customInstanceDetails: AuthService.fixedEncryption(recovered) },
         });
         repaired++;
@@ -140,8 +149,8 @@ export class BackfillService {
 
       if (row.providerIdentifier === 'skool') {
         await tx.integration.updateMany({
-          where: { id: row.id },
-          data: { customInstanceDetails: null, refreshNeeded: true },
+          where: { id: row.id, customInstanceDetails: stored },
+          data: { refreshNeeded: true },
         });
         flagged++;
       }
