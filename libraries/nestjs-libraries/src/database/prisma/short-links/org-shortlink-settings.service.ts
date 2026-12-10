@@ -337,6 +337,17 @@ export class OrgShortLinkSettingsService {
       ? this._encryption.encrypt(JSON.stringify(data.extraConfig))
       : undefined;
 
+    const accountFingerprint =
+      data.credentials !== undefined || data.customDomain !== undefined
+        ? this.computeAccountFingerprint(
+            existing.identifier,
+            data.credentials ?? this._decryptCredentials(existing.credentials),
+            data.customDomain !== undefined
+              ? data.customDomain
+              : existing.customDomain ?? undefined,
+          )
+        : data.accountFingerprint;
+
     let version = existing.version ?? undefined;
     if (data.version && data.version !== existing.version) {
       version = this._resolution.resolveWriteVersion(
@@ -360,8 +371,8 @@ export class OrgShortLinkSettingsService {
           ? { customDomain: data.customDomain }
           : {}),
         ...(data.name !== undefined ? { name: data.name } : {}),
-        ...(data.accountFingerprint !== undefined
-          ? { accountFingerprint: data.accountFingerprint }
+        ...(accountFingerprint !== undefined
+          ? { accountFingerprint }
           : {}),
         ...(version !== undefined ? { version } : {}),
       });
