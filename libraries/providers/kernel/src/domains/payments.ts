@@ -152,6 +152,8 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.failed';
       providerSubscriptionRef?: string;
+      /** Add-on failures notify the billing contact without entering organization dunning. */
+      isAddon?: boolean;
     })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {

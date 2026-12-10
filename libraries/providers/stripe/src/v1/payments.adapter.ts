@@ -201,10 +201,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         if (!invoice.customer) {
           break;
         }
+        const subscriptionId = this._invoiceSubscriptionId(invoice);
+        const sub = subscriptionId
+          ? await this.stripe.subscriptions.retrieve(subscriptionId)
+          : null;
         events.push({
           type: 'payment.failed',
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
-          providerSubscriptionRef: this._invoiceSubscriptionId(invoice),
+          providerSubscriptionRef: subscriptionId,
+          isAddon: !!sub?.metadata?.addon,
         });
         break;
       }

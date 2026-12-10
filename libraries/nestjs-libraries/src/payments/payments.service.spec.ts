@@ -721,6 +721,42 @@ describe('dunning grace (F5)', () => {
     expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org-1', category: 'budget', link: 'https://app/billing' }));
   });
 
+  it('keeps a failed add-on invoice out of org grace while a failed base invoice opens it', async () => {
+    const addon = build();
+    addon.capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+
+    await expect(
+      addon.service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_addon',
+        isAddon: true,
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(addon.paymentEventRepository.getGracePeriod).not.toHaveBeenCalled();
+    expect(addon.paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(addon.subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(addon.notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: 'org-1', category: 'budget', link: 'https://app/billing' }),
+    );
+
+    const base = build();
+    base.capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+    await expect(
+      base.service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_base',
+        isAddon: false,
+      }),
+    ).resolves.toEqual({ ok: true, grace: true });
+    expect(base.paymentEventRepository.setGracePeriod).toHaveBeenCalledWith(
+      'cus_1',
+      'stripe',
+      expect.any(Date),
+    );
+  });
+
   it('ignores a delayed past_due snapshot processed after recovery', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'active' }));
