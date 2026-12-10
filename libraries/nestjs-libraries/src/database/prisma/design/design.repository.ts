@@ -213,8 +213,10 @@ export class DesignRepository {
   }
 
   softDelete(id: string, orgId: string) {
+    // `deletedAt: null` makes a repeat delete miss the row (Prisma P2025 → 404)
+    // instead of re-stamping deletedAt and pushing back version retention.
     return this._design.model.design.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }
