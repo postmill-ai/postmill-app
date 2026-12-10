@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
@@ -85,8 +85,11 @@ export const CommentInbox: FC = () => {
   // accumulates instead of swapping (the cursor never enters the SWR key).
   const [extraPages, setExtraPages] = useState<InboxResponse[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const filterGeneration = useRef(0);
 
   const updateFilters = useCallback((patch: Partial<ReplyFilters>) => {
+    filterGeneration.current += 1;
+    setExtraPages([]);
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -104,6 +107,8 @@ export const CommentInbox: FC = () => {
 
   const clearFilters = useCallback(() => {
     setSearch('');
+    filterGeneration.current += 1;
+    setExtraPages([]);
     setFilters((prev) => ({
       integrationIds: [],
       campaignIds: [],
@@ -151,11 +156,8 @@ export const CommentInbox: FC = () => {
 
   // Keep the sortBy filter in sync with the priority-sort toggle.
   useEffect(() => {
-    setFilters((prev) => ({
-      ...prev,
-      sortBy: prioritySort ? 'priority' : undefined,
-    }));
-  }, [prioritySort]);
+    updateFilters({ sortBy: prioritySort ? 'priority' : undefined });
+  }, [prioritySort, updateFilters]);
 
   // --- Filter option sources -------------------------------------------------
   const { data: integrationsData } = useIntegrationList();
@@ -220,11 +222,13 @@ export const CommentInbox: FC = () => {
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
+    const generation = filterGeneration.current;
     setLoadingMore(true);
     try {
       const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
+        if (generation !== filterGeneration.current) return;
         setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
