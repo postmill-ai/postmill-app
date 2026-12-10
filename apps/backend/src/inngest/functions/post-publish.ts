@@ -313,13 +313,14 @@ const runPostPublish = (postActivity: PostActivity) =>
               };
             });
             if (!refresh.refreshed) {
+              const isRoot = i === 0;
               await step.run('mark-error-refresh-failed', () =>
                 postActivity.changeState(
-                  postsList[0].id,
+                  isRoot ? postsList[0].id : postsList[i].id,
                   'ERROR',
                   organizationId,
                   err,
-                  postsList
+                  isRoot ? postsList : [postsList[i]]
                 )
               );
               return;
