@@ -811,7 +811,22 @@ export const createDesignerStore = (
       },
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
-        rawSet({ doc: nextDoc, isDirty: true, selectedClip: null, selectedClips: [] });
+        const { currentOutput, selectedClip, selectedClips } = get();
+        const vo = nextDoc.outputs[currentOutput] as VideoOutput | undefined;
+        const exists = (ref: { trackId: string; clipId: string }) =>
+          !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
+        const keptClips = selectedClips.filter(exists);
+        const keptPrimary = selectedClip?.outputIndex === currentOutput && exists(selectedClip);
+        rawSet({
+          doc: nextDoc,
+          isDirty: true,
+          selectedClips: keptClips,
+          selectedClip: keptPrimary
+            ? selectedClip
+            : keptClips.length
+              ? { outputIndex: currentOutput, ...keptClips[keptClips.length - 1] }
+              : null,
+        });
         reconcileBuffersWithDoc(nextDoc);
       },
       adoptPersistedDoc: (sentDoc, persistedDoc) => {
