@@ -148,6 +148,7 @@ const makeActivity = (over: any = {}) => {
     postComment: vi.fn(async () => [
       { postId: 'PLATFORMC', releaseURL: 'http://x/c' },
     ]),
+    postThreadFinisher: vi.fn(async () => []),
     updatePost: vi.fn(async () => {}),
     notifyPostPublished: vi.fn(async () => {}),
     notifyPostFailed: vi.fn(async () => {}),
@@ -314,6 +315,74 @@ describe('runPostPublish handler', () => {
     expect(refreshOut.expiresIn).toBe(3600);
     // the retry still publishes (re-reading the DB-persisted rotated token)
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['x', 'threads'])('publishes the %s thread finisher after the final normal reply', async (providerIdentifier) => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+      }),
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier,
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 30,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postThreadFinisher: vi.fn(async () => [
+        { postId: 'FINISHER', releaseURL: 'http://x/finisher' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postThreadFinisher).toHaveBeenCalledWith(
+      'PLATFORM123',
+      'PLATFORMC',
+      root.integration,
+      root
+    );
+    const stepIds = step.run.mock.calls.map(([id]) => id);
+    expect(stepIds.indexOf('post-thread-finisher')).toBeGreaterThan(
+      stepIds.indexOf('post-comment')
+    );
+    expect(stepIds.indexOf('post-thread-finisher')).toBeLessThan(
+      stepIds.indexOf('post-first-comment')
+    );
+  });
+
+  it('links a root-only thread finisher to the root post', async () => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postThreadFinisher).toHaveBeenCalledWith(
+      'PLATFORM123',
+      undefined,
+      root.integration,
+      root
+    );
   });
 
   it('2.3 — a mid-thread failure keeps the root PUBLISHED, notifies, and still sends webhooks', async () => {

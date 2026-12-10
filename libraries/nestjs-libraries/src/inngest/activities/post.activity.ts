@@ -412,6 +412,31 @@ export class PostActivity {
     );
   }
 
+  async postThreadFinisher(
+    postId: string,
+    lastPostId: string | undefined,
+    integration: Integration,
+    post: Post
+  ) {
+    const settings = JSON.parse(post.settings || '{}');
+    if (
+      !['x', 'threads'].includes(integration.providerIdentifier) ||
+      !settings.active_thread_finisher ||
+      typeof settings.thread_finisher !== 'string' ||
+      !settings.thread_finisher.trim()
+    ) {
+      return [];
+    }
+
+    return this.postComment(postId, lastPostId, integration, [
+      {
+        ...post,
+        content: settings.thread_finisher,
+        image: '[]',
+      },
+    ]);
+  }
+
   async postFirstComment(
     postId: string,
     integration: Integration,

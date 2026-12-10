@@ -18,10 +18,9 @@ export class XDto {
   __type?: string;
 
   // Thread finisher — the composer's ThreadFinisher registers these on the X
-  // settings form; they are persisted for upcoming publish support (nothing on
-  // the publish path reads them yet). Capped at the adapter's premium post
-  // limit (XProvider.maxLength: 4000 verified / 280 otherwise) since the
-  // finisher is meant to post as a standalone tweet.
+  // settings form; the publish workflow appends the finisher as a standalone
+  // reply. Capped at the adapter's premium post limit (XProvider.maxLength:
+  // 4000 verified / 280 otherwise).
   @IsOptional()
   @IsBoolean()
   active_thread_finisher?: boolean;
