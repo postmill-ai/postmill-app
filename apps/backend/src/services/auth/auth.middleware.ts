@@ -66,7 +66,7 @@ export class AuthMiddleware implements NestMiddleware {
       throw new HttpForbiddenException();
     }
 
-    const { user, org, impersonated } = result.context;
+    const { user, org, impersonated, sessionId } = result.context;
 
     // @ts-expect-error
     req.user = user;
@@ -80,11 +80,16 @@ export class AuthMiddleware implements NestMiddleware {
       return;
     }
 
-    // Sliding re-issue: if token is within 7 days of expiry, re-issue a new 30-day token.
+    // Sliding re-issue preserves the session binding. Legacy unbound tokens are
+    // left to their existing expiry instead of being renewed without a session.
     // Only the HTTP middleware re-issues; sockets do not.
     const expMs = result.context.expiresAt;
-    if (expMs && expMs * 1000 - Date.now() < 7 * 24 * 60 * 60 * 1000) {
-      const newJwt = AuthService.signJWT(user);
+    if (
+      sessionId &&
+      expMs &&
+      expMs * 1000 - Date.now() < 7 * 24 * 60 * 60 * 1000
+    ) {
+      const newJwt = AuthService.signJWT({ ...user, sid: sessionId });
       res.cookie('auth', newJwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         // Dev-only NOT_SECURED relaxation, same as removeAuth above.

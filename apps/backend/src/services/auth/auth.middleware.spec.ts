@@ -19,6 +19,7 @@ vi.mock('@postmill-ai/nestjs-libraries/services/exception.filter', () => ({
 }));
 
 import { AuthMiddleware, removeAuth } from './auth.middleware';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 
 type MockResponse = Response & {
@@ -121,6 +122,7 @@ describe('AuthMiddleware', () => {
       process.env.NOT_SECURED = originalNotSecured;
     }
     process.env.NODE_ENV = originalNodeEnv;
+    vi.restoreAllMocks();
   });
 
   it('throws HttpForbiddenException and clears the auth cookie when no auth is present', async () => {
@@ -213,12 +215,14 @@ describe('AuthMiddleware', () => {
   it('re-issues the auth cookie with Secure flags in production even when NOT_SECURED is set', async () => {
     process.env.NOT_SECURED = 'true';
     process.env.NODE_ENV = 'production';
+    const signJWT = vi.spyOn(AuthService, 'signJWT').mockReturnValue('renewed-jwt');
     resolver.resolve.mockResolvedValue({
       ok: true,
       context: {
         user: { id: 'user-1' },
         org: { id: 'org-1' },
         impersonated: false,
+        sessionId: 'session-1',
         expiresAt: Math.floor(Date.now() / 1000),
       },
     });
@@ -228,9 +232,12 @@ describe('AuthMiddleware', () => {
     await middleware.use(req, res, next);
 
     expect(next).toHaveBeenCalledTimes(1);
+    expect(signJWT).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1', sid: 'session-1' }),
+    );
     expect(res.cookie).toHaveBeenCalledWith(
       'auth',
-      expect.any(String),
+      'renewed-jwt',
       expect.objectContaining({ secure: true, httpOnly: true, sameSite: 'none' })
     );
     // Sliding re-issue also rotates the CSRF token.
@@ -239,6 +246,25 @@ describe('AuthMiddleware', () => {
       expect.any(String),
       expect.objectContaining({ secure: true, sameSite: 'none' })
     );
+  });
+
+  it('does not sliding-renew a legacy token with no session binding', async () => {
+    resolver.resolve.mockResolvedValue({
+      ok: true,
+      context: {
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        impersonated: false,
+        expiresAt: Math.floor(Date.now() / 1000),
+      },
+    });
+    const req = mockReq({ headers: { auth: 'legacy-jwt' } });
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.cookie).not.toHaveBeenCalled();
   });
 
   it('skips re-issue entirely for impersonated contexts', async () => {

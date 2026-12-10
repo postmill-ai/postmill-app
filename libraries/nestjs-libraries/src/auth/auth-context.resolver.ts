@@ -36,6 +36,7 @@ export interface ResolvedAuthContext {
    * transports can perform sliding re-issue without verifying twice.
    */
   expiresAt?: number;
+  sessionId?: string;
   /**
    * True when the caller is a super-admin impersonating another user/org.
    * HTTP middleware uses this to skip sliding JWT re-issue (the original
@@ -72,9 +73,12 @@ export class AuthContextResolver {
       return { ok: false, reason: 'missing_auth' };
     }
 
-    let payload: (User & { exp?: number }) | null;
+    let payload: (User & { exp?: number; sid?: string }) | null;
     try {
-      payload = AuthService.verifyJWT(input.jwt) as (User & { exp?: number }) | null;
+      payload = AuthService.verifyJWT(input.jwt) as (User & {
+        exp?: number;
+        sid?: string;
+      }) | null;
     } catch {
       return { ok: false, reason: 'invalid_jwt' };
     }
@@ -85,6 +89,18 @@ export class AuthContextResolver {
     // or foreign token.
     if (!payload?.id || typeof payload.exp !== 'number') {
       return { ok: false, reason: 'invalid_jwt' };
+    }
+
+    if (payload.sid) {
+      const session = await this._users.getSessionById(payload.sid);
+      if (
+        !session ||
+        session.userId !== payload.id ||
+        session.revokedAt ||
+        session.expiresAt <= new Date()
+      ) {
+        return { ok: false, reason: 'invalid_jwt' };
+      }
     }
 
     let user: User | null = await this._users.getUserById(payload.id);
@@ -137,6 +153,7 @@ export class AuthContextResolver {
         isSuperAdmin,
         roleKey,
         expiresAt: payload.exp,
+        sessionId: payload.sid,
         impersonated,
       },
     };

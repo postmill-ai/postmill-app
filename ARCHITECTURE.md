@@ -347,9 +347,11 @@ Function table and per-function detail: `agents/jobs.md`.
   `tokenHash`, never the raw token); refresh rotates `tokenHash`; presenting a rotated-out
   hash revokes the live session (reuse detection); logout sets `revokedAt`.
   Access token: JWT HS256, verification pins `algorithms: ['HS256']`
-  (`libraries/helpers/src/auth/auth.service.ts`), new tokens carry `exp` with sliding
-  renewal and session-auth verify sites require `exp` (exp-less session tokens are
-  rejected). `/user/sessions` lists active devices.
+  (`libraries/helpers/src/auth/auth.service.ts`), new browser tokens carry `exp` and
+  the backing session ID (`sid`). Auth-context resolution rejects revoked, expired,
+  missing, or wrong-user sessions; sliding renewal preserves `sid`. Legacy unbound
+  tokens expire at their existing `exp` without sliding renewal, and exp-less session
+  tokens are rejected. `/user/sessions` lists active devices.
 - **Platform auth providers:** `AuthProviderConfig` stores platform-wide login-provider
   configs (encrypted at rest), managed by a **separate administration app** (distinct repo).
   This repo only reads them: `AuthProviderManager`

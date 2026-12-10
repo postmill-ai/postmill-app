@@ -159,10 +159,15 @@ describe('AuthService (backend)', () => {
   // ── Sessions ──
 
   describe('createSession', () => {
-    it('stores only the sha256 hash and returns the raw token', async () => {
-      const raw = await service.createSession('user-1', '1.2.3.4', 'UA');
+    it('stores only the sha256 hash and returns the raw token with its session ID', async () => {
+      const { refreshToken: raw, sessionId } = await service.createSession(
+        'user-1',
+        '1.2.3.4',
+        'UA'
+      );
 
       expect(raw).toMatch(/^[0-9a-f]{128}$/); // 64 random bytes, hex
+      expect(sessionId).toBe('session-1');
       expect(usersService.createSession).toHaveBeenCalledTimes(1);
 
       const stored = usersService.createSession.mock.calls[0][0];
@@ -178,7 +183,7 @@ describe('AuthService (backend)', () => {
     it('generates a unique token per session', async () => {
       const a = await service.createSession('user-1', 'ip', 'ua');
       const b = await service.createSession('user-1', 'ip', 'ua');
-      expect(a).not.toBe(b);
+      expect(a.refreshToken).not.toBe(b.refreshToken);
     });
   });
 
@@ -202,6 +207,9 @@ describe('AuthService (backend)', () => {
         sha256(oldToken)
       );
       expect(result.jwt).toBe('jwt:user-1');
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
       expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
       expect(result.refreshToken).not.toBe(oldToken);
 
@@ -623,6 +631,9 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.not.objectContaining({ password: expect.anything() })
       );
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
     });
   });
 
@@ -1021,11 +1032,12 @@ describe('AuthService (backend)', () => {
   });
 
   describe('activate', () => {
-    it('activates a pending user and returns a fresh jwt', async () => {
+    it('activates a pending user and returns a fresh session-bound jwt', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        sid: 'session-1',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
 
@@ -1037,6 +1049,10 @@ describe('AuthService (backend)', () => {
       // verified activation payload, whose exp claim makes sign({expiresIn})
       // throw (live-probed 500 on prod before this fix).
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
+        'sid',
+        'session-1'
+      );
     });
 
     it('returns false when the account was already activated meanwhile', async () => {
@@ -1185,10 +1201,15 @@ describe('AuthService (backend)', () => {
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
-      expect(await service.checkExists('GITHUB', 'code')).toEqual({
+      const result = await service.checkExists('GITHUB', 'code');
+      expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
       });
+      expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {
