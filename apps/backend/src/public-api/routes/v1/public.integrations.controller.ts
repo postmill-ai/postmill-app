@@ -172,10 +172,20 @@ export class PublicIntegrationsController {
     );
   }
 
+  @Get('/find-slot')
+  async findSlot(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return {
+      date: await this._postsService.findFreeDateTime(org.id, {
+        integrationIds: undefined,
+      }),
+    };
+  }
+
   @Get('/find-slot/:id')
   async findSlotIntegration(
     @GetOrgFromRequest() org: Organization,
-    @Param('id') id?: string
+    @Param('id') id: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return {
