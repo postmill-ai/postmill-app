@@ -119,6 +119,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   const isVideo = store((state) => state.doc.mode === 'video');
   const currentPage = store((state) => state.currentPage);
   const opacityInputRef = useRef<HTMLInputElement>(null);
+  const opacityEdited = useRef(false);
   const elements: DesignerElement[] = output ? pageChildren(output, currentPage) : [];
   const selectedEls = elements.filter((element) => selectedIds.includes(element.id));
   const hasSelection = selectedEls.length > 0;
@@ -178,8 +179,10 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   };
 
   const commitOpacity = () => {
+    const edited = opacityEdited.current;
+    opacityEdited.current = false;
     const raw = (opacityInputRef.current?.value ?? '').trim();
-    if (!raw || selectionReason) return;
+    if (!edited || !raw || selectionReason) return;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return;
     const value = Math.max(0, Math.min(100, parsed)) / 100;
@@ -218,6 +221,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
             ref={opacityInputRef}
             defaultValue={selectedOpacity}
             disabled={!!selectionReason}
+            onChange={() => {
+              opacityEdited.current = true;
+            }}
             onBlur={commitOpacity}
             onKeyDown={(event) => {
               if (event.key === 'Enter') commitOpacity();
