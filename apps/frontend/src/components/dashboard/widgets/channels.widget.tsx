@@ -90,7 +90,7 @@ export const ChannelsWidget: FC = () => {
   );
 
   if (isLoading) return <TabSkeleton variant="list" />;
-  if (error && !data) {
+  if (error && !integrations.length) {
     return (
       <ErrorState
         title={t('failed_to_load_channels', 'Failed to load channels')}

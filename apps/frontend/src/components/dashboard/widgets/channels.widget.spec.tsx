@@ -128,7 +128,7 @@ describe('ChannelsWidget', () => {
 
   it('shows a retryable error instead of an empty account after an initial failure', () => {
     mocks.integrationResult = {
-      data: undefined,
+      data: [],
       error: new Error('Failed to load channels'),
       isLoading: false,
       mutate: mocks.mutate,
