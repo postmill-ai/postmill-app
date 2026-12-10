@@ -104,7 +104,10 @@ Deep tour of the libraries: `agents/libraries.md`.
    `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
    5 seconds → force remaining HTTP connections → `app.close()` (then Redis/Prisma).
-7. Socket.IO `IoAdapter` on the same HTTP server (`/collaboration`, `/ai-designer` namespaces).
+7. Socket.IO `IoAdapter` on the same HTTP server (`/ai-designer` namespace; its Engine.IO
+   handshake is at `/socket.io/`, or `<backend path>/socket.io/` behind a path-prefixed proxy).
+   Collaboration is a separate plain `ws` server on that HTTP server at the `/collaboration`
+   HTTP path — not a Socket.IO namespace.
 8. `await startMcp(app)` — MCP server (`@postmill-ai/nestjs-libraries/chat/start.mcp`).
 9. Global `ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })`
    — unknown DTO fields are rejected; declare new optional fields on the DTO.
