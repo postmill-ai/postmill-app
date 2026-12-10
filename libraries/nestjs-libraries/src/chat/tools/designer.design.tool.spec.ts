@@ -65,6 +65,7 @@ const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
 describe('DesignerDesignTool', () => {
   let designerDocService: DesignerDocService;
   let designService: {
+    getDesign: ReturnType<typeof vi.fn>;
     instantiateTemplate: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
@@ -83,6 +84,7 @@ describe('DesignerDesignTool', () => {
   beforeEach(() => {
     designerDocService = new DesignerDocService();
     designService = {
+      getDesign: vi.fn(),
       instantiateTemplate: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
@@ -173,6 +175,63 @@ describe('DesignerDesignTool', () => {
 
     const payload = designService.updateDesign.mock.calls[0][2];
     expect(payload).not.toHaveProperty('name');
+  });
+
+  it('preserves the existing document for a name-only update', async () => {
+    const existingDoc = makeImageDoc();
+    designService.getDesign.mockResolvedValue({ id: 'd3', doc: existingDoc });
+    designService.updateDesign.mockResolvedValue({ id: 'd3' });
+
+    const t = tool.run();
+    const res = await t.execute(
+      { name: 'Renamed', designId: 'd3' } as any,
+      makeContext() as any
+    );
+
+    expect(designService.getDesign).toHaveBeenCalledWith('org-1', 'd3');
+    const payload = designService.updateDesign.mock.calls[0][2];
+    expect(payload.name).toBe('Renamed');
+    expect(payload.doc.outputs[0].children).toHaveLength(1);
+    expect(payload.doc.outputs[0].children[0].text).toBe('Hello');
+    expect(res.designId).toBe('d3');
+  });
+
+  it('applies ops to the loaded existing document', async () => {
+    designService.getDesign.mockResolvedValue({ id: 'd3', doc: makeImageDoc() });
+    designService.updateDesign.mockResolvedValue({ id: 'd3' });
+
+    const t = tool.run();
+    await t.execute(
+      {
+        designId: 'd3',
+        ops: [{
+          op: 'updateElement',
+          outputIndex: 0,
+          elementId: 'el-1',
+          patch: { text: 'Updated existing text' },
+          scope: 'format-only',
+        }],
+      } as any,
+      makeContext() as any
+    );
+
+    const payload = designService.updateDesign.mock.calls[0][2];
+    expect(payload.doc.outputs[0].children).toHaveLength(1);
+    expect(payload.doc.outputs[0].children[0].text).toBe('Updated existing text');
+  });
+
+  it('returns not found without persisting when the existing design is unavailable', async () => {
+    designService.getDesign.mockResolvedValue(null);
+
+    const t = tool.run();
+    const res = await t.execute(
+      { name: 'Renamed', designId: 'missing' } as any,
+      makeContext() as any
+    );
+
+    expect(res).toEqual(expect.objectContaining({ error: 'Design not found', code: 404 }));
+    expect(designService.updateDesign).not.toHaveBeenCalled();
+    expect(designService.createDesign).not.toHaveBeenCalled();
   });
 
   it('does not null out previewFileId when updating a video-mode design', async () => {

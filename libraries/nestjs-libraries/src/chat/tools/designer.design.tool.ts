@@ -1,7 +1,7 @@
 import { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
@@ -78,6 +78,10 @@ Prefer the generateImageTool first if you only need a single image; use this too
             doc = await this._designService.instantiateTemplate(org.id, inputData.templateId);
           } else if (inputData.doc) {
             doc = this._designerDocService.validateStrict(inputData.doc);
+          } else if (inputData.designId) {
+            const existing = await this._designService.getDesign(org.id, inputData.designId);
+            if (!existing) throw new NotFoundException('Design not found');
+            doc = this._designerDocService.validateStrict(existing.doc);
           } else {
             doc = createBlankDoc();
           }
