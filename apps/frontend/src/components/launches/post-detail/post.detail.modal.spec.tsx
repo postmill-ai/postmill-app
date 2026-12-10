@@ -1053,6 +1053,40 @@ describe('PostDetailModal', () => {
       ).toBe(false);
     });
 
+    it('edits the selected channel instead of the originally opened post', () => {
+      const onEdit = vi.fn();
+      stubData({
+        postData: draftPostData(),
+        groupData: {
+          group: 'group-1',
+          posts: [
+            draftPostData().posts[0],
+            {
+              ...draftPostData().posts[0],
+              id: 'post-9',
+              content: 'Second channel draft',
+              integration: {
+                id: 'int-9',
+                name: 'Second Bakery',
+                providerIdentifier: 'instagram',
+              },
+            },
+          ],
+        },
+      });
+      render(<PostDetailModal postId="post-1" onEdit={onEdit} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: /Second Bakery/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Edit draft' }));
+
+      expect(onEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'post-9',
+          integration: expect.objectContaining({ id: 'int-9' }),
+        }),
+      );
+    });
+
     it('schedules through the existing status endpoint and closes on success', async () => {
       stubData({ postData: draftPostData() });
       render(<PostDetailModal postId="post-1" />);

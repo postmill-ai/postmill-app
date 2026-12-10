@@ -20,6 +20,7 @@ export default function EditPostPage() {
   const router = useRouter();
   const t = useT();
   const groupId = params.id as string;
+  const postId = searchParams.get('postId');
   const timezoneParam = searchParams.get('timezone');
   const timezone =
     timezoneParam && isValidTimezone(timezoneParam)
@@ -54,7 +55,7 @@ export default function EditPostPage() {
   );
 
   const { data: postData, isLoading: postLoading } = useSWR(
-    groupId ? `/posts/group/${groupId}` : null,
+    postId ? `/posts/${postId}` : groupId ? `/posts/group/${groupId}` : null,
     loadPost,
     {
       revalidateOnFocus: false,

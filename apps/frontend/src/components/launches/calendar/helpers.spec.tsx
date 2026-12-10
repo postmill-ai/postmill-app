@@ -9,11 +9,12 @@ dayjs.extend(utc);
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openModal: vi.fn(),
+  push: vi.fn(),
   composerProps: undefined as any,
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -32,6 +33,7 @@ vi.mock('./context', () => ({
     integrations: [],
     posts: [],
     reloadCalendarView: vi.fn(),
+    timezone: 'UTC',
   }),
 }));
 
@@ -134,5 +136,17 @@ describe('usePostActions duplicate date', () => {
 
     expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
     expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
+  });
+});
+
+describe('usePostActions edit', () => {
+  it('includes the selected post ID in the edit route', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.editPost(sourcePost, false)();
+
+    expect(mocks.push).toHaveBeenCalledWith(
+      '/posts/post/group-1?timezone=UTC&postId=post-1'
+    );
   });
 });

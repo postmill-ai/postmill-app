@@ -13,10 +13,11 @@ const fetchMock = vi.fn();
 const composerPropsMock = vi.fn();
 const addChannelMock = vi.fn();
 const hasPermissionMock = vi.fn(() => true);
+const searchParamsMock = vi.fn<(key: string) => string | null>();
 
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'group-1' }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: searchParamsMock }),
   useRouter: () => ({ push: pushMock }),
 }));
 
@@ -94,6 +95,7 @@ const validGroup = {
 describe('EditPostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    searchParamsMock.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -110,6 +112,36 @@ describe('EditPostPage', () => {
     stubGroup(true, validGroup);
     renderPage();
     expect(await screen.findByTestId('composer')).toBeTruthy();
+  });
+
+  it('loads the selected post when the edit URL includes a post ID', async () => {
+    searchParamsMock.mockImplementation((key) =>
+      key === 'postId' ? 'post-2' : null
+    );
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/integrations/list') {
+        return response(true, {
+          integrations: [{ id: 'channel-1' }, { id: 'channel-2' }],
+        });
+      }
+      if (path === '/posts/post-2') {
+        return response(true, {
+          ...validGroup,
+          integration: 'channel-2',
+          posts: [{ ...validGroup.posts[0], id: 'post-2' }],
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderPage();
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith('/posts/post-2');
+    expect(fetchMock).not.toHaveBeenCalledWith('/posts/group/group-1');
+    expect(composerPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ integrations: [{ id: 'channel-2' }] })
+    );
   });
 
   it('opens an undated channel-less draft without requiring channels', async () => {
