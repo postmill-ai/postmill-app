@@ -1,13 +1,19 @@
-import { IsDefined, IsOptional, IsString, IsUrl } from 'class-validator';
+import { IsDefined, IsOptional, IsString, IsUrl, ValidateIf } from 'class-validator';
 
 export class TokenExchangeDto {
   @IsString()
   @IsDefined()
   grant_type: string;
 
+  @ValidateIf((body: TokenExchangeDto) => body.grant_type === 'authorization_code')
   @IsString()
   @IsDefined()
-  code: string;
+  code?: string;
+
+  @ValidateIf((body: TokenExchangeDto) => body.grant_type === 'refresh_token')
+  @IsString()
+  @IsDefined()
+  refresh_token?: string;
 
   @IsString()
   @IsDefined()
