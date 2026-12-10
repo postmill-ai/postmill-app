@@ -108,7 +108,7 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
       credentials: Object.values(state.credentials).some((v) => v)
         ? state.credentials
         : undefined,
-      customDomain: state.extra.customDomain || undefined,
+      customDomain: state.extra.customDomain ?? undefined,
       extraConfig:
         state.extra.clientId || state.extra.clientSecret
           ? {
