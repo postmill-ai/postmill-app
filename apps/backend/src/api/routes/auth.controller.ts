@@ -325,10 +325,7 @@ export class AuthController {
       );
       return {
         success: false,
-        message:
-          e?.message === 'Account is already activated'
-            ? 'Account is already activated'
-            : 'Resend activation failed',
+        message: 'Resend activation failed',
       };
     }
   }

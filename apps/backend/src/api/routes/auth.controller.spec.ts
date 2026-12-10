@@ -296,19 +296,6 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).not.toHaveBeenCalled();
     });
 
-    it('preserves the already-active resend outcome', async () => {
-      const { controller } = makeController({
-        authService: {
-          resendActivationEmail: vi.fn().mockRejectedValue(new Error('Account is already activated')),
-        } as any,
-      });
-
-      await expect(controller.resendActivation({ email: 'a@b.com' } as any)).resolves.toEqual({
-        success: false,
-        message: 'Account is already activated',
-      });
-    });
-
     it('keeps other resend failures generic', async () => {
       const { controller } = makeController({
         authService: {
