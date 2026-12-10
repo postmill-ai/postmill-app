@@ -11,6 +11,9 @@ export interface ProviderCapability {
   refreshToken: boolean;
   watchlist: boolean;
   deletePost?: boolean;
+  // Scheduled children are comment objects attached to the root, not standalone
+  // posts whose own IDs can be used by comment-sync and analytics polling.
+  threadChildrenAreComments?: boolean;
   // Whether the provider's markdown/html editor supports rich-text block/link
   // constructs (links, bullets, headings). Optional: absent means supported —
   // only set `false` for a provider whose editor lacks them (e.g. telegram's
@@ -69,6 +72,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'linkedin': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: true,
     comments: true,
@@ -83,6 +87,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'linkedin-page': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: true,
     comments: true,
@@ -97,6 +102,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'reddit': {
+    threadChildrenAreComments: true,
     deletePost: true,
     // `analytics: true` here means "the provider feeds the analytics surface"
     // — post-level only (score / upvote ratio / comments via postAnalytics());
@@ -116,6 +122,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'instagram': {
+    threadChildrenAreComments: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -129,6 +136,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'instagram-standalone': {
+    threadChildrenAreComments: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -142,6 +150,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'facebook': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: true,
     comments: true,
@@ -446,6 +455,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'lemmy': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: false,
@@ -502,6 +512,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'vk': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: false,
@@ -582,6 +593,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'moltbook': {
+    threadChildrenAreComments: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -595,6 +607,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'whop': {
+    threadChildrenAreComments: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -608,6 +621,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'skool': {
+    threadChildrenAreComments: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -662,6 +676,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'peertube': {
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: false,
@@ -676,3 +691,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
 };
+
+export const PARENT_COMMENT_PROVIDER_IDS = Object.entries(PROVIDER_CAPABILITIES)
+  .filter(([, capabilities]) => capabilities.threadChildrenAreComments)
+  .map(([providerId]) => providerId);
