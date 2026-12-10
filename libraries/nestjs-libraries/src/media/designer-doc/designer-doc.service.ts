@@ -26,7 +26,7 @@ import {
 } from './designer-doc-ops.schema';
 import { DesignerDocOpError } from './designer-doc.errors';
 import { MAX_OPS_PER_REQUEST } from './designer-doc.limits';
-import { seedCopy, seedChildren } from './seed-copy';
+import { resizeImageOutput, seedChildren } from './seed-copy';
 import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
@@ -382,17 +382,11 @@ export class DesignerDocService {
           );
           return { ...doc, outputs } as DesignerDoc;
         }
-        const outputs = doc.outputs.map((out, i) => {
-          if (i !== op.outputIndex || !isImageOutput(out)) return out;
-          const updated: DesignerOutput = {
-            ...out,
-            width: op.width,
-            height: op.height,
-          };
-          if (op.formatId !== undefined) updated.formatId = op.formatId;
-          if (op.name !== undefined) updated.name = op.name;
-          return updated;
-        });
+        const outputs = doc.outputs.map((out, i) =>
+          i === op.outputIndex && isImageOutput(out)
+            ? resizeImageOutput(out, op.width, op.height, op.formatId, op.name)
+            : out
+        );
         return { ...doc, outputs } as DesignerDoc;
       }
 

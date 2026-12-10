@@ -1501,6 +1501,51 @@ describe('DesignerDocService', () => {
     expect(srcClip.originId).toBe(srcClip.id);
   });
 
+  it('resizeOutput reflows static page 1 and later pages onto the new canvas', () => {
+    const anchoredShape = (id: string) => ({
+      id,
+      type: 'shape' as const,
+      shape: 'rect' as const,
+      x: 800,
+      y: 880,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+      anchor: 'bottom-right' as const,
+    });
+    const doc = createBlankDoc();
+    const output = doc.outputs[0] as any;
+    output.children = [anchoredShape('shape-page-1')];
+    output.pages = [{ id: 'page-2', children: [anchoredShape('shape-page-2')] }];
+
+    const result = makeService().applyOps(doc, [
+      {
+        op: 'resizeOutput',
+        outputIndex: 0,
+        width: 1080,
+        height: 1920,
+        formatId: 'custom-tall',
+        name: 'Tall',
+      },
+    ]);
+
+    const resized = result.outputs[0] as any;
+    const page1 = resized.children[0];
+    const page2 = resized.pages[0].children[0];
+    expect(resized).toMatchObject({ width: 1080, height: 1920, formatId: 'custom-tall', name: 'Tall' });
+    expect(page1.y).not.toBe(880);
+    expect(page2.y).not.toBe(880);
+    expect(page2.x).toBe(page1.x);
+    expect(page2.y).toBe(page1.y);
+    expect(page2.width).toBe(page1.width);
+    expect(page2.height).toBe(page1.height);
+    expect(page1.x + page1.width).toBeGreaterThan(1080 * 0.9);
+    expect(page1.y + page1.height).toBeGreaterThan(1920 * 0.9);
+  });
+
   it('resizeOutput reflows a video output in place and rejects a bad index', () => {
     const doc = videoDoc();
     const result = makeService().applyOps(doc, [
