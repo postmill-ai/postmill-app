@@ -30,7 +30,8 @@ vi.mock('swr', () => ({
   default: vi.fn(),
 }));
 
-vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
+vi.mock('@postmill-ai/frontend/components/analytics/kit/states', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@postmill-ai/frontend/components/analytics/kit/states')>()),
   TabSkeleton: ({ variant }: { variant: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
@@ -80,6 +81,22 @@ describe('ScheduleTimeline', () => {
     const skeleton = screen.getByTestId('tab-skeleton');
     expect(skeleton).toBeTruthy();
     expect(skeleton.getAttribute('data-variant')).toBe('list');
+  });
+
+  it('renders an error with retry when the request fails without cached data', () => {
+    const mutate = vi.fn();
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load schedule'),
+      isLoading: false,
+      mutate,
+    });
+
+    render(<ScheduleTimeline />);
+
+    expect(screen.getByText('Something went wrong')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('renders the empty state when there are no schedule days', () => {
