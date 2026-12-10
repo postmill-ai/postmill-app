@@ -5,6 +5,7 @@ const {
   redisStore,
   getAllowedSocialsIntegrations,
   getSocialIntegration,
+  getSocialIntegrationUnchecked,
   requireClientInformation,
   createOrUpdateIntegration,
   getIntegrationById,
@@ -18,6 +19,7 @@ const {
   redisStore: new Map<string, string>(),
   getAllowedSocialsIntegrations: vi.fn(),
   getSocialIntegration: vi.fn(),
+  getSocialIntegrationUnchecked: vi.fn(),
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
   getIntegrationById: vi.fn(),
@@ -45,6 +47,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
   IntegrationManager: class {
     getAllowedSocialsIntegrations = getAllowedSocialsIntegrations;
     getSocialIntegration = getSocialIntegration;
+    getSocialIntegrationUnchecked = getSocialIntegrationUnchecked;
     requireClientInformation = requireClientInformation;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
     getSocialProviderName = () => 'Test Provider';
@@ -502,6 +505,7 @@ describe('NoAuthIntegrationsController channel egress', () => {
     organizationId: 'org-1',
     providerConfigId: 'cfg-1',
     providerIdentifier: 'testprovider',
+    providerVersion: 'v1',
     internalId: authDetails.id,
     token: 'token-1',
     refreshToken: 'refresh-token',
@@ -513,6 +517,7 @@ describe('NoAuthIntegrationsController channel egress', () => {
     vi.clearAllMocks();
     getAllowedSocialsIntegrations.mockReturnValue(['testprovider']);
     getSocialIntegration.mockResolvedValue(provider);
+    getSocialIntegrationUnchecked.mockReturnValue(provider);
     requireClientInformation.mockResolvedValue({});
     getOrgById.mockResolvedValue({ id: 'org-1', isTrailing: false });
     createOrUpdateIntegration.mockResolvedValue(integration);
@@ -678,4 +683,70 @@ describe('NoAuthIntegrationsController channel egress', () => {
       }
     }
   );
+
+  const extensionRefreshPayload = {
+    integrationId: integration.id,
+    organizationId: integration.organizationId,
+    internalId: integration.internalId,
+    provider: 'testprovider',
+  };
+  const extensionRefreshBody = {
+    jwt: 'extension-jwt',
+    cookies: Buffer.from(JSON.stringify({ cookie: 'value' })).toString('base64'),
+  } as any;
+  const acceptExtensionJwt = () =>
+    vi.spyOn(AuthService, 'verifyJWT').mockReturnValue(extensionRefreshPayload);
+
+  it('resolves the stored adapter without the new-connection enablement gate', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await controller.extensionRefreshCookies(extensionRefreshBody);
+
+      // Skool has no env app, so the gated lookup would 404 before
+      // authenticate. Refresh an existing row through the unchecked path,
+      // pinned to the version stored on the integration.
+      expect(getSocialIntegrationUnchecked).toHaveBeenCalledWith(
+        'testprovider',
+        'v1'
+      );
+      expect(getSocialIntegration).not.toHaveBeenCalled();
+      expect(provider.authenticate).toHaveBeenCalledTimes(1);
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('still rejects a non-extension provider as a 400', async () => {
+    const provider = makeProvider({ isChromeExtension: false });
+    const { controller } = build(false, provider);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 400 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('returns 404 when the stored adapter is unknown or retired', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    getSocialIntegrationUnchecked.mockReturnValue(undefined);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
 });
