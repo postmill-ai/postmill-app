@@ -981,11 +981,10 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   }, [store]);
 
   const startVideoRender = useCallback(async (retryOutputs?: DesignerDoc['outputs']) => {
-    // A retry keeps the completed renders and re-enqueues only what failed (or
-    // never started) — re-rendering a completed output would charge a second
-    // video_export credit for an artifact the user already has.
+    // Re-rendering an accepted output would charge a second video_export
+    // credit, so retry replaces only failed outputs and keeps every other job.
     const keptJobs = retryOutputs
-      ? renderJobsRef.current.filter((j) => j.status === 'completed')
+      ? renderJobsRef.current.filter((j) => j.status !== 'failed')
       : [];
     if (!retryOutputs) setRenderJobs([]);
     setIsEnqueuing(true);
@@ -1004,66 +1003,66 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           chosenFormat === 'webp-animated'
             ? chosenFormat
             : videoFormat;
-        const res = await fetch('/media/designs/render-video', {
-          method: 'POST',
-          body: JSON.stringify({
-            composition,
-            // The DOC index, not the index in this (possibly filtered) render
-            // list — a subset render used to mislabel every job after the gap.
-            outputIndex: doc.outputs.indexOf(composition),
+        const outputName = composition.name || composition.formatId || `output_${i + 1}`;
+        try {
+          const res = await fetch('/media/designs/render-video', {
+            method: 'POST',
+            body: JSON.stringify({
+              composition,
+              // The DOC index, not the index in this (possibly filtered) render
+              // list — a subset render used to mislabel every job after the gap.
+              outputIndex: doc.outputs.indexOf(composition),
+              format: outputFormat,
+              quality: videoQuality === 'high' ? 1 : videoQuality === 'medium' ? 0.7 : 0.4,
+              bitrateKbps: videoBitrateKbps,
+              scale: videoScale !== 1 ? videoScale : undefined,
+              fps: videoFps || undefined,
+              normalizeLoudness: normalizeLoudness || undefined,
+              posterUrl: posterUrl || undefined,
+              posterTimeMs,
+              folderId: selectedFolderId || undefined,
+              sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
+            }),
+          });
+          if (!res.ok) {
+            // Surface the server's real reason (402 billing / 400 validation /
+            // 409 { error }) instead of a bare "failed to enqueue".
+            const reason = await readErrorMessage(
+              res,
+              t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
+                name: outputName,
+              })
+            );
+            toaster.show(reason, 'warning');
+            jobs.push({
+              id: '', outputId: composition.id, outputName, format: outputFormat,
+              status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: reason,
+            });
+            continue;
+          }
+          const { id } = await res.json();
+          jobs.push({
+            id,
+            outputId: composition.id,
+            outputName,
             format: outputFormat,
-            quality: videoQuality === 'high' ? 1 : videoQuality === 'medium' ? 0.7 : 0.4,
-            bitrateKbps: videoBitrateKbps,
-            scale: videoScale !== 1 ? videoScale : undefined,
-            fps: videoFps || undefined,
-            normalizeLoudness: normalizeLoudness || undefined,
-            posterUrl: posterUrl || undefined,
-            posterTimeMs,
-            folderId: selectedFolderId || undefined,
-            sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
-          }),
-        });
-        if (!res.ok) {
-          // Surface the server's real reason (402 billing / 400 validation /
-          // 409 { error }) instead of a bare "failed to enqueue".
-          const reason = await readErrorMessage(
-            res,
-            t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
-              name: composition.name || composition.formatId,
-            })
-          );
-          toaster.show(reason, 'warning');
-          continue;
+            status: 'rendering',
+            progress: 0,
+            artifactUrl: null,
+            thumbnailUrl: null,
+            error: '',
+          });
+        } catch (err) {
+          jobs.push({
+            id: '', outputId: composition.id, outputName, format: outputFormat,
+            status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null,
+            error: (err as Error).message || t('designer_failed_to_start_render', 'Failed to start render'),
+          });
         }
-        const { id } = await res.json();
-        jobs.push({
-          id,
-          outputId: composition.id,
-          outputName: composition.name || composition.formatId || `output_${i + 1}`,
-          format: outputFormat,
-          status: 'rendering',
-          progress: 0,
-          artifactUrl: null,
-          thumbnailUrl: null,
-          error: '',
-        });
-      }
-
-      if (jobs.length === 0) {
-        if (keptJobs.length > 0) {
-          // Every retry failed to enqueue — keep the completed renders usable.
-          setRenderJobs(keptJobs);
-          setStep('video-rendering');
-          return;
-        }
-        setRenderJobs([{ id: '', outputId: '', outputName: '', format: videoFormat, status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: t('designer_no_video_renders_could_be_enqueued', 'No video renders could be enqueued') }]);
-        return;
       }
 
       setRenderJobs([...keptJobs, ...jobs]);
       setStep('video-rendering');
-    } catch (err) {
-      setRenderJobs([...keptJobs, { id: '', outputId: '', outputName: '', format: videoFormat, status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: (err as Error).message || t('designer_failed_to_start_render', 'Failed to start render') }]);
     } finally {
       setIsEnqueuing(false);
     }
