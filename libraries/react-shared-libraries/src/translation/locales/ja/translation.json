@@ -4215,6 +4215,7 @@
   "save_blocked_off_brand": "保存がブロックされました：ブランド外の要素が検出されました。修正するか、管理者オーバーライドを使用してください。",
   "design_saved": "デザインを保存しました",
   "saved_as_template": "テンプレートとして保存しました",
+  "new_template_created_original_unavailable": "元のテンプレートは利用できなくなったため、新しいテンプレートを作成しました。",
   "failed_to_save_as_template": "テンプレートとしての保存に失敗しました",
   "could_not_add_media_to_timeline": "メディアをタイムラインに追加できませんでした",
   "discard_unsaved_changes_confirm": "未保存の変更を破棄しますか？現在のデザインは置き換えられます。",

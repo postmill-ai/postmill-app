@@ -151,7 +151,7 @@ const renderDesigner = (showStart = false) =>
     </SWRConfig>
   );
 
-describe('Designer app-root modals', () => {
+describe('Designer app-root behavior', () => {
   beforeEach(() => {
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
@@ -296,6 +296,40 @@ describe('Designer app-root modals', () => {
       'warning'
     );
     expect(screen.queryByRole('dialog', { name: 'Bulk Create' })).toBeNull();
+  });
+
+  it('creates and remembers a new template when the saved template is no longer available', async () => {
+    renderDesigner();
+    const store = mocks.store!;
+    act(() => {
+      store.getState().setMode('video');
+      store.getState().setTemplateId('deleted-template');
+    });
+    mocks.fetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/media/design-templates/deleted-template' && options?.method === 'PUT') {
+        return { ok: false, status: 404, json: async () => ({ message: 'Template not found' }) };
+      }
+      if (url === '/media/design-templates' && options?.method === 'POST') {
+        expect(store.getState().templateId).toBeNull();
+        return { ok: true, status: 201, json: async () => ({ id: 'replacement-template' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' };
+    });
+
+    await act(async () => mocks.actionCtx?.onSaveAsTemplate());
+
+    const templateCalls = mocks.fetch.mock.calls.filter(([url]) =>
+      String(url).startsWith('/media/design-templates')
+    );
+    expect(templateCalls.map(([url, options]) => [url, options?.method])).toEqual([
+      ['/media/design-templates/deleted-template', 'PUT'],
+      ['/media/design-templates', 'POST'],
+    ]);
+    expect(store.getState().templateId).toBe('replacement-template');
+    expect(mocks.toastShow).toHaveBeenCalledWith(
+      'The original template is no longer available, so a new template was created.',
+      'success'
+    );
   });
 
   describe('Sell Design close guard', () => {

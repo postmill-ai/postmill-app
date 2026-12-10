@@ -844,13 +844,7 @@ const DesignerContent: FC<
         doc: s.doc,
       };
       if (thumbnailFileId) payload.thumbnailFileId = thumbnailFileId;
-      if (s.templateId) {
-        const res = await fetch(`/media/design-templates/${s.templateId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) throw new Error('Save as template failed');
-      } else {
+      const createTemplate = async () => {
         const res = await fetch('/media/design-templates', {
           method: 'POST',
           body: JSON.stringify(payload),
@@ -858,8 +852,28 @@ const DesignerContent: FC<
         if (!res.ok) throw new Error('Save as template failed');
         const data = await res.json();
         s.setTemplateId(data.id);
+      };
+      let createdAfterDelete = false;
+      if (s.templateId) {
+        const res = await fetch(`/media/design-templates/${s.templateId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        if (res.status === 404) {
+          s.setTemplateId(null);
+          await createTemplate();
+          createdAfterDelete = true;
+        } else if (!res.ok) {
+          throw new Error('Save as template failed');
+        }
+      } else {
+        await createTemplate();
       }
-      toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      if (createdAfterDelete) {
+        toaster.show(translate('new_template_created_original_unavailable', 'The original template is no longer available, so a new template was created.'), 'success');
+      } else {
+        toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      }
     } catch {
       if (thumbnailFileId) {
         fetch(`/files/${thumbnailFileId}/trash`, { method: 'POST' }).catch(() => {});

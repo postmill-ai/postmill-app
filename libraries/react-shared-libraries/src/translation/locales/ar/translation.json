@@ -4235,6 +4235,7 @@
   "save_blocked_off_brand": "تم حظر الحفظ: تم اكتشاف عناصر غير مطابقة للعلامة التجارية. أصلحها أو استخدم تجاوز المسؤول.",
   "design_saved": "تم حفظ التصميم",
   "saved_as_template": "تم الحفظ كقالب",
+  "new_template_created_original_unavailable": "القالب الأصلي لم يعد متاحًا، لذا تم إنشاء قالب جديد.",
   "failed_to_save_as_template": "فشل الحفظ كقالب",
   "could_not_add_media_to_timeline": "تعذرت إضافة الوسائط إلى الخط الزمني",
   "discard_unsaved_changes_confirm": "تجاهل التغييرات غير المحفوظة؟ سيتم استبدال تصميمك الحالي.",
