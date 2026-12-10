@@ -3047,6 +3047,8 @@ export const createDesignerStore = (
               fadeInMs: _fadeInMs,
               fadeOutMs: _fadeOutMs,
               keyframes: _keyframes,
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);
