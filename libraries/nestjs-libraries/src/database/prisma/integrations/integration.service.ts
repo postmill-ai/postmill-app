@@ -644,8 +644,8 @@ export class IntegrationService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return fail(new Error('Failed to refresh integration token'));
@@ -690,11 +690,15 @@ export class IntegrationService {
           ).catch(() => undefined)
         );
 
-        const loadAnalytics = await integrationProvider.analytics(
-          getIntegration.internalId,
-          getIntegration.token,
-          +date,
-          clientInformation
+        const loadAnalytics = await this._runWithChannelEgress(
+          getIntegration,
+          () =>
+            integrationProvider.analytics(
+              getIntegration.internalId,
+              getIntegration.token,
+              +date,
+              clientInformation
+            )
         );
         await ioRedis.set(
           `integration:${org.id}:${integration}:${date}`,

@@ -2,19 +2,25 @@ import { Injectable } from '@nestjs/common';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { Integration } from '@prisma/client';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @Injectable()
 export class IntegrationsActivity {
   constructor(
     private _integrationService: IntegrationService,
-    private _refreshIntegrationService: RefreshIntegrationService
+    private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService: ChannelEgressService
   ) {}
 
   async getIntegrationsById(id: string, orgId: string) {
     return this._integrationService.getIntegrationById(orgId, id);
   }
 
+  // The scheduled refresh worker runs outside a publish, so without this wrap
+  // its token endpoint is reached from the server IP even for a VPN channel.
   async refreshToken(integration: Integration) {
-    return this._refreshIntegrationService.refresh(integration);
+    return this._channelEgressService.run(integration, () =>
+      this._refreshIntegrationService.refresh(integration)
+    );
   }
 }
