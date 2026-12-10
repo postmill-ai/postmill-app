@@ -891,6 +891,19 @@ export class PostsRepository {
     return result;
   }
 
+  async changePostStatus(id: string, state: State, orgId: string) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        state: { in: [State.DRAFT, State.QUEUE, State.ERROR] },
+        deletedAt: null,
+      },
+      data: { state },
+    });
+    return count;
+  }
+
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {
     const update = await this._post.model.post.update({
       where: {

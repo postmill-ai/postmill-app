@@ -689,6 +689,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
+    changePostStatus: vi.fn().mockResolvedValue(1),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     createOrUpdatePost: vi.fn(),
@@ -1083,6 +1084,46 @@ describe('1.2 — changePostStatus approval gate', () => {
     vi.mocked(inngest.send).mockResolvedValue(undefined);
   });
 
+  it.each([
+    ['PUBLISHED', 'schedule'],
+    ['PUBLISHED', 'draft'],
+    ['PUBLISHING', 'schedule'],
+    ['PUBLISHING', 'draft'],
+  ] as const)('rejects moving a %s post to %s', async (state, status) => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state,
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', status)).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when the source state changes before the atomic update', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changePostStatus.mockResolvedValue(0);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', 'schedule')).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('rejects promoting a pending campaign draft to schedule', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -1113,8 +1154,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       state: 'QUEUE',
     });
-    // 4.4a — org id is now threaded through the publish-path mutators
-    expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
   });
 
   it('logs and resolves when restarting the workflow fails', async () => {

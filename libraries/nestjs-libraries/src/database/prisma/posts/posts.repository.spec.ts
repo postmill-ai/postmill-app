@@ -63,6 +63,25 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('changePostStatus', () => {
+    it('atomically restricts public status changes to mutable source states', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await expect(repository.changePostStatus('post-1', 'QUEUE', 'org-1')).resolves.toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: { in: ['DRAFT', 'QUEUE', 'ERROR'] },
+          deletedAt: null,
+        },
+        data: { state: 'QUEUE' },
+      });
+    });
+  });
+
   describe('deletePost', () => {
     it('soft-deletes the whole group and returns every parent post id', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
