@@ -321,6 +321,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
+- Channel OAuth-start GETs are state-changing and use `ChannelOAuthGuard`: new connections
+  require `channels:create`, reconnects require `channels:update`, and the reconnect ID must
+  resolve in the current org before Redis state is minted. This guard applies to both dashboard
+  and public-credential callers.
 
 ## Brand Kits and Knowledge isolation
 

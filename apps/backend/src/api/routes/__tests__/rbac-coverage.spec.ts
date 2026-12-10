@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
-import { PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { PATH_METADATA, METHOD_METADATA, GUARDS_METADATA } from '@nestjs/common/constants';
 import fs from 'fs';
 import path from 'path';
 
@@ -16,6 +16,7 @@ import { SocialCommentsController } from '../social-comments.controller';
 import { AiUserController } from '../ai-user.controller';
 import { RolesController } from '../roles.controller';
 import { PublicAnalyticsV1Controller } from '../../../public-api/routes/v1/public.analytics.v1.controller';
+import { PublicIntegrationsController } from '../../../public-api/routes/v1/public.integrations.controller';
 import { AnnouncementsController } from '../announcements.controller';
 import { AutopostController } from '../autopost.controller';
 import { BillingController } from '../billing.controller';
@@ -382,6 +383,17 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
         `INTENTIONALLY_UNGATED with a justification:\n` +
         offenders.join('\n')
     ).toEqual([]);
+  });
+
+  it.each([
+    ['IntegrationsController', IntegrationsController],
+    ['PublicIntegrationsController', PublicIntegrationsController],
+  ])('%s authorizes the state-changing OAuth-start GET', (_name, ctor) => {
+    const guards = Reflect.getMetadata(
+      GUARDS_METADATA,
+      ctor.prototype.getIntegrationUrl,
+    ) ?? [];
+    expect(guards.map((guard: any) => guard.name)).toContain('ChannelOAuthGuard');
   });
 
   it('the named org-resource controllers have every mutation RBAC-gated (no allowlist leakage)', () => {
