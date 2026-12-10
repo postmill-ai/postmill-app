@@ -86,17 +86,22 @@ export class TlyAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const response = await this._fetch(`${this.apiBase}/link/stats`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${ctx.credentials.apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ short_url: link }),
-      });
-      if (!response.ok) throw new Error(`T.LY statistics failed (${response.status})`);
-      const data = (await response.json()) as any;
-      results.push({ short: link, original: data.long_url || '', clicks: String(data.total_clicks || data.clicks || '0') });
+      try {
+        const response = await this._fetch(`${this.apiBase}/link/stats`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${ctx.credentials.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ short_url: link }),
+        });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          results.push({ short: link, original: data.long_url || '', clicks: String(data.total_clicks || data.clicks || '0') });
+        }
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

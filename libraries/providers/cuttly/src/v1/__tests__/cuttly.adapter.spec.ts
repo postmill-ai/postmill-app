@@ -211,18 +211,18 @@ describe('CuttlyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('rejects on fetch error instead of fabricating zero clicks', async () => {
+    it('omits a link on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://cutt.ly/a'])).rejects.toThrow('Network error');
+      await expect(adapter.linkStatistics(mockContext, ['https://cutt.ly/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });
 
-    it('rejects non-ok responses instead of skipping them', async () => {
+    it('omits non-ok responses instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(404, 'Not Found', false));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://cutt.ly/a'])).rejects.toThrow('Cutt.ly statistics failed (404)');
+      await expect(adapter.linkStatistics(mockContext, ['https://cutt.ly/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });

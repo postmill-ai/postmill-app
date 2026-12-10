@@ -84,14 +84,19 @@ export class BlinkAdapter extends BaseShortLinkAdapter {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const slug = link.replace(/https?:\/\//, '').split('/').pop() || '';
-      const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
-        method: 'GET',
-        headers: this._headers(ctx),
-      });
-      if (!response.ok) throw new Error(`BL.INK analytics failed (${response.status})`);
-      const data = (await response.json()) as any;
-      results.push({ short: link, original: data.url || data.destination || '', clicks: String(data.clicks || data.total_clicks || '0') });
+      try {
+        const slug = link.replace(/https?:\/\//, '').split('/').pop() || '';
+        const response = await this._fetch(`${this.apiBase}/api/v1/link/${encodeURIComponent(slug)}/analytics`, {
+          method: 'GET',
+          headers: this._headers(ctx),
+        });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          results.push({ short: link, original: data.url || data.destination || '', clicks: String(data.clicks || data.total_clicks || '0') });
+        }
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

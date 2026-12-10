@@ -83,13 +83,20 @@ export class DubAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const response = await this._fetch(`${this.apiBase(ctx)}/links/info?url=${encodeURIComponent(link)}`, {
-        method: 'GET',
-        headers: this.headers(ctx),
-      });
-      if (!response.ok) throw new Error(`Dub.co statistics failed (${response.status})`);
-      const data = (await response.json()) as any;
-      results.push({ short: data.shortLink || link, original: data.url || '', clicks: String(data.clicks || data.timeseries?.length || '0') });
+      try {
+        const response = await this._fetch(`${this.apiBase(ctx)}/links/info?url=${encodeURIComponent(link)}`, {
+          method: 'GET',
+          headers: this.headers(ctx),
+        });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          results.push({ short: data.shortLink || link, original: data.url || '', clicks: String(data.clicks || data.timeseries?.length || '0') });
+        } else {
+          // Omit an unreadable link: a failure is never reported as zero clicks.
+        }
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

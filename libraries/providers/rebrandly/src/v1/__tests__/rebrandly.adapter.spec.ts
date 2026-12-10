@@ -240,18 +240,18 @@ describe('RebrandlyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('rejects on fetch error instead of fabricating zero clicks', async () => {
+    it('omits a link on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://rebrand.ly/a'])).rejects.toThrow('Network error');
+      await expect(adapter.linkStatistics(mockContext, ['https://rebrand.ly/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });
 
-    it('rejects links that return non-ok responses', async () => {
+    it('omits links that return non-ok responses', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(404, 'Not Found', false));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://rebrand.ly/a'])).rejects.toThrow('Rebrandly statistics failed (404)');
+      await expect(adapter.linkStatistics(mockContext, ['https://rebrand.ly/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });

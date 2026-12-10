@@ -243,18 +243,18 @@ describe('DubAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('rejects on fetch error instead of fabricating zero clicks', async () => {
+    it('omits a link on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://dub.sh/a'])).rejects.toThrow('Network error');
+      await expect(adapter.linkStatistics(mockContext, ['https://dub.sh/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });
 
-    it('rejects on non-ok responses instead of fabricating zero clicks', async () => {
+    it('omits a link on non-ok responses instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error', false));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://dub.sh/a'])).rejects.toThrow('Dub.co statistics failed (500)');
+      await expect(adapter.linkStatistics(mockContext, ['https://dub.sh/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });

@@ -79,14 +79,20 @@ export class CuttlyAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const params = new URLSearchParams({ key: ctx.credentials.apiKey, short: link });
-      const response = await this._fetch(`${this.apiBase}?${params.toString()}`, {
-        method: 'GET',
-      });
-      if (!response.ok) throw new Error(`Cutt.ly statistics failed (${response.status})`);
-      const data = (await response.json()) as any;
-      if (!data?.url) throw new Error('Cutt.ly: link not found');
-      results.push({ short: link, original: data.url.fullLink || '', clicks: String(data.url.clicks || '0') });
+      try {
+        const params = new URLSearchParams({ key: ctx.credentials.apiKey, short: link });
+        const response = await this._fetch(`${this.apiBase}?${params.toString()}`, {
+          method: 'GET',
+        });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          if (data?.url) {
+            results.push({ short: link, original: data.url.fullLink || '', clicks: String(data.url.clicks || '0') });
+          }
+        }
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

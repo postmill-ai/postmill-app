@@ -56,10 +56,10 @@ export interface ShortLinkCapability {
 // ── Short-link adapter base ───────────────────────────────────────────────────
 // The 19 short-link adapters copy-paste two bodies: `validateCredentials` (GET an
 // auth-protected endpoint, map a non-2xx to an error) and `linkStatistics` (loop the links
-// and fetch each click count, rejecting failures). This base owns both
+// and fetch each click count, omitting unreadable links). This base owns both
 // over three small abstract hooks the subclass fills in — `_headers` (the provider's auth
 // header set), `_validateUrl` (an endpoint whose 2xx proves the credentials), and `_clicksFor`
-// (the per-link click count). Statistics failures reject so callers never mistake them for zero clicks.
+// (the per-link click count). A failed statistics request is omitted, never reported as zero clicks.
 // Provider-specific surface — `resolveDomain`, `createShortLink`,
 // and any `expandShortLink`/`listLinks`/`oauth` — stays on the subclass.
 export abstract class BaseShortLinkAdapter implements ShortLinkCapability {
@@ -102,8 +102,12 @@ export abstract class BaseShortLinkAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const clicks = await this._clicksFor(ctx, link);
-      results.push({ short: link, original: '', clicks: String(clicks) });
+      try {
+        const clicks = await this._clicksFor(ctx, link);
+        results.push({ short: link, original: '', clicks: String(clicks) });
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

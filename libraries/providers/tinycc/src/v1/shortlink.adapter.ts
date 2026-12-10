@@ -83,15 +83,20 @@ export class TinyccAdapter implements ShortLinkCapability {
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
     const results: ShortLinkStat[] = [];
     for (const link of links) {
-      const params = new URLSearchParams({
-        login: ctx.credentials.login,
-        apiKey: ctx.credentials.apiKey,
-        short: link,
-      });
-      const response = await this._fetch(`${this.apiBase}/stats?${params.toString()}`, { method: 'GET' });
-      if (!response.ok) throw new Error(`Tiny.cc statistics failed (${response.status})`);
-      const data = (await response.json()) as any;
-      results.push({ short: link, original: data.url || data.long_url || '', clicks: String(data.clicks || data.link_clicks || '0') });
+      try {
+        const params = new URLSearchParams({
+          login: ctx.credentials.login,
+          apiKey: ctx.credentials.apiKey,
+          short: link,
+        });
+        const response = await this._fetch(`${this.apiBase}/stats?${params.toString()}`, { method: 'GET' });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          results.push({ short: link, original: data.url || data.long_url || '', clicks: String(data.clicks || data.link_clicks || '0') });
+        }
+      } catch {
+        // Omit an unreadable link: a failure is never reported as zero clicks.
+      }
     }
     return results;
   }

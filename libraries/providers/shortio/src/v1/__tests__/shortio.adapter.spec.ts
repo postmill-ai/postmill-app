@@ -216,18 +216,18 @@ describe('ShortioAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('rejects on fetch error instead of fabricating zero clicks', async () => {
+    it('omits a link on fetch error instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://myshort.io/a'])).rejects.toThrow('Network error');
+      await expect(adapter.linkStatistics(mockContext, ['https://myshort.io/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });
 
-    it('rejects on non-ok responses instead of fabricating zero clicks', async () => {
+    it('omits a link on non-ok responses instead of fabricating zero clicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error', false));
 
-      await expect(adapter.linkStatistics(mockContext, ['https://myshort.io/a'])).rejects.toThrow('Short.io statistics failed (500)');
+      await expect(adapter.linkStatistics(mockContext, ['https://myshort.io/a'])).resolves.toEqual([]);
 
       fetchSpy.mockRestore();
     });
