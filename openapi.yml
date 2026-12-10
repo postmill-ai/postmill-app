@@ -10035,10 +10035,10 @@ paths:
     post:
       operationId: PublicIntegrationsController_createPost
       parameters:
-        - name: Idempotency-Key
+        - name: idempotency-key
+          required: false
           in: header
           description: Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.
-          required: false
           schema:
             type: string
       requestBody:

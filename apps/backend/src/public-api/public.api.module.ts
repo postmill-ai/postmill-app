@@ -112,10 +112,14 @@ export class PublicApiModule implements NestModule {
 
     // Auth is applied first (above) so the org is resolved before idempotency
     // keys are namespaced. Scope to the mutating public routes only.
+    // `POST public/v1/posts` is intentionally absent: its controller owns the
+    // key and `PostsService.validateAndCreatePost` dedups the create itself
+    // (payload-bound 409, 24h replay, pending claim held through the create).
+    // Running both layers would double-namespace the key and cache the
+    // service's transient 409 for the middleware TTL.
     consumer.apply(this._idempotency).forRoutes(
       { path: 'public/v1/upload', method: RequestMethod.POST },
       { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
-      { path: 'public/v1/posts', method: RequestMethod.POST },
       { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
       { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
       { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE }
