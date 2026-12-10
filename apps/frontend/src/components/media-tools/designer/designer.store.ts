@@ -1887,7 +1887,7 @@ export const createDesignerStore = (
         // Page 1's name slot is the output's own name — it already has a
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
-        const trimmed = name.trim();
+        const trimmed = name.trim().slice(0, 200);
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -2018,10 +2018,7 @@ export const createDesignerStore = (
         const source = doc.outputs[index];
         if (!source || doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
-        let name = source.name;
-        for (let suffix = 2; doc.outputs.some((out) => out.name === name); suffix++) {
-          name = `${source.name} ${suffix}`;
-        }
+        const name = uniqueOutputName(doc.outputs, source.name);
         if ('tracks' in source) {
           const cloned = duplicateVideoOutput(source, name, linkContent);
           if (!cloned) return false;

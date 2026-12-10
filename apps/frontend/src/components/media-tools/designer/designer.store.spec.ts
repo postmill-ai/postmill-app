@@ -2628,6 +2628,8 @@ describe('multi-page outputs (doc v8)', () => {
     expect((store.getState().doc.outputs[0] as any).pages[0].name).toBe('Cover variant');
     store.getState().renamePage(0, 'Nope');
     expect((store.getState().doc.outputs[0] as any).name).not.toBe('Nope');
+    store.getState().renamePage(1, `  ${'a'.repeat(250)}  `);
+    expect((store.getState().doc.outputs[0] as any).pages[0].name).toHaveLength(200);
   });
 
   it('clamps currentPage when outputs change under it', () => {
@@ -4428,6 +4430,11 @@ describe('unique output names', () => {
     const duplicateLongName = store.getState().doc.outputs.at(-1)?.name;
     expect(duplicateLongName).toHaveLength(200);
     expect(duplicateLongName?.endsWith(' 2')).toBe(true);
+
+    expect(store.getState().duplicateOutput(4)).toBe(true);
+    const duplicatedFormatName = store.getState().doc.outputs.at(-1)?.name;
+    expect(duplicatedFormatName).toHaveLength(200);
+    expect(duplicatedFormatName?.endsWith(' 3')).toBe(true);
   });
 });
 

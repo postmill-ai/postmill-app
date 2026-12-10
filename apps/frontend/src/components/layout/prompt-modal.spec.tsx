@@ -23,7 +23,7 @@ import {
 // submit (including `''`) versus `null` on cancel/dismiss — both Tiptap link
 // buttons branch on exactly that distinction to tell "clear the link" from
 // "leave the link alone".
-const Harness: FC<{ initialValue?: string }> = ({ initialValue = '' }) => {
+const Harness: FC<{ initialValue?: string; maxLength?: number }> = ({ initialValue = '', maxLength }) => {
   const prompt = usePromptModal();
   // `undefined` = not resolved yet; JSON keeps null/'' distinguishable in the DOM.
   const [result, setResult] = useState<string | null | undefined>(undefined);
@@ -31,7 +31,7 @@ const Harness: FC<{ initialValue?: string }> = ({ initialValue = '' }) => {
     <div>
       <button
         type="button"
-        onClick={async () => setResult(await prompt.open({ initialValue, label: 'Format name' }))}
+        onClick={async () => setResult(await prompt.open({ initialValue, label: 'Format name', maxLength }))}
       >
         open
       </button>
@@ -42,10 +42,10 @@ const Harness: FC<{ initialValue?: string }> = ({ initialValue = '' }) => {
   );
 };
 
-const renderHarness = (initialValue?: string) =>
+const renderHarness = (initialValue?: string, maxLength?: number) =>
   render(
     <ModalManager>
-      <Harness initialValue={initialValue} />
+      <Harness initialValue={initialValue} maxLength={maxLength} />
     </ModalManager>
   );
 
@@ -183,6 +183,13 @@ describe('usePromptModal', () => {
     await openPrompt();
 
     expect(screen.getByRole('textbox', { name: 'Format name' })).toBeTruthy();
+  });
+
+  it('passes a caller-supplied maximum length to the input', async () => {
+    renderHarness('', 200);
+    await openPrompt();
+
+    expect(screen.getByRole('textbox', { name: 'Format name' })).toHaveProperty('maxLength', 200);
   });
 });
 

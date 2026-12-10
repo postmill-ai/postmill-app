@@ -172,6 +172,7 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
             {editingPage === i ? (
               <input
                 autoFocus
+                maxLength={200}
                 value={editingName}
                 onChange={(e) => setEditingName(e.target.value)}
                 onBlur={() => commitRename(i)}
