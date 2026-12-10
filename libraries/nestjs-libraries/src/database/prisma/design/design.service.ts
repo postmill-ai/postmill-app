@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createReadStream, promises as fs } from 'fs';
 import { resolve, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
@@ -369,12 +369,14 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
+    updatedAt?: string;
   }) {
     if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
     // A rename through the API carries a name but not the marker; only the
     // Designer's own autosave sends one. Leave the flag untouched on a
     // doc-only save so an existing user-named design is never reset.
-    const payload: typeof data & { doc?: any } = { ...data };
+    const { updatedAt, ...updateData } = data;
+    const payload: Omit<typeof data, 'updatedAt'> & { doc?: any } = { ...updateData };
     if (payload.isUserNamed === undefined && data.name !== undefined) {
       payload.isUserNamed = true;
     }
@@ -385,11 +387,26 @@ export class DesignService {
       this._storageService
     );
     try {
-      return await this.updateDesignPersisted(orgId, id, { ...payload, doc });
+      return await this.updateDesignPersisted(orgId, id, { ...payload, doc }, updatedAt);
     } catch (error) {
       await cleanupDesignerInlineFiles(orgId, createdFileIds, this._fileService);
       throw error;
     }
+  }
+
+  private async persistDesignUpdate(
+    id: string,
+    orgId: string,
+    data: Parameters<DesignRepository['update']>[2],
+    expectedUpdatedAt?: string,
+  ) {
+    const updated = expectedUpdatedAt
+      ? await this._designRepository.update(id, orgId, data, new Date(expectedUpdatedAt))
+      : await this._designRepository.update(id, orgId, data);
+    if (updated !== null) return updated;
+    const current = await this._designRepository.findById(orgId, id);
+    if (!current) throw new NotFoundException('Design not found');
+    throw new ConflictException('Design changed since it was loaded');
   }
 
   private async updateDesignPersisted(orgId: string, id: string, data: {
@@ -401,7 +418,7 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
-  }) {
+  }, expectedUpdatedAt?: string) {
     let payload: any = { ...data };
     if (data.previewFileId) {
       await this._assertOwnedFile(orgId, data.previewFileId);
@@ -412,7 +429,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -430,7 +447,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -448,7 +465,7 @@ export class DesignService {
       payload.previewDataUrl = null;
     }
     try {
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       if (regenId) {
         await this._cleanupReplacedFile(orgId, previous?.previewFileId, regenId);
       }

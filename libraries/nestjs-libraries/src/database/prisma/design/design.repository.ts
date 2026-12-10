@@ -196,7 +196,29 @@ export class DesignRepository {
     return this._design.model.design.create({ data });
   }
 
-  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }) {
+  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }, expectedUpdatedAt?: Date) {
+    if (expectedUpdatedAt) {
+      if (data.doc === undefined) {
+        const result = await this._design.model.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt },
+          data,
+        });
+        return result.count === 1 ? this.findById(orgId, id) : null;
+      }
+      const updated = await this._transaction.model.$transaction(async (tx) => {
+        const result = await tx.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt },
+          data,
+        });
+        if (result.count !== 1) return false;
+        await tx.designShare.updateMany({
+          where: { designId: id, organizationId: orgId },
+          data: { approvedAt: null, approvedBy: null },
+        });
+        return true;
+      });
+      return updated ? this.findById(orgId, id) : null;
+    }
     const update = this._design.model.design.update({
       where: { id, organizationId: orgId },
       data,

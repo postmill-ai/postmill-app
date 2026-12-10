@@ -16,6 +16,16 @@ describe('Designer naming and folder DTOs', () => {
     expect(await validate(dto)).toEqual([]);
   });
 
+  it('accepts an ISO updatedAt revision on a design update', async () => {
+    const dto = plainToInstance(UpdateDesignDto, { updatedAt: '2026-12-10T12:00:00.000Z' });
+    expect(await validate(dto)).toEqual([]);
+  });
+
+  it('rejects a malformed updatedAt revision', async () => {
+    const dto = plainToInstance(UpdateDesignDto, { updatedAt: 'not-a-date' });
+    expect(await validate(dto)).not.toEqual([]);
+  });
+
   it('accepts a design name for video artifact naming', async () => {
     const dto = plainToInstance(RenderVideoDesignDto, {
       composition: {}, designName: 'Instagram Post · Nov 18',

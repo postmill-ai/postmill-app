@@ -95,6 +95,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { DesignerTitle } from './designer-title';
+import { SaveConflictDialog } from './save-conflict-dialog';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -692,11 +693,30 @@ const DesignerContent: FC<
     }
   }, [fetch]);
 
+  const resolveSaveConflict = useCallback(() => new Promise<'reload' | 'keep'>((resolve) => {
+    modals.openModal({
+      id: 'design-save-conflict',
+      title: translate('design_save_conflict_title', 'This design changed elsewhere'),
+      center: true,
+      closeOnEscape: false,
+      closeOnClickOutside: false,
+      withCloseButton: false,
+      children: (close) => (
+        <SaveConflictDialog
+          onResolve={(choice) => {
+            close();
+            resolve(choice);
+          }}
+        />
+      ),
+    });
+  }), [modals, translate]);
+
   // Autosave pipeline (create-on-first-edit, then PUT) — hoisted so both the
   // debounced-doc effect and manual Save share the same in-flight create guard.
   const designAutosave = useMemo(
-    () => createDesignAutosave({ store, fetchFn: fetch, uploadPreview }),
-    [store, fetch, uploadPreview]
+    () => createDesignAutosave({ store, fetchFn: fetch, uploadPreview, resolveConflict: resolveSaveConflict }),
+    [store, fetch, uploadPreview, resolveSaveConflict]
   );
 
   // Autosave runs on a store subscription, not on render (see

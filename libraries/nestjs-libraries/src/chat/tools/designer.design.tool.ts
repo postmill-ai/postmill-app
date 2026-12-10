@@ -82,6 +82,7 @@ Prefer the generateImageTool first if you only need a single image; use this too
           if (inputData.designId && existing && !inputData.templateId && !inputData.doc && !inputData.ops?.length) {
             const design = await this._designService.updateDesign(org.id, inputData.designId, {
               ...(inputData.name !== undefined ? { name: inputData.name } : {}),
+              ...(existing.updatedAt ? { updatedAt: new Date(existing.updatedAt).toISOString() } : {}),
             });
             return { designId: design.id, previewFileId: null, previewUrl: null };
           }
@@ -135,6 +136,7 @@ Prefer the generateImageTool first if you only need a single image; use this too
               previewDataUrl: existing?.previewDataUrl ?? undefined,
             });
             const updatePayload: any = { doc, width, height };
+            if (existing?.updatedAt) updatePayload.updatedAt = new Date(existing.updatedAt).toISOString();
             if (inputData.name !== undefined) updatePayload.name = inputData.name;
             if (previewFileId != null) updatePayload.previewFileId = previewFileId;
             design = await this._designService.updateDesign(org.id, inputData.designId, updatePayload);

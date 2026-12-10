@@ -83,6 +83,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
         store.getState().pushHistory('restore_version');
+        store.getState().setDesignUpdatedAt(typeof updated.updatedAt === 'string' ? updated.updatedAt : null);
         // Restore persists only the doc; leave a differing local name dirty so
         // the autosave triggered above still writes it.
         if (!hasPendingRename) store.getState().markSaved();

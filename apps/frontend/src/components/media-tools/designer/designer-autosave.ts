@@ -9,13 +9,26 @@ export interface PreviewUpload {
   previewDataUrl?: string;
 }
 
+export interface DesignConflictVersion {
+  id: string;
+  name: string;
+  doc: DesignerDoc;
+  updatedAt: string;
+  batch?: { id: string; name: string } | null;
+  folder?: { id: string; name: string } | null;
+  isUserNamed?: boolean;
+}
+
 export interface DesignAutosaveDeps {
   store: DesignerStoreApi;
   fetchFn: (url: string, init?: RequestInit) => Promise<Response>;
   uploadPreview: (doc: DesignerDoc) => Promise<PreviewUpload>;
+  resolveConflict?: (latest: DesignConflictVersion) => Promise<'reload' | 'keep'>;
 }
 
 export type SaveResult = 'persisted' | 'skipped' | 'failed';
+
+class DesignSaveConflict extends Error {}
 
 /**
  * A failed autosave used to throw a bare 'Autosave PUT failed' — the server's
@@ -130,7 +143,7 @@ export interface DesignAutosave {
    * untouched canvas).
    */
   save: (sentDoc: DesignerDoc) => void;
-  /** Manual Save: bypass debounce, idle capture, retry pause, and queued writes. */
+  /** Manual Save: bypass debounce, idle capture, retry pause, and queued writes. 409s use the conflict flow instead. */
   saveNow: (sentDoc: DesignerDoc) => Promise<SaveResult>;
   /**
    * Create the design once and resolve to its id. Concurrent callers in the
@@ -146,6 +159,7 @@ export const createDesignAutosave = ({
   store,
   fetchFn,
   uploadPreview,
+  resolveConflict,
 }: DesignAutosaveDeps): DesignAutosave => {
   type SaveRequest = {
     designId: string | null;
@@ -153,6 +167,7 @@ export const createDesignAutosave = ({
     sentDoc: DesignerDoc;
     sentName: string;
     isUserNamed: boolean;
+    expectedUpdatedAt: string | null;
     immediate: boolean;
     networkStarted: boolean;
   };
@@ -201,6 +216,8 @@ export const createDesignAutosave = ({
   let activeNewQueue = newSaveQueue(store.getState().designSession);
   const createdDesignIds = new WeakMap<DesignerDoc, { id: string; session: number }>();
   const lastPersistedDocs = new Map<string, DesignerDoc>();
+  const savedRevisions = new Map<string, string>();
+  const revisionKey = (request: SaveRequest & { designId: string }) => `${request.session}:${request.designId}`;
   let writeSequence = 0;
   const latestWriteStarted = new Map<string, number>();
   const latestSuccessfulWrites = new Map<string, {
@@ -487,6 +504,9 @@ export const createDesignAutosave = ({
         const data = await res.json();
         const designId = data.id as string;
         const persistedDoc = data.doc as DesignerDoc | undefined;
+        if (typeof data.updatedAt === 'string') {
+          setBounded(savedRevisions, `${request.session}:${designId}`, data.updatedAt);
+        }
         createdDesignIds.set(sentDoc, { id: designId, session: request.session });
         queue.designId = designId;
         designQueues.set(designId, queue);
@@ -501,7 +521,7 @@ export const createDesignAutosave = ({
           if (after.doc === sentDoc && after.designName === sentName) {
             if (persistedDoc) after.adoptPersistedDoc(sentDoc, persistedDoc);
             retainedDoc = store.getState().doc;
-            store.getState().markSaved();
+            store.getState().markSaved(typeof data.updatedAt === 'string' ? data.updatedAt : undefined);
             if (activeWrites > 1) store.getState().setSaving(true);
           }
         }
@@ -530,6 +550,7 @@ export const createDesignAutosave = ({
       sentDoc: state.doc,
       sentName: state.designName,
       isUserNamed: state.isUserNamed,
+      expectedUpdatedAt: state.designUpdatedAt,
       immediate: true,
       networkStarted: false,
     });
@@ -554,7 +575,14 @@ export const createDesignAutosave = ({
         }
       }
     }
-    const body = JSON.stringify({ name: sentName, doc: sentDoc, isUserNamed: request.isUserNamed, ...preview });
+    const expectedUpdatedAt = savedRevisions.get(revisionKey(request)) ?? request.expectedUpdatedAt;
+    const body = JSON.stringify({
+      name: sentName,
+      doc: sentDoc,
+      isUserNamed: request.isUserNamed,
+      ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+      ...preview,
+    });
     let res: Response;
     try {
       request.networkStarted = true;
@@ -566,12 +594,19 @@ export const createDesignAutosave = ({
       retryStateFor(request).lastFailed = { doc: sentDoc, name: sentName, preview };
       throw err;
     }
+    if (res.status === 409) throw new DesignSaveConflict();
     if (!res.ok) {
       retryStateFor(request).lastFailed = { doc: sentDoc, name: sentName, preview };
       throw await autosaveError(res, 'Autosave PUT failed');
     }
     const data = await res.json();
-    return data.doc as DesignerDoc | undefined;
+    if (typeof data.updatedAt === 'string') {
+      setBounded(savedRevisions, revisionKey(request), data.updatedAt);
+    }
+    return {
+      doc: data.doc as DesignerDoc | undefined,
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+    };
   };
 
   const persistPut = async (
@@ -582,7 +617,7 @@ export const createDesignAutosave = ({
     setBounded(latestWriteStarted, designId, sequence);
     beginSaving();
     try {
-      const persistedDoc = await putDoc(request);
+      const { doc: persistedDoc, updatedAt } = await putDoc(request);
       const newerSuccess = latestSuccessfulWrites.get(designId);
       const repair = newerSuccess && newerSuccess.sequence > sequence &&
         latestWriteStarted.get(designId) === newerSuccess.sequence
@@ -596,7 +631,7 @@ export const createDesignAutosave = ({
       if (canAdopt) {
         if (persistedDoc) s.adoptPersistedDoc(sentDoc, persistedDoc);
         retainedDoc = store.getState().doc;
-        store.getState().markSaved();
+        store.getState().markSaved(updatedAt);
         if (activeWrites > 1) store.getState().setSaving(true);
       }
       if (!repair) {
@@ -608,6 +643,51 @@ export const createDesignAutosave = ({
       return 'persisted';
     } finally {
       endSaving();
+    }
+  };
+
+  const resolveSaveConflict = async (
+    request: SaveRequest & { designId: string }
+  ): Promise<SaveResult> => {
+    clearRetry(request);
+    if (!resolveConflict) {
+      if (isCurrentDesign(request)) store.getState().setSaveFailed(true);
+      return 'failed';
+    }
+    try {
+      const response = await fetchFn(`/media/designs/${request.designId}`);
+      if (!response.ok) throw await autosaveError(response, 'Design conflict reload failed');
+      const latest = await response.json() as DesignConflictVersion;
+      if (typeof latest.updatedAt !== 'string' || !latest.doc) {
+        throw new Error('Design conflict response is incomplete');
+      }
+      const choice = await resolveConflict(latest);
+      if (choice === 'reload') {
+        if (!isCurrentDesign(request)) return 'skipped';
+        store.getState().loadDesign(latest.doc, latest.id, latest.name, null, latest.batch, {
+          folder: latest.folder,
+          updatedAt: latest.updatedAt,
+          isUserNamed: latest.isUserNamed,
+        });
+        return 'persisted';
+      }
+
+      const versionResponse = await fetchFn(`/media/designs/${request.designId}/versions`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Before conflict save' }),
+      });
+      if (!versionResponse.ok) {
+        throw await autosaveError(versionResponse, 'Design conflict snapshot failed');
+      }
+      setBounded(savedRevisions, revisionKey(request), latest.updatedAt);
+      return persist({
+        ...request,
+        expectedUpdatedAt: latest.updatedAt,
+        networkStarted: false,
+      });
+    } catch {
+      if (isCurrentDesign(request)) store.getState().setSaveFailed(true);
+      return 'failed';
     }
   };
 
@@ -661,7 +741,10 @@ export const createDesignAutosave = ({
         });
       }
       return 'persisted';
-    } catch {
+    } catch (error) {
+      if (error instanceof DesignSaveConflict && request.designId) {
+        return resolveSaveConflict({ ...request, designId: request.designId });
+      }
       if (isCurrentDesign(request)) store.getState().setSaveFailed(true);
       return 'failed';
     }
@@ -675,6 +758,7 @@ export const createDesignAutosave = ({
       sentDoc,
       sentName: state.designName,
       isUserNamed: state.isUserNamed,
+      expectedUpdatedAt: state.designUpdatedAt,
       immediate,
       networkStarted: false,
     };
