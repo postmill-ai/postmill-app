@@ -165,6 +165,47 @@ describe('ToolbarDropdown', () => {
     expect(closeModal).toHaveBeenCalledWith('composer');
   });
 
+  it('keeps the modal open when Escape fires outside the open menu', () => {
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: (
+            <>
+              <ToolbarDropdown
+                label="Text style"
+                icon={<span />}
+                closeOnSelect={false}
+              >
+                <MenuItem label="Normal text">
+                  <button type="button">Normal text</button>
+                </MenuItem>
+              </ToolbarDropdown>
+              <button type="button">Modal action</button>
+            </>
+          ),
+        }}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text style' }));
+    const modalAction = screen.getByRole('button', { name: 'Modal action' });
+    modalAction.focus();
+    fireEvent.keyDown(modalAction, { key: 'Escape', code: 'Escape' });
+
+    expect(screen.queryByRole('menu', { name: 'Text style' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Text style' })
+    );
+    expect(closeModal).not.toHaveBeenCalled();
+  });
+
   it('does not steal focus back to a persistent menu on outside scroll', () => {
     render(
       <>
