@@ -198,40 +198,39 @@ export function RegisterAfter({
   const fetchData = useFetch();
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
-    await fetchData('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...data,
-        datafast_visitor_id,
-        preferredLanguage: normalizeSupportedLanguage(i18next.resolvedLanguage) || 'en',
-      }),
-    })
-      .then(async (response) => {
-        setLoading(false);
-        if (response.status === 200) {
-          fireEvents('register');
-          return track(TrackEnum.CompleteRegistration).then(() => {
-            if (response.headers.get('activate') === 'true') {
-              router.push('/auth/activate');
-            } else {
-              router.push('/auth/login');
-            }
-          });
-        } else {
-          form.setError('email', {
-            message: errorMessageFromBody(await response.text()),
-          });
-        }
-      })
-      .catch((e) => {
-        form.setError('email', {
-          message: t(
-            'registration_general_error',
-            'General error: {{error}}. Please check your browser console.',
-            { error: String(e) }
-          ),
-        });
+    try {
+      const response = await fetchData('/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...data,
+          datafast_visitor_id,
+          preferredLanguage: normalizeSupportedLanguage(i18next.resolvedLanguage) || 'en',
+        }),
       });
+      if (response.status === 200) {
+        fireEvents('register');
+        await track(TrackEnum.CompleteRegistration);
+        if (response.headers.get('activate') === 'true') {
+          router.push('/auth/activate');
+        } else {
+          router.push('/auth/login');
+        }
+      } else {
+        form.setError('email', {
+          message: errorMessageFromBody(await response.text()),
+        });
+      }
+    } catch (e) {
+      form.setError('email', {
+        message: t(
+          'registration_general_error',
+          'General error: {{error}}. Please check your browser console.',
+          { error: String(e) }
+        ),
+      });
+    } finally {
+      setLoading(false);
+    }
   };
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
