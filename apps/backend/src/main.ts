@@ -206,10 +206,11 @@ async function start() {
   ) {
     new Logger('Bootstrap').warn(
       'COLLAB_SINGLE_INSTANCE=false but COLLAB_REDIS_ADAPTER is not set. The /collaboration ' +
-        'and /ai-designer websockets keep per-room state in memory; running multiple replicas ' +
-        'without a shared Redis adapter will silently diverge and lose edits or AI Designer ' +
-        'sessions. Pin these namespaces to one replica (sticky sessions) or configure a Redis ' +
-        'adapter. See docs/operations-guide/scaling.md and docs/developer-docs/designer.md.'
+        'WebSocket and the /ai-designer Socket.IO namespace keep per-room state in memory; ' +
+        'running multiple replicas without a shared Redis adapter will silently diverge and ' +
+        'lose edits or AI Designer sessions. Pin /collaboration and the Engine.IO path ' +
+        '(/socket.io/) to one replica (sticky sessions) or configure a Redis adapter. See ' +
+        'docs/operations-guide/scaling.md and docs/developer-docs/designer.md.'
     );
   }
 
