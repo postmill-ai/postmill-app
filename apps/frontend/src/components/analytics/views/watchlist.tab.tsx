@@ -38,12 +38,21 @@ const useWatchlist = () => {
 // solid + watched dashed (kit palette). Empty series → EmptyState.
 const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) => {
   const t = useT();
-  const { data, isLoading } = useWatchlistSeries(id, 'followers');
+  const { data, error, isLoading, mutate } = useWatchlistSeries(id, 'followers');
 
   const own = useMemo(() => data?.own || [], [data]);
   const watched = useMemo(() => data?.watched || [], [data]);
 
   if (isLoading) return <TabSkeleton variant="chart" />;
+
+  if (error) {
+    return (
+      <ErrorState
+        title={t('watchlist_series_fetch_failed', 'Failed to load watchlist series')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
 
   if (!own.length && !watched.length) {
     return (
