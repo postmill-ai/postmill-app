@@ -5,6 +5,7 @@ import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/da
 import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
+import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
 
 @Injectable()
 export class ShortLinkService {
@@ -92,7 +93,7 @@ export class ShortLinkService {
     const mergeMessages = messages.join(' ');
     const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
     const urls = mergeMessages.match(urlRegex);
-    const ask = urls ? urls.some((url) => url.indexOf(domain) === -1) : false;
+    const ask = urls ? urls.some((url) => !isShortLinkUrl(url, domain)) : false;
 
     return {
       ask,
@@ -127,7 +128,7 @@ export class ShortLinkService {
         const replacementMap: Record<string, string> = {};
         await Promise.all(
           urls.map(async (url) => {
-            if (url.indexOf(domain) === -1) {
+            if (!isShortLinkUrl(url, domain)) {
               try {
                 const result = await adapter.createShortLink(ctx, url);
                 replacementMap[url] = result.shortUrl;
@@ -174,7 +175,7 @@ export class ShortLinkService {
         const replacementMap: Record<string, string> = {};
         await Promise.all(
           urls.map(async (url) => {
-            if (url.indexOf(domain) > -1) {
+            if (isShortLinkUrl(url, domain)) {
               try {
                 replacementMap[url] = await adapter.expandShortLink!(ctx, url);
               } catch {

@@ -140,6 +140,19 @@ describe('ShortLinkService', () => {
       expect(result).toBe(true);
     });
 
+    it.each([
+      'https://example.com/redirect?target=https://bit.ly/example',
+      'https://bit.ly.evil.com/example',
+      'https://notbit.ly/example',
+    ])('returns true when the provider domain is not the URL hostname: %s', async (url) => {
+      registerAdapter(adapterMap, createMockAdapter('bitly', { domain: 'bit.ly' }));
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.askShortLinkedin(orgId, [`check ${url}`]);
+
+      expect(result).toBe(true);
+    });
+
     it('passes orgId to getActiveProvider', async () => {
       (settingsService.getActiveProvider as any).mockResolvedValue(null);
       await service.askShortLinkedin(orgId, ['']);
@@ -192,6 +205,24 @@ describe('ShortLinkService', () => {
       expect(result[0]).toBe('check https://bit.ly/already-short');
       expect(repository.recordLink).not.toHaveBeenCalled();
       expect(adapter.createShortLink).not.toHaveBeenCalled();
+    });
+
+    it('shortens a URL when the provider domain appears only in its query string', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/abc' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      const url = 'https://example.com/redirect?target=https://bit.ly/example';
+
+      const result = await service.convertTextToShortLinks(orgId, [`check ${url}`]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(expect.any(Object), url);
+      expect(result[0]).toBe('check https://bit.ly/abc');
+      expect(repository.recordLink).toHaveBeenCalledWith(
+        expect.objectContaining({ originalUrl: url }),
+      );
     });
 
     it('handles multiple URLs in a single message', async () => {
@@ -302,6 +333,21 @@ describe('ShortLinkService', () => {
 
       const result = await service.convertShortLinksToLinks(orgId, ['check https://other.com/page']);
       expect(result[0]).toBe('check https://other.com/page');
+    });
+
+    it.each([
+      'https://example.com/redirect?target=https://bit.ly/example',
+      'https://bit.ly.evil.com/example',
+      'https://notbit.ly/example',
+    ])('does not expand a URL with provider text outside its hostname: %s', async (url) => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertShortLinksToLinks(orgId, [`check ${url}`]);
+
+      expect(result[0]).toBe(`check ${url}`);
+      expect(adapter.expandShortLink).not.toHaveBeenCalled();
     });
 
     it('falls back to original URL on expand failure', async () => {
