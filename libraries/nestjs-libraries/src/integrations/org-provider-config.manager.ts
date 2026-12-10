@@ -1,7 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import type { Redis } from 'ioredis';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { replaceCredentialsMap, clearOrgCredentials, type CredentialEntry } from '@postmill-ai/nestjs-libraries/integrations/credentials';
 import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 type DecryptedConfig = {
   id: string;
@@ -29,12 +32,58 @@ type OrgCache = {
 };
 
 const REFRESH_INTERVAL_MS = 60_000;
+const INVALIDATE_CHANNEL = 'config:invalidate:org-provider';
 
 @Injectable()
-export class OrgProviderConfigManager {
+export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
   private orgCaches = new Map<string, OrgCache>();
+  private readonly _logger = new Logger(OrgProviderConfigManager.name);
+  private readonly _instanceId = randomUUID();
+  private _subscriber: Redis | null = null;
 
   constructor(private _orgProviderConfigService: OrgProviderConfigService) {}
+
+  onModuleInit() {
+    const client = ioRedis as any;
+    if (!client || typeof client.duplicate !== 'function' || this._subscriber) {
+      return;
+    }
+
+    try {
+      const subscriber: Redis = client.duplicate();
+      this._subscriber = subscriber;
+      subscriber.on('message', (channel: string, message: string) => {
+        if (channel !== INVALIDATE_CHANNEL) return;
+        try {
+          const payload = JSON.parse(message);
+          if (payload.instanceId === this._instanceId || typeof payload.orgId !== 'string') {
+            return;
+          }
+          this.#invalidateLocal(payload.orgId);
+        } catch {
+          // Ignore malformed messages; only this deployment writes the channel.
+        }
+      });
+      subscriber.subscribe(INVALIDATE_CHANNEL).catch((err: Error) => {
+        this._subscriber = null;
+        this._logger.error(`Failed to subscribe to provider config invalidation: ${err.message}`);
+      });
+    } catch (err: any) {
+      this._subscriber = null;
+      this._logger.error(`Failed to set up provider config invalidation: ${err?.message}`);
+    }
+  }
+
+  async onModuleDestroy() {
+    if (!this._subscriber) return;
+    try {
+      await this._subscriber.unsubscribe(INVALIDATE_CHANNEL);
+      await this._subscriber.quit();
+    } catch {
+      // Best-effort teardown.
+    }
+    this._subscriber = null;
+  }
 
   async ensureFresh(orgId: string) {
     let cache = this.orgCaches.get(orgId);
@@ -140,9 +189,24 @@ export class OrgProviderConfigManager {
     replaceCredentialsMap(orgId, newCredentials);
   }
 
-  invalidateOrg(orgId: string) {
+  #invalidateLocal(orgId: string) {
     this.orgCaches.delete(orgId);
     clearOrgCredentials(orgId);
+  }
+
+  async invalidateOrg(orgId: string) {
+    this.#invalidateLocal(orgId);
+
+    const client = ioRedis as any;
+    if (!client || typeof client.publish !== 'function') return;
+    try {
+      await client.publish(
+        INVALIDATE_CHANNEL,
+        JSON.stringify({ instanceId: this._instanceId, orgId })
+      );
+    } catch (err: any) {
+      this._logger.error(`Failed to publish provider config invalidation: ${err?.message}`);
+    }
   }
 
   async getConfig(orgId: string, identifier: string): Promise<DecryptedConfig | undefined> {
