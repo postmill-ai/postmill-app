@@ -27,7 +27,7 @@ export interface StorageCapability extends StorageUploadProvider {
 }
 ```
 
-`StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods; the exported `STORAGE_REQUIRED_METHODS` list in that module is the single source of truth — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input without the image/video-only `uploadFile` path.
+`StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods; the exported `STORAGE_REQUIRED_METHODS` list in that module is the single source of truth — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input; `uploadFile` instead gates on `ALLOWED_MIME_TYPES` in `storage-helpers.ts` (image, video, audio and font mimes plus PDF and the five supported text-document types) and falls back to `detectTextDocument` for plain text that `file-type` cannot sniff.
 
 ## Fast path: `makeS3StorageModule`
 
