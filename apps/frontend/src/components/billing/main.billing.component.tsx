@@ -316,6 +316,12 @@ export const MainBillingComponent: FC<{
   const [subscription, setSubscription] = useState<Subscription | undefined>(
     sub
   );
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume/portal is meaningless for them (KAN-936). Mirrors the
+  // Settings → Subscription panel fix (KAN-929).
+  const manualOrLifetime =
+    !!subscription &&
+    (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
   const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
@@ -590,7 +596,8 @@ export const MainBillingComponent: FC<{
             </div>
             <div className="text-[14px] flex gap-[10px]">
               {currentPackage === name.toUpperCase() &&
-              subscription?.cancelAt ? (
+              subscription?.cancelAt &&
+              !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
                   <div>
                     {can('periodEndCancel') ? (
@@ -664,7 +671,7 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
-      {!!subscription?.id && !managedByStore && (
+      {!!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
           {can('portal') && (
             <Button onClick={updatePayment}>
@@ -683,6 +690,11 @@ export const MainBillingComponent: FC<{
               {t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
           )}
+        </div>
+      )}
+      {subscription?.provider === 'manual' && !subscription.isLifetime && (
+        <div className="text-center mt-[20px] text-textItemBlur">
+          {t('billing_managed_by_admin', 'Managed by your administrator')}
         </div>
       )}
       {subscription?.cancelAt && (
