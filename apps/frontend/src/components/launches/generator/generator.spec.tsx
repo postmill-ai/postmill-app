@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -34,6 +34,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 import { GeneratorPopup } from './generator';
+import { readGeneratorHandoff } from './generator.handoff';
 
 // A ReadableStream-like reader that emits the given NDJSON lines then closes.
 function makeReader(lines: string[]) {
@@ -62,6 +63,11 @@ async function submit() {
 describe('Generator wizard (1.3 — no infinite hang on error)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('surfaces a pre-flight 429 budget error as a toast and re-enables the form', async () => {
@@ -107,7 +113,7 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     expect(pushMock.mock.calls[0][0]).toContain('/posts/post?');
   });
 
-  it('carries generated pictures into the composer navigation', async () => {
+  it('carries generated pictures into the composer handoff', async () => {
     const reader = makeReader([
       '{"name":"post-time","data":{"output":{"content":[{"content":"hello","image":{"id":"file-1","name":"gen.png","path":"/uploads/gen.png"}}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
     ]);
@@ -118,8 +124,67 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
 
     await waitFor(() => expect(pushMock).toHaveBeenCalled());
     const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
-    expect(url.searchParams.get('content')).toBe(
-      encodeURIComponent('H\nhello')
+    expect(readGeneratorHandoff(url.searchParams.get('handoff'))).toEqual([
+      { content: 'H\nhello', imageIds: ['file-1'] },
+    ]);
+  });
+
+  it('carries every generated thread post, with its picture ids, through session storage', async () => {
+    const postContents = Array.from(
+      { length: 6 },
+      (_, index) => `post-${index}-${'x'.repeat(1500)}`
+    );
+    const output = {
+      content: postContents.map((content, index) => ({
+        content,
+        ...(index === 0
+          ? { image: { id: 'file-1', path: '/uploads/one.png' } }
+          : {}),
+      })),
+      hook: 'H',
+      date: '2026-07-10T09:00:00.000Z',
+    };
+    const reader = makeReader([
+      JSON.stringify({ name: 'post-time', data: { output } }) + '\n',
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalled());
+    const pushed = pushMock.mock.calls[0][0];
+    const url = new URL(pushed, 'https://postmill.test');
+    expect(pushed.length).toBeLessThan(200);
+    expect(url.searchParams.has('content')).toBe(false);
+    expect(url.searchParams.has('image')).toBe(false);
+    expect(readGeneratorHandoff(url.searchParams.get('handoff'))).toEqual([
+      { content: `H\n${postContents[0]}`, imageIds: ['file-1'] },
+      { content: postContents[1], imageIds: [] },
+      { content: postContents[2], imageIds: [] },
+      { content: postContents[3], imageIds: [] },
+      { content: postContents[4], imageIds: [] },
+      { content: postContents[5], imageIds: [] },
+    ]);
+  });
+
+  it('falls back to the first post in the URL when session storage is unavailable', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Session storage is unavailable');
+    });
+    const reader = makeReader([
+      '{"name":"post-time","data":{"output":{"content":[{"content":"first","image":{"id":"file-1","path":"/uploads/one.png"}},{"content":"second"}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalled());
+    const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
+    expect(url.searchParams.has('handoff')).toBe(false);
+    expect(decodeURIComponent(url.searchParams.get('content')!)).toBe(
+      'H\nfirst'
     );
     expect(url.searchParams.get('image')).toBe('file-1');
   });

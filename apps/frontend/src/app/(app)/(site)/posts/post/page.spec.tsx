@@ -63,6 +63,7 @@ vi.mock('swr', () => ({
 }));
 
 import CreatePostPage from './page';
+import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 function stubSWR({
   data = [],
@@ -104,6 +105,7 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     h.params = {};
     h.composerProps = undefined;
     stubPermissions();
@@ -221,6 +223,57 @@ describe('CreatePostPage', () => {
         ([key]) => Array.isArray(key) && key[0] === 'composer-handoff-media'
       )
     ).toHaveLength(0);
+  });
+
+  it('opens every post of a Generator thread and resolves all picture ids in one lookup', () => {
+    const handoff = saveGeneratorHandoff([
+      { content: 'H\nfirst', imageIds: ['file-1'] },
+      { content: 'second', imageIds: [] },
+      { content: 'third', imageIds: ['file-2'] },
+    ]);
+    h.params = { handoff: handoff! };
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      media: [
+        { id: 'file-1', path: '/uploads/org/one.png' },
+        { id: 'file-2', path: '/uploads/org/two.png' },
+      ],
+    });
+
+    render(<CreatePostPage />);
+
+    expect(mockUseSWR).toHaveBeenCalledWith(
+      ['composer-handoff-media', 'file-1,file-2'],
+      expect.any(Function),
+      expect.any(Object)
+    );
+    expect(h.composerProps.onlyValues).toEqual([
+      {
+        content: 'H\nfirst',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+      { content: 'second', id: 'new' },
+      {
+        content: 'third',
+        id: 'new',
+        image: [{ id: 'file-2', path: '/uploads/org/two.png' }],
+      },
+    ]);
+  });
+
+  it('ignores a handoff id this tab did not store', () => {
+    h.params = {
+      handoff: 'forged',
+      content: encodeURIComponent('hello'),
+    };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
   });
 
   it('passes the calendar instant, brand, and explicit zone to the composer', () => {

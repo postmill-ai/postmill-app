@@ -9,6 +9,7 @@ import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/co
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
+import { readGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 type HandoffMedia = { id: string; path: string };
 
@@ -63,10 +64,19 @@ export default function CreatePostPage() {
       : getTimezone();
   const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
+  const handoffParam = searchParams.get('handoff');
   const contentParam = searchParams.get('content');
   const imageParam = searchParams.get('image');
 
-  const mediaIds = useMemo(() => parseHandoffMediaIds(imageParam), [imageParam]);
+  const { handoff, mediaIds } = useMemo(() => {
+    const stored = readGeneratorHandoff(handoffParam);
+    return {
+      handoff: stored,
+      mediaIds: parseHandoffMediaIds(
+        stored ? stored.flatMap((post) => post.imageIds).join(',') : imageParam
+      ),
+    };
+  }, [handoffParam, imageParam]);
   const mediaKey = mediaIds.join(',');
 
   const loadHandoffMedia = useCallback(async (): Promise<HandoffMedia[]> => {
@@ -104,15 +114,22 @@ export default function CreatePostPage() {
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
-  const onlyValues = contentParam
-    ? [
-        {
-          content: decodeURIComponent(contentParam),
-          id: 'new',
-          ...(media?.length ? { image: media } : {}),
-        },
-      ]
-    : undefined;
+  const posts = handoff?.length
+    ? handoff
+    : contentParam
+      ? [{ content: decodeURIComponent(contentParam), imageIds: mediaIds }]
+      : undefined;
+  const mediaById = new Map((media || []).map((file) => [file.id, file]));
+  const onlyValues = posts?.map((post) => {
+    const image = post.imageIds
+      .map((id) => mediaById.get(id))
+      .filter((file): file is HandoffMedia => !!file);
+    return {
+      content: post.content,
+      id: 'new',
+      ...(image.length ? { image } : {}),
+    };
+  });
 
   const handleLoadDraft = useCallback(
     (group: string) => {
