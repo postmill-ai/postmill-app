@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { LemmyProvider } from './social.adapter';
 
+vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
+  AuthService: {
+    fixedDecryption: (value: string) => value,
+  },
+}));
+
 const encodeCallback = (payload: Record<string, string>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
 
@@ -123,5 +129,143 @@ describe('LemmyProvider.authenticate (S-11)', () => {
       codeVerifier: 'x',
     });
     expect(result).toBe('Invalid credentials');
+  });
+});
+
+describe('LemmyProvider multi-community writes', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const integration = {
+    customInstanceDetails: JSON.stringify({
+      service: 'https://lemmy.world',
+      identifier: 'user',
+      password: 'secret',
+    }),
+  } as any;
+
+  const installPorts = (safeFetch: any) => {
+    setSocialFetchPorts({
+      safeFetch,
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(),
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: vi.fn(async () => {}),
+      sharp: vi.fn(),
+      readOrFetch: vi.fn(),
+    } as any);
+  };
+
+  const respond = (body: any, status = 200) => ({
+    ok: status < 300,
+    status,
+    json: async () => body,
+  });
+
+  it('does not repost the first community when a later community fails', async () => {
+    let posts = 0;
+    const safeFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/v3/user/login')) {
+        return respond({ jwt: 'jwt' });
+      }
+      posts += 1;
+      return posts === 1
+        ? respond({ post_view: { post: { id: 11 } } })
+        : respond({ error: 'community is down' }, 500);
+    });
+    installPorts(safeFetch);
+
+    const error = await new LemmyProvider()
+      .post(
+        'p1',
+        '',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            settings: {
+              subreddit: [
+                { value: { id: '1', title: 'one' } },
+                { value: { id: '2', title: 'two' } },
+              ],
+            },
+          } as any,
+        ],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(posts).toBe(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('does not re-comment the first community when a later comment fails', async () => {
+    let comments = 0;
+    const safeFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/v3/user/login')) {
+        return respond({ jwt: 'jwt' });
+      }
+      comments += 1;
+      return comments === 1
+        ? respond({ comment_view: { comment: { id: 21 } } })
+        : respond({ error: 'community is down' }, 500);
+    });
+    installPorts(safeFetch);
+
+    const error = await new LemmyProvider()
+      .comment(
+        'c1',
+        '11,12',
+        undefined,
+        '',
+        [{ id: 'c1', message: 'reply', settings: {} } as any],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(comments).toBe(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('keeps a 429 on the first community retriable', async () => {
+    const safeFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/v3/user/login')) {
+        return respond({ jwt: 'jwt' });
+      }
+      return respond({ error: 'rate limited' }, 429);
+    });
+    installPorts(safeFetch);
+
+    const error = await new LemmyProvider()
+      .post(
+        'p1',
+        '',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            settings: {
+              subreddit: [{ value: { id: '1', title: 'one' } }],
+            },
+          } as any,
+        ],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).not.toBeInstanceOf(NonRetriableBadBodyError);
   });
 });

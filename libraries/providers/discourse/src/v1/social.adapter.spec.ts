@@ -13,7 +13,18 @@ const safeFetchMock = vi.fn();
 const undiciFetchMock = vi.fn();
 
 class RefreshTokenError extends Error {}
-class BadBodyError extends Error {}
+class BadBodyError extends Error {
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 setSocialFetchPorts({
   safeFetch: safeFetchMock,
@@ -226,5 +237,24 @@ describe('DiscourseProvider', () => {
         integration
       )
     ).rejects.toBeInstanceOf(RefreshTokenError);
+  });
+
+  it('fails non-retriably when Discourse holds the topic for approval', async () => {
+    undiciFetchMock.mockResolvedValue(
+      jsonResponse({ id: 61, post: { id: 61, topic_id: null } })
+    );
+
+    const error = await provider
+      .post(
+        '1',
+        '',
+        [{ id: 'post-4', message: 'held for approval', settings: {} }],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadBodyError);
+    expect(error.message).toContain('moderator approval');
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
   });
 });

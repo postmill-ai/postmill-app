@@ -166,8 +166,9 @@ export class FarcasterProvider
         ? [undefined]
         : firstPost?.settings?.subreddit;
 
+    let published = false;
     for (const channel of channels) {
-      const data = await this.getClient(clientInformation?.client_secret || '').publishCast({
+      const publish = () => this.getClient(clientInformation?.client_secret || '').publishCast({
         embeds: (firstPost?.media?.map((media) => ({
           url: media.path,
         })) || []) as any,
@@ -175,6 +176,12 @@ export class FarcasterProvider
         text: firstPost.message,
         ...(channel?.value?.id ? { channelId: channel?.value?.id } : {}),
       });
+      // Only the first cast may surface a retriable failure: once a cast is
+      // live, retrying the step would publish the earlier channels again.
+      const data = published
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
+      published = true;
 
       ids.push({
         // @ts-ignore
@@ -208,8 +215,9 @@ export class FarcasterProvider
     // postId can be comma-separated if posted to multiple channels
     const parentIds = (lastCommentId || postId).split(',');
 
+    let published = false;
     for (const parentHash of parentIds) {
-      const data = await this.getClient(clientInformation?.client_secret || '').publishCast({
+      const publish = () => this.getClient(clientInformation?.client_secret || '').publishCast({
         embeds: (commentPost?.media?.map((media) => ({
           url: media.path,
         })) || []) as any,
@@ -217,6 +225,12 @@ export class FarcasterProvider
         text: commentPost.message,
         parent: parentHash,
       });
+      // Only the first reply may surface a retriable failure: once a comment is
+      // live, retrying the step would publish the earlier parents again.
+      const data = published
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
+      published = true;
 
       ids.push({
         // @ts-ignore
