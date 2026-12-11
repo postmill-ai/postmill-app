@@ -101,6 +101,25 @@ const stripAssetUrlQuery = (value: string): string => {
   }
 };
 
+/**
+ * Decode an import chunk and reject malformed payloads with a 400. The DTO
+ * enforces the same contract, but `Buffer.from(..., 'base64')` silently drops
+ * invalid characters, so validate at the point of use too. The expected byte
+ * length is derived from the canonical base64 encoding rather than re-encoding
+ * the buffer, so non-canonical trailing bits stay accepted.
+ */
+const decodeBase64Chunk = (data: string): Buffer => {
+  if (data.length % 4 !== 0) {
+    throw new BadRequestException('Invalid import chunk.');
+  }
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length !== (data.length / 4) * 3 - padding) {
+    throw new BadRequestException('Invalid import chunk.');
+  }
+  return bytes;
+};
+
 interface AssetStage {
   sha256: string;
   path: string;
@@ -240,7 +259,7 @@ export class OrgImportService {
     if (job.status !== 'uploading' || !job.spoolPath) {
       throw new NotFoundException('Organization import upload not found.');
     }
-    const bytes = Buffer.from(data, 'base64');
+    const bytes = decodeBase64Chunk(data);
     if (bytes.length > CHUNK_BYTES || !Number.isSafeInteger(offset) || offset < 0) {
       throw new BadRequestException('Invalid import chunk.');
     }
