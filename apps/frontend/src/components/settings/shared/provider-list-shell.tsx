@@ -3,6 +3,7 @@
 import React, { ReactNode } from 'react';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatProviderDate } from './format-provider-date';
 
 export interface ProviderConfigItem {
   id: string;
@@ -277,7 +278,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                             'Version {{version}} is deprecated and will be retired on {{date}}. Upgrade to the latest active version to keep it working.',
                             {
                               version: provider.version,
-                              date: new Date(provider.sunsetAt).toLocaleDateString(),
+                              date: formatProviderDate(provider.sunsetAt),
                             },
                           )
                         : t(
