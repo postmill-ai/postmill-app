@@ -13,6 +13,7 @@ import {
   getCommsPlatformDefinition,
   getTelegramPlatformWebhookSecret,
   isCommsPlatformConfigured,
+  telegramCommsSharesPostingBot,
 } from './comms-platform-env';
 
 export interface CommsProviderListItem {
@@ -307,6 +308,21 @@ export class CommsConfigService {
       !!merged.botToken?.trim() &&
       telegramChannelBotTokens.has(merged.botToken.trim());
 
+    // Telegram's comms webhook and the posting channel's getUpdates are
+    // mutually exclusive. Refuse a manually entered token that points the
+    // comms bot at the platform posting bot; legacy rows can still be disabled
+    // or deleted because this only fires when a token is supplied.
+    if (
+      identifier === 'telegram' &&
+      typeof data.credentials?.botToken === 'string' &&
+      data.credentials.botToken.trim() &&
+      telegramCommsSharesPostingBot(merged.botToken)
+    ) {
+      throw new BadRequestException(
+        'Telegram comms needs its own bot token. The posting bot (TELEGRAM_TOKEN) must stay on polling for channel connect and comment sync; create a second bot with @BotFather for chat.',
+      );
+    }
+
     const adapter = this._resolveAdapterWith(identifier, merged, orgId, version);
 
     const webhookToken = existing?.webhookToken ?? randomBytes(16).toString('hex');
@@ -434,6 +450,11 @@ export class CommsConfigService {
     if (!credentials) {
       throw new BadRequestException(
         `The platform ${identifier} app is not configured on this deployment`,
+      );
+    }
+    if (identifier === 'telegram' && telegramCommsSharesPostingBot(credentials.botToken)) {
+      throw new BadRequestException(
+        'The platform Telegram comms app reuses the posting bot. Set TELEGRAM_COMMS_TOKEN to a dedicated bot so channel connect and comment sync keep receiving updates.',
       );
     }
     // A platform bot that is also one of this org's channel bots would break
