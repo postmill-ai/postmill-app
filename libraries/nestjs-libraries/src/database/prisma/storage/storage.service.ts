@@ -12,6 +12,7 @@ import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscript
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
 // explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
@@ -126,7 +127,7 @@ export class StorageService {
     overrides?: StorageConnectionOverrides
   ): IStorageAdapter {
     return this._resolution.resolveStorage(
-      this.#storageTypeToKernelId(config.type),
+      storageProviderTypeToKernelId(config.type),
       {
         version: config.version ?? 'v1',
         // The edit form never receives stored secrets, so it only posts the
@@ -176,12 +177,6 @@ export class StorageService {
         (value) => value !== undefined
       )
     );
-  }
-
-  #storageTypeToKernelId(type: StorageProviderType): string {
-    // Preserve underscores so the kernel providerId matches the manifest
-    // (e.g. `cloudflare_r2`, `backblaze_b2`, `s3_compatible`).
-    return type.toLowerCase();
   }
 
   async getProviderConfigs(orgId: string) {
@@ -247,7 +242,7 @@ export class StorageService {
     // version resolves to latest-active.
     const version = this._resolution.resolveWriteVersion(
       'storage',
-      this.#storageTypeToKernelId(data.type),
+      storageProviderTypeToKernelId(data.type),
       data.version
     );
 
@@ -354,7 +349,7 @@ export class StorageService {
     stored: Record<string, string>,
     submitted: Record<string, string>
   ) {
-    const kernelId = this.#storageTypeToKernelId(type);
+    const kernelId = storageProviderTypeToKernelId(type);
     const manifest = this._resolution
       .listManifests('storage')
       .find((m) => m.providerId === kernelId);
@@ -484,7 +479,7 @@ export class StorageService {
       // that would newly pin a deprecated/retired/preview version is rejected).
       updateData.version = this._resolution.resolveWriteVersion(
         'storage',
-        this.#storageTypeToKernelId(config.type),
+        storageProviderTypeToKernelId(config.type),
         data.version,
         config.version ? { currentVersion: config.version } : undefined
       );
