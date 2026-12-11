@@ -104,4 +104,21 @@ describe('CircuitBreakerService', () => {
     expect(breaker.getState(global)).toBe('open');
     expect(breaker.canAttempt(org)).toBe(true);
   });
+
+  it('does not retain records for successful calls', () => {
+    for (let i = 0; i < 5_000; i++) {
+      breaker.recordSuccess(circuitBreakerKey(`org-${i}`, 'openai'));
+    }
+
+    expect((breaker as any)._records.size).toBe(0);
+  });
+
+  it('bounds the number of retained records, evicting the oldest key', () => {
+    for (let i = 0; i < 10_050; i++) {
+      breaker.recordFailure(circuitBreakerKey(`org-${i}`, 'openai'));
+    }
+
+    expect((breaker as any)._records.size).toBe(10_000);
+    expect(breaker.getState(circuitBreakerKey('org-0', 'openai'))).toBe('closed');
+  });
 });

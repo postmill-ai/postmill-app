@@ -782,6 +782,10 @@ describe('AIModelProvider', () => {
       // Auth errors are the org's account problem, not a provider outage.
       expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
       expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+      // Org B still reaches the provider — on release this throws breaker-open.
+      await expect(provider.generateText('utility', 'Hello', { orgId: 'org-b' })).resolves.toBe(
+        'Generated response',
+      );
     });
 
     it('opens the breaker for the failing org only, after five unavailable failures', async () => {
