@@ -279,6 +279,90 @@ describe('TelegramProvider queue-backed comments', () => {
     expect(result.nextCursor).toBe('13');
   });
 
+  it('maps a linked discussion-group reply back to the original channel post', async () => {
+    // A channel post (42 in channel -1001234567890) is automatically copied
+    // into its discussion group (message 777 in -1009999). Comments reply to
+    // that group copy, so the update must carry the original channel target —
+    // not the group chat and the copy's message id.
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 20,
+        message: {
+          message_id: 501,
+          text: 'comment under the channel post',
+          date: 1700000100,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 7, first_name: 'Grace', username: 'grace' },
+          reply_to_message: {
+            message_id: 777,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001234567890',
+      postPlatformId: '42',
+      comment: {
+        platformCommentId: '501',
+        content: 'comment under the channel post',
+        author: { id: '7', name: 'Grace', username: 'grace' },
+      },
+    });
+  });
+
+  it('per-post fetchComments matches a discussion-group reply to the channel post', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 21,
+        message: {
+          message_id: 502,
+          text: 'comment under the channel post',
+          date: 1700000200,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 8, first_name: 'Alan' },
+          reply_to_message: {
+            message_id: 778,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('502');
+    expect(result.nextCursor).toBeUndefined();
+  });
+
   it('passes the persisted cursor as the acknowledgement offset', async () => {
     const getUpdates = vi.fn(async () => []);
     const provider = makeProvider(getUpdates);

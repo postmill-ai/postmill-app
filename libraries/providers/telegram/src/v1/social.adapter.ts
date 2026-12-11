@@ -471,6 +471,49 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   }
 
   /**
+   * Work out which (chat, message id) a reply belongs to. Usually the replied-to
+   * message is in the same chat, but a Telegram channel post with a linked
+   * discussion group is automatically copied into that group and comments there
+   * reply to the group copy. The copy has its own chat/message id and carries
+   * the original channel post in `forward_from_chat` /
+   * `forward_from_message_id` (`is_automatic_forward` marks it). Resolve back to
+   * the channel post: otherwise those comments never match a Postmill post, or
+   * match an unrelated post whose release id equals the group copy's message id.
+   */
+  private resolveCommentTarget(
+    msg: TelegramBot.Message | undefined
+  ): { chatPlatformId: string; postPlatformId: string } | undefined {
+    const replyTo = msg?.reply_to_message;
+    if (!msg || !replyTo) {
+      return undefined;
+    }
+
+    const isChannelPost =
+      replyTo.is_automatic_forward ||
+      (replyTo.forward_from_chat && replyTo.forward_from_message_id != null);
+    if (
+      isChannelPost &&
+      replyTo.forward_from_chat &&
+      replyTo.forward_from_message_id != null
+    ) {
+      return {
+        chatPlatformId: String(replyTo.forward_from_chat.id),
+        postPlatformId: String(replyTo.forward_from_message_id),
+      };
+    }
+
+    const chatId = replyTo.chat?.id ?? msg.chat?.id;
+    if (chatId === undefined || chatId === null) {
+      return undefined;
+    }
+
+    return {
+      chatPlatformId: String(chatId),
+      postPlatformId: String(replyTo.message_id),
+    };
+  }
+
+  /**
    * Drain the bot's pending `getUpdates` queue once. Every reply is returned
    * with the post message id it belongs to, so one read can dispatch comments to
    * multiple posts. `nextCursor` is only an acknowledgement hint: the sync
@@ -499,15 +542,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
     const result = updates.flatMap((u) => {
       const msg = u.message || u.channel_post;
-      const replyTo = msg?.reply_to_message?.message_id;
-      const chatId = msg?.chat?.id;
-      if (
-        !msg ||
-        chatId === undefined ||
-        chatId === null ||
-        replyTo === undefined ||
-        replyTo === null
-      ) {
+      const target = this.resolveCommentTarget(msg);
+      if (!msg || !target) {
         return [];
       }
 
@@ -515,8 +551,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         {
           // Message ids are per chat: dispatch must match (chat, message id),
           // otherwise a reply to message 42 in another chat lands here too.
-          chatPlatformId: String(chatId),
-          postPlatformId: String(replyTo),
+          ...target,
           comment: {
             platformCommentId: String(msg.message_id),
             // Replies straight to a post are top-level; Telegram does not tell

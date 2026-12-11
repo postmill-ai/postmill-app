@@ -204,6 +204,7 @@ Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, o
 - The cursor is hashed from the bot credential, so channels sharing a bot share one offset. A missing cursor simply replays Telegram's pending updates; upserts are idempotent.
 - A shared bot (the platform `TELEGRAM_TOKEN` app, or two orgs pasting one BYO token) also shares that cursor across organizations. Target resolution therefore crosses organizations and each comment is written with its own post's `organizationId` (webhook and comment count use it too); otherwise one org's sync would acknowledge and drop another org's replies.
 - Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue, and must match both the chat and the post message id.
+- Telegram channels with a linked discussion group deliver comments from the **group** chat, replying to the group's automatic copy of the channel post (a different chat id and a different message id). Resolve the target from the replied-to message's `forward_from_chat` / `forward_from_message_id` (or `is_automatic_forward`) and emit the original **channel** chat id + channel message id, so the update matches the post's `releaseId`. Matching the raw group chat fails (no integration token is the group's id), and matching the raw copy id can land on an unrelated post that shares that number.
 
 ## 8. Outbound HTTP and error semantics
 
