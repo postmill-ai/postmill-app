@@ -1,8 +1,29 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 vi.mock('@postmill-ai/helpers/utils/timer', () => ({
   timer: vi.fn(async () => {}),
 }));
+
+const { FakeWebSocket, sockets } = vi.hoisted(() => {
+  const sockets: any[] = [];
+  class FakeWebSocket {
+    handlers: Record<string, (...args: any[]) => void> = {};
+    close = vi.fn();
+    constructor(public url: string) {
+      sockets.push(this);
+    }
+    on(event: string, handler: (...args: any[]) => void) {
+      this.handlers[event] = handler;
+      return this;
+    }
+    emit(event: string, ...args: any[]) {
+      this.handlers[event]?.(...args);
+    }
+  }
+  return { FakeWebSocket, sockets };
+});
+
+vi.mock('ws', () => ({ default: FakeWebSocket }));
 
 import {
   SocialRateLimitError,
@@ -224,5 +245,110 @@ describe('RedditProvider.post — 200 responses with json.errors', () => {
     expect(submits).toBe(2);
     expect(error).toBeInstanceOf(NonRetriableBadBodyError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
+
+describe('RedditProvider.post — submit websocket', () => {
+  const details = [
+    {
+      id: 'post-1',
+      message: 'hello',
+      media: [],
+      settings: {
+        subreddit: [
+          { value: { type: 'self', title: 'one', subreddit: '/r/one' } },
+        ],
+      },
+    },
+  ] as any;
+
+  const mockWebsocketSubmit = () =>
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        return jsonResponse({
+          json: { data: { websocket_url: 'wss://reddit.test/submit' } },
+        });
+      }
+      return jsonResponse({});
+    });
+
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useRealTimers();
+  });
+
+  it('resolves with the fallback when the socket never sends a message', async () => {
+    mockWebsocketSubmit();
+    vi.useFakeTimers();
+    try {
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0].url).toBe('wss://reddit.test/submit');
+      expect(response.postId).toBe('');
+      expect(response.releaseURL).toBe('');
+      expect(sockets[0].close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves with the fallback without throwing when the socket errors', async () => {
+    mockWebsocketSubmit();
+    const provider = new RedditProvider();
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => {});
+
+    const promise = provider.post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    sockets[0].emit('error', new Error('boom'));
+    const [response] = await promise;
+
+    expect(response.postId).toBe('');
+    expect(response.releaseURL).toBe('');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('errored: boom'));
+    expect(sockets[0].close).toHaveBeenCalled();
+  });
+
+  it('resolves with the fallback when the socket closes without a redirect', async () => {
+    mockWebsocketSubmit();
+    const provider = new RedditProvider();
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => {});
+
+    const promise = provider.post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    sockets[0].emit('close');
+    const [response] = await promise;
+
+    expect(response.postId).toBe('');
+    expect(response.releaseURL).toBe('');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('closed'));
+  });
+
+  it('resolves with the post id when a redirect message arrives', async () => {
+    mockWebsocketSubmit();
+    const redirect =
+      'https://www.reddit.com/r/test/comments/abc123/a_title/';
+
+    const promise = new RedditProvider().post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    sockets[0].emit(
+      'message',
+      Buffer.from(JSON.stringify({ payload: { redirect } }))
+    );
+    const [response] = await promise;
+
+    expect(response.postId).toBe('abc123');
+    expect(response.releaseURL).toBe(redirect);
+    expect(sockets[0].close).toHaveBeenCalled();
   });
 });
