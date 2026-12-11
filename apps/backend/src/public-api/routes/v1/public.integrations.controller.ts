@@ -60,16 +60,7 @@ interface GenerateVideoJobResponse {
   error: string | null;
 }
 
-const PUBLIC_API_ALLOWED_MIME = new Set<string>([
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-  'image/bmp',
-  'image/tiff',
-  'video/mp4',
-]);
+import { POSTABLE_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import * as Sentry from '@sentry/nestjs';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { getValidationSchemas } from '@postmill-ai/nestjs-libraries/chat/validation.schemas.helper';
@@ -145,7 +136,7 @@ export class PublicIntegrationsController {
     }
     const buffer = Buffer.from(await response.arrayBuffer());
     const detected = await fromBuffer(buffer);
-    if (!detected || !PUBLIC_API_ALLOWED_MIME.has(detected.mime)) {
+    if (!detected || !POSTABLE_MEDIA_MIME_TYPES.has(detected.mime)) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);
     }
     const mimetype = detected.mime;
