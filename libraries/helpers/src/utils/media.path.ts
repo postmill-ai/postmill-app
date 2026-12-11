@@ -72,10 +72,21 @@ export const assertUploadPathShape = (input: string): string => {
 export const uploadKeyFromPath = (input: string): string => {
   const decoded = assertUploadPathShape(input);
   const root = uploadDirectory();
-  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  const roots = [root];
+  try {
+    const realRoot = realpathSync(root);
+    if (realRoot !== root) {
+      roots.push(realRoot);
+    }
+  } catch {
+    // A missing root is reported by resolveUploadPath's realpath call.
+  }
 
-  if (decoded === root || decoded.startsWith(rootPrefix)) {
-    return relative(root, decoded).split(sep).join('/');
+  for (const candidate of roots) {
+    const prefix = candidate.endsWith(sep) ? candidate : `${candidate}${sep}`;
+    if (decoded === candidate || decoded.startsWith(prefix)) {
+      return relative(candidate, decoded).split(sep).join('/');
+    }
   }
 
   const staticDir = uploadStaticDirectory();

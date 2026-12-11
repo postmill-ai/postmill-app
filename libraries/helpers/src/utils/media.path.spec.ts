@@ -1,5 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  symlinkSync,
+  rmSync,
+  realpathSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -25,8 +32,10 @@ describe('media.path', () => {
       saved[key] = process.env[key];
     }
 
-    root = mkdtempSync(join(tmpdir(), 'postmill-media-path-'));
-    outside = mkdtempSync(join(tmpdir(), 'postmill-media-outside-'));
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'postmill-media-path-')));
+    outside = realpathSync(
+      mkdtempSync(join(tmpdir(), 'postmill-media-outside-'))
+    );
     mkdirSync(join(root, 'org', '2026'), { recursive: true });
     writeFileSync(join(root, 'org', '2026', 'a.png'), 'in-root');
     writeFileSync(join(outside, 'secret.png'), 'outside');
@@ -74,6 +83,15 @@ describe('media.path', () => {
     expect(resolveUploadPath('/uploads/org/2026/a.png')).toBe(
       join(root, 'org', '2026', 'a.png')
     );
+  });
+
+  it('accepts a resolved path when UPLOAD_DIRECTORY is a symlink', () => {
+    const linkedRoot = join(outside, 'linked-upload-root');
+    symlinkSync(root, linkedRoot);
+    process.env.UPLOAD_DIRECTORY = linkedRoot;
+
+    const first = resolveUploadPath('/uploads/org/2026/a.png');
+    expect(resolveUploadPath(first)).toBe(first);
   });
 
   it('rejects a symlink that leaves the upload root', () => {
