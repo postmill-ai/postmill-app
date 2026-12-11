@@ -988,6 +988,7 @@
   "billing_close_dialog": "Zamknij okno",
   "billing_close_window": "Zamknij okno",
   "billing_code_already_claimed_or_invalid": "Kod został już wykorzystany lub jest nieprawidłowy",
+  "billing_already_subscribed": "Twoja organizacja ma już subskrypcję — anuluj ją najpierw lub skontaktuj się z pomocą techniczną",
   "billing_could_not_charge_credit_card": "Nie udało się obciążyć Twojej karty — zaktualizuj metodę płatności",
   "billing_current_plan": "Obecny plan",
   "billing_downgrade_on": "Zmiana na niższy plan {{date}}",

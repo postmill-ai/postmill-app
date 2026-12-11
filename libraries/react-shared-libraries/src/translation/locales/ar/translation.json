@@ -992,6 +992,7 @@
   "billing_close_dialog": "إغلاق مربع الحوار",
   "billing_close_window": "إغلاق النافذة",
   "billing_code_already_claimed_or_invalid": "تم استخدام الرمز بالفعل أو أنه غير صالح",
+  "billing_already_subscribed": "لدى مؤسستك اشتراك بالفعل — يرجى إلغاؤه أولاً أو التواصل مع الدعم",
   "billing_could_not_charge_credit_card": "تعذّر تحصيل المبلغ من بطاقتك الائتمانية، يرجى تحديث طريقة الدفع",
   "billing_current_plan": "الخطة الحالية",
   "billing_downgrade_on": "التخفيض إلى خطة أقل في {{date}}",

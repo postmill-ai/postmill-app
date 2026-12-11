@@ -980,6 +980,7 @@
   "billing_close_dialog": "Venster sluiten",
   "billing_close_window": "Venster sluiten",
   "billing_code_already_claimed_or_invalid": "Code al geclaimd of ongeldige code",
+  "billing_already_subscribed": "Je organisatie heeft al een abonnement — zeg het eerst op of neem contact op met support",
   "billing_could_not_charge_credit_card": "We konden je creditcard niet belasten, werk je betaalmethode bij",
   "billing_current_plan": "Huidig abonnement",
   "billing_downgrade_on": "Downgrade op {{date}}",

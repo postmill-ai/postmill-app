@@ -980,6 +980,7 @@
   "billing_close_dialog": "Đóng hộp thoại",
   "billing_close_window": "Đóng cửa sổ",
   "billing_code_already_claimed_or_invalid": "Mã đã được sử dụng hoặc không hợp lệ",
+  "billing_already_subscribed": "Tổ chức của bạn đã có gói đăng ký — hãy hủy gói đó trước hoặc liên hệ bộ phận hỗ trợ",
   "billing_could_not_charge_credit_card": "Chúng tôi không thể tính phí thẻ tín dụng của bạn, vui lòng cập nhật phương thức thanh toán",
   "billing_current_plan": "Gói hiện tại",
   "billing_downgrade_on": "Hạ cấp vào {{date}}",

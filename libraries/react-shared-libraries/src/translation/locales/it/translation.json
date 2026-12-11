@@ -983,6 +983,7 @@
   "billing_close_dialog": "Chiudi finestra di dialogo",
   "billing_close_window": "Chiudi finestra",
   "billing_code_already_claimed_or_invalid": "Codice già riscattato o non valido",
+  "billing_already_subscribed": "La tua organizzazione ha già un abbonamento — annullalo prima o contatta l'assistenza",
   "billing_could_not_charge_credit_card": "Non è stato possibile addebitare la tua carta di credito, aggiorna il tuo metodo di pagamento",
   "billing_current_plan": "Piano attuale",
   "billing_downgrade_on": "Downgrade il {{date}}",

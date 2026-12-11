@@ -980,6 +980,7 @@
   "billing_close_dialog": "대화상자 닫기",
   "billing_close_window": "창 닫기",
   "billing_code_already_claimed_or_invalid": "이미 사용된 코드이거나 유효하지 않은 코드입니다",
+  "billing_already_subscribed": "조직에 이미 구독이 있습니다 — 먼저 취소하거나 지원팀에 문의하세요",
   "billing_could_not_charge_credit_card": "신용카드 결제에 실패했습니다. 결제 수단을 업데이트해 주세요",
   "billing_current_plan": "현재 요금제",
   "billing_downgrade_on": "{{date}}에 다운그레이드",
