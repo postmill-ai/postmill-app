@@ -15,8 +15,21 @@ import { Injectable, Optional } from '@nestjs/common';
  * straight to the configured fallback provider (or fails fast), so a dead provider
  * stops eating latency/quota on every request. Purely in-memory and process-local —
  * consistent with the ~60s settings TTL model (§3.2.1); no new infra required.
+ *
+ * State is keyed by the caller. AI callers MUST key by organization + provider
+ * (`circuitBreakerKey`) — a provider id alone is process-wide, so one org's dead
+ * BYOK credential would pause the provider for every other org.
  */
 export type CircuitState = 'closed' | 'open' | 'half-open';
+
+/**
+ * Scope a breaker to one organization's credential for one provider. AI providers
+ * are BYOK: the same provider id can be healthy for org B while org A's key is
+ * revoked, so a provider-only key leaks one tenant's failures into every tenant.
+ */
+export function circuitBreakerKey(orgId: string | undefined, providerId: string): string {
+  return `${orgId ?? 'global'}::${providerId}`;
+}
 
 export interface CircuitBreakerOptions {
   failureThreshold: number; // consecutive failures before opening

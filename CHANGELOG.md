@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **AI provider outages are tracked per organization.** A failed AI call no longer pauses that provider for every organization. The circuit breaker is keyed by organization + provider, and only real provider outages (`unavailable` / `timeout`) count toward it — an organization's revoked key, exhausted quota, rate limit, bad request, or local invalid-JSON output no longer trips the breaker.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added
