@@ -41,6 +41,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     manageUrl: vi.fn().mockResolvedValue('https://portal'),
     listAddonQuantities: vi.fn().mockResolvedValue({}),
     upsertAddon: vi.fn().mockResolvedValue(undefined),
+    cancelAddon: vi.fn().mockResolvedValue(undefined),
     verifyPaymentMethod: vi.fn().mockResolvedValue(true),
     fetchSubscriptionState: vi.fn(),
     checkoutStatus: vi.fn().mockResolvedValue('pending'),
@@ -989,6 +990,26 @@ describe('cancel + expiry', () => {
     });
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 2, tornDown: 1, failed: 1, staleStripe: 0 });
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-2', 'paypal');
+  });
+});
+
+describe('add-on cancellation', () => {
+  it('an org with no customer is a no-op: no create, no provider call', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    expect(await service.cancelAddon('org-1', 'storage')).toEqual({ ok: true });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.cancelAddon).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+
+  it('cancels against the existing customer and resyncs the add-on tallies', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.listAddonQuantities.mockResolvedValue({ storage: 0 });
+    expect(await service.cancelAddon('org-1', 'storage')).toEqual({ ok: true });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.cancelAddon).toHaveBeenCalledWith('cus_1', 'storage');
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expect.objectContaining({ extraStorageGb: 0 }));
   });
 });
 
