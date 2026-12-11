@@ -136,7 +136,7 @@ export function runPaymentsConformance(
   const FLAG_METHODS: Record<string, string[]> = {
     portal: ['manageUrl'],
     proration: ['previewProration'],
-    addons: ['upsertAddon', 'cancelAddon', 'listAddonQuantities'],
+    addons: ['upsertAddon', 'cancelAddon', 'cancelAddons', 'listAddonQuantities'],
     refunds: ['refund'],
     chargesHistory: ['listCharges'],
     promoCodes: ['checkDiscount', 'applyDiscount'],

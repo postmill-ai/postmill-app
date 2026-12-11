@@ -52,7 +52,7 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `checkoutMode: native` | `verifyPurchase` | `/billing/embedded`, `/subscribe`, `/change-plan` etc. → 400 `PAYMENTS_UNSUPPORTED` |
 | `portal` | `manageUrl(customerRef, returnUrl)` — vendor portal or the store's subscription page | `/billing/portal` → 400; `GET /billing/config` returns `manageUrl: null` |
 | `proration` | `previewProration` | `/billing/prorate` → `{ price: 0 }` |
-| `addons` | `upsertAddon`, `cancelAddon`, `listAddonQuantities` | `/billing/addons` → 400 |
+| `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | `/billing/addons` → 400 |
 | `refunds` | `refund` | `/billing/refund-charges` → 400 |
 | `chargesHistory` | `listCharges` | `/billing/charges` → `[]` |
 | `promoCodes` | `checkDiscount`, `applyDiscount` | `/billing/check-discount` → `offerCoupon: false` |
@@ -71,7 +71,7 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 |---|---|---|
 | `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | Base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; add-on failures only send the `budget` notification and never change organization grace or tier |
-| `subscription.canceled` | — | `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
+| `subscription.canceled` | — | `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
 | `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities` |
 | `subscription.renewal_upcoming` | `kind` (`trial_end`/`renewal`), exact or normalized-fallback `amountCents`/`currency`, `chargeDate`, tier/period, optional provider subscription ref | Sends a transactional owner-only email through `NotificationService`; trial reminders at 3 days and yearly renewals at 7 days, no ordinary monthly reminders. Billing-off, cancelled, deleted, manual/lifetime, and duplicate per-charge claims no-op. |

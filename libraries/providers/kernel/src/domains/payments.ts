@@ -36,7 +36,7 @@ export interface PaymentsCapabilityFlags {
   portal: boolean;
   /** `previewProration` — the vendor can quote the immediate charge of a plan change. */
   proration: boolean;
-  /** `upsertAddon` / `cancelAddon` / `listAddonQuantities`. */
+  /** `upsertAddon` / `cancelAddon` / `cancelAddons` / `listAddonQuantities`. */
   addons: boolean;
   /** `listCharges` + `refund`. */
   refunds: boolean;
@@ -340,6 +340,13 @@ export interface PaymentsCapability {
   // ---- add-ons ----
   upsertAddon?(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void>;
   cancelAddon?(customerRef: string, type: string): Promise<void>;
+  /**
+   * Immediately cancel every add-on subscription that is not already terminal
+   * (`canceled`, `incomplete_expired`). Used when the base subscription ends so
+   * separately billed add-ons do not keep charging. Must be idempotent: a repeat
+   * call with no live add-ons left resolves without touching the vendor.
+   */
+  cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
 

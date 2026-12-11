@@ -620,7 +620,7 @@ describe('cancel', () => {
   it('cancels a past_due add-on along with the failed base subscription (KAN-711)', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        base({ latest_invoice: { status: 'open' } }),
+        base({ status: 'past_due' }),
         { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
       ],
     });
@@ -736,6 +736,40 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.prices.create.mockResolvedValue({ id: 'price_addon' });
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
+  });
+
+  it('cancelAddons cancels active add-ons and skips terminal ones', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_active', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_past_due', status: 'past_due', metadata: { addon: 'posts' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'team_seats' } },
+        { id: 'sub_base', status: 'canceled', metadata: {} },
+      ],
+    });
+
+    await adapter.cancelAddons('cus_1');
+
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all' });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_active');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_past_due');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_canceled');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_expired');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_base');
+  });
+
+  it('cancelAddons is idempotent when every remaining add-on is terminal', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'posts' } },
+      ],
+    });
+
+    await expect(adapter.cancelAddons('cus_1')).resolves.toBeUndefined();
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
   });
 
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {
