@@ -832,6 +832,15 @@ describe('vk deep', () => {
     expect(body).toContain('999');
   });
 
+  it('comment fails instead of storing "undefined" when VK rejects the reply', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ error: { error_code: 100, error_msg: 'One of the parameters specified was missing or invalid' } })));
+    await expect(
+      provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c3', message: 'Nested', settings: {}, media: [] }], {} as any)
+    ).rejects.toThrow('VK rejected the comment');
+    expect((globalThis.fetch as any).mock.calls).toHaveLength(1);
+  });
+
   it('comment with media uploads then replies', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { upload_url: 'https://upload.vk.com/photo2' } }))) // getWallUploadServer
