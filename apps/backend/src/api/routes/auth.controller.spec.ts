@@ -335,8 +335,8 @@ describe('AuthController — F1 behavioural tests', () => {
           );
         }
 
-        // The link needs a backing session so activation can issue a bound JWT.
-        expect(pending.usersService.createSession).toHaveBeenCalled();
+        // Register must never create a session for a pending account.
+        expect(pending.usersService.createSession).not.toHaveBeenCalled();
         const notice = pending.notificationService.sendEmail.mock.calls[0][2];
         expect(notice).toContain('https://app.example.com/auth/activate/');
         expect(notice).toContain('https://app.example.com/auth/forgot');

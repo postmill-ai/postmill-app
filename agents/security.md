@@ -121,12 +121,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - `POST /auth/register`, including invite acceptance, returns the same status/body
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
-  account-exists email notice instead of an error, never receive auth cookies, and
-  burn equivalent cost-12 password work. When the existing account is still pending
-  activation, the notice carries a fresh purpose-scoped activation link
-  (`purpose: 'activation'`, 7-day `exp`) bound to the account's newest active
-  session (a new one only when none is active) so activation can issue a
-  session-bound JWT; an activated account's notice has no
+  account-exists email notice instead of an error, never receive auth cookies or a
+  new session, and burn equivalent cost-12 password work. When the existing account
+  is still pending activation, the notice carries a fresh purpose-scoped activation
+  link (`purpose: 'activation'`, 7-day `exp`) bound to the account's newest active
+  session when one exists; otherwise the link carries no `sid` and `activate`
+  creates the session. An activated account's notice has no
   activation link. The notice also links sign-in
   (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
   password reset. An invite is read-only pre-checked with
@@ -152,7 +152,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
 - Activation links are signed with `purpose: 'activation'` and a 7-day `exp`, and
-  carry the backing session id (`sid`). `activate` accepts that purpose or a legacy
+  carry the newest active session id (`sid`) when there is one. `activate` accepts
+  that purpose or a legacy
   purpose-free pending-activation link; reset, session and malformed tokens return
   the invalid-link result before any user lookup or session signing.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never

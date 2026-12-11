@@ -588,10 +588,13 @@ describe('AuthService (backend)', () => {
           id: 'user-1',
           email: 'new@example.com',
           activated: false,
-          sid: 'session-1',
         }),
         '7d'
       );
+      expect(authCheckerMock.signPurposeJWT.mock.calls[0][1]).not.toHaveProperty(
+        'sid'
+      );
+      expect(usersService.createSession).not.toHaveBeenCalled();
       const html = notificationService.sendEmail.mock.calls[0][2];
       expect(html).toContain(
         'https://app.example.com/auth/activate/purpose:activation:jwt:user-1'

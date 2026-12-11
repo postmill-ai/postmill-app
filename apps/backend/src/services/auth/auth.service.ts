@@ -48,33 +48,30 @@ export class AuthService {
 
   private activationToken(
     user: Pick<User, 'id' | 'email'>,
-    sessionId: string
+    sessionId?: string
   ): string {
     return AuthChecker.signPurposeJWT(
       AUTH_TOKEN_PURPOSE.ACTIVATION,
-      { id: user.id, email: user.email, activated: false, sid: sessionId },
+      {
+        id: user.id,
+        email: user.email,
+        activated: false,
+        ...(sessionId ? { sid: sessionId } : {}),
+      },
       ACTIVATION_TTL
     );
   }
 
-  private async activationSessionId(
-    userId: string,
-    ip: string,
-    userAgent: string
-  ): Promise<string> {
-    const sessions = (await this._userService.getUserSessions(userId)) ?? [];
-    return (
-      sessions[0]?.id ??
-      (await this.createSession(userId, ip, userAgent)).sessionId
-    );
+  private async newestActiveSessionId(
+    userId: string
+  ): Promise<string | undefined> {
+    return ((await this._userService.getUserSessions(userId)) ?? [])[0]?.id;
   }
 
   private async createActivationLink(
-    user: Pick<User, 'id' | 'email'>,
-    ip: string,
-    userAgent: string
+    user: Pick<User, 'id' | 'email'>
   ): Promise<string> {
-    const sessionId = await this.activationSessionId(user.id, ip, userAgent);
+    const sessionId = await this.newestActiveSessionId(user.id);
     return `<a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(
       user,
       sessionId
@@ -221,12 +218,14 @@ export class AuthService {
 
           // A pending account cannot sign in until it activates, and older
           // notices carried no activation link — the likeliest reason someone
-          // registers twice. Bind a fresh activation link (purpose-scoped,
-          // short-lived, tied to a session) so the notice can actually finish
-          // the registration. Activated accounts get no activation link.
+          // registers twice. Send a fresh activation link (purpose-scoped,
+          // short-lived, bound to the newest active session if there is one)
+          // so the notice can actually finish the registration. Register never
+          // creates a session for someone else's pending account. Activated
+          // accounts get no activation link.
           const activationLink =
             existingUser.activated === false
-              ? await this.createActivationLink(existingUser, ip, userAgent)
+              ? await this.createActivationLink(existingUser)
               : null;
 
           const signInLink =
@@ -603,7 +602,9 @@ export class AuthService {
       return true;
     }
 
-    const sessionId = await this.activationSessionId(user.id, '', '');
+    const sessionId =
+      (await this.newestActiveSessionId(user.id)) ??
+      (await this.createSession(user.id, '', '')).sessionId;
     const token = this.activationToken(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
