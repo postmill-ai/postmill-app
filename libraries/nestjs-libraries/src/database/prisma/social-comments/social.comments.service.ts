@@ -32,7 +32,9 @@ import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integration
 import {
   SocialProvider,
   SocialCommentDTO,
+  ClientInformation,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import { createHash } from 'crypto';
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
@@ -358,6 +360,10 @@ export class SocialCommentsService {
         message,
         post.integration,
         clientInformation,
+        // The comment may live in a different chat from the post (Telegram
+        // discussion groups), so let the provider route the reply from the
+        // stored raw payload.
+        { parentCommentRaw: comment.raw ?? undefined },
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -382,7 +388,7 @@ export class SocialCommentsService {
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
@@ -539,7 +545,12 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return;
+    if (
+      (!provider?.fetchComments && !provider?.fetchCommentUpdates) ||
+      provider.commentsCapabilities?.read === false
+    ) {
+      return;
+    }
 
     let token = post.integration.token;
     if (
@@ -576,6 +587,21 @@ export class SocialCommentsService {
       post.integration.providerConfigId
     ).catch(() => undefined);
 
+    // Queue-backed sources (Telegram getUpdates) are bot-wide: reading them per
+    // post acknowledges updates for every other post the first time one post
+    // syncs. Drain once, persist every reply against its own post, then advance
+    // the platform cursor. Reconciliation never runs for these sources.
+    if (provider.fetchCommentUpdates) {
+      await this._syncQueuedComments(
+        orgId,
+        post,
+        provider,
+        token,
+        clientInformation
+      );
+      return;
+    }
+
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
@@ -611,7 +637,7 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
+            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
@@ -654,8 +680,9 @@ export class SocialCommentsService {
     if (hasMore) fullySynced = false;
 
     // Reconcile on-platform deletions only when we have the authoritative full
-    // set; otherwise we'd soft-delete comments we simply didn't page to.
-    if (fullySynced) {
+    // set; otherwise we'd soft-delete comments we simply didn't page to. Queue
+    // sources (Telegram) opt out entirely: an empty queue is not an empty list.
+    if (fullySynced && provider.commentsCapabilities?.reconcileDeletions !== false) {
       const existing = await this._socialCommentsRepository.getActiveCommentIds(post.id, orgId);
       const toDelete = existing
         .filter((c) => !syncedIds.has(c.platformCommentId))
@@ -665,6 +692,186 @@ export class SocialCommentsService {
 
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);
     await this._postsService.updateCommentCount(post.id, count, orgId);
+  }
+
+  /**
+   * Durable cursor for a bot-wide comment queue. Keyed by the bot credential
+   * (not the channel/integration) so every channel sharing one bot uses the same
+   * offset; hashed so the secret never lands in Redis/logs. Under the platform
+   * app every org shares one bot (and therefore one cursor), which is why a
+   * drain dispatches comments across organizations — see `_syncQueuedComments`.
+   */
+  private _commentUpdateCursorKey(
+    post: Post & { integration: Integration },
+    clientInformation?: ClientInformation
+  ): string {
+    const botIdentity =
+      clientInformation?.client_id ||
+      clientInformation?.token ||
+      post.integration.providerConfigId ||
+      post.integration.id;
+    const digest = createHash('sha256')
+      .update(botIdentity)
+      .digest('hex')
+      .slice(0, 32);
+    return `comments:update-cursor:${post.integration.providerIdentifier}:${digest}`;
+  }
+
+  private async _syncQueuedComments(
+    orgId: string,
+    post: Post & { integration: Integration },
+    provider: SocialProvider,
+    token: string,
+    clientInformation?: ClientInformation
+  ): Promise<void> {
+    const cursorKey = this._commentUpdateCursorKey(post, clientInformation);
+
+    let cursor: string | undefined;
+    try {
+      cursor = (await ioRedis.get(cursorKey)) ?? undefined;
+    } catch {
+      // A missing cursor only means Telegram replays its pending queue; the
+      // upserts below are idempotent.
+      cursor = undefined;
+    }
+
+    let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
+    try {
+      result = await provider.fetchCommentUpdates!(
+        post.integration.internalId,
+        token,
+        post.integration,
+        cursor,
+        clientInformation
+      );
+    } catch (err: unknown) {
+      const detail =
+        err instanceof RefreshToken || err instanceof BadBody
+          ? err.message
+          : undefined;
+      this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
+        organizationId: orgId,
+        integrationId: post.integration.id,
+        providerIdentifier: post.integration.providerIdentifier,
+        postId: post.id,
+        errorName: err instanceof Error ? err.name : 'UnknownError',
+        ...(detail ? { detail } : {}),
+      });
+      return;
+    }
+
+    const updates = result.updates ?? [];
+    // Message ids are only unique within a chat, and one bot can be shared by
+    // many channels — including channels in other organizations. Resolve every
+    // (chat, replied-to message) pair among *Telegram* integrations only, then
+    // write each comment to its own post's organization.
+    const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
+    const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
+    const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
+      post.integration.providerIdentifier,
+      chatIds,
+      releaseIds
+    );
+
+    const targetKey = (chatId: string, releaseId: string) =>
+      `${chatId}\u0000${releaseId}`;
+    const targets = new Map<
+      string,
+      {
+        id: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
+    >();
+    for (const target of targetPosts) {
+      if (target.releaseId && target.integration?.token) {
+        targets.set(targetKey(target.integration.token, target.releaseId), {
+          id: target.id,
+          organizationId: target.organizationId,
+          integrationId: target.integrationId ?? null,
+        });
+      }
+    }
+
+    const affectedPosts = new Map<
+      string,
+      { postId: string; organizationId: string }
+    >();
+    for (const update of updates) {
+      const target = targets.get(
+        targetKey(update.chatPlatformId, update.postPlatformId)
+      );
+      if (!target) {
+        // Not a Postmill post in that chat (or a reply to a non-post message) —
+        // don't fabricate a comment row. The update carries no Postmill data.
+        continue;
+      }
+
+      const comment = update.comment;
+      const integrationId =
+        target.integrationId ?? post.integrationId ?? post.integration.id;
+      await this._socialCommentsRepository.upsertComment({
+        organizationId: target.organizationId,
+        postId: target.id,
+        integrationId,
+        platformCommentId: comment.platformCommentId,
+        parentPlatformCommentId: comment.parentPlatformCommentId,
+        authorId: comment.author.id,
+        authorName: comment.author.name,
+        authorUsername: comment.author.username,
+        authorPicture: comment.author.picture,
+        content: comment.content,
+        likeCount: comment.likeCount,
+        replyCount: comment.replyCount,
+        likedByMe: comment.likedByMe,
+        platformCreatedAt: comment.createdAt
+          ? new Date(comment.createdAt)
+          : undefined,
+        raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
+      });
+      affectedPosts.set(target.id, {
+        postId: target.id,
+        organizationId: target.organizationId,
+      });
+
+      try {
+        await this._webhooksService.dispatchEvent(
+          target.organizationId,
+          'comment.new',
+          {
+            postId: target.id,
+            commentId: comment.platformCommentId,
+            content: comment.content,
+            authorName: comment.author.name,
+            integrationId,
+          }
+        );
+      } catch {
+        // best-effort webhook dispatch
+      }
+    }
+
+    // Persisted before acknowledging: storing the cursor is what confirms this
+    // batch to Telegram on the next read. A failure here only replays the batch.
+    if (result.nextCursor) {
+      try {
+        await ioRedis.set(cursorKey, result.nextCursor, 'EX', 60 * 60 * 24 * 30);
+      } catch {
+        // Cursor persistence is best-effort; the next drain replays idempotently.
+      }
+    }
+
+    for (const affected of affectedPosts.values()) {
+      const count = await this._socialCommentsRepository.countComments(
+        affected.postId,
+        affected.organizationId
+      );
+      await this._postsService.updateCommentCount(
+        affected.postId,
+        count,
+        affected.organizationId
+      );
+    }
   }
 
   private readonly _classificationSchema = z.object({
@@ -1068,7 +1275,7 @@ Return valid JSON matching the requested schema.`,
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
