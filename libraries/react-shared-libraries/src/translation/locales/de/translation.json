@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ Mit KI entwerfen",
   "ai_draft_failed": "KI-Entwurf fehlgeschlagen. Bitte erneut versuchen.",
   "ai_drafting": "✨ Entwurf wird erstellt...",
+  "comment_reply_channel_reconnect_required": "Dieser Kanal muss erneut verbunden werden, bevor du antworten kannst. Verbinde ihn erneut, um Antworten fortzusetzen.",
   "failed_to_send": "Antwort konnte nicht gesendet werden",
   "reply_input": "Antworten",
   "replying_as": "Antworten als",

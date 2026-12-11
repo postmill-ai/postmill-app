@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ AI로 초안 작성",
   "ai_draft_failed": "AI 초안 작성에 실패했습니다. 다시 시도하세요.",
   "ai_drafting": "✨ 초안 작성 중...",
+  "comment_reply_channel_reconnect_required": "답장하려면 이 채널을 다시 연결해야 합니다. 다시 연결하여 답장을 재개하세요.",
   "failed_to_send": "답글 보내기 실패",
   "reply_input": "답글",
   "replying_as": "다음으로 답글 작성:",

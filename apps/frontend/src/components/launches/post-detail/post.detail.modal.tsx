@@ -1918,6 +1918,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 integrationId={activePost?.integration?.id || ''}
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
+                channel={activePost?.integration}
+                onReconnect={reconnectChannel}
+                reconnecting={
+                  !!activePost?.integration?.id &&
+                  reconnectingChannelId === activePost.integration.id
+                }
               />
             )}
           </div>

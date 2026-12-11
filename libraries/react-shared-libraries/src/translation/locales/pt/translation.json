@@ -6084,6 +6084,7 @@
   "ai_draft": "✨ Rascunho com IA",
   "ai_draft_failed": "Falha no rascunho de IA. Tente novamente.",
   "ai_drafting": "✨ Criando rascunho...",
+  "comment_reply_channel_reconnect_required": "Você precisa reconectar este canal antes de poder responder. Reconecte para retomar as respostas.",
   "failed_to_send": "Falha ao enviar resposta",
   "reply_input": "Responder",
   "replying_as": "Respondendo como",

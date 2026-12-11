@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ AIで下書き",
   "ai_draft_failed": "AI下書きに失敗しました。もう一度お試しください。",
   "ai_drafting": "✨ 下書き作成中...",
+  "comment_reply_channel_reconnect_required": "返信する前にこのチャンネルを再接続する必要があります。再接続して返信を再開してください。",
   "failed_to_send": "返信の送信に失敗しました",
   "reply_input": "返信",
   "replying_as": "次の名前で返信：",

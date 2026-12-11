@@ -7,6 +7,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import type { RecoverableChannel } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { CommentComposer } from './comment.composer';
 
 dayjs.extend(relativeTime);
@@ -39,6 +40,10 @@ interface CommentThreadProps {
   integrationId: string;
   releaseId: string;
   integrationName: string;
+  /** Channel the replies are sent as; enables the reconnect prompt. */
+  channel?: RecoverableChannel | null;
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  reconnecting?: boolean;
 }
 
 type LikeOverride = { likedByMe: boolean; likeCount: number };
@@ -88,8 +93,11 @@ const CommentItem: FC<{
   depth: number;
   postId: string;
   integrationName: string;
+  channel?: RecoverableChannel | null;
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  reconnecting?: boolean;
   mutate: () => void;
-}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, mutate }) => {
+}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, channel, onReconnect, reconnecting, mutate }) => {
   const t = useT();
   const fetch = useFetch();
   const [replying, setReplying] = useState(false);
@@ -247,6 +255,9 @@ const CommentItem: FC<{
             onClose={() => setReplying(false)}
             integrationName={integrationName}
             parentCommentText={comment.content}
+            channel={channel}
+            onReconnect={onReconnect}
+            reconnecting={reconnecting}
             onSubmitted={() => {
               setReplying(false);
               mutate();
@@ -263,6 +274,9 @@ export const CommentThread: FC<CommentThreadProps> = ({
   integrationId,
   releaseId,
   integrationName,
+  channel,
+  onReconnect,
+  reconnecting,
 }) => {
   const t = useT();
   const { data, error, isLoading, mutate } = useSocialComments(postId);
@@ -429,6 +443,9 @@ export const CommentThread: FC<CommentThreadProps> = ({
           depth={depth}
           postId={postId}
           integrationName={integrationName}
+          channel={channel}
+          onReconnect={onReconnect}
+          reconnecting={reconnecting}
           mutate={mutate}
         />
         {depth < 3 && children.map((child) => renderCommentTree(child, depth + 1))}
