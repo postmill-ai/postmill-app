@@ -328,9 +328,9 @@ describe('TelegramProvider shared per-bot update reader', () => {
     // The acknowledgement cursor covers the page those replies came from.
     expect(storedCursor).toBe('101');
 
-    // The connect poll is never the last consumer: a later drain still returns
-    // every reply from the backlog (idempotent upserts), and only that drain
-    // stores the cursor that acknowledges them for good.
+    // The connect-time pass was the replies' final consumer: it persisted them
+    // and dispatched their webhooks. Later drains resume past them via the
+    // stored cursor, so they must not be returned (or notified) again.
     const drained = await provider.fetchCommentUpdates(
       'chat',
       'chat',
@@ -338,9 +338,7 @@ describe('TelegramProvider shared per-bot update reader', () => {
       storedCursor,
       { client_id: botToken } as any
     );
-    expect(
-      drained.updates.map((u) => u.comment.platformCommentId)
-    ).toEqual(['305', '350', '399']);
+    expect(drained.updates).toEqual([]);
     expect(drained.nextCursor).toBe('122');
   });
 

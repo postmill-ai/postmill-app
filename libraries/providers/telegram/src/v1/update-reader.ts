@@ -42,10 +42,10 @@ export interface UpdateReaderPollOptions {
    * Persist staged replies before their page is acknowledged. The connect poll
    * provides the comment-sync write path here: reading past a page of replies
    * acknowledges them to Telegram, so they must be written before the poll
-   * moves on. The replies stay staged, so the next drain returns them and owns
-   * the user-visible side effects (webhook dispatch, notifications). A drain
-   * without this option stops at a page that stages replies and lets its caller
-   * persist them via `takeReplies`.
+   * moves on. This sink is the replies' final consumer — it dispatches their
+   * `comment.new` webhooks too, because the stored cursor it writes then skips
+   * them in every later drain. A caller without this option stops at a page
+   * that stages replies and persists them itself via `takeReplies`.
    */
   persistReplies?: (batch: StagedRepliesBatch) => Promise<void>;
   /**
@@ -129,18 +129,17 @@ export class TelegramBotUpdateReader {
   }
 
   /**
-   * Every reply currently staged. The items stay staged until the caller
-   * persists them and its stored cursor comes back, so a failed sync replays
-   * the batch instead of losing it.
-   *
-   * `undeliveredOnly` skips replies already handed to a sink so the connect
-   * poll does not re-upsert them on every page; a sink that failed still gets
-   * them because they are only marked persisted after it resolves.
+   * Every reply currently staged that has not been persisted yet. The items
+   * stay staged until the caller persists them and its stored cursor comes
+   * back, so a failed sync replays the batch instead of losing it. Replies a
+   * sink already persisted are skipped: that sink was their final consumer
+   * and dispatched their webhooks, so returning them again would write and
+   * notify twice.
    */
-  takeReplies(undeliveredOnly = false): StagedRepliesBatch {
+  takeReplies(): StagedRepliesBatch {
     const updates: SocialCommentUpdate[] = [];
     for (const item of this.pending.values()) {
-      if (item.reply && (!undeliveredOnly || !item.replyPersisted)) {
+      if (item.reply && !item.replyPersisted) {
         item.replyDelivered = true;
         updates.push(item.reply);
       }
@@ -193,7 +192,7 @@ export class TelegramBotUpdateReader {
       // A page that staged replies can only be acknowledged once they are
       // persisted. A connect poll that was given a sink does that here; a
       // caller without one stops and handles the batch itself.
-      const batch = this.takeReplies(true);
+      const batch = this.takeReplies();
       if (batch.updates.length > 0 && !options.persistReplies) {
         break;
       }
@@ -213,9 +212,6 @@ export class TelegramBotUpdateReader {
         break;
       }
       this.safeOffset = this.nextOffset;
-      // Deliberately keep the staged replies: the next comment drain returns
-      // them (idempotently) and stores the cursor that clears them, so a
-      // connect poll never becomes the final consumer of a reply.
     }
   }
 

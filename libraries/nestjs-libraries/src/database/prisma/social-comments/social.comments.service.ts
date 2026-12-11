@@ -755,12 +755,7 @@ export class SocialCommentsService {
       providerIdentifier,
       updates,
       nextCursor,
-      cursorKey,
-      undefined,
-      // Persistence only: the next comment drain returns the same replies and
-      // dispatches `comment.new` once, so the connect poll must not fire a
-      // duplicate webhook.
-      false
+      cursorKey
     );
   }
 
@@ -827,8 +822,9 @@ export class SocialCommentsService {
    * write succeeded. Storing the cursor is what confirms the batch to Telegram,
    * so it must happen after the comments are committed.
    *
-   * `dispatchWebhooks` is off for the connect dialog's persistence pass: the
-   * reply stays queued for the next drain, which dispatches it once.
+   * Each caller is the batch's only consumer: whoever persists a reply also
+   * dispatches its `comment.new` webhook, because the stored cursor then skips
+   * it in every later drain.
    *
    * Message ids are only unique within a chat, and one bot can be shared by
    * many channels — including channels in other organizations. Resolution
@@ -840,8 +836,7 @@ export class SocialCommentsService {
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
     cursorKey: string,
-    fallbackIntegrationId?: string,
-    dispatchWebhooks = true
+    fallbackIntegrationId?: string
   ): Promise<void> {
     if (!updates.length) {
       // A settled page with no replies only advances the cursor (the connect
@@ -925,22 +920,20 @@ export class SocialCommentsService {
         organizationId: target.organizationId,
       });
 
-      if (dispatchWebhooks) {
-        try {
-          await this._webhooksService.dispatchEvent(
-            target.organizationId,
-            'comment.new',
-            {
-              postId: target.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId,
-            }
-          );
-        } catch {
-          // best-effort webhook dispatch
-        }
+      try {
+        await this._webhooksService.dispatchEvent(
+          target.organizationId,
+          'comment.new',
+          {
+            postId: target.id,
+            commentId: comment.platformCommentId,
+            content: comment.content,
+            authorName: comment.author.name,
+            integrationId,
+          }
+        );
+      } catch {
+        // best-effort webhook dispatch
       }
     }
 

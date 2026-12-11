@@ -1002,9 +1002,19 @@ describe('SocialCommentsService — controller-moved logic', () => {
           'EX',
           expect.any(Number)
         );
-        // The next drain returns the same replies and dispatches once, so the
-        // connect-time write must not fire a duplicate notification.
-        expect(webhooks.dispatchEvent).not.toHaveBeenCalled();
+        // The connect-time write is the reply's only consumer: the stored
+        // cursor now skips it in every later drain, so this pass must dispatch
+        // its `comment.new` webhook itself.
+        expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+        expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+          'org-1',
+          'comment.new',
+          expect.objectContaining({
+            postId: 'post-1',
+            commentId: 'comment-connect',
+            integrationId: 'integration-1',
+          })
+        );
       });
 
       it('stores cursor progress for a page with no replies', async () => {
