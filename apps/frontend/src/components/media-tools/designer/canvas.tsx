@@ -284,6 +284,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const showGrid = store((s: any) => s.showGrid);
   const gridSize = store((s: any) => s.gridSize);
   const snapToGrid = store((s: any) => s.snapToGrid);
+  // Ends the image filter guard even when Konva never delivers the per-node
+  // transformend (the Transformer detaches its nodes before emitting it).
+  const gestureDepth = store((s: any) => s.gestureDepth);
   const docGuides = ((store((s: any) => s.doc.outputs[s.currentOutput]) as
     | DesignerOutput
     | undefined)?.guides || { x: [], y: [] }) as { x: number[]; y: number[] };
@@ -2477,6 +2480,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             symbols={doc.symbols}
             editingTextId={editingTextId}
             geometryNonce={geometryNonce}
+            gestureDepth={gestureDepth}
             // Re-cache the adjustment scopes once the bg image arrives — see
             // `backdropKey` on ElementsProps.
             backdropKey={bgImage ? 'bg-loaded' : 'bg-pending'}
