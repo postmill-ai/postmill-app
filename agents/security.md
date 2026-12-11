@@ -340,7 +340,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   of internal prefixes. Disabled Knowledge is a typed client error and optional for visual generation,
   not an internal server error.
 
-## Channel credentials — org config wins, env fallback is channels-only
+## Credential resolution — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
   orgId, configId?)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts:345-380`):
@@ -348,9 +348,23 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   2. platform OAuth app from deployment env via `getEnvClientInfo`
      (`libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts`, called
      at :370) powers click-connect when the org brought no keys.
-- The env path is **live, per-request, presence-based, never persisted** to a tenant
-  row — and **channels only**. AI, short-link, and other provider domains get NO env
-  fallback (their creds come from encrypted org config rows via the kernel).
+- The channels env path is **live, per-request, presence-based, never persisted** to a
+  tenant row — and **channels only**. AI, short-link, and other provider domains get NO
+  env fallback (their creds come from encrypted org config rows via the kernel).
+- **Comms platform apps are the explicit, opt-in exception to "channels-only" — not an
+  implicit env fallback.** When the operator configures a comms provider's platform app
+  (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
+  a user clicking Connect copies those credentials into the org's encrypted
+  `CommsProviderConfig.credentials` and enables the row
+  (`CommsConfigService.platformConnect` and
+  `CommsConfigService.handleSlackOAuthCallback` in
+  `libraries/nestjs-libraries/src/comms/comms-config.service.ts`). Resolution then
+  reads that persisted per-org row. Without the user action nothing is copied.
+  Org-scoped comms resolution (outbound delivery, the per-org token webhook) reads
+  only the persisted row and never falls back to env. The shared platform webhook
+  (`CommsPlatformWebhookService.handle`) uses the env credentials per request only to
+  verify inbound signatures, under `orgId: 'platform'`. AI, short-link, and other
+  domains still get no env fallback.
 
 ## Inbound comms webhooks — signed, token-routed, uniform 404
 
@@ -426,4 +440,6 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
 - [ ] No secrets/PII in Sentry breadcrumbs, logs, or stored errors.
 - [ ] New gated routes chose the right gate(s): `@CheckPolicies` (402) and/or `@RequirePermission` (403); `isSuperAdmin` not treated as a billing bypass.
-- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback.
+- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback;
+      comms platform connect stays explicit and persists an encrypted per-org row (never a
+      per-request env fallback).
