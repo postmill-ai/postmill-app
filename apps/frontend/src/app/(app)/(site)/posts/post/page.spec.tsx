@@ -165,4 +165,64 @@ describe('CreatePostPage', () => {
     ).toBeTruthy();
     expect(screen.queryByText('Add Channel')).toBeNull();
   });
+
+  it('opens the composer with the full set picked from a calendar slot', () => {
+    const setContent = JSON.stringify({
+      inter: 7,
+      posts: [
+        {
+          integration: { id: 'channel-1' },
+          settings: { some: 'setting' },
+          value: [{ content: 'Weekly launch body', delay: 0 }],
+        },
+      ],
+    });
+    h.params = { set: 'set-1', date: '2030-01-02T10:30:00' };
+    mockUseSWR.mockImplementation((key: string) =>
+      key === '/sets'
+        ? {
+            data: [
+              { id: 'set-1', name: 'Weekly launch', content: setContent },
+            ],
+            isLoading: false,
+          }
+        : {
+            data: [{ id: 'int-1' }],
+            isLoading: false,
+            mutate: vi.fn(),
+          }
+    );
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.set).toEqual(JSON.parse(setContent));
+    expect(h.composerProps.onlyValues).toBeUndefined();
+  });
+
+  it('waits for the set before mounting the composer', () => {
+    h.params = { set: 'set-1' };
+    mockUseSWR.mockImplementation((key: string) =>
+      key === '/sets'
+        ? { data: undefined, isLoading: true, isValidating: true }
+        : {
+            data: [{ id: 'int-1' }],
+            isLoading: false,
+            mutate: vi.fn(),
+          }
+    );
+
+    render(<CreatePostPage />);
+
+    expect(screen.getByTestId('loading')).toBeTruthy();
+    expect(screen.queryByTestId('composer')).toBeNull();
+  });
+
+  it('does not load sets without a set parameter', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+
+    const keys = mockUseSWR.mock.calls.map((call) => call[0]);
+    expect(keys).toContain('/integrations/list');
+    expect(keys).not.toContain('/sets');
+  });
 });

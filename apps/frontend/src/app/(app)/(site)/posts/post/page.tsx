@@ -1,5 +1,5 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -47,6 +47,38 @@ export default function CreatePostPage() {
   const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
   const contentParam = searchParams.get('content');
+  const setParam = searchParams.get('set');
+
+  const loadSets = useCallback(async (path: string) => {
+    return (await fetch(path)).json();
+  }, [fetch]);
+
+  // Refetch on every mount: the calendar picks from a fresh list, so a Set
+  // created or edited since an earlier `?set=` visit must not come from cache.
+  const { data: sets, isValidating: setsValidating } = useSWR(
+    setParam ? '/sets' : null,
+    loadSets,
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+      revalidateOnMount: true,
+    }
+  );
+
+  // Memoise on the stored string so a revalidation never hands the composer a
+  // new object (its init effect resets the store when `set` changes).
+  const setContent: string | undefined = Array.isArray(sets)
+    ? sets.find((s: { id: string }) => s.id === setParam)?.content
+    : undefined;
+  const set = useMemo(() => {
+    if (!setContent) return undefined;
+    try {
+      return JSON.parse(setContent);
+    } catch {
+      return undefined;
+    }
+  }, [setContent]);
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
@@ -61,7 +93,7 @@ export default function CreatePostPage() {
     [router]
   );
 
-  if (isLoading) {
+  if (isLoading || (setParam && setsValidating)) {
     return <LoadingComponent />;
   }
 
@@ -76,6 +108,7 @@ export default function CreatePostPage() {
         brandId={brandId}
         selectedChannels={selectedChannels}
         onlyValues={onlyValues}
+        set={set}
         onLoadDraft={handleLoadDraft}
       />
     </>

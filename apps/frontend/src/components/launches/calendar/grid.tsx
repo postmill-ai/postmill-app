@@ -376,21 +376,11 @@ const CalendarColumn: FC<{
     params.set('timezone', timezone);
     if (activeBrandId) params.set('brandId', activeBrandId);
 
-    if (set?.content) {
-      try {
-        const parsedSet = JSON.parse(set.content);
-        if (parsedSet?.posts?.[0]?.value?.[0]?.content) {
-          params.set(
-            'content',
-            encodeURIComponent(parsedSet.posts[0].value[0].content)
-          );
-        }
-      } catch {
-        // Malformed Set.content — fall back to opening the composer with no prefill.
-      }
-    }
-
-    if (signature?.id && !set) {
+    if (set?.id) {
+      // The composer page loads the full Set by id (channels, repeat interval,
+      // media). Passing only the first value's text dropped the rest.
+      params.set('set', set.id);
+    } else if (signature?.id && !set) {
       params.set('content', encodeURIComponent('\n' + signature.content));
     }
 
