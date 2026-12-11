@@ -28,7 +28,9 @@ export const DummyCodeComponent: FC<{ code: any }> = ({ code }) => {
         className="outline-hidden absolute inset-e-[20px] top-[20px] mantine-UnstyledButton-root mantine-ActionIcon-root hover:bg-tableBorder cursor-pointer mantine-Modal-close mantine-1dcetaa"
         type="button"
         aria-label={t('close', 'Close')}
-        onClick={() => modal.closeAll()}
+        // This panel is its own modal; close just itself, never the composer
+        // that opened it.
+        onClick={() => modal.closeCurrent()}
       >
         <svg
           viewBox="0 0 15 15"

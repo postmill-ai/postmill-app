@@ -165,7 +165,7 @@ const PlugPop: FC<{
   draft?: PlugValues;
 }> = (props) => {
   const { plug, settings, data, draft } = props;
-  const { closeAll } = useModals();
+  const { closeCurrent } = useModals();
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
@@ -213,8 +213,9 @@ const PlugPop: FC<{
       return;
     }
     toaster.show(t('plug_updated', 'Plug updated'), 'success');
-    closeAll();
-  }, [closeAll, fetch, plug.methodName, settings.providerId, t, toaster]);
+    // Close only the plug dialog — the composer that hosts it must survive.
+    closeCurrent();
+  }, [closeCurrent, fetch, plug.methodName, settings.providerId, t, toaster]);
 
   return (
     <FormProvider {...form}>

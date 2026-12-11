@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ closeAll: vi.fn() }),
+  useModals: () => ({ closeAll: vi.fn(), closeCurrent: vi.fn() }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({

@@ -148,7 +148,7 @@ export const Sets: FC = () => {
           addEditSets={(data: any) => {
             modal.openModal({
               title: t('save_as_template', 'Save as Template'),
-              children: (
+              children: (close) => (
                 <SaveSetModal
                   initialValue={params?.name || ''}
                   postData={data}
@@ -162,14 +162,17 @@ export const Sets: FC = () => {
                           content: JSON.stringify(data),
                         }),
                       });
-                      modal.closeAll();
+                      // Dismiss this dialog, then the composer it belongs to —
+                      // never every modal on the stack.
+                      close();
+                      modal.closeById('add-edit-modal');
                       mutate();
                       toaster.show(t('template_saved', 'Template saved successfully'), 'success');
                     } catch {
                       toaster.show(t('template_save_failed', 'Failed to save template'), 'warning');
                     }
                   }}
-                  onCancel={() => modal.closeAll()}
+                  onCancel={close}
                 />
               ),
             });
