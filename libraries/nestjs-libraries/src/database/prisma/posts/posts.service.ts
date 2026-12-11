@@ -1554,24 +1554,10 @@ export class PostsService {
       throw new BadRequestException('Cannot schedule a post in the past');
     }
 
-    if (
-      replaceDraft &&
-      process.env.RESTRICT_UPLOAD_DOMAINS &&
-      body.posts.some((p) =>
-        p.value.some((a) =>
-          a.image.some(
-            (i) => i.path.indexOf(process.env.RESTRICT_UPLOAD_DOMAINS!) === -1
-          )
-        )
-      )
-    ) {
-      throw new HttpException(
-        {
-          msg: `All media must be uploaded through our upload API route and contain the domain: ${process.env.RESTRICT_UPLOAD_DOMAINS}`,
-        },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+    // Media URLs were already validated by `CreatePostDto` → `MediaDto` →
+    // `ValidUrlPath` in `mapTypeToPost`, which compares the parsed host against
+    // the comma-separated RESTRICT_UPLOAD_DOMAINS allowlist. A second substring
+    // check here rejected legitimate hosts from multi-entry allowlists.
 
     const validation = await this.validatePosts(orgId, body.posts || rawBody?.posts || []);
 

@@ -865,6 +865,82 @@ function makePostsService(overrides: Record<string, any> = {}) {
   return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
 
+describe('validateAndCreatePost — RESTRICT_UPLOAD_DOMAINS', () => {
+  const savedRestrict = process.env.RESTRICT_UPLOAD_DOMAINS;
+
+  beforeEach(() => {
+    process.env.RESTRICT_UPLOAD_DOMAINS = 'app.example.com,cdn.example.com';
+  });
+
+  afterEach(() => {
+    if (savedRestrict === undefined) delete process.env.RESTRICT_UPLOAD_DOMAINS;
+    else process.env.RESTRICT_UPLOAD_DOMAINS = savedRestrict;
+  });
+
+  // Runs the real `mapTypeToPost` (and therefore `CreatePostDto` → `MediaDto`
+  // → `ValidUrlPath`) so the regression covers the validation that now owns
+  // the upload-domain allowlist. Only the downstream post work is stubbed.
+  const makeReplaceDraftService = () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+    });
+    vi.spyOn(service as any, 'validatePosts').mockResolvedValue([]);
+    const createPost = vi
+      .spyOn(service as any, 'createPost')
+      .mockResolvedValue([]);
+
+    return { service, createPost };
+  };
+
+  const replaceDraftBody = (path: string) => ({
+    type: 'schedule',
+    date: '2099-01-01T10:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'hello', image: [{ id: 'file-1', path }] }],
+      },
+    ],
+  });
+
+  it('accepts media on any comma-separated allowed host for a replaceDraft', async () => {
+    const { service, createPost } = makeReplaceDraftService();
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        replaceDraftBody('https://cdn.example.com/uploads/a.png') as any,
+        'WEB' as any,
+        true
+      )
+    ).resolves.toEqual([]);
+
+    expect(createPost).toHaveBeenCalled();
+  });
+
+  it('still rejects media on a host outside the allowlist for a replaceDraft', async () => {
+    const { service, createPost } = makeReplaceDraftService();
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        replaceDraftBody('https://evil.example/app.example.com/a.png') as any,
+        'WEB' as any,
+        true
+      )
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(createPost).not.toHaveBeenCalled();
+  });
+});
+
 describe('connected channel provider resolution', () => {
   const provider = () => ({
     checkValidity: vi.fn().mockResolvedValue(true),
