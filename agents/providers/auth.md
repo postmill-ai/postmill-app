@@ -63,7 +63,7 @@ Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `librar
 
 The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`libraries/providers/kernel/src/module.ts:11`) — cast it locally.
 
-`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`AuthProviderManager.getProviders()`, in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
+`AuthProviderManager.getProviders()` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) also **advertises** providers on the login page: it lists every provider whose full env credential set passes a hardcoded env-presence check, then overlays enabled `AuthProviderConfig` rows (DB wins per provider key; env-only providers stay listed). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
 
 ## Dual-use platform channel apps: FACEBOOK / X / LINKEDIN
 
