@@ -135,7 +135,7 @@ TELEGRAM_COMMS_TOKEN: '123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-4rI'
 
 4. Restart the backend.
 
-> **Upgrading from v1.6.0/v1.7.0?** Telegram comms previously reused
+> **Upgrading from v1.6.0?** Telegram comms previously reused
 > `TELEGRAM_TOKEN`. Create the dedicated bot, set `TELEGRAM_COMMS_TOKEN`, then
 > reconnect Telegram in **Settings → Comms**. The stale webhook is removed
 > from the posting bot automatically the next time channel connect or comment

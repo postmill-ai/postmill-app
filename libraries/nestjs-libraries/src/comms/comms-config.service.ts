@@ -60,6 +60,12 @@ const INTERNAL_CREDENTIAL_KEYS = ['webhookSecret'];
 // the broader posting scopes belong to the social channel flow).
 const SLACK_OAUTH_SCOPES = 'chat:write,im:write,im:history,app_mentions:read';
 
+// Surfaced when a Telegram comms row still points at the posting bot (legacy
+// platform rows from before TELEGRAM_COMMS_TOKEN existed). The chat tab and
+// modal render this as the amber "Webhook not registered" badge.
+const TELEGRAM_SHARED_BOT_ERROR =
+  'This chat bot is the channel posting bot. Reconnect Telegram with a dedicated bot (TELEGRAM_COMMS_TOKEN).';
+
 // Slack OAuth state → initiating org/user, Redis-bound and single-use (mirrors
 // the channels `organization:${state}` binding in IntegrationManager).
 const slackOAuthStateKey = (state: string) => `comms-oauth:${state}`;
@@ -137,6 +143,16 @@ export class CommsConfigService {
       );
       const extra = (config?.extraConfig ?? {}) as Record<string, unknown>;
       const platform = getCommsPlatformDefinition(manifest.providerId);
+      // Legacy Telegram rows may still store the posting bot token. Report the
+      // reconnect requirement instead of a healthy registered webhook.
+      const sharesPostingBot =
+        manifest.providerId === 'telegram' &&
+        telegramCommsSharesPostingBot(decrypted.botToken);
+      const webhookError = sharesPostingBot
+        ? TELEGRAM_SHARED_BOT_ERROR
+        : typeof extra.webhookError === 'string' && extra.webhookError
+          ? extra.webhookError
+          : undefined;
       items.push({
         identifier: manifest.providerId,
         name: manifest.displayName,
@@ -153,10 +169,10 @@ export class CommsConfigService {
         ...(config
           ? {
               webhookUrl: this.webhookUrl(manifest.providerId, config.webhookToken),
-              webhookRegistered: extra.webhookRegistered !== false,
-              ...(typeof extra.webhookError === 'string' && extra.webhookError
-                ? { webhookError: extra.webhookError }
-                : {}),
+              webhookRegistered: sharesPostingBot
+                ? false
+                : extra.webhookRegistered !== false,
+              ...(webhookError ? { webhookError } : {}),
             }
           : {}),
         setupNotes: manifest.setupNotes,
@@ -236,13 +252,16 @@ export class CommsConfigService {
 
     // Telegram's comms webhook and the posting channel's getUpdates are
     // mutually exclusive. Refuse a manually entered token that points the
-    // comms bot at the platform posting bot; legacy rows can still be disabled
-    // or deleted because this only fires when a token is supplied.
+    // comms bot at the platform posting bot. Legacy rows (which already stored
+    // TELEGRAM_TOKEN) never register a webhook again and are flagged for a
+    // reconnect instead, so they can always be disabled or deleted.
+    const sharesPostingBot =
+      identifier === 'telegram' && telegramCommsSharesPostingBot(merged.botToken);
     if (
       identifier === 'telegram' &&
       typeof data.credentials?.botToken === 'string' &&
       data.credentials.botToken.trim() &&
-      telegramCommsSharesPostingBot(merged.botToken)
+      sharesPostingBot
     ) {
       throw new BadRequestException(
         'Telegram comms needs its own bot token. The posting bot (TELEGRAM_TOKEN) must stay on polling for channel connect and comment sync; create a second bot with @BotFather for chat.',
@@ -275,20 +294,26 @@ export class CommsConfigService {
 
     // Provider-side registration/provisioning is best-effort: a Telegram outage
     // must not fail the save. Failures surface on the row and are retried by
-    // the test endpoint.
+    // the test endpoint. A legacy Telegram row that still stores the posting
+    // bot never touches the webhook and is flagged for a reconnect.
     if (adapter.capabilities.webhookRegistration && adapter.registerWebhook) {
-      try {
-        await adapter.registerWebhook(
-          this.webhookUrl(identifier, webhookToken),
-          merged.webhookSecret,
-        );
-        extraConfig.webhookRegistered = true;
-      } catch (err) {
+      if (sharesPostingBot) {
         extraConfig.webhookRegistered = false;
-        extraConfig.webhookError = (err as Error).message?.slice(0, 300);
-        this._logger.warn(
-          `Comms webhook registration failed for ${identifier} (org=${orgId})`,
-        );
+        extraConfig.webhookError = TELEGRAM_SHARED_BOT_ERROR;
+      } else {
+        try {
+          await adapter.registerWebhook(
+            this.webhookUrl(identifier, webhookToken),
+            merged.webhookSecret,
+          );
+          extraConfig.webhookRegistered = true;
+        } catch (err) {
+          extraConfig.webhookRegistered = false;
+          extraConfig.webhookError = (err as Error).message?.slice(0, 300);
+          this._logger.warn(
+            `Comms webhook registration failed for ${identifier} (org=${orgId})`,
+          );
+        }
       }
     }
     if (adapter.provision) {
@@ -582,7 +607,14 @@ export class CommsConfigService {
     // Re-attempt a pending webhook registration / provisioning on test.
     if (result.ok) {
       delete extraConfig.webhookError;
-      if (
+      const sharesPostingBot =
+        identifier === 'telegram' && telegramCommsSharesPostingBot(credentials.botToken);
+      if (sharesPostingBot) {
+        // Never register a webhook on the posting bot; keep surfacing the
+        // reconnect requirement until the org supplies a dedicated token.
+        extraConfig.webhookRegistered = false;
+        extraConfig.webhookError = TELEGRAM_SHARED_BOT_ERROR;
+      } else if (
         adapter.capabilities.webhookRegistration &&
         adapter.registerWebhook &&
         extraConfig.webhookRegistered === false &&
