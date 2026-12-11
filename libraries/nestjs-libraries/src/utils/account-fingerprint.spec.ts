@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'crypto';
-import { accountFingerprint } from './account-fingerprint';
+import { accountFingerprint, shortLinkAccountFingerprint } from './account-fingerprint';
 
 describe('accountFingerprint', () => {
   it('returns a 64-char hex sha256 digest', () => {
@@ -46,6 +46,44 @@ describe('accountFingerprint', () => {
     // '' is joined (producing 'a||b'), unlike null/undefined which are filtered.
     expect(accountFingerprint('a', '', 'b')).not.toBe(
       accountFingerprint('a', 'b')
+    );
+  });
+});
+
+describe('shortLinkAccountFingerprint', () => {
+  it('returns undefined when there are no credentials', () => {
+    expect(shortLinkAccountFingerprint('bitly')).toBeUndefined();
+    expect(shortLinkAccountFingerprint('bitly', {})).toBeUndefined();
+  });
+
+  it('is stable regardless of the credential key order', () => {
+    const a = shortLinkAccountFingerprint('bitly', { token: 't', group: 'g' }, 'go.acme.com');
+    const b = shortLinkAccountFingerprint('bitly', { group: 'g', token: 't' }, 'go.acme.com');
+    expect(a).toBe(b);
+  });
+
+  it('includes the provider id, custom domain and canonical credentials', () => {
+    const credentials = { group: 'g', token: 't' };
+    const canonical = 'group=g&token=t';
+    expect(shortLinkAccountFingerprint('bitly', credentials, 'go.acme.com')).toBe(
+      accountFingerprint('bitly', 'go.acme.com', canonical),
+    );
+  });
+
+  it('changes when the custom domain changes', () => {
+    const credentials = { token: 't' };
+    expect(shortLinkAccountFingerprint('bitly', credentials, 'a.example')).not.toBe(
+      shortLinkAccountFingerprint('bitly', credentials, 'b.example'),
+    );
+  });
+
+  it('treats an absent domain like the empty string', () => {
+    const credentials = { token: 't' };
+    expect(shortLinkAccountFingerprint('bitly', credentials)).toBe(
+      shortLinkAccountFingerprint('bitly', credentials, ''),
+    );
+    expect(shortLinkAccountFingerprint('bitly', credentials, null)).toBe(
+      shortLinkAccountFingerprint('bitly', credentials, undefined),
     );
   });
 });

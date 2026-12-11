@@ -5,7 +5,7 @@ import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encr
 import { ShortLinkAdapter } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
-import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
+import { shortLinkAccountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 
 @Injectable()
 export class OrgShortLinkSettingsService {
@@ -67,23 +67,6 @@ export class OrgShortLinkSettingsService {
     return adapter;
   }
 
-  // Deterministic, credential-derived fingerprint (server-side only). Undefined when
-  // no credentials are supplied so passthrough/empty configs aren't wrongly deduped.
-  computeAccountFingerprint(
-    identifier: string,
-    credentials?: Record<string, string>,
-    customDomain?: string,
-  ): string | undefined {
-    if (!credentials || Object.keys(credentials).length === 0) {
-      return undefined;
-    }
-    const canonical = Object.keys(credentials)
-      .sort()
-      .map((k) => `${k}=${credentials[k]}`)
-      .join('&');
-    return accountFingerprint(identifier, customDomain ?? '', canonical);
-  }
-
   /**
    * Upsert a short-link config, routing an existing row to an in-place update
    * and a new row to a fingerprint-based create.
@@ -105,7 +88,7 @@ export class OrgShortLinkSettingsService {
     // util (as Storage does) and ignore any client-supplied `body.accountFingerprint`
     // — a client-controlled value lets an attacker mint unlimited duplicate rows /
     // defeat dedupe.
-    const accountFingerprint = this.computeAccountFingerprint(
+    const accountFingerprint = shortLinkAccountFingerprint(
       identifier,
       data.credentials,
       data.customDomain,
@@ -175,7 +158,7 @@ export class OrgShortLinkSettingsService {
         customDomain: data.customDomain,
         extraConfig: data.extraConfig,
         name: data.name,
-        accountFingerprint: this.computeAccountFingerprint(
+        accountFingerprint: shortLinkAccountFingerprint(
           identifier,
           data.credentials,
           data.customDomain,
@@ -285,19 +268,24 @@ export class OrgShortLinkSettingsService {
     return result;
   }
 
-  // The id of the existing config row for this org+identifier, or null. Prefers
-  // the ACTIVE row (the one getActive()/short-link calls actually read) over the
+  // The existing config row for this org+identifier, or null. Prefers the
+  // ACTIVE row (the one getActive()/short-link calls actually read) over the
   // newest — orgs already carrying pre-fix duplicate rows have an active row on
   // the revoked key plus a newer inactive one, and rotation must heal the active
-  // row, not the newest (PROVIDER_REMEDIATION_02 §0.3 + review F7). Used to route
-  // a credentialed save to an in-place update instead of a fingerprint-create.
+  // row, not the newest (PROVIDER_REMEDIATION_02 §0.3 + review F7). The row (not
+  // just its id) is returned so callers can fingerprint against its current
+  // custom domain.
+  async getExistingConfig(orgId: string, identifier: string) {
+    const active = await this._repository.getActiveByIdentifier(orgId, identifier);
+    if (active) return active;
+    return this._repository.getByIdentifier(orgId, identifier);
+  }
+
   async getExistingConfigId(
     orgId: string,
     identifier: string,
   ): Promise<string | null> {
-    const active = await this._repository.getActiveByIdentifier(orgId, identifier);
-    if (active) return active.id;
-    const config = await this._repository.getByIdentifier(orgId, identifier);
+    const config = await this.getExistingConfig(orgId, identifier);
     return config?.id ?? null;
   }
 
