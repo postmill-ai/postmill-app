@@ -599,10 +599,16 @@ export class PaymentsService {
 
   async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
     const org = await this._org(organizationId);
-    // Lifetime orgs have no base vendor subscription for add-on items to ride on.
+    // Add-ons are separate vendor subscriptions that ride on a base
+    // subscription. Without one (never subscribed, base torn down, or a
+    // lifetime/manual grant) there is no local row to hold the extra*
+    // capacity, so the purchase would bill for nothing and create an orphan.
     const subscription = await this._subscriptionService.getSubscription(organizationId);
-    if (subscription?.isLifetime) {
-      throw new BadRequestException('Add-ons are not available for lifetime organizations');
+    if (!subscription) {
+      throw new BadRequestException('Add-ons require an active subscription');
+    }
+    if (subscription.isLifetime || subscription.provider === MANUAL_PROVIDER) {
+      throw new BadRequestException('Add-ons are not available for this subscription');
     }
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);
