@@ -32,6 +32,7 @@ import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integration
 import {
   SocialProvider,
   SocialCommentDTO,
+  SocialCommentUpdate,
   ClientInformation,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { createHash } from 'crypto';
@@ -695,22 +696,67 @@ export class SocialCommentsService {
    * (not the channel/integration) so every channel sharing one bot uses the same
    * offset; hashed so the secret never lands in Redis/logs. Under the platform
    * app every org shares one bot (and therefore one cursor), which is why a
-   * drain dispatches comments across organizations — see `_syncQueuedComments`.
+   * drain dispatches comments across organizations — see `_persistQueuedUpdates`.
    */
   private _commentUpdateCursorKey(
-    post: Post & { integration: Integration },
-    clientInformation?: ClientInformation
+    providerIdentifier: string,
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
   ): string {
     const botIdentity =
       clientInformation?.client_id ||
       clientInformation?.token ||
-      post.integration.providerConfigId ||
-      post.integration.id;
+      fallbackIdentity ||
+      '__missing-credential__';
     const digest = createHash('sha256')
       .update(botIdentity)
       .digest('hex')
       .slice(0, 32);
-    return `comments:update-cursor:${post.integration.providerIdentifier}:${digest}`;
+    return `comments:update-cursor:${providerIdentifier}:${digest}`;
+  }
+
+  /**
+   * The bot-wide queue cursor stored by the last drain. The connect dialog
+   * polls the same queue, so it resumes from here instead of re-reading (and
+   * re-acknowledging) updates this bot's comment sweeps already consumed.
+   */
+  async getQueuedCommentCursor(
+    providerIdentifier: string,
+    clientInformation?: ClientInformation
+  ): Promise<string | undefined> {
+    const cursorKey = this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation
+    );
+    try {
+      return (await ioRedis.get(cursorKey)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Persist replies drained by another consumer of the bot queue (the Telegram
+   * connect dialog) through the same target resolution and cursor key as
+   * `_syncQueuedComments`. Reading `getUpdates` past a page acknowledges it, so
+   * the connect poll hands replies here before it may move on.
+   */
+  async persistQueuedCommentReplies(
+    providerIdentifier: string,
+    updates: SocialCommentUpdate[],
+    nextCursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<void> {
+    const cursorKey = this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation
+    );
+    await this._persistQueuedUpdates(
+      providerIdentifier,
+      updates,
+      nextCursor,
+      cursorKey
+    );
   }
 
   private async _syncQueuedComments(
@@ -720,7 +766,11 @@ export class SocialCommentsService {
     token: string,
     clientInformation?: ClientInformation
   ): Promise<void> {
-    const cursorKey = this._commentUpdateCursorKey(post, clientInformation);
+    const cursorKey = this._commentUpdateCursorKey(
+      post.integration.providerIdentifier,
+      clientInformation,
+      post.integration.providerConfigId || post.integration.id
+    );
 
     let cursor: string | undefined;
     try {
@@ -756,15 +806,51 @@ export class SocialCommentsService {
       return;
     }
 
-    const updates = result.updates ?? [];
-    // Message ids are only unique within a chat, and one bot can be shared by
-    // many channels — including channels in other organizations. Resolve every
-    // (chat, replied-to message) pair among *Telegram* integrations only, then
-    // write each comment to its own post's organization.
-    const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
+    await this._persistQueuedUpdates(
+      post.integration.providerIdentifier,
+      result.updates ?? [],
+      result.nextCursor,
+      cursorKey,
+      post.integrationId ?? post.integration.id
+    );
+  }
+
+  /**
+   * Shared write path for a bot-wide queue drain. Callers own the cursor: this
+   * only resolves each (chat, replied-to message) pair to a post and writes the
+   * comment, webhook and comment count, then stores `nextCursor` when every
+   * write succeeded. Storing the cursor is what confirms the batch to Telegram,
+   * so it must happen after the comments are committed.
+   *
+   * Each caller is the batch's only consumer: whoever persists a reply also
+   * dispatches its `comment.new` webhook, because the stored cursor then skips
+   * it in every later drain.
+   *
+   * Message ids are only unique within a chat, and one bot can be shared by
+   * many channels — including channels in other organizations. Resolution
+   * therefore runs across every Telegram integration on the drained chats and
+   * each comment is written with its own post's `organizationId`.
+   */
+  private async _persistQueuedUpdates(
+    providerIdentifier: string,
+    updates: SocialCommentUpdate[],
+    nextCursor: string | undefined,
+    cursorKey: string,
+    fallbackIntegrationId?: string
+  ): Promise<void> {
+    if (!updates.length) {
+      // A settled page with no replies only advances the cursor (the connect
+      // poll persists its progress so another replica resumes there).
+      await this._storeCommentUpdateCursor(cursorKey, nextCursor);
+      return;
+    }
+
+    const chatIds = [
+      ...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean)),
+    ];
     const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
     const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
-      post.integration.providerIdentifier,
+      providerIdentifier,
       chatIds,
       releaseIds
     );
@@ -802,10 +888,14 @@ export class SocialCommentsService {
         // don't fabricate a comment row. The update carries no Postmill data.
         continue;
       }
+      const integrationId = target.integrationId ?? fallbackIntegrationId;
+      if (!integrationId) {
+        // A comment row always belongs to an integration; without one there is
+        // nothing to attribute it to.
+        continue;
+      }
 
       const comment = update.comment;
-      const integrationId =
-        target.integrationId ?? post.integrationId ?? post.integration.id;
       await this._socialCommentsRepository.upsertComment({
         organizationId: target.organizationId,
         postId: target.id,
@@ -849,13 +939,7 @@ export class SocialCommentsService {
 
     // Persisted before acknowledging: storing the cursor is what confirms this
     // batch to Telegram on the next read. A failure here only replays the batch.
-    if (result.nextCursor) {
-      try {
-        await ioRedis.set(cursorKey, result.nextCursor, 'EX', 60 * 60 * 24 * 30);
-      } catch {
-        // Cursor persistence is best-effort; the next drain replays idempotently.
-      }
-    }
+    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
 
     for (const affected of affectedPosts.values()) {
       const count = await this._socialCommentsRepository.countComments(
@@ -867,6 +951,25 @@ export class SocialCommentsService {
         count,
         affected.organizationId
       );
+    }
+  }
+
+  /**
+   * Persisted cursor for a bot-wide queue. Only called after every reply in the
+   * batch has been written; a failure here simply replays the batch, because
+   * the platform offset only advances once the stored cursor comes back.
+   */
+  private async _storeCommentUpdateCursor(
+    cursorKey: string,
+    nextCursor: string | undefined
+  ): Promise<void> {
+    if (!nextCursor) {
+      return;
+    }
+    try {
+      await ioRedis.set(cursorKey, nextCursor, 'EX', 60 * 60 * 24 * 30);
+    } catch {
+      // Cursor persistence is best-effort; the next drain replays idempotently.
     }
   }
 
