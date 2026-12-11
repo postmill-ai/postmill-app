@@ -125,29 +125,6 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    try {
-      if (like) {
-        await this.fetch(`https://dev.to/api/reactions?reactable_type=comment&reactable_id=${commentId}`, {
-          method: 'POST',
-          headers: {
-            'api-key': accessToken,
-          },
-        });
-      }
-      return { liked: like };
-    } catch (err) {
-      return { liked: like };
-    }
-  }
-
   async customFields() {
     return [
       {

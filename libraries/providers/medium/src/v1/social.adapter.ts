@@ -95,18 +95,6 @@ export class MediumProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
-  }
-
   async customFields() {
     return [
       {

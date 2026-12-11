@@ -527,18 +527,6 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
-  }
-
   // Channel-level analytics: subscriber (member) count via the Bot API's
   // getChatMemberCount. `accessToken` is the chat id (see authenticate()).
   // Per-post `views` are NOT retrievable through the Bot API (they require
