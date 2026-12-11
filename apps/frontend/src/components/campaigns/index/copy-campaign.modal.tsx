@@ -49,16 +49,29 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
 
     const data = await res.json();
     const draftsCopiedWithoutMedia = Number(data?.draftsCopiedWithoutMedia) || 0;
+    const draftsFailedToCopy = Number(data?.draftsFailedToCopy) || 0;
     toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+    const warnings: string[] = [];
+    if (draftsFailedToCopy > 0) {
+      warnings.push(
+        t(
+          'campaign_copy_failed_drafts',
+          '{{count}} drafts could not be copied',
+          { count: draftsFailedToCopy }
+        )
+      );
+    }
     if (draftsCopiedWithoutMedia > 0) {
-      toast.show(
+      warnings.push(
         t(
           'campaign_copy_missing_media',
           '{{count}} drafts were copied without images that no longer exist',
           { count: draftsCopiedWithoutMedia }
-        ),
-        'warning'
+        )
       );
+    }
+    if (warnings.length) {
+      toast.show(warnings.join('. '), 'warning');
     }
     onDone();
     modals.closeAll();

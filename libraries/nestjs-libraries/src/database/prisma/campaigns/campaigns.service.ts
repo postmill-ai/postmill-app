@@ -549,6 +549,7 @@ export class CampaignsService {
 
     const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
     const draftIdsCopiedWithoutMedia = new Set<string>();
+    const draftIdsFailedToCopy = new Set<string>();
     for (const group of Object.values(sourceDrafts)) {
       for (const draft of group) {
         const dto = this._postsService.buildCreateDtoFromPost(draft);
@@ -582,6 +583,7 @@ export class CampaignsService {
             await this._postsService.setDraftPending(organizationId, c.postId);
           }
         } catch (err) {
+          draftIdsFailedToCopy.add(draft.id);
           this.logger.warn(
             `Failed to copy draft ${draft.id} (${draft.title || 'untitled'}) from campaign ${id}: ${
               err instanceof Error ? err.message : String(err)
@@ -592,6 +594,7 @@ export class CampaignsService {
     }
 
     const draftsCopiedWithoutMedia = draftIdsCopiedWithoutMedia.size;
+    const draftsFailedToCopy = draftIdsFailedToCopy.size;
     await this._audit.create({
       organizationId,
       userId,
@@ -603,6 +606,7 @@ export class CampaignsService {
         sourceId: id,
         sourceName: source.name,
         draftsCopiedWithoutMedia,
+        draftsFailedToCopy,
       }),
     });
 
@@ -610,6 +614,8 @@ export class CampaignsService {
       ...copy,
       draftsCopiedWithoutMedia,
       draftIdsCopiedWithoutMedia: [...draftIdsCopiedWithoutMedia],
+      draftsFailedToCopy,
+      draftIdsFailedToCopy: [...draftIdsFailedToCopy],
     };
   }
 

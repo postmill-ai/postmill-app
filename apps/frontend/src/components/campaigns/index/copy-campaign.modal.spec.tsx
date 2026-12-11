@@ -62,6 +62,34 @@ describe('CopyCampaignModal', () => {
     expect(mocks.closeAll).toHaveBeenCalled();
   });
 
+  it('reports drafts that could not be copied before the missing-media warning', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 'copy-1',
+        draftsCopiedWithoutMedia: 1,
+        draftsFailedToCopy: 2,
+      }),
+    });
+
+    render(
+      <CopyCampaignModal
+        campaignId="campaign-1"
+        name="Launch"
+        onDone={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        '2 drafts could not be copied. 1 drafts were copied without images that no longer exist',
+        'warning'
+      )
+    );
+  });
+
   it('does not warn when every draft kept its media', async () => {
     mocks.fetch.mockResolvedValue({
       ok: true,

@@ -658,8 +658,16 @@ describe('CampaignsService', () => {
     const { service, postsService: ps, audit } = makeService({ postsService });
     const warnSpy = vi.spyOn((service as any).logger, 'warn').mockImplementation(() => {});
 
-    await service.copy('c1', 'org1', 'u2', {});
+    const result = await service.copy('c1', 'org1', 'u2', {});
 
+    expect(result).toMatchObject({
+      draftsFailedToCopy: 1,
+      draftIdsFailedToCopy: ['d1'],
+      draftsCopiedWithoutMedia: 0,
+    });
+    expect(JSON.parse(audit.create.mock.calls[0][0].details)).toMatchObject({
+      draftsFailedToCopy: 1,
+    });
     expect(ps.createPost).toHaveBeenCalledTimes(2);
     expect(ps.setDraftPending).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalled();
