@@ -574,6 +574,7 @@ describe('SocialCommentsRepository', () => {
           authorUsername: 'author_user',
           authorPicture: 'https://pic.example.com/avatar.jpg',
           content: 'Test comment content',
+          platformCreatedAt: new Date('2024-01-01T12:00:00Z'),
           likeCount: 5,
           replyCount: 2,
           likedByMe: false,
@@ -583,6 +584,45 @@ describe('SocialCommentsRepository', () => {
         },
       });
       expect(result).toEqual(created);
+    });
+
+    it('corrects the stored platformCreatedAt when the provider returns a time', async () => {
+      const providerTime = new Date('2023-12-31T09:30:00Z');
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: providerTime,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).toMatchObject({ platformCreatedAt: providerTime });
+    });
+
+    it('keeps the stored platformCreatedAt when the provider returns no time', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: undefined,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).not.toHaveProperty('platformCreatedAt');
+      // A first insert still needs a timestamp; the create branch stamps "now".
+      expect(call.create.platformCreatedAt).toBeInstanceOf(Date);
     });
 
     it('updates an existing comment via upsert', async () => {
@@ -629,6 +669,7 @@ describe('SocialCommentsRepository', () => {
           authorUsername: undefined,
           authorPicture: undefined,
           content: 'Hello',
+          platformCreatedAt: new Date('2024-01-01'),
           deletedAt: null,
         },
       });
@@ -658,6 +699,7 @@ describe('SocialCommentsRepository', () => {
         authorUsername: undefined,
         authorPicture: undefined,
         content: 'Hello',
+        platformCreatedAt: new Date('2024-01-01'),
         likeCount: 7,
         likedByMe: true,
         deletedAt: null,
