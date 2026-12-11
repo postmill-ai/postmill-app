@@ -82,12 +82,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Strip universe from the runner's Ubuntu sources
+      - name: Give the runner an Ubuntu source without universe
         run: |
           set -euo pipefail
           sources=/etc/apt/sources.list.d/ubuntu.sources
-          test -s "$sources"
-          sudo sed -i -E '/^Components:/{s/[[:space:]]+universe([[:space:]]|$)/ /g;s/[[:space:]]+$//}' "$sources"
+          # Some runner images ship no Ubuntu source at all (the KAN-903 case),
+          # so create the state this job tests rather than depend on the image.
+          if [ ! -s "$sources" ]; then
+            . /etc/os-release
+            printf '%s\n' \
+              'Types: deb' \
+              'URIs: http://archive.ubuntu.com/ubuntu/' \
+              "Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security" \
+              'Components: main restricted' \
+              'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+              | sudo tee "$sources" >/dev/null
+          fi
+          sudo sed -i -E '/^Components:/{s/[[:space:]]+universe([[:space:]]|$)/ /g;s/[[:space:]]+$//;}' "$sources"
           ! grep -Eq '^Components:.*[[:space:]]universe([[:space:]]|$)' "$sources"
 
       - name: Install ffmpeg through the shared action

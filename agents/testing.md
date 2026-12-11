@@ -398,8 +398,8 @@ then installs with the historical bounded timeouts and one `archive.ubuntu.com` 
 repair only runs on Ubuntu runners (other distros are left untouched); the install step still runs.
 Pass job-specific packages with `with: packages: ...` (the renderer job adds `ffmpeg`).
 `.github/workflows/apt-sources-recovery.yml` reproduces a source-less runner, an existing source
-without `universe`, and a broken third-party list every change to the action and weekly on a
-schedule; keep it green.
+without `universe`, a broken third-party list, and a non-Ubuntu (`debian:bookworm`) container **on**
+every change to the action, on `merge_group`, and weekly on a schedule; keep it green.
 
 ## Checklist
 
