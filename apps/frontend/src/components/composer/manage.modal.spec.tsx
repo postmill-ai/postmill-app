@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
   getAllValues: [] as any[],
   toasterShow: vi.fn(),
   closeAll: vi.fn(),
+  closeCurrent: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
   copilotChatProps: vi.fn(),
@@ -130,6 +131,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({
     openModal: (...a: any[]) => h.openModal(...a),
     closeAll: (...a: any[]) => h.closeAll(...a),
+    closeCurrent: (...a: any[]) => h.closeCurrent(...a),
   }),
 }));
 
@@ -303,6 +305,7 @@ describe('ManageModal', () => {
   beforeEach(() => {
     h.toasterShow = vi.fn();
     h.closeAll = vi.fn();
+    h.closeCurrent = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.copilotChatProps = vi.fn();

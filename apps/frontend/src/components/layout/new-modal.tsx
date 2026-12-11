@@ -224,44 +224,49 @@ export const Component: FC<{
   );
 
   if (modal.removeLayout) {
+    // Provide this modal's id even without the standard layout chrome, so
+    // `closeCurrent()` inside a full-screen/removeLayout modal (e.g. the modal
+    // composer) closes itself rather than a modal underneath it.
     return (
-      <div
-        ref={focusRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={modal.title ? titleId : undefined}
-        aria-label={modal.ariaLabel}
-        tabIndex={-1}
-        style={{ zIndex }}
-        className={clsx(
-          !modal.fullScreen
-            ? 'pb-[50px] min-w-full min-h-full'
-            : 'w-full h-full',
-          'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
-          !isLast && 'overflow-hidden!'
-        )}
-      >
-        <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
-          <div
-            className={clsx(
-              modal.fullScreen
-                ? 'flex flex-1'
-                : 'absolute top-0 left-0 min-w-full min-h-full'
-            )}
-          >
+      <CurrentModalContext.Provider value={{ id: modal.id }}>
+        <div
+          ref={focusRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={modal.title ? titleId : undefined}
+          aria-label={modal.ariaLabel}
+          tabIndex={-1}
+          style={{ zIndex }}
+          className={clsx(
+            !modal.fullScreen
+              ? 'pb-[50px] min-w-full min-h-full'
+              : 'w-full h-full',
+            'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
+            !isLast && 'overflow-hidden!'
+          )}
+        >
+          <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
             <div
               className={clsx(
-                modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                modal.fullScreen
+                  ? 'flex flex-1'
+                  : 'absolute top-0 left-0 min-w-full min-h-full'
               )}
-              {...(modal.size && { style: { width: modal.size } })}
             >
-              {typeof modal.children === 'function'
-                ? modal.children(closeModalFunction)
-                : modal.children}
+              <div
+                className={clsx(
+                  modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                )}
+                {...(modal.size && { style: { width: modal.size } })}
+              >
+                {typeof modal.children === 'function'
+                  ? modal.children(closeModalFunction)
+                  : modal.children}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </CurrentModalContext.Provider>
     );
   }
 

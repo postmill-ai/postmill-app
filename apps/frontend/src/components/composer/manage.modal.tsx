@@ -517,7 +517,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       customClose();
       return;
     }
-    modal.closeAll();
+    // The post is gone — close the composer, but never every modal on the
+    // stack: the composer may itself sit above unrelated dialogs.
+    modal.closeCurrent();
     return;
   }, [existingData, mutate, modal, customClose, fetch, t, toaster]);
 
@@ -536,7 +538,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
     modal.openModal({
       title: t('save_as_template', 'Save as Template'),
-      children: (
+      // Close only this dialog on save/cancel — closeAll() would also close the
+      // composer (and any modal beneath it), discarding the post.
+      children: (close) => (
         <div className="flex flex-col gap-4 p-[16px]">
           <form
             onSubmit={async (e) => {
@@ -555,7 +559,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
-                modal.closeAll();
+                close();
                 toaster.show(
                   t('template_saved', 'Template saved successfully'),
                   'success'
@@ -582,11 +586,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             />
 
             <div className="flex gap-2 justify-end">
-              <Button
-                type="button"
-                secondary
-                onClick={() => modal.closeAll()}
-              >
+              <Button type="button" secondary onClick={close}>
                 {t('cancel', 'Cancel')}
               </Button>
               <Button type="submit">{t('save', 'Save')}</Button>
@@ -767,7 +767,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         const whatToDo = await new Promise((resolve) => {
           modal.openModal({
             title: t('what_do_you_want_to_do', 'What do you want to do?'),
-            children: (
+            children: (close) => (
               <div className="flex flex-col">
                 <div className="text-[20px] mb-[20px]">
                   {t(
@@ -780,7 +780,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('update')}
+                      onClick={() => {
+                        // Resolve before closing: close() runs the modal's
+                        // onClose synchronously, which resolves to 'cancel'.
+                        resolve('update');
+                        close();
+                      }}
                     >
                       Just update the post details
                     </Button>
@@ -789,7 +794,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('republish')}
+                      onClick={() => {
+                        // Resolve before closing — see the update handler.
+                        resolve('republish');
+                        close();
+                      }}
                     >
                       Republish the post
                     </Button>
@@ -1010,7 +1019,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         }
 
         if (!addEditSets) {
-          modal.closeAll();
+          // Close the composer modal only; closeAll() would tear down unrelated
+          // dialogs stacked beneath it.
+          modal.closeCurrent();
         }
       }
     },
@@ -1074,13 +1085,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     modal.openModal({
       title: t('post_color', 'Post color'),
       withCloseButton: true,
-      children: (
+      // Close only this picker on apply — closeAll() would close the composer
+      // too and discard the post.
+      children: (close) => (
         <ColorPick
           initial={groupColor}
           onApply={(color) => {
             colorUserToggled.current = true;
             setGroupColor(color);
-            modal.closeAll();
+            close();
           }}
         />
       ),
@@ -1090,13 +1103,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const openRepeat = useCallback(() => {
     modal.openModal({
       title: t('repeat_post_every', 'Repeat Post Every...'),
-      children: (
+      children: (close) => (
         <div className="min-w-[280px]">
           <RepeatComponent
             repeat={repeater}
             onChange={(value) => {
               setRepeater(value);
-              modal.closeAll();
+              close();
             }}
           />
         </div>
@@ -1180,14 +1193,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         onClick={() =>
                           modal.openModal({
                             title: t('templates_and_drafts', 'Templates & drafts'),
-                            children: (
+                            // Applying a template/signature closes only the
+                            // library — the composer must stay open with its
+                            // content. Loading a draft navigates to it, so that
+                            // one also closes this composer when it is
+                            // modal-mounted (no-op on the route composer).
+                            children: (close) => (
                               <ComposerLibraryModal
-                                onLoadDraft={
-                                  props.onLoadDraft ||
-                                  ((group) =>
-                                    router.push(`/posts/post/${group}`))
-                                }
-                                onClose={() => modal.closeAll()}
+                                onLoadDraft={(group) => {
+                                  if (props.onLoadDraft) {
+                                    props.onLoadDraft(group);
+                                  } else {
+                                    router.push(`/posts/post/${group}`);
+                                  }
+                                  modal.closeCurrent();
+                                }}
+                                onClose={close}
                               />
                             ),
                           })
@@ -1411,13 +1432,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   modal.openModal({
                     title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
-                    children: (
+                    // Self-close on apply so the composer (and the post) stay.
+                    children: (close) => (
                       <ColorPick
                         initial={groupColor}
                         onApply={(color) => {
                           colorUserToggled.current = true;
                           setGroupColor(color);
-                          modal.closeAll();
+                          close();
                         }}
                       />
                     ),
