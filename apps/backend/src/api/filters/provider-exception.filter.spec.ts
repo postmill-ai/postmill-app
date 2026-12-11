@@ -8,7 +8,11 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
 
-vi.mock('@sentry/nestjs', () => ({ captureMessage: vi.fn() }));
+vi.mock('@sentry/nestjs', () => ({
+  captureMessage: vi.fn(),
+  captureException: vi.fn(),
+}));
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { ProviderExceptionFilter } from './provider-exception.filter';
 
 /**
@@ -96,6 +100,57 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
     expect(status).toHaveBeenCalledWith(402);
     const body = json.mock.calls[0][0];
     expect(body.message).toBe('Daily cap reached');
+  });
+
+  // A revoked/expired provider token is account state the org fixes by
+  // reconnecting the channel. 400 keeps the Postmill session logged in, and the
+  // Sentry backstop must never see it as an unhandled 500.
+  describe('RefreshTokenError → 400 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({
+        latestActive: vi.fn(),
+      } as unknown as ProviderKernel);
+
+    it('maps a revoked channel token to 400 with a reconnect message and no Sentry capture', () => {
+      (Sentry.captureException as any).mockClear();
+      const { host, status, json } = makeHost();
+      const err = new RefreshTokenError(
+        'channel-1',
+        '{"error":"invalid_grant"}',
+        '{}',
+        '',
+      );
+
+      filter().catch(err, host);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: 400,
+        error: 'RefreshTokenError',
+        message:
+          "The connected channel's authorization expired. Reconnect the channel, then try again.",
+      });
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('keeps a sanitized provider message and redacts token query params', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(
+        new RefreshTokenError(
+          'channel-1',
+          '{}',
+          '{}',
+          'Token rejected: https://auth.example.com/refresh?access_token=secret123&scope=write',
+        ),
+        host,
+      );
+
+      const message = json.mock.calls[0][0].message;
+      expect(message).toContain('Token rejected');
+      expect(message).toContain('access_token=[REDACTED]');
+      expect(message).not.toContain('secret123');
+    });
   });
 
   // Upstream provider failures: 502 + an envelope the UI attributes to the
