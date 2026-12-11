@@ -385,6 +385,47 @@ describe('catalog + checkout', () => {
     );
   });
 
+  it('stops paging promotion codes once a page holds a valid auto-apply code (KAN-909)', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+    });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
+    mockStripe.promotionCodes.list.mockImplementation(async (params: any) => {
+      if (params.starting_after) {
+        throw new Error('should not page past a page with a valid auto-apply code');
+      }
+      return {
+        data: [
+          {
+            id: 'promo_auto',
+            code: 'WELCOME',
+            metadata: { autoapply: 'true' },
+            promotion: { coupon: { metadata: {} } },
+          },
+        ],
+        has_more: true,
+      };
+    });
+
+    const r = await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'MONTHLY',
+      allowTrial: true,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'embedded',
+    });
+
+    expect(r).toEqual({ kind: 'client_secret', clientSecret: 'cs_1', autoApplyCoupon: 'WELCOME' });
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses an existing price and returns a hosted redirect', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'pro' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });

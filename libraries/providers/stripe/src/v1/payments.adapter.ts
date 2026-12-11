@@ -327,9 +327,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * Follow Stripe's cursor pagination. Stripe list endpoints return at most 10
    * rows by default, so a catalog entry beyond the first page would look
    * missing and be duplicated.
+   *
+   * `stopWhen` ends paging early once a page holds what the caller is looking
+   * for.
    */
   private async _paginate<T extends { id: string }>(
     fetchPage: (startingAfter?: string) => Promise<{ data: T[]; has_more?: boolean }>,
+    stopWhen?: (page: T[]) => boolean,
   ): Promise<T[]> {
     const rows: T[] = [];
     let startingAfter: string | undefined;
@@ -337,7 +341,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       const page = await fetchPage(startingAfter);
       rows.push(...page.data);
       const lastId = page.data[page.data.length - 1]?.id;
-      if (!page.has_more || !lastId) {
+      if (!page.has_more || !lastId || stopWhen?.(page.data)) {
         break;
       }
       startingAfter = lastId;
@@ -516,25 +520,29 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    */
   private async _findAutoApplyPromotionCode(): Promise<string | null> {
     try {
-      const promotionCodes = await this._paginate((startingAfter) =>
-        this.stripe.promotionCodes.list({
-          active: true,
-          limit: 100,
-          ...(startingAfter ? { starting_after: startingAfter } : {}),
-        }),
-      );
       const now = Math.floor(Date.now() / 1000);
-      for (const promoCode of promotionCodes) {
+      const isUsable = (promoCode: Stripe.PromotionCode): boolean => {
         const coupon =
           typeof promoCode.promotion.coupon === 'string' ? null : promoCode.promotion.coupon;
         const autoApply = Object.assign({}, promoCode.metadata, coupon?.metadata)?.autoapply;
-        if (autoApply !== 'true') continue;
-        if (promoCode.expires_at && promoCode.expires_at < now) continue;
-        if (coupon?.redeem_by && coupon.redeem_by < now) continue;
-        if (promoCode.max_redemptions && promoCode.times_redeemed >= promoCode.max_redemptions) continue;
-        return promoCode.code;
-      }
-      return null;
+        if (autoApply !== 'true') return false;
+        if (promoCode.expires_at && promoCode.expires_at < now) return false;
+        if (coupon?.redeem_by && coupon.redeem_by < now) return false;
+        if (promoCode.max_redemptions && promoCode.times_redeemed >= promoCode.max_redemptions) {
+          return false;
+        }
+        return true;
+      };
+      const promotionCodes = await this._paginate(
+        (startingAfter) =>
+          this.stripe.promotionCodes.list({
+            active: true,
+            limit: 100,
+            ...(startingAfter ? { starting_after: startingAfter } : {}),
+          }),
+        (page) => page.some(isUsable),
+      );
+      return promotionCodes.find(isUsable)?.code ?? null;
     } catch {
       return null;
     }
