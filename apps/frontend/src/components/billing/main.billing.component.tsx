@@ -692,7 +692,9 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
-      {subscription?.provider === 'manual' && !subscription.isLifetime && (
+      {!managedByStore &&
+        subscription?.provider === 'manual' &&
+        !subscription.isLifetime && (
         <div className="text-center mt-[20px] text-textItemBlur">
           {t('billing_managed_by_admin', 'Managed by your administrator')}
         </div>

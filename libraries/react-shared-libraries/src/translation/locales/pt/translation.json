@@ -690,6 +690,7 @@
   "billing_hosted_description": "Você será levado a {{provider}} para aprovar a assinatura e depois trazido de volta aqui.",
   "billing_continue_with_provider": "Continuar com {{provider}}",
   "billing_native_only": "As assinaturas desta instalação são gerenciadas pela loja de aplicativos móvel.",
+  "billing_managed_by_admin": "Gerenciado pelo seu administrador",
   "billing_managed_by_store": "Sua assinatura é gerenciada pela loja de aplicativos do seu telefone.",
   "billing_manage_in_store": "Gerenciar assinatura",
   "billing_resubscribe_after_end": "Você poderá assinar novamente quando o período atual terminar.",

@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockConfig } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
+  mockConfig: { checkoutMode: 'embedded' } as { checkoutMode: string },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -21,7 +22,7 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
+    data: { org: { checkoutMode: mockConfig.checkoutMode, capabilities: {
       periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
     } } },
   }),
@@ -57,6 +58,7 @@ const subscription = (cancelAt?: Date, overrides: Record<string, unknown> = {}) 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockConfig.checkoutMode = 'embedded';
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
 });
@@ -118,6 +120,20 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
+
+  it('shows only the store note for a manual grant on a store-billed deployment', () => {
+    mockConfig.checkoutMode = 'native';
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, { provider: 'manual' })}
+      />
+    );
+
+    expect(
+      screen.getByText('Your subscription is managed through the app store on your phone.')
     ).toBeTruthy();
     expect(screen.queryByText('Managed by your administrator')).toBeNull();
   });
