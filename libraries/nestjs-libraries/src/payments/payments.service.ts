@@ -425,10 +425,10 @@ export class PaymentsService {
     // the current tier until `payment.succeeded` applies the pending tier.
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
+    const customerRef = this._requireCustomer(binding);
     const identifier = makeId(10);
     const result = await this._require(binding, 'changePlan')({
-      customerRef: customerRef!,
+      customerRef,
       currentTier,
       plan: this._plan(tier),
       period: (current?.period as PaymentsPeriod) || 'MONTHLY',
@@ -474,13 +474,8 @@ export class PaymentsService {
   private async _setCancellation(organizationId: string, cancel: boolean) {
     const id = makeId(10);
     const org = await this._org(organizationId);
-    const binding = await this.resolveOrgProvider(org);
-    const customerRef = binding?.customerRef;
-    // Cancelling/resuming never creates a vendor customer. An org with none
-    // (never subscribed, manual/lifetime grant) has nothing to change at the vendor.
-    if (!binding || !customerRef) {
-      return { id, cancel_at: undefined };
-    }
+    const binding = await this._bind(org);
+    const customerRef = this._requireCustomer(binding);
     const current = await this._subscriptionService.getSubscription(organizationId);
     const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef, cancel);
     if (result.canceledNow) {

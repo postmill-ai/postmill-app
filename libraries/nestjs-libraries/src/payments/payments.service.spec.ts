@@ -853,6 +853,15 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'STARTER');
   });
 
+  it('changePlan: a downgrade for an org with no customer is refused without creating one', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'MONTHLY', isLifetime: false, provider: 'manual' });
+    await expect(service.changePlan('org-1', 'user-1', 'PRO')).rejects.toThrow('No payment customer found for this organization');
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.changePlan).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+  });
+
   it('unsupported operations surface as PaymentsUnsupportedOperationError', async () => {
     const { service } = build(fakeCapability({ name: 'paypal', manageUrl: undefined, previewProration: undefined }), { paymentProvider: 'paypal', paymentId: 'I-1' });
     await expect(service.portalUrl('org-1')).rejects.toBeInstanceOf(PaymentsUnsupportedOperationError);
@@ -921,10 +930,10 @@ describe('cancel + expiry', () => {
     expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
   });
 
-  it('cancel/resume for an org with no customer is a no-op: no create, no provider call', async () => {
+  it('cancel/resume for an org with no customer is refused: no create, no provider call', async () => {
     const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
-    expect(await service.cancelAtPeriodEnd('org-1')).toEqual({ id: expect.any(String), cancel_at: undefined });
-    expect(await service.resumeSubscription('org-1')).toEqual({ id: expect.any(String), cancel_at: undefined });
+    await expect(service.cancelAtPeriodEnd('org-1')).rejects.toThrow('No payment customer found for this organization');
+    await expect(service.resumeSubscription('org-1')).rejects.toThrow('No payment customer found for this organization');
     expect(capability.ensureCustomer).not.toHaveBeenCalled();
     expect(capability.setCancelAtPeriodEnd).not.toHaveBeenCalled();
     expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
