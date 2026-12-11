@@ -5951,6 +5951,7 @@
   "draft_best_time": "Melhor momento",
   "best_time_unavailable": "As sugestões de melhor momento estão indisponíveis",
   "no_best_time_yet": "Ainda não há sugestões de melhor momento",
+  "no_boards_found_create_first": "Nenhum quadro encontrado, você precisa criar um quadro primeiro",
   "suggested_times": "Horários sugeridos",
   "approve_before_schedule": "Aprove este rascunho antes de agendá-lo.",
   "draft_approved": "Rascunho aprovado",

@@ -5946,6 +5946,7 @@
   "draft_best_time": "Beste Zeit",
   "best_time_unavailable": "Vorschläge für die beste Zeit sind nicht verfügbar",
   "no_best_time_yet": "Noch keine Vorschläge für die beste Zeit",
+  "no_boards_found_create_first": "Keine Pinnwände gefunden, Sie müssen zuerst eine Pinnwand erstellen",
   "suggested_times": "Vorgeschlagene Zeiten",
   "approve_before_schedule": "Entwurf vor dem Planen genehmigen.",
   "draft_approved": "Entwurf genehmigt",

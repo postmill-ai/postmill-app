@@ -5946,6 +5946,7 @@
   "draft_best_time": "En iyi zaman",
   "best_time_unavailable": "En iyi zaman önerileri kullanılamıyor",
   "no_best_time_yet": "Henüz en iyi zaman önerisi yok",
+  "no_boards_found_create_first": "Pano bulunamadı, önce bir pano oluşturmalısınız",
   "suggested_times": "Önerilen saatler",
   "approve_before_schedule": "Bu taslağı zamanlamadan önce onaylayın.",
   "draft_approved": "Taslak onaylandı",

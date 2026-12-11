@@ -5951,6 +5951,7 @@
   "draft_best_time": "Meilleur moment",
   "best_time_unavailable": "Les suggestions du meilleur moment sont indisponibles",
   "no_best_time_yet": "Pas encore de suggestions du meilleur moment",
+  "no_boards_found_create_first": "Aucun tableau trouvé, vous devez d'abord créer un tableau",
   "suggested_times": "Horaires suggérés",
   "approve_before_schedule": "Approuvez ce brouillon avant de le planifier.",
   "draft_approved": "Brouillon approuvé",

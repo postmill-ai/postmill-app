@@ -5980,6 +5980,7 @@
   "draft_best_time": "Best time",
   "best_time_unavailable": "Best-time suggestions are unavailable",
   "no_best_time_yet": "No best-time suggestions yet",
+  "no_boards_found_create_first": "No boards found, you have to create a board first",
   "suggested_times": "Suggested times",
   "approve_before_schedule": "Approve this draft before scheduling.",
   "draft_approved": "Draft approved",

@@ -6020,6 +6020,7 @@
   "draft_best_time": "Najlepszy czas",
   "best_time_unavailable": "Sugestie najlepszego czasu są niedostępne",
   "no_best_time_yet": "Brak sugestii najlepszego czasu",
+  "no_boards_found_create_first": "Nie znaleziono tablic, najpierw utwórz tablicę",
   "suggested_times": "Sugerowane godziny",
   "approve_before_schedule": "Zatwierdź ten szkic przed zaplanowaniem.",
   "draft_approved": "Szkic zatwierdzony",

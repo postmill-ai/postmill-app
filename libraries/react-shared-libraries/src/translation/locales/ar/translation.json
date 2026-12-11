@@ -6070,6 +6070,7 @@
   "draft_best_time": "أفضل وقت",
   "best_time_unavailable": "اقتراحات أفضل وقت غير متاحة",
   "no_best_time_yet": "لا توجد اقتراحات لأفضل وقت بعد",
+  "no_boards_found_create_first": "لم يتم العثور على لوحات، يجب عليك إنشاء لوحة أولاً",
   "suggested_times": "الأوقات المقترحة",
   "approve_before_schedule": "وافق على هذه المسودة قبل جدولتها.",
   "draft_approved": "تمت الموافقة على المسودة",

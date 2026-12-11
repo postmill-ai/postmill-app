@@ -5946,6 +5946,7 @@
   "draft_best_time": "Waktu terbaik",
   "best_time_unavailable": "Saran waktu terbaik tidak tersedia",
   "no_best_time_yet": "Belum ada saran waktu terbaik",
+  "no_boards_found_create_first": "Tidak ada board ditemukan, Anda harus membuat board terlebih dahulu",
   "suggested_times": "Waktu yang disarankan",
   "approve_before_schedule": "Setujui draf ini sebelum menjadwalkan.",
   "draft_approved": "Draf disetujui",
