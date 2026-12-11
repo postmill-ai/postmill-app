@@ -230,12 +230,7 @@ const INTENTIONALLY_UNGATED = new Set<string>([
   'BillingController.finishTrial',
   'BillingController.embedded',
   'BillingController.subscribe',
-  'BillingController.cancel',
   'BillingController.prorate',
-  'BillingController.lifetime',
-  'BillingController.changePlan',
-  'BillingController.manageAddons',
-  'BillingController.cancelAddon',
 
   // Enterprise onboarding/integration handshake endpoints. Auth is via signed JWT +
   // API-key hash, not org RBAC.
