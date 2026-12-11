@@ -1,3 +1,4 @@
+import { HttpException, HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./org-import-archive', async (importOriginal) => ({
@@ -17,9 +18,13 @@ const makeService = (owner: any) => {
     permissions: vi.fn(async () => []),
     organizationOwner: vi.fn(async () => owner),
     defaultLocalProvider: vi.fn(async () => null),
+    createManyModel: vi.fn(async () => ({ count: 1 })),
   };
   const organizations = { inviteTeamMember: vi.fn(async () => ({ url: 'https://example.test/invite' })) };
-  const roles = { assertCanAssignRole: vi.fn(async () => undefined) };
+  const roles = {
+    assertCanAssignRole: vi.fn(async () => undefined),
+    assertCanGrantPermissions: vi.fn(async () => undefined),
+  };
   return {
     service: new OrgImportService(
       {} as any,
@@ -131,5 +136,80 @@ describe('OrgImportService invitation authority', () => {
       { email: 'member@example.test', roleId: 'system-member', sendEmail: true },
     );
     expect(report).toEqual({ sent: 1, skipped: [] });
+  });
+});
+
+describe('OrgImportService custom role authority', () => {
+  const archive = { manifest: { schema: 'postmill.org-export.v1.1', assets: {} } } as any;
+  const maps = {
+    organizationId: 'org-1',
+    roles: new Map([['source-billing-role', 'destination-billing-role']]),
+    permissions: new Map([['billing:manage', 'permission-billing-manage']]),
+  } as any;
+
+  const mockBillingRole = () => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'customRoles') {
+        return [{
+          id: 'source-billing-role',
+          key: 'billing-admin',
+          name: 'Billing administrator',
+          permissions: [{ permission: { resource: 'billing', action: 'manage' } }],
+        }];
+      }
+      return [];
+    });
+  };
+
+  it('rejects an imported role above the importing admin permissions with a 403 naming the role', async () => {
+    mockBillingRole();
+    const { service, repository, roles } = makeService(destinationOwner);
+    const importer = { id: 'importing-admin', isSuperAdmin: false };
+    roles.assertCanGrantPermissions.mockRejectedValue(
+      new HttpException('Cannot assign a role with permissions beyond your own', HttpStatus.FORBIDDEN),
+    );
+
+    await expect(
+      (service as any)._importCustomRoles({} as any, archive, maps, importer),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      message: expect.stringContaining('Billing administrator'),
+    });
+    expect(roles.assertCanGrantPermissions).toHaveBeenCalledWith(
+      'org-1',
+      importer,
+      [{ permission: { resource: 'billing', action: 'manage' } }],
+    );
+    expect(repository.createManyModel).not.toHaveBeenCalled();
+  });
+
+  it('imports the same role unchanged for an owner', async () => {
+    mockBillingRole();
+    const { service, repository, roles } = makeService(destinationOwner);
+    const importer = { id: 'importing-owner', isSuperAdmin: false };
+
+    await (service as any)._importCustomRoles({} as any, archive, maps, importer);
+
+    expect(roles.assertCanGrantPermissions).toHaveBeenCalledWith(
+      'org-1',
+      importer,
+      [{ permission: { resource: 'billing', action: 'manage' } }],
+    );
+    expect(repository.createManyModel).toHaveBeenCalledWith(
+      {},
+      'appRole',
+      [expect.objectContaining({
+        id: 'destination-billing-role',
+        organizationId: 'org-1',
+        key: 'billing-admin',
+        name: 'Billing administrator',
+        isSystem: false,
+      })],
+    );
+    expect(repository.createManyModel).toHaveBeenCalledWith(
+      {},
+      'appRolePermission',
+      [{ roleId: 'destination-billing-role', permissionId: 'permission-billing-manage' }],
+    );
   });
 });

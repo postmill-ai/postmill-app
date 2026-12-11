@@ -63,7 +63,7 @@ export class RolesService {
       );
     }
 
-    await this._assertCanGrantPermissions(
+    await this.assertCanGrantPermissions(
       orgId,
       actor,
       permissions
@@ -115,7 +115,7 @@ export class RolesService {
       const currentPermissionIds = new Set(
         role.permissions.map((rolePermission) => rolePermission.permission.id),
       );
-      await this._assertCanGrantPermissions(
+      await this.assertCanGrantPermissions(
         orgId,
         actor,
         permissions
@@ -252,7 +252,7 @@ export class RolesService {
     return expanded;
   }
 
-  private async _assertCanGrantPermissions(
+  async assertCanGrantPermissions(
     orgId: string,
     actor: User,
     permissions: RolePermissionRow[],

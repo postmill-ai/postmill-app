@@ -307,7 +307,10 @@ describe('organization portability across two deployments', () => {
         encryption,
         designerDoc as any,
         organizations as any,
-        { assertCanAssignRole: async (): Promise<void> => undefined } as any,
+        {
+          assertCanAssignRole: async (): Promise<void> => undefined,
+          assertCanGrantPermissions: async (): Promise<void> => undefined,
+        } as any,
         audit as any,
       );
       const upload = await importer.createUpload(destinationOrg.id, destinationOwner.id);

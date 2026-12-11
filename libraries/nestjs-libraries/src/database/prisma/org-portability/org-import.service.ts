@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -403,8 +405,10 @@ export class OrgImportService {
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
         const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
+        const importer = await this._repository.userById(tx, job.ownerId);
+        if (!importer) throw new BadRequestException('Importing user not found.');
         await this._updateOrganization(tx, job.organizationId, extraction!);
-        await this._importCustomRoles(tx, extraction!, maps);
+        await this._importCustomRoles(tx, extraction!, maps, importer as User);
         const invites = await this._mapMembers(extraction!, maps);
         for (const model of orgPortabilityImportOrder()) {
           await this._importModel(tx, model, extraction!, maps, secrets);
@@ -649,11 +653,13 @@ export class OrgImportService {
     tx: OrgImportTransaction,
     extraction: OrgArchiveExtraction,
     maps: ImportMaps,
+    importer: User,
   ): Promise<void> {
     const roles: Record<string, unknown>[] = [];
     const assignments: Record<string, unknown>[] = [];
     for (const source of await readOrgDomainRows(extraction, 'customRoles')) {
       const roleId = maps.roles.get(source.id)!;
+      const rolePermissions: { permission: { resource: string; action: string } }[] = [];
       roles.push({
         id: roleId,
         organizationId: maps.organizationId,
@@ -668,6 +674,18 @@ export class OrgImportService {
         const permissionId = maps.permissions.get(`${assignment.permission.resource}:${assignment.permission.action}`);
         if (!permissionId) throw new BadRequestException('Archive role permission is unavailable on this deployment.');
         assignments.push({ roleId, permissionId });
+        rolePermissions.push({ permission: assignment.permission });
+      }
+      try {
+        await this._roles.assertCanGrantPermissions(maps.organizationId, importer, rolePermissions);
+      } catch (error) {
+        if (error instanceof HttpException && error.getStatus() === HttpStatus.FORBIDDEN) {
+          throw new HttpException(
+            `Cannot import role ${JSON.stringify(source.name)}: ${error.message}`,
+            HttpStatus.FORBIDDEN,
+          );
+        }
+        throw error;
       }
     }
     if (roles.length) await this._repository.createManyModel(tx, 'appRole', roles);
