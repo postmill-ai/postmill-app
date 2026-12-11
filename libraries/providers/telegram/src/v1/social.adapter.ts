@@ -207,11 +207,22 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           match?.message?.message_id || match?.channel_post?.message_id;
 
         if (!isAdmin) {
-          // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status
-          bot.sendMessage(
-            chatId,
-            "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
-          );
+          // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status.
+          // The connection itself already succeeded, so a failed notice is
+          // only a warning: awaiting it here keeps a rejection from escaping
+          // as an unhandled rejection (which exits the process on Node >= 15).
+          try {
+            await bot.sendMessage(
+              chatId,
+              "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
+            );
+          } catch (err) {
+            this.logger.warn(
+              `Telegram connect notice could not be sent: ${
+                (err as Error)?.message || 'unknown error'
+              }`
+            );
+          }
         } else {
           // Delete the message that triggered the connection
           await bot.deleteMessage(chatId, connectMessageId);
@@ -220,10 +231,20 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
             chatId,
             'Connection Successful. Message will be deleted in 10 seconds.'
           );
-          // Delete the success message after 10 seconds
+          // Delete the success message after 10 seconds. The user may already
+          // have deleted it, so a rejection is expected and must not escape
+          // the timer callback as an unhandled rejection.
           setTimeout(async () => {
-            await bot.deleteMessage(chatId, successMessage.message_id);
-            console.log('Success message deleted.');
+            try {
+              await bot.deleteMessage(chatId, successMessage.message_id);
+              console.log('Success message deleted.');
+            } catch (err) {
+              this.logger.warn(
+                `Telegram connect message could not be deleted: ${
+                  (err as Error)?.message || 'unknown error'
+                }`
+              );
+            }
           }, 10000);
         }
       } catch (err) {

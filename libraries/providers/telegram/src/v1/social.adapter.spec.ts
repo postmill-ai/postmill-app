@@ -10,6 +10,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearAllCredentials();
+  vi.useRealTimers();
 });
 
 describe('TelegramProvider.analytics', () => {
@@ -94,6 +95,91 @@ describe('TelegramProvider.getBotId', () => {
     const result = await provider.getBotId({ word: 'ab12' });
 
     expect(result).toEqual({ chatId: -1001234567890 });
+  });
+
+  it('does not fail the connect when the non-admin notice cannot be sent', async () => {
+    const provider = makeProvider({
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: -1001234567890, type: 'channel' },
+          },
+        },
+      ]),
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({ status: 'member' })),
+      sendMessage: vi.fn(async () => {
+        throw new Error('ETELEGRAM: 400 Bad Request: chat not found');
+      }),
+    });
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await expect(provider.getBotId({ word: 'ab12' })).resolves.toEqual({
+      chatId: -1001234567890,
+    });
+    // The send must be awaited and caught, not left floating.
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('connect notice could not be sent')
+    );
+  });
+
+  it('catches a rejected delayed delete instead of leaking an unhandled rejection', async () => {
+    vi.useFakeTimers();
+    const chatId = -1001234567890;
+    const deleteMessage = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(
+        new Error('ETELEGRAM: 400 Bad Request: message to delete not found')
+      );
+    const provider = makeProvider({
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: chatId, type: 'channel' },
+          },
+        },
+      ]),
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({
+        status: 'administrator',
+        can_delete_messages: true,
+      })),
+      deleteMessage,
+      sendMessage: vi.fn(async () => ({ message_id: 8 })),
+    });
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    // The real failure mode is the process-wide unhandledRejection event; a
+    // rejection escaping the timer callback would be reported here.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(provider.getBotId({ word: 'ab12' })).resolves.toEqual({
+        chatId,
+      });
+
+      await vi.advanceTimersByTimeAsync(10000);
+
+      expect(deleteMessage).toHaveBeenLastCalledWith(chatId, 8);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('connect message could not be deleted')
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 
