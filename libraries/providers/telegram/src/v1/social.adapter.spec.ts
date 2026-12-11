@@ -105,6 +105,9 @@ describe('TelegramProvider.getBotId', () => {
     const provider = makeProvider({
       getUpdates,
       deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/tok',
+      })),
       getMe: vi.fn(async () => ({ id: 42 })),
       getChatMember: vi.fn(async () => ({
         status: 'administrator',
@@ -150,7 +153,13 @@ describe('TelegramProvider.fetchComments', () => {
       ]);
     const deleteWebHook = vi.fn(async () => true);
     const provider = new TelegramProvider();
-    (provider as any).createBot = vi.fn(() => ({ getUpdates, deleteWebHook }));
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/tok',
+      })),
+    }));
     vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
 
     const result = await provider.fetchComments(
@@ -166,6 +175,36 @@ describe('TelegramProvider.fetchComments', () => {
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0].platformCommentId).toBe('10');
     expect(result.nextCursor).toBe('21');
+  });
+
+  it("leaves a BYO bot's own webhook alone and surfaces the getUpdates conflict", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://bots.example.org/my-own-app',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'byo-bot' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
   });
 });
 

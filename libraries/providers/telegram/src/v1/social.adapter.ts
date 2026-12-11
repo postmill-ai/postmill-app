@@ -133,12 +133,25 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   // Comms used to accept an org's own channel bot token and registered its
   // webhook there, leaving channel connect (getBotId) and comment sync with a
   // 409 "webhook is active" forever. Comms now rejects those tokens, but a bot
-  // that still carries the legacy webhook self-heals on the next poll: detach
-  // it once and retry. Postmill only polls bots it is responsible for, so a
-  // webhook on the polled bot is by definition a stale comms registration.
+  // that still carries that legacy webhook self-heals on the next poll: detach
+  // it once and retry. Only Postmill's own comms webhook is ours to remove — a
+  // BYO bot may point at the org's own app, so leave any other webhook alone
+  // and surface the conflict.
   private _isWebhookConflict(error: unknown): boolean {
     const message = String((error as Error)?.message || '').toLowerCase();
     return message.includes('webhook') && message.includes('getupdates');
+  }
+
+  private async _hasPostmillCommsWebhook(bot: TelegramBot): Promise<boolean> {
+    try {
+      const info = await bot.getWebHookInfo();
+      return (
+        typeof info?.url === 'string' &&
+        info.url.includes('/webhooks/comms/')
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async _getUpdates(
@@ -152,7 +165,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       if (
         !this._isWebhookConflict(error) ||
         !token ||
-        typeof bot.deleteWebHook !== 'function'
+        typeof bot.deleteWebHook !== 'function' ||
+        !(await this._hasPostmillCommsWebhook(bot))
       ) {
         throw error;
       }
