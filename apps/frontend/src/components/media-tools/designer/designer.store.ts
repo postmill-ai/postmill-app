@@ -215,6 +215,7 @@ export interface DesignerState {
   designFolder: { id: string; name: string } | null;
   isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
+  designUpdatedAt: string | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
   isPreviewing: boolean;
@@ -463,7 +464,8 @@ export interface DesignerActions {
   undo: () => void; redo: () => void; pushHistory: (label?: string) => void;
   /** Jump straight to a history entry, as Photoshop's History panel does. */
   jumpToHistory: (index: number) => void;
-  markSaved: () => void; setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
+  markSaved: (updatedAt?: string) => void; setDesignUpdatedAt: (updatedAt: string | null) => void;
+  setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
   setSaveRetryPaused: (paused: boolean) => void;
   reset: (width?: number, height?: number) => void;
   loadDesign: (
@@ -763,7 +765,7 @@ export const createDesignerStore = (
       designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
       designFolder: null,
       isUserNamed: false,
-      isDirty: false, isSaving: false, lastSaved: null,
+      isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null,
       previewRevision: 0,
       isPreviewing: false,
       previewPatches: null,
@@ -2396,17 +2398,22 @@ export const createDesignerStore = (
         reconcileBuffersWithDoc(nextDoc);
       },
 
-      markSaved: () => {
+      markSaved: (updatedAt) => {
         const { doc, history, historyIndex } = get();
         set({
           isDirty: false,
           isSaving: false,
           saveFailed: false,
           saveRetryPaused: false,
-          lastSaved: new Date(),
+          lastSaved: updatedAt ? new Date(updatedAt) : new Date(),
+          designUpdatedAt: updatedAt ?? get().designUpdatedAt,
           savedHistoryIndex: history[historyIndex] === doc ? historyIndex : -1,
         });
       },
+      setDesignUpdatedAt: (updatedAt) => set({
+        designUpdatedAt: updatedAt,
+        lastSaved: updatedAt ? new Date(updatedAt) : null,
+      }),
       setSaving: (saving) => set({ isSaving: saving }),
       setSaveFailed: (failed) => set({ saveFailed: failed }),
       setSaveRetryPaused: (paused) => set({ saveRetryPaused: paused }),
@@ -2424,7 +2431,7 @@ export const createDesignerStore = (
           history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2453,6 +2460,7 @@ export const createDesignerStore = (
           designFolder: metadata?.folder || null,
           isUserNamed: metadata?.isUserNamed ?? false,
           lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
+          designUpdatedAt: metadata?.updatedAt ?? null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame

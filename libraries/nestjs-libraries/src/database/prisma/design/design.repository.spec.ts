@@ -2,12 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DesignRepository } from './design.repository';
 
 function makeModel() {
-  return {
+  const model = {
     design: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       count: vi.fn(),
     },
     designTemplate: {
@@ -49,8 +50,11 @@ function makeModel() {
     designShare: {
       updateMany: vi.fn(),
     },
-    $transaction: vi.fn(async (operations) => operations),
+    $transaction: vi.fn(async (operations) =>
+      typeof operations === 'function' ? operations(model) : Promise.all(operations)
+    ),
   };
+  return model;
 }
 
 function makeRepo(model = makeModel()) {
@@ -419,6 +423,65 @@ describe('DesignRepository — share approval invalidation', () => {
       where: { designId: 'design-1', organizationId: 'org-1' },
       data: { approvedAt: null, approvedBy: null },
     });
+  });
+
+  it('atomically guards a document update by the loaded updatedAt revision', async () => {
+    const { repo, model } = makeRepo();
+    const doc = { mode: 'image', outputs: [] };
+    const expected = new Date('2026-12-10T12:00:00.000Z');
+    model.design.updateMany.mockResolvedValue({ count: 1 });
+    model.design.findFirst.mockResolvedValue({ id: 'design-1', doc });
+
+    await repo.update('design-1', 'org-1', { doc }, expected);
+
+    expect(model.design.updateMany).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
+      data: { doc },
+    });
+    expect(model.design.update).not.toHaveBeenCalled();
+    expect(model.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes soft-deleted designs from a guarded name/preview update', async () => {
+    const { repo, model } = makeRepo();
+    const expected = new Date('2026-12-10T12:00:00.000Z');
+    model.design.updateMany.mockResolvedValue({ count: 1 });
+    model.design.findFirst.mockResolvedValue({ id: 'design-1' });
+
+    await repo.update('design-1', 'org-1', { name: 'Renamed' }, expected);
+
+    expect(model.design.updateMany).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
+      data: { name: 'Renamed' },
+    });
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the updatedAt revision is stale', async () => {
+    const { repo, model } = makeRepo();
+    model.design.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(repo.update(
+      'design-1',
+      'org-1',
+      { name: 'Stale save' },
+      new Date('2026-12-10T12:00:00.000Z'),
+    )).resolves.toBeNull();
+    expect(model.design.update).not.toHaveBeenCalled();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not clear share approval when a document revision is stale', async () => {
+    const { repo, model } = makeRepo();
+    model.design.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(repo.update(
+      'design-1',
+      'org-1',
+      { doc: { mode: 'image', outputs: [] } },
+      new Date('2026-12-10T12:00:00.000Z'),
+    )).resolves.toBeNull();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
   });
 
   it('preserves approval for name, preview, folder, and user-named updates', async () => {

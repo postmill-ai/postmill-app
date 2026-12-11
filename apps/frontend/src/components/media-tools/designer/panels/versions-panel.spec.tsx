@@ -105,7 +105,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: store.getState().designName }
+        ? { doc: nextDoc, name: store.getState().designName, updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const before = store.getState().historyIndex;
@@ -118,6 +118,7 @@ describe('VersionsPanel', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/versions/v1/restore'))).toBe(true);
     expect(store.getState().savedHistoryIndex).toBe(store.getState().historyIndex);
     expect(store.getState().isDirty).toBe(false);
+    expect(store.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
 
     store.getState().undo();
     expect(store.getState().isDirty).toBe(true);
@@ -137,7 +138,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: 'Previously saved name' }
+        ? { doc: nextDoc, name: 'Previously saved name', updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const save = vi.fn();
@@ -154,6 +155,7 @@ describe('VersionsPanel', () => {
       await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Restored output'));
       expect(store.getState().designName).toBe('Pending rename');
       expect(store.getState().isDirty).toBe(true);
+      expect(store.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
 
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
       expect(save).toHaveBeenCalledWith(nextDoc);
@@ -174,7 +176,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: store.getState().designName }
+        ? { doc: nextDoc, name: store.getState().designName, updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const before = store.getState().historyIndex;

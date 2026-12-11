@@ -2,9 +2,10 @@
 
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
-import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
+import { createAutosaveSubscription, createDesignAutosave, type DesignConflictResolution } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
 import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
+import { moveDesignToFolder } from './designer-move';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import type { TimelineAwareness, ImageAwareness } from './collaboration';
@@ -95,6 +96,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { DesignerTitle } from './designer-title';
+import { SaveConflictDialog } from './save-conflict-dialog';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -535,6 +537,13 @@ const DesignerContent: FC<
   );
 
   const [collabEnabled, setCollabEnabled] = useState(false);
+  // Read the live collaboration flag through a ref: putting it in the autosave
+  // `useMemo` deps would rebuild the instance on toggle, and its subscription
+  // cleanup drops a pending debounce while the new instance starts empty.
+  const collabEnabledRef = useRef(collabEnabled);
+  useEffect(() => {
+    collabEnabledRef.current = collabEnabled;
+  }, [collabEnabled]);
   const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
@@ -692,11 +701,54 @@ const DesignerContent: FC<
     }
   }, [fetch]);
 
+  // `useModals()` returns a new object on every render, and the translator spot
+  // in React can change with the language. Read both through refs so
+  // `resolveSaveConflict` — and therefore the autosave instance and its
+  // subscription below — stays stable across renders. A rebuilt subscription
+  // clears the trailing debounce timer, so an edit made just before any
+  // unrelated re-render would never be autosaved.
+  const modalsRef = useRef(modals);
+  useEffect(() => {
+    modalsRef.current = modals;
+  }, [modals]);
+  const translateRef = useRef(translate);
+  useEffect(() => {
+    translateRef.current = translate;
+  }, [translate]);
+
+  const resolveSaveConflict = useCallback(() => new Promise<DesignConflictResolution>((resolve) => {
+    modalsRef.current.openModal({
+      id: 'design-save-conflict',
+      title: translateRef.current('design_save_conflict_title', 'This design changed elsewhere'),
+      center: true,
+      closeOnEscape: false,
+      closeOnClickOutside: false,
+      withCloseButton: false,
+      children: (close) => (
+        <SaveConflictDialog
+          onResolve={(choice) => {
+            close();
+            resolve({
+              choice,
+              versionName: translateRef.current('design_save_conflict_version_name', 'Before conflict save'),
+            });
+          }}
+        />
+      ),
+    });
+  }), []);
+
   // Autosave pipeline (create-on-first-edit, then PUT) — hoisted so both the
   // debounced-doc effect and manual Save share the same in-flight create guard.
   const designAutosave = useMemo(
-    () => createDesignAutosave({ store, fetchFn: fetch, uploadPreview }),
-    [store, fetch, uploadPreview]
+    () => createDesignAutosave({
+      store,
+      fetchFn: fetch,
+      uploadPreview,
+      resolveConflict: resolveSaveConflict,
+      isCollabEnabled: () => collabEnabledRef.current,
+    }),
+    [store, fetch, uploadPreview, resolveSaveConflict]
   );
 
   // Autosave runs on a store subscription, not on render (see
@@ -779,20 +831,13 @@ const DesignerContent: FC<
 
   const handleMoveFolder = useCallback(async (folder: { id: string; name: string } | null) => {
     try {
-      if (!store.getState().designId) {
-        const current = store.getState();
-        if (!current.isDirty) current.setDesignName(current.designName);
-        await runManualSave(store, designAutosave);
-      }
-      const designId = store.getState().designId;
-      if (!designId) throw new Error(translate('save_failed', 'Failed to save'));
-      const response = await fetch(`/media/designs/${designId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ folderId: folder?.id || null }),
+      await moveDesignToFolder({
+        store,
+        designAutosave,
+        fetchFn: fetch,
+        folder,
+        moveFailedMessage: translate('designer_move_failed', 'Failed to move design'),
       });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.message || translate('designer_move_failed', 'Failed to move design'));
-      store.getState().setDesignFolder(folder);
       toaster.show(translate('designer_moved_to_folder', 'Design moved'), 'success');
       return true;
     } catch (error) {

@@ -308,7 +308,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `DesignRenderService.renderPage(doc, outputIndex, opts, pageNumber)` renders one page and
   `renderPdf` flattens all pages of all outputs sequentially. Server-persisted snapshots of the
   whole doc live in the `DesignVersion` table (`/media/designs/:id/versions*`) — the versions panel,
-  not the in-memory History panel; restore takes an `auto` safety snapshot server-side first.
+  not the in-memory History panel; restore takes an `auto` safety snapshot server-side first and adopts the response's
+  `updatedAt` revision without clearing a pending local rename.
   Preview opens a current-versus-saved comparison without loading the saved doc into the store.
   `POST /media/designs/preview` renders the captured current doc and the org-scoped
   `GET /media/designs/:id/versions/:vid/preview` validates and renders a saved version. Both use
@@ -820,6 +821,23 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   autosave, and is promoted to immediate work by manual Save; stale uploaded File rows are trashed,
   and name-only saves reuse the persisted preview. Video saves still omit client snapshots. Create
   and update saves drive the Saving indicator, including the first create.
+  Loaded designs also retain the server `updatedAt` revision. Every Designer PUT sends the newest revision any local
+  path observed — the queued request, this session's last successful save, or the store (which also adopts version
+  restores and folder moves) — instead of preferring an older queued snapshot. The repository applies it as an atomic
+  conditional update scoped to live rows; a stale write returns 409 instead of overwriting a newer save, and a
+  soft-deleted design returns 404. Queued writes adopt each successful response's revision per design session, so
+  their own serialization does not cause a false conflict, and a queued write whose design session was replaced is
+  skipped without landing or asking again. On 409 the Designer opens a blocking, localized conflict dialog: Load
+  latest explicitly replaces the local canvas and trashes the rejected PUT's preview upload, while Keep my version
+  first snapshots the remote document as a named version (localized "Before conflict save") and then retries against
+  the remote revision. While collaboration is on, every 409 retries against the fetched revision silently — the Yjs
+  room already carries peers' shared edits, and a conflict caused by a writer outside the room (another tab, the
+  `designerDesign` agent tool) is deferred: that writer holds its own revision and gets the dialog on its own next
+  save, while agent overwrites stay recoverable through #940's automatic snapshot. Collaboration, the modal manager,
+  and the translator are read through stable references, so toggling collaboration, opening any modal, or an unrelated
+  re-render does not rebuild the autosave instance (which would drop a pending debounce and its queue). Ordinary
+  failures retain the retry behavior above. The `designerDesign` agent tool forwards
+  its loaded revision too, in addition to its pre-overwrite automatic snapshot.
 
 - **Elements shares the existing stock and insertion paths.** `panels/elements-panel.tsx` reuses all six stock browsers in a compact, opt-in draggable mode, lazy-mounting each visited category and keeping its search state alive. Click and drag selections both go through `use-designer-media-insertion.ts`, the same callback used by the Insert picker; direct stock vectors import once only while still stock-sourced. Canvas stock drops carry a validated metadata-only MIME payload and return before OS-file upload handling, after the frozen-output guard. Drop-point geometry preserves each asset's aspect/default sizing and late-probe corrections preserve the drop center. In image mode the shared inserter rejects video/audio with an explanation instead of calling the mode-switching timeline helper; animated stickers use their static thumbnail, probed for its own natural dimensions rather than inheriting the MP4's dimensions. Do not add a second provider search, import, or media-routing implementation.
 - **Animated stock stickers are video media in video designs.** `stock-stickers.tsx` marks an MP4 pick as `type: 'video'`;

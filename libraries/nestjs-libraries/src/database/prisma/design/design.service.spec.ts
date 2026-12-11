@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -527,6 +527,22 @@ describe('DesignService', () => {
   });
 
   describe('updateDesign', () => {
+    it('rejects a stale updatedAt revision with a conflict', async () => {
+      repository.update.mockResolvedValue(null);
+      repository.findById.mockResolvedValue({ id: 'd1', updatedAt: new Date('2026-12-10T12:01:00.000Z') });
+
+      await expect(service.updateDesign('org-1', 'd1', {
+        name: 'Stale save',
+        updatedAt: '2026-12-10T12:00:00.000Z',
+      })).rejects.toThrow(ConflictException);
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        { name: 'Stale save', isUserNamed: true },
+        new Date('2026-12-10T12:00:00.000Z'),
+      );
+    });
+
     it('derives width/height from doc when doc is provided', async () => {
       const doc = makeDoc({ output: { width: 1920, height: 1080 } });
       await service.updateDesign('org-1', 'd1', {

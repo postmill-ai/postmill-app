@@ -221,6 +221,34 @@ describe('DesignerDesignTool', () => {
     expect(payload.doc.outputs[0].children[0].text).toBe('Updated existing text');
   });
 
+  it('uses the loaded revision when applying agent operations', async () => {
+    designService.getDesign.mockResolvedValue({
+      id: 'd3',
+      doc: makeImageDoc(),
+      updatedAt: new Date('2026-12-10T12:00:00.000Z'),
+    });
+    designService.updateDesign.mockResolvedValue({ id: 'd3' });
+
+    const t = tool.run();
+    await t.execute(
+      {
+        designId: 'd3',
+        ops: [{
+          op: 'updateElement',
+          outputIndex: 0,
+          elementId: 'el-1',
+          patch: { text: 'Updated existing text' },
+          scope: 'format-only',
+        }],
+      } as any,
+      makeContext() as any
+    );
+
+    expect(designService.updateDesign.mock.calls[0][2]).toMatchObject({
+      updatedAt: '2026-12-10T12:00:00.000Z',
+    });
+  });
+
   it('creates a restore version before overwriting an existing design from a template', async () => {
     designService.instantiateTemplate.mockResolvedValue(makeImageDoc());
     designService.updateDesign.mockResolvedValue({ id: 'd3' });
