@@ -645,6 +645,25 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('passes the provider time through and leaves a missing one undefined', async () => {
+      provider.fetchComments
+        .mockResolvedValueOnce({
+          comments: [
+            { platformCommentId: 'c-1', author: { id: 'a-1', name: 'A' }, content: 'x', createdAt: '' },
+            { platformCommentId: 'c-2', author: { id: 'a-2', name: 'B' }, content: 'y', createdAt: '2026-01-02T03:04:05.000Z' },
+          ],
+        })
+        .mockResolvedValue({ comments: [] });
+
+      await syncService.syncComments('org-1', post);
+
+      // An empty time must not become "now": the update would re-stamp the row.
+      expect(syncRepository.upsertComment.mock.calls[0][0].platformCreatedAt).toBeUndefined();
+      expect(syncRepository.upsertComment.mock.calls[1][0].platformCreatedAt).toEqual(
+        new Date('2026-01-02T03:04:05.000Z'),
+      );
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 
@@ -767,6 +786,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
           '11',
           'EX',
           expect.any(Number),
+        );
+      });
+
+      it('leaves platformCreatedAt undefined for a drained reply without a time', async () => {
+        const update = makeUpdate('-1001', '42', 'comment-1', 'no time');
+        update.comment.createdAt = '';
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [update],
+          nextCursor: '15',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        // Never re-stamp a drained reply with "now": the upsert leaves the
+        // stored platformCreatedAt untouched when the provider returned none.
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            platformCommentId: 'comment-1',
+            platformCreatedAt: undefined,
+          }),
         );
       });
 

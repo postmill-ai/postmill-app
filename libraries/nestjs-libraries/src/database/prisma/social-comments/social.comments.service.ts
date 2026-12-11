@@ -384,7 +384,7 @@ export class SocialCommentsService {
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
@@ -633,7 +633,7 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
+            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
@@ -822,7 +822,7 @@ export class SocialCommentsService {
         likedByMe: comment.likedByMe,
         platformCreatedAt: comment.createdAt
           ? new Date(comment.createdAt)
-          : new Date(),
+          : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
       });
       affectedPosts.set(target.id, {
@@ -1271,7 +1271,7 @@ Return valid JSON matching the requested schema.`,
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
