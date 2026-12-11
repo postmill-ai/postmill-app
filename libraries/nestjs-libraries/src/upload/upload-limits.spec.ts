@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest';
+import type { ValidationArguments } from 'class-validator';
 import { checkUploadLimit, UPLOAD_ALLOWED_MIME_TYPES } from './upload-limits';
-import { uploadMaxBytesFor } from '@postmill-ai/helpers/upload-limits.client';
+import {
+  POSTABLE_MEDIA_EXTENSIONS,
+  UPLOAD_MIME_EXTENSIONS,
+  hasPostableMediaExtension,
+  uploadMaxBytesFor,
+} from '@postmill-ai/helpers/upload-limits.client';
+import { ValidUrlExtension } from '@postmill-ai/helpers/utils/valid.url.path';
+
+const validatePostMediaPath = (path: string) =>
+  new ValidUrlExtension().validate(path, {} as ValidationArguments);
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -110,5 +120,44 @@ describe('UPLOAD_ALLOWED_MIME_TYPES', () => {
     for (const mimetype of ['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'application/json']) {
       expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype)).toBe(true);
     }
+  });
+});
+
+describe('shared upload/post media allowlist', () => {
+  it('derives the upload allowlist from the shared extension table', () => {
+    expect([...UPLOAD_ALLOWED_MIME_TYPES].sort()).toEqual(
+      Object.keys(UPLOAD_MIME_EXTENSIONS).sort(),
+    );
+  });
+
+  it('only accepts image/video extensions that uploads also allow', () => {
+    const uploadedPostable = new Set(
+      Object.entries(UPLOAD_MIME_EXTENSIONS)
+        .filter(
+          ([mime]) => mime.startsWith('image/') || mime.startsWith('video/'),
+        )
+        .flatMap(([, extensions]) => extensions),
+    );
+
+    expect(new Set(POSTABLE_MEDIA_EXTENSIONS)).toEqual(uploadedPostable);
+
+    for (const extension of uploadedPostable) {
+      expect(
+        validatePostMediaPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+    }
+
+    // Every extension the post validator accepts must be postable media from
+    // the upload table — documents and audio stay upload-only.
+    for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
+      expect(
+        hasPostableMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+    }
+
+    expect(validatePostMediaPath('https://example.com/file.exe')).toBe(false);
+    expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
   });
 });
