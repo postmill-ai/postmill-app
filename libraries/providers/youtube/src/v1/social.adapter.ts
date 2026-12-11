@@ -594,20 +594,32 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
 
     if (settings?.thumbnail?.path) {
-      const thumbnailResponse = await safeFetch(settings.thumbnail.path);
-      if (!thumbnailResponse.ok) {
-        throw new Error(
-          `Failed to fetch thumbnail: ${thumbnailResponse.status} ${thumbnailResponse.statusText}`
+      // The video is already live. A thumbnail is best-effort: fetching or
+      // setting it must never throw a retriable error, or Inngest would re-run
+      // this step and upload the whole video again.
+      try {
+        const thumbnailResponse = await safeFetch(settings.thumbnail.path);
+        if (!thumbnailResponse.ok) {
+          this.logger.warn(
+            `YouTube uploaded video ${all?.data?.id} but its thumbnail could not be fetched (${thumbnailResponse.status})`
+          );
+        } else {
+          await this.runInConcurrent(async () =>
+            youtubeClient.thumbnails.set({
+              videoId: all?.data?.id!,
+              media: {
+                body: Readable.fromWeb(thumbnailResponse.body as any),
+              },
+            })
+          );
+        }
+      } catch {
+        // Do not log the raw error: a transport failure includes the thumbnail
+        // URL, which can carry a token.
+        this.logger.warn(
+          `YouTube uploaded video ${all?.data?.id} but its thumbnail could not be set`
         );
       }
-      await this.runInConcurrent(async () =>
-        youtubeClient.thumbnails.set({
-          videoId: all?.data?.id!,
-          media: {
-            body: Readable.fromWeb(thumbnailResponse.body as any),
-          },
-        })
-      );
     }
 
     return [
