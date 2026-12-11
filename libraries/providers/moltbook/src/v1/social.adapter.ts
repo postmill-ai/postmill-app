@@ -145,37 +145,46 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
     const results: PostResponse[] = [];
 
     for (const post of postDetails) {
-      const postData: {
-        submolt: string;
-        title: string;
-        content?: string;
-        url?: string;
-      } = {
-        submolt: post.settings?.submolt || 'general',
-        title: post.message.slice(0, 100),
-        content: post.message,
+      const publish = async () => {
+        const postData: {
+          submolt: string;
+          title: string;
+          content?: string;
+          url?: string;
+        } = {
+          submolt: post.settings?.submolt || 'general',
+          title: post.message.slice(0, 100),
+          content: post.message,
+        };
+
+        const response = await this.fetch(
+          `${MOLTBOOK_API_BASE}/posts`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(postData),
+          },
+          'moltbook-post'
+        );
+
+        const data = await response.json();
+
+        if (!data.success) {
+          throw new Error(data.error || 'Failed to create post');
+        }
+
+        return data.post.id;
       };
 
-      const response = await this.fetch(
-        `${MOLTBOOK_API_BASE}/posts`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(postData),
-        },
-        'moltbook-post'
-      );
-
-      const data = await response.json();
-
-      if (!data.success) {
-        throw new Error(data.error || 'Failed to create post');
-      }
-
-      const postId = data.post.id;
+      // Only the first post may surface a retriable error: once a post is live,
+      // a later retriable failure would make Inngest replay the loop and
+      // publish the earlier posts again.
+      const postId = results.length
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
       results.push({
         id: post.id,
         postId: String(postId),
@@ -198,34 +207,42 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
     const results: PostResponse[] = [];
 
     for (const post of postDetails) {
-      const commentData: { content: string; parent_id?: string } = {
-        content: post.message,
+      const publish = async () => {
+        const commentData: { content: string; parent_id?: string } = {
+          content: post.message,
+        };
+
+        if (lastCommentId) {
+          commentData.parent_id = lastCommentId;
+        }
+
+        const response = await this.fetch(
+          `${MOLTBOOK_API_BASE}/posts/${postId}/comments`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(commentData),
+          },
+          'moltbook-comment'
+        );
+
+        const data = await response.json();
+
+        if (!data.success) {
+          throw new Error(data.error || 'Failed to create comment');
+        }
+
+        return data.comment.id;
       };
 
-      if (lastCommentId) {
-        commentData.parent_id = lastCommentId;
-      }
-
-      const response = await this.fetch(
-        `${MOLTBOOK_API_BASE}/posts/${postId}/comments`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(commentData),
-        },
-        'moltbook-comment'
-      );
-
-      const data = await response.json();
-
-      if (!data.success) {
-        throw new Error(data.error || 'Failed to create comment');
-      }
-
-      const commentId = data.comment.id;
+      // Same rule as post(): a comment is live after the first iteration, so a
+      // later retriable failure must not replay the earlier comments.
+      const commentId = results.length
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
       results.push({
         id: post.id,
         postId: String(commentId),
