@@ -163,17 +163,6 @@ export class UsersRepository {
     });
   }
 
-  activateUser(id: string) {
-    return this._user.model.user.update({
-      where: {
-        id,
-      },
-      data: {
-        activated: true,
-      },
-    });
-  }
-
   // Activation is the first moment the mailbox owner proves they control the
   // account, so it must be the moment the password is chosen. Replacing (not
   // merely verifying) whatever was stored at registration closes the

@@ -127,7 +127,6 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
-      activateUser: vi.fn().mockResolvedValue(undefined),
       activateUserWithPassword: vi.fn().mockResolvedValue(undefined),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
@@ -1323,7 +1322,6 @@ describe('AuthService (backend)', () => {
         'user-1',
         'victim-chosen-password'
       );
-      expect(usersService.activateUser).not.toHaveBeenCalled();
     });
 
     it('refuses to activate without a password', async () => {
