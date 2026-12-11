@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   show: vi.fn(),
   push: vi.fn(),
   recovered: vi.fn(),
+  integrationResult: { data: [] as unknown[] },
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
@@ -18,12 +19,16 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
+vi.mock('./use.integration.list', () => ({
+  useIntegrationList: () => mocks.integrationResult,
+}));
 
 import { usePostRecovery } from './use.post.recovery';
 
 describe('usePostRecovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.integrationResult = { data: [] };
   });
 
   it('retries a failed post and refreshes calendar data', async () => {
@@ -78,6 +83,27 @@ describe('usePostRecovery', () => {
       id: 'channel-1',
       providerIdentifier: 'bluesky',
       customFields: [{ key: 'password' }],
+    });
+
+    expect(mocks.push).toHaveBeenCalledWith('/settings/channels');
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('resolves credential-form metadata from the integration list when the post row lacks it', async () => {
+    mocks.integrationResult = {
+      data: [
+        {
+          id: 'channel-1',
+          customFields: [{ key: 'password' }],
+          isCustomFields: true,
+        },
+      ],
+    };
+    const { result } = renderHook(() => usePostRecovery());
+
+    await result.current.reconnectChannel({
+      id: 'channel-1',
+      providerIdentifier: 'bluesky',
     });
 
     expect(mocks.push).toHaveBeenCalledWith('/settings/channels');
