@@ -335,7 +335,9 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
 Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code
 (produced out-of-band), decrypts it with `AuthService.fixedDecryption`, and applies the `AGENCY`
 plan permanently (`isLifetime: true`). A code can only be used once; the plaintext is recorded in
-`UsedCodes` to prevent reuse.
+`UsedCodes` to prevent reuse and in `RedeemedLifetimeCode` as a permanent tombstone. The tombstone
+has no organization link, so deleting the redeeming org (or its owner user) cannot free the code for
+a second redemption.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
