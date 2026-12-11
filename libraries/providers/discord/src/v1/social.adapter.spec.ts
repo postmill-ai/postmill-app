@@ -211,6 +211,28 @@ describe('DiscordProvider.fetchComments', () => {
   });
 });
 
+describe('DiscordProvider.replyToComment', () => {
+  it('returns the created message as raw so replies can target its channel', async () => {
+    const provider = new DiscordProvider();
+    const reply = { id: 'reply-9', channel_id: 'thread-1' };
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => reply,
+    }));
+
+    const result = await provider.replyToComment(
+      'thread-1',
+      'token',
+      'post-1',
+      'comment-1',
+      'reply',
+      { internalId: 'guild-1', name: 'Postmill', profile: 'postmill' } as any,
+      { token: 'bot-token' } as any
+    );
+
+    expect(result.raw).toEqual(reply);
+  });
+});
+
 describe('DiscordProvider.likeComment', () => {
   it('authenticates reactions with the bot token', async () => {
     const provider = new DiscordProvider();

@@ -826,6 +826,22 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
     });
 
+    it('replies to a Discord post in the post channel', async () => {
+      const { socialCommentsService, posts, provider } = makeService();
+      const post = makePost();
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
+      expect(provider.replyToComment.mock.calls[0][3]).toBe('message-1');
+    });
+
     it('keeps integration.internalId for non-Discord providers', async () => {
       const { socialCommentsService, provider } = makeService();
       await socialCommentsService.syncComments('org-1', makePost('linkedin'));
