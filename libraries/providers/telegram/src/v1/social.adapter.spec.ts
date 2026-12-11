@@ -238,3 +238,90 @@ describe('TelegramProvider.deletePost', () => {
     expect(result).toEqual({ status: 'already_deleted' });
   });
 });
+
+describe('TelegramProvider.replyToComment', () => {
+  const makeProvider = (getChat: any, sendMessage: any) => {
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ getChat, sendMessage }));
+    return provider;
+  };
+
+  it('sends the reply to the linked discussion group, not the channel', async () => {
+    const getChat = vi.fn(async () => ({
+      id: -1001234567890,
+      type: 'channel',
+      linked_chat_id: -1009999,
+    }));
+    const sendMessage = vi.fn(async () => ({ message_id: 900 }));
+    const provider = makeProvider(getChat, sendMessage);
+
+    const result = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'reply to the comment',
+      { internalId: 'postmill_ai', name: 'Postmill', profile: 'postmill_ai' } as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    // The comment id is a message in the discussion group; the channel has no
+    // such message, so replying there failed or hit an unrelated post.
+    expect(sendMessage).toHaveBeenCalledWith(-1009999, 'reply to the comment', {
+      reply_to_message_id: 501,
+      parse_mode: 'HTML',
+    });
+    expect(result).toMatchObject({
+      platformCommentId: '900',
+      parentPlatformCommentId: '501',
+      content: 'reply to the comment',
+    });
+  });
+
+  it('keeps replying in the connected chat when it has no linked group', async () => {
+    const getChat = vi.fn(async () => ({
+      id: -1001,
+      type: 'supergroup',
+    }));
+    const sendMessage = vi.fn(async () => ({ message_id: 901 }));
+    const provider = makeProvider(getChat, sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001',
+      '42',
+      '77',
+      'reply in the group',
+      { internalId: 'postmill_ai', name: 'Postmill' } as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith('-1001', 'reply in the group', {
+      reply_to_message_id: 77,
+      parse_mode: 'HTML',
+    });
+  });
+
+  it('falls back to the connected chat when getChat fails', async () => {
+    const getChat = vi.fn(async () => {
+      throw new Error('chat not found');
+    });
+    const sendMessage = vi.fn(async () => ({ message_id: 902 }));
+    const provider = makeProvider(getChat, sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001',
+      '42',
+      '78',
+      'fallback reply',
+      { internalId: 'postmill_ai', name: 'Postmill' } as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith('-1001', 'fallback reply', {
+      reply_to_message_id: 78,
+      parse_mode: 'HTML',
+    });
+  });
+});

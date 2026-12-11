@@ -188,7 +188,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
-- `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
+- `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`. Send the reply to the chat that owns the comment: a Telegram channel with a linked discussion group keeps its comments in the group chat, so use `getChat(accessToken).linked_chat_id` (falling back to `accessToken` when there is no linked group) and the stored comment id. Sending to the channel id fails with "message to reply not found" or replies to an unrelated channel message.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.

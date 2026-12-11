@@ -484,6 +484,25 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  /**
+   * A channel with a linked discussion group stores its comments in the group
+   * chat, so a reply must be sent there (with the group message id), not to the
+   * channel where that message id does not exist. `getChat(channel)` exposes the
+   * linked group as `linked_chat_id`; group integrations have no linked chat and
+   * keep using their own chat.
+   */
+  private async resolveCommentReplyChat(
+    bot: TelegramBot,
+    accessToken: string
+  ): Promise<string | number> {
+    try {
+      const chat = await bot.getChat(accessToken);
+      return chat?.linked_chat_id ?? accessToken;
+    } catch {
+      return accessToken;
+    }
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,
@@ -495,7 +514,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));
     try {
-      const chatId = accessToken;
+      const chatId = await this.resolveCommentReplyChat(bot, accessToken);
       const response = await bot.sendMessage(chatId, message, {
         reply_to_message_id: parseInt(parentCommentId, 10),
         parse_mode: 'HTML',
