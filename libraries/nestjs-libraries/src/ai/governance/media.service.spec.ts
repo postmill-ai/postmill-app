@@ -687,8 +687,10 @@ describe('AiMediaService', () => {
 
   describe('textToSpeechAndSave', () => {
     const storage = () => ({
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/voiceover.mp3'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
       }),
     });
     const fileService = () => ({
@@ -762,6 +764,104 @@ describe('AiMediaService', () => {
         path: '/uploads/voiceover.mp3',
         name: 'voiceover-1.mp3',
       });
+    });
+
+    it('checks the quota against the synthesized bytes before writing and records the size', async () => {
+      const audio = Buffer.from('audio-bytes');
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(audio),
+      });
+      const assertWithinQuota = vi.fn().mockResolvedValue(undefined);
+      const writeBuffer = vi.fn().mockResolvedValue('/uploads/org/voiceover.mp3');
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'audio-file',
+        path: '/uploads/org/voiceover.mp3',
+        name: 'voiceover.mp3',
+      });
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        {
+          assertWithinQuota,
+          getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+        },
+        { saveFile },
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'audio-file',
+        path: '/uploads/org/voiceover.mp3',
+        name: 'voiceover.mp3',
+      });
+
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', audio.length);
+      expect(writeBuffer).toHaveBeenCalledWith(audio, 'audio/mpeg');
+      expect(saveFile.mock.calls[0][5]).toBe(audio.length);
+      expect(removeFile).not.toHaveBeenCalled();
+    });
+
+    it('rejects an over-quota voiceover before writing it', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const assertWithinQuota = vi.fn().mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+      );
+      const writeBuffer = vi.fn().mockResolvedValue('/uploads/org/voiceover.mp3');
+      const saveFile = vi.fn();
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        {
+          assertWithinQuota,
+          getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile: vi.fn() }),
+        },
+        { saveFile },
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the stored object when the post-write save fails', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+      );
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        {
+          assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+          getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+            writeBuffer: vi.fn().mockResolvedValue('/uploads/org/voiceover.mp3'),
+            removeFile,
+          }),
+        },
+        { saveFile },
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org/voiceover.mp3');
     });
   });
 

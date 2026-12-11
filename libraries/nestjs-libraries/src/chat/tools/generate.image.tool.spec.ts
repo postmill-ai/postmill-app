@@ -52,7 +52,11 @@ describe('GenerateImageTool', () => {
   let aiDefaults: { textToImage: ReturnType<typeof vi.fn> };
   let fileService: { saveFile: ReturnType<typeof vi.fn> };
   let writeBuffer: ReturnType<typeof vi.fn>;
-  let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
+  let removeFile: ReturnType<typeof vi.fn>;
+  let storageService: {
+    assertWithinQuota: ReturnType<typeof vi.fn>;
+    getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
+  };
   let tool: GenerateImageTool;
 
   beforeEach(() => {
@@ -62,8 +66,10 @@ describe('GenerateImageTool', () => {
     aiDefaults = { textToImage: vi.fn().mockResolvedValue('https://cdn/img.png') };
     fileService = { saveFile: vi.fn().mockResolvedValue({ id: 'file-1', path: '/uploads/x.png' }) };
     writeBuffer = vi.fn().mockResolvedValue('/uploads/x.png');
+    removeFile = vi.fn().mockResolvedValue(undefined);
     storageService = {
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
     };
     tool = new GenerateImageTool(aiDefaults as any, fileService as any, storageService as any);
   });
@@ -265,6 +271,45 @@ describe('GenerateImageTool', () => {
       expect.stringMatching(/^generated-image-\d+\.png$/),
       '/uploads/x.png',
       expect.stringMatching(/^generated-image-\d+\.png$/),
+      undefined,
+      4,
     );
+  });
+
+  it('rejects an over-quota image before writing or saving it', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    storageService.assertWithinQuota.mockRejectedValueOnce(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a cat' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+  });
+
+  it('removes the stored object when the post-write save fails', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    fileService.saveFile.mockRejectedValueOnce(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a cat' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(removeFile).toHaveBeenCalledWith('/uploads/x.png');
   });
 });

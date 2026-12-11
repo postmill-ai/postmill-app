@@ -76,6 +76,7 @@ describe('DesignerDesignTool', () => {
     renderPage: ReturnType<typeof vi.fn>;
   };
   let storageService: {
+    assertWithinQuota: ReturnType<typeof vi.fn>;
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
   };
   let fileService: {
@@ -96,6 +97,7 @@ describe('DesignerDesignTool', () => {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
     };
     storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('http://localhost/uploads/preview.png'),
       }),

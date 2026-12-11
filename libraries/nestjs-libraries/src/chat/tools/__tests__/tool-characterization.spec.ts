@@ -243,6 +243,7 @@ describe('agent tool characterization', () => {
       textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
     };
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/image.png'),
       }),
@@ -338,6 +339,7 @@ describe('agent tool characterization', () => {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
     };
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/preview.png'),
       }),
