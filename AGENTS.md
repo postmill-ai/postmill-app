@@ -58,8 +58,8 @@ package to the root manifest unless it is genuinely shared across multiple works
   — shared React components (imported as `@postmill-ai/react/*`).
 - `libraries/providers` — the unified provider framework (kernel + one package per provider).
 - `tools/` — repo-owned tooling, **not** a workspace. `tools/db` (migration/backfill helpers, incl.
-  the two CI schema gates) and `tools/codegen` (generators whose output is committed). Anything CI
-  or a documented runbook invokes belongs here.
+  the two CI schema gates), `tools/codegen` (generators whose output is committed), and `tools/stripe`
+  (operator reconciliation tools). Anything CI or a documented runbook invokes belongs here.
 - `docker/` — every Docker artifact except the three that must sit at the root: `Dockerfile` (the
   image CI publishes), `docker-compose.yaml` (the self-hoster quick-start, whose directory
   determines the Compose project name and therefore the volume prefix), and `.dockerignore` (read

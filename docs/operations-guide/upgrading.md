@@ -216,6 +216,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   emails → Upcoming renewal events** to 7 days. PayPal, App Store and Google Play subscriptions use the
   daily `payments-renewal-reminders` job instead. If a provider also sends its own reminder emails,
   customers get both. See [Subscriptions → Renewal reminders](./subscriptions.md#renewal-reminders).
+- **Reconcile add-on subscriptions orphaned before v1.7.0.** v1.7.0 cancels an organization's add-on
+  subscriptions when its base subscription ends, but organizations whose base ended before the
+  upgrade can still have live add-ons that keep billing. After upgrading, list them with the one-off
+  operator tool — from a source checkout, or inside the running container with
+  `docker exec -w /app postmill node tools/stripe/reconcile-orphaned-addons.mjs`:
+  ```bash
+  STRIPE_SECRET_KEY=sk_live_... node tools/stripe/reconcile-orphaned-addons.mjs
+  ```
+  It selects live Postmill add-on subscriptions (`metadata.service: postmill` with `metadata.addon`)
+  whose customer has no live base subscription. A base subscription still in Stripe, including one in
+  dunning, counts as live; only a base that is absent or terminal (`canceled` / `incomplete_expired`)
+  makes its add-ons orphans. The default is a dry run; add `--cancel` to cancel them immediately
+  (and `--json` for machine-readable output). Cancelling does not refund past charges — decide
+  refunds separately in the Stripe dashboard.
 - **No new required env vars.** The new variables are optional. See [Configuration](./configuration.md):
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
