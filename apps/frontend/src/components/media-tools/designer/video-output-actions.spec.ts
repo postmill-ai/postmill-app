@@ -20,6 +20,16 @@ const videoStore = (patch: Partial<VideoClip> = {}) => {
   return { store, trackId };
 };
 
+const freezeAt = (
+  store: ReturnType<typeof videoStore>['store'],
+  trackId: string,
+  playheadMs: number
+) => {
+  store.getState().setPlayhead(playheadMs);
+  expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+  return (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+};
+
 describe('video output actions', () => {
   it('splits a Freeze Frame with source-time geometry and one undoable commit', () => {
     const { store, trackId } = videoStore();
@@ -473,6 +483,78 @@ describe('video output actions', () => {
     expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(false);
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyLength);
+  });
+
+  it('holds a sped-up clip on the cut frame and resumes at the cut plus the hold', () => {
+    const { store, trackId } = videoStore({ endMs: 10000, trimInMs: 0, speed: 2 });
+
+    const clips = freezeAt(store, trackId, 3000);
+
+    // 3 s into a 2× clip is source 6 s, not 3 s. The resumed half continues at
+    // the source for the cut plus the hold (5 s → source 10 s).
+    expect(clips[0]).toMatchObject({ startMs: 0, endMs: 3000, trimInMs: 0 });
+    expect(clips[1]).toMatchObject({ startMs: 3000, endMs: 5000, speed: 0, trimInMs: 6000 });
+    expect(clips[2]).toMatchObject({ startMs: 5000, endMs: 10000, trimInMs: 10000, speed: 2 });
+    expect(sourceTimeForClipTime(clips[2], 0)).toBe(10000);
+  });
+
+  it('holds a reversed clip on the cut frame and resumes the head of its source window', () => {
+    const original = { startMs: 0, endMs: 10000, trimInMs: 0, speed: 2, reverse: true };
+    const { store, trackId } = videoStore({
+      endMs: 10000, trimInMs: 0, speed: 2, reverse: true,
+    });
+
+    const clips = freezeAt(store, trackId, 3000);
+    const [first, hold, resumed] = clips;
+
+    // Reverse 2× at 3 s has consumed 7 s of source from the tail: source 14 s.
+    const held = 14000;
+    expect(first).toMatchObject({ startMs: 0, endMs: 3000, trimInMs: held, reverse: true });
+    expect(sourceTimeForClipTime(first, 0)).toBe(sourceTimeForClipTime(original, 0));
+    expect(hold).toMatchObject({ startMs: 3000, endMs: 5000, speed: 0, trimInMs: held });
+    // A reversed resumed half keeps the original trim-in and plays the head of
+    // the source window, so it picks up at the source for the cut plus the hold.
+    expect(resumed.trimInMs).toBe(0);
+    expect(sourceTimeForClipTime(resumed, 0)).toBe(sourceTimeForClipTime(original, 5000));
+    expect(sourceTimeForClipTime(resumed, 5000)).toBe(sourceTimeForClipTime(original, 10000));
+  });
+
+  it('holds a forward ramp on its integrated cut source and resumes at cut plus hold', () => {
+    const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }];
+    const original = { startMs: 0, endMs: 10000, trimInMs: 200, speedCurve };
+    const { store, trackId } = videoStore({ endMs: 10000, trimInMs: 200, speedCurve });
+
+    const clips = freezeAt(store, trackId, 3000);
+
+    // ∫₀^3000 of the 1→3 ramp is (1 + 2.5) / 2 * 3000 = 5250 ms of source.
+    const held = sourceTimeForClipTime(original, 3000);
+    expect(held).toBeCloseTo(200 + 5250, 6);
+    expect(clips[1].trimInMs).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[0], 3000)).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(
+      sourceTimeForClipTime(original, 5000),
+      6
+    );
+  });
+
+  it('holds a reversed ramp on its integrated cut source and resumes at cut plus hold', () => {
+    const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }];
+    const original = {
+      startMs: 0, endMs: 10000, trimInMs: 200, speedCurve, reverse: true,
+    };
+    const { store, trackId } = videoStore({
+      endMs: 10000, trimInMs: 200, speedCurve, reverse: true,
+    });
+
+    const clips = freezeAt(store, trackId, 3000);
+
+    const held = sourceTimeForClipTime(original, 3000);
+    expect(clips[1].trimInMs).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[0], 3000)).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(
+      sourceTimeForClipTime(original, 5000),
+      6
+    );
   });
 
   it('commits and rejects caption batches through the same guarded action', () => {
