@@ -36,6 +36,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRedisSet.mockResolvedValue('OK');
+    mockRedisGet.mockResolvedValue(null);
     mockRedisDel.mockResolvedValue(1);
     mockRedisGet.mockResolvedValue(null);
 
@@ -1384,6 +1385,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getActiveCommentIds: vi.fn().mockResolvedValue([
           { id: 'stored-comment', platformCommentId: 'platform-old' },
         ]),
+        getPostsByReleaseIds: vi.fn().mockResolvedValue([]),
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
         countComments: vi.fn().mockResolvedValue(0),
         upsertComment: vi.fn(),
@@ -2545,6 +2547,170 @@ describe('SocialCommentsService — controller-moved logic', () => {
       await socialCommentsService.syncComments('org-1', makePost('linkedin'));
 
       expect(provider.fetchComments.mock.calls[0][0]).toBe('guild-1');
+    });
+    it('skips deletion reconciliation for queue-backed providers', async () => {
+      provider.commentsCapabilities.reconcileDeletions = false;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    describe('queue-backed comment sources (Telegram getUpdates)', () => {
+      const makeQueuedProvider = (fetchCommentUpdates: any) => ({
+        commentsCapabilities: {
+          read: true,
+          reply: true,
+          like: false,
+          reconcileDeletions: false,
+        },
+        fetchCommentUpdates,
+      });
+
+      it('keeps stored comments across consecutive syncs with an empty update queue', async () => {
+        const fetchCommentUpdates = vi
+          .fn()
+          .mockResolvedValueOnce({
+            updates: [
+              {
+                postPlatformId: 'release-1',
+                comment: {
+                  platformCommentId: 'comment-1',
+                  author: { id: 'u1', name: 'Ada' },
+                  content: 'hello',
+                  createdAt: '2026-01-01T00:00:00.000Z',
+                },
+              },
+            ],
+            nextCursor: '11',
+          })
+          .mockResolvedValueOnce({ updates: [], nextCursor: undefined });
+
+        const integrationManager = {
+          getSocialIntegrationUnchecked: vi
+            .fn()
+            .mockReturnValue(makeQueuedProvider(fetchCommentUpdates)),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        };
+        const queuedService = new SocialCommentsService(
+          syncRepository,
+          syncPostsService,
+          integrationManager,
+          { refresh: vi.fn() },
+          integrationService,
+          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          {},
+          guardrails as any,
+          { getBrand: vi.fn() } as any,
+          undefined,
+          undefined,
+        );
+
+        await queuedService.syncComments('org-1', post);
+        await queuedService.syncComments('org-1', post);
+
+        expect(syncRepository.upsertComment).toHaveBeenCalledTimes(1);
+        expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+        expect(syncRepository.getActiveCommentIds).not.toHaveBeenCalled();
+        // Cursor stored only after the comment upsert, so the batch is durable
+        // before Telegram acknowledges it on the next read.
+        expect(mockRedisSet).toHaveBeenCalledWith(
+          expect.stringContaining('comments:update-cursor:'),
+          '11',
+          'EX',
+          expect.any(Number),
+        );
+      });
+
+      it("dispatches another post's reply to that post when the current post syncs first", async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [
+            {
+              postPlatformId: 'release-b',
+              comment: {
+                platformCommentId: 'comment-b',
+                author: { id: 'u2', name: 'Linus' },
+                content: 'reply on B',
+                createdAt: '2026-01-01T00:00:00.000Z',
+              },
+            },
+          ],
+          nextCursor: '12',
+        });
+        syncRepository.getPostsByReleaseIds.mockResolvedValue([
+          { id: 'post-b', releaseId: 'release-b', integrationId: 'integration-b' },
+        ]);
+        const integrationManager = {
+          getSocialIntegrationUnchecked: vi
+            .fn()
+            .mockReturnValue(makeQueuedProvider(fetchCommentUpdates)),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        };
+        const queuedService = new SocialCommentsService(
+          syncRepository,
+          syncPostsService,
+          integrationManager,
+          { refresh: vi.fn() },
+          integrationService,
+          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          {},
+          guardrails as any,
+          { getBrand: vi.fn() } as any,
+          undefined,
+          undefined,
+        );
+
+        await queuedService.syncComments('org-1', post);
+
+        expect(syncRepository.getPostsByReleaseIds).toHaveBeenCalledWith(
+          'org-1',
+          ['release-b'],
+        );
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'post-b',
+            integrationId: 'integration-b',
+            platformCommentId: 'comment-b',
+          }),
+        );
+        expect(syncPostsService.updateCommentCount).toHaveBeenCalledWith(
+          'post-b',
+          expect.any(Number),
+          'org-1',
+        );
+        // The current post is untouched by the other post's reply, and nothing
+        // is reconciled away on an authoritative-looking empty page.
+        expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+      });
+
+      it('does not advance the cursor when the drain fails', async () => {
+        const fetchCommentUpdates = vi.fn().mockRejectedValue(new Error('boom'));
+        const integrationManager = {
+          getSocialIntegrationUnchecked: vi
+            .fn()
+            .mockReturnValue(makeQueuedProvider(fetchCommentUpdates)),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        };
+        const queuedService = new SocialCommentsService(
+          syncRepository,
+          syncPostsService,
+          integrationManager,
+          { refresh: vi.fn() },
+          integrationService,
+          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          {},
+          guardrails as any,
+          { getBrand: vi.fn() } as any,
+          undefined,
+          undefined,
+        );
+
+        await queuedService.syncComments('org-1', post);
+
+        expect(mockRedisSet).not.toHaveBeenCalled();
+        expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+      });
     });
   });
 
