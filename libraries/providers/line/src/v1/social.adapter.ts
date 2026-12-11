@@ -187,15 +187,20 @@ export class LineProvider extends SocialAbstract implements SocialProvider {
     const retryKeys: string[] = [];
     for (let i = 0; i < messages.length; i += 5) {
       const retryKey = randomUUID();
-      await this.fetch('https://api.line.me/v2/bot/message/broadcast', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'X-Line-Retry-Key': retryKey,
-        },
-        body: JSON.stringify({ messages: messages.slice(i, i + 5) }),
-      }, this.identifier);
+      const broadcast = () =>
+        this.fetch('https://api.line.me/v2/bot/message/broadcast', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'X-Line-Retry-Key': retryKey,
+          },
+          body: JSON.stringify({ messages: messages.slice(i, i + 5) }),
+        }, this.identifier);
+      // Only the first chunk may surface a retriable throttle: once chunk 1 has
+      // reached every follower, a later retriable error would make Inngest
+      // replay post() and broadcast the earlier chunks again.
+      await (i === 0 ? broadcast() : this.fetchAfterWrite(broadcast));
       retryKeys.push(retryKey);
     }
 

@@ -774,15 +774,26 @@ export class InstagramProvider
       // Stories don't support carousels - publish each media as a separate story
       let lastMediaId = '';
       let lastPermalink = '';
+      let published = false;
       for (const mediaCreationId of medias) {
-        const { id: mediaId } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
-            {
-              method: 'POST',
-            }
-          )
-        ).json();
+        const publishStory = async () => {
+          const { id: mediaId } = await (
+            await this.fetch(
+              `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
+              {
+                method: 'POST',
+              }
+            )
+          ).json();
+          return mediaId;
+        };
+        // Only the first story may surface a retriable throttle: once a story
+        // is live, a later retriable error would make Inngest replay the loop
+        // and publish the earlier stories again.
+        const mediaId = published
+          ? await this.fetchAfterWrite(publishStory)
+          : await publishStory();
+        published = true;
         lastMediaId = mediaId;
 
         // The story is already published. Any lookup failure here must stay
