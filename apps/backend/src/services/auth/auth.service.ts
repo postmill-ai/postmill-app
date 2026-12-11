@@ -4,7 +4,10 @@ import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import {
+  AuthService as AuthChecker,
+  AUTH_TOKEN_PURPOSE,
+} from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -12,7 +15,12 @@ import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 import crypto from 'crypto';
+
+// Activation links are purpose-scoped and expire after 7 days; `activate`
+// rejects reset and session tokens.
+const ACTIVATION_TTL = '7d';
 
 // Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
 // LOCAL login compares against it when the email is unknown, so the bcrypt
@@ -38,11 +46,43 @@ export class AuthService {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
+  private activationToken(
+    user: Pick<User, 'id' | 'email'>,
+    sessionId?: string
+  ): string {
+    return AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.ACTIVATION,
+      {
+        id: user.id,
+        email: user.email,
+        activated: false,
+        ...(sessionId ? { sid: sessionId } : {}),
+      },
+      ACTIVATION_TTL
+    );
+  }
+
+  private async newestActiveSessionId(
+    userId: string
+  ): Promise<string | undefined> {
+    return ((await this._userService.getUserSessions(userId)) ?? [])[0]?.id;
+  }
+
+  private async createActivationLink(
+    user: Pick<User, 'id' | 'email'>
+  ): Promise<string> {
+    const sessionId = await this.newestActiveSessionId(user.id);
+    return `<a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(
+      user,
+      sessionId
+    )}">Activate your account</a>`;
+  }
+
   async createSession(userId: string, ip: string, userAgent: string) {
     const refreshToken = this.generateRefreshToken();
     const tokenHash = this.hashToken(refreshToken);
 
-    await this._userService.createSession({
+    const session = await this._userService.createSession({
       userId,
       tokenHash,
       expiresAt: dayjs().add(30, 'day').toDate(),
@@ -50,7 +90,7 @@ export class AuthService {
       userAgent,
     });
 
-    return refreshToken;
+    return { refreshToken, sessionId: session.id };
   }
 
   private async handleProviderPicture(
@@ -176,6 +216,18 @@ export class AuthService {
           // either would let anonymous callers distinguish account existence.
           AuthChecker.hashPassword(body.password);
 
+          // A pending account cannot sign in until it activates, and older
+          // notices carried no activation link — the likeliest reason someone
+          // registers twice. Send a fresh activation link (purpose-scoped,
+          // short-lived, bound to the newest active session if there is one)
+          // so the notice can actually finish the registration. Register never
+          // creates a session for someone else's pending account. Activated
+          // accounts get no activation link.
+          const activationLink =
+            existingUser.activated === false
+              ? await this.createActivationLink(existingUser)
+              : null;
+
           const signInLink =
             addToOrg && typeof addToOrg !== 'boolean' && inviteToken
               ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
@@ -185,7 +237,7 @@ export class AuthService {
             existingUser.email,
             'You already have a Postmill account',
             `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
-             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
+             <p>${activationLink ? `${activationLink}. ` : ''}${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
           ).catch((err) => {
             Logger.warn(
               `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
@@ -216,15 +268,19 @@ export class AuthService {
         // Set Gravatar avatar for local email signups.
         await this.handleProviderPicture(user.id, user.email, null);
 
-        const jwt = await this.jwt(user);
-        const refreshToken = await this.createSession(user.id, ip, userAgent);
+        const { refreshToken, sessionId } = await this.createSession(
+          user.id,
+          ip,
+          userAgent
+        );
+        const jwt = await this.jwt(user, sessionId);
 
         // Keep the email round-trip off the response path so its timing does
         // not distinguish a new account from an existing-account notice.
         void this._notificationService.sendEmail(
           body.email,
           'Activate your account',
-          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user, sessionId)}">here</a> to activate your account`
         ).catch((err) => {
           Logger.warn(
             `Activation email failed: ${(err as Error)?.message ?? String(err)}`
@@ -279,8 +335,12 @@ export class AuthService {
       );
     }
 
-    const jwt = await this.jwt(user);
-    const refreshToken = await this.createSession(user.id, ip, userAgent);
+    const { refreshToken, sessionId } = await this.createSession(
+      user.id,
+      ip,
+      userAgent
+    );
+    const jwt = await this.jwt(user, sessionId);
 
     return { addedOrg, jwt, refreshToken, existingAccount: false };
   }
@@ -475,12 +535,30 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string };
+    let user: {
+      id: string;
+      activated: boolean;
+      email: string;
+      purpose?: string;
+      sid?: string;
+    };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
       return false;
     }
+
+    // Links mailed before purpose claims existed remain usable, but reset and
+    // session tokens must fail before they can select or activate a user.
+    const legacyActivationLink =
+      user.purpose === undefined && user.activated === false;
+    if (
+      user.purpose !== AUTH_TOKEN_PURPOSE.ACTIVATION &&
+      !legacyActivationLink
+    ) {
+      return false;
+    }
+
     if (user.id && !user.activated) {
       const getUserAgain = await this._userService.getUserByEmail(user.email);
       if (getUserAgain.activated) {
@@ -499,11 +577,17 @@ export class AuthService {
         provider: 'LOCAL',
         context: 'activated',
       });
+      const session = user.sid
+        ? await getValidSession(this._userService, user.id, user.sid)
+        : null;
+      const sessionId =
+        session?.id ??
+        (await this.createSession(user.id, '', '')).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
       // 500s every activation (found by live probe 2026-09-11).
-      return this.jwt({ ...getUserAgain, activated: true });
+      return this.jwt({ ...getUserAgain, activated: true }, sessionId);
     }
 
     return false;
@@ -518,7 +602,10 @@ export class AuthService {
       return true;
     }
 
-    const jwt = await this.jwt(user);
+    const sessionId =
+      (await this.newestActiveSessionId(user.id)) ??
+      (await this.createSession(user.id, '', '')).sessionId;
+    const token = this.activationToken(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -528,7 +615,7 @@ export class AuthService {
       .sendEmail(
         user.email,
         'Activate your account',
-        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${token}">here</a> to activate your account`
       )
       .catch((err) =>
         Logger.warn(
@@ -668,10 +755,16 @@ export class AuthService {
     return this._userService.findSessionByTokenHash(tokenHash);
   }
 
-  private async jwt(user: Partial<User> & Pick<User, 'id'>) {
+  private async jwt(
+    user: Partial<User> & Pick<User, 'id'>,
+    sessionId?: string
+  ) {
     if (user.password) {
       delete user.password;
     }
-    return AuthChecker.signJWT(user);
+    return AuthChecker.signJWT({
+      ...user,
+      ...(sessionId ? { sid: sessionId } : {}),
+    });
   }
 }

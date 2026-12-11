@@ -180,6 +180,7 @@ describe('AuthController — F1 behavioural tests', () => {
       existing: boolean;
       invited: boolean;
       emailConfigured: boolean;
+      activated?: boolean;
     }) {
       const invite = {
         orgId: 'org-9',
@@ -189,10 +190,17 @@ describe('AuthController — F1 behavioural tests', () => {
       };
       const usersService = {
         getUserByEmail: vi.fn().mockResolvedValue(
-          opts.existing ? { id: 'user-1', email: 'a@b.com' } : null
+          opts.existing
+            ? {
+                id: 'user-1',
+                email: 'a@b.com',
+                activated: opts.activated ?? true,
+              }
+            : null
         ),
         updateUserAvatar: vi.fn().mockResolvedValue(undefined),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+        getUserSessions: vi.fn().mockResolvedValue([]),
       };
       const organizationService = {
         getCount: vi.fn().mockResolvedValue(1),
@@ -288,6 +296,50 @@ describe('AuthController — F1 behavioural tests', () => {
               : 'https://app.example.com/auth/login'
           )
         );
+        expect(existing.notificationService.sendEmail).not.toHaveBeenCalledWith(
+          'a@b.com',
+          'You already have a Postmill account',
+          expect.stringContaining('/auth/activate/')
+        );
+      }
+    );
+
+    it.each([[false], [true]])(
+      'gives a pending existing LOCAL email the new account response and an activation link (invite: %s)',
+      async (invited) => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        process.env.JWT_SECRET = 'registration-controller-test-secret';
+        const fresh = makeRegisterController({
+          existing: false,
+          invited,
+          emailConfigured: true,
+        });
+        const pending = makeRegisterController({
+          existing: true,
+          invited,
+          emailConfigured: true,
+          activated: false,
+        });
+
+        const freshRes = await submitRegister(fresh.controller, invited);
+        const pendingRes = await submitRegister(pending.controller, invited);
+
+        for (const res of [freshRes, pendingRes]) {
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.json).toHaveBeenCalledWith({ activate: true });
+          expect(res.header).toHaveBeenCalledWith('activate', 'true');
+          expect(res.cookie).not.toHaveBeenCalledWith(
+            'auth',
+            expect.anything(),
+            expect.anything()
+          );
+        }
+
+        // Register must never create a session for a pending account.
+        expect(pending.usersService.createSession).not.toHaveBeenCalled();
+        const notice = pending.notificationService.sendEmail.mock.calls[0][2];
+        expect(notice).toContain('https://app.example.com/auth/activate/');
+        expect(notice).toContain('https://app.example.com/auth/forgot');
       }
     );
 

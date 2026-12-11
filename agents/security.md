@@ -122,7 +122,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
   account-exists email notice instead of an error, never receive auth cookies or a
-  new session, and burn equivalent cost-12 password work. The notice links sign-in
+  new session, and burn equivalent cost-12 password work. When the existing account
+  is still pending activation, the notice carries a fresh purpose-scoped activation
+  link (`purpose: 'activation'`, 7-day `exp`) bound to the account's newest active
+  session when one exists; otherwise the link carries no `sid` and `activate`
+  creates the session. An activated account's notice has no
+  activation link. The notice also links sign-in
   (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
   password reset. An invite is read-only pre-checked with
   `OrganizationService.assertInviteUsable`, which returns the same consumed,
@@ -141,11 +146,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'` by default) with sliding renewal.
   v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
+- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`, and
+  carry the newest active session id (`sid`) when there is one. `activate` accepts
+  that purpose or a legacy
+  purpose-free pending-activation link; reset, session and malformed tokens return
+  the invalid-link result before any user lookup or session signing.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
