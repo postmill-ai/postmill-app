@@ -92,7 +92,7 @@ describe('InstagramProvider', () => {
   });
 
   describe('KAN-886 — throttled lookup after media_publish', () => {
-    it('does not retry a single-media post when the permalink lookup is throttled', async () => {
+    it('returns the published media id when the permalink lookup times out', async () => {
       const undiciFetch = vi.fn(async (url: string) => {
         if (url.includes('/media_publish')) {
           return jsonResponse({ id: 'PUBLISHED_1' });
@@ -101,15 +101,9 @@ describe('InstagramProvider', () => {
           return jsonResponse({ status_code: 'FINISHED' });
         }
         if (url.includes('fields=permalink')) {
-          return jsonResponse(
-            {
-              error: {
-                code: 4,
-                message: 'Application request limit reached',
-              },
-            },
-            400
-          );
+          throw Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+          });
         }
         return jsonResponse({ id: 'MEDIA_1' });
       });
@@ -124,16 +118,23 @@ describe('InstagramProvider', () => {
         },
       ] as any;
 
-      const error = await provider
-        .post('igId', 'access___user', postDetails, {} as Integration)
-        .catch((err) => err);
+      const responses = await provider.post(
+        'igId',
+        'access___user',
+        postDetails,
+        {} as Integration
+      );
 
       const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
         String(url).includes('/media_publish')
       );
       expect(publishCalls).toHaveLength(1);
-      expect(error).toBeInstanceOf(NonRetriableBadBodyError);
-      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect(responses[0]).toMatchObject({
+        id: 'post1',
+        postId: 'PUBLISHED_1',
+        releaseURL: '',
+        status: 'success',
+      });
     });
   });
 
