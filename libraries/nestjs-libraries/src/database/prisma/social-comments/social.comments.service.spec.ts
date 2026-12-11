@@ -1931,7 +1931,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
 
-    it('skips providers without comment read support', async () => {
+    it('skips providers without comment read support async () => {
       provider.commentsCapabilities.read = false;
 
       await syncService.syncComments('org-1', post);

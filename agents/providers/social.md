@@ -238,6 +238,8 @@ The narrow exception to the publishing-credential rule is a provider `NotEnoughS
 - A shared bot (the platform `TELEGRAM_TOKEN` app, or two orgs pasting one BYO token) also shares that cursor across organizations. Target resolution therefore crosses organizations and each comment is written with its own post's `organizationId` (webhook and comment count use it too); otherwise one org's sync would acknowledge and drop another org's replies.
 - Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue, and must match both the chat and the post message id.
 
+Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, or `''` when the platform returned none. Comment sync writes a non-empty value over the stored `platformCreatedAt` on every run, so never fall back to the current time: it would re-date the comment and move it to the top of the inbox on each sync.
+
 ## 8. Outbound HTTP and error semantics
 
 - **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress (including manual, per-hop redirect validation when a VPN dispatcher is active), a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
