@@ -323,10 +323,38 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- catalog
 
+  /**
+   * Follow Stripe's cursor pagination. Stripe list endpoints return at most 10
+   * rows by default, so a catalog entry beyond the first page would look
+   * missing and be duplicated.
+   */
+  private async _paginate<T extends { id: string }>(
+    fetchPage: (startingAfter?: string) => Promise<{ data: T[]; has_more?: boolean }>,
+  ): Promise<T[]> {
+    const rows: T[] = [];
+    let startingAfter: string | undefined;
+    for (;;) {
+      const page = await fetchPage(startingAfter);
+      rows.push(...page.data);
+      const lastId = page.data[page.data.length - 1]?.id;
+      if (!page.has_more || !lastId) {
+        break;
+      }
+      startingAfter = lastId;
+    }
+    return rows;
+  }
+
   private async _getOrCreateProduct(name: string, extraMetadata: Record<string, string> = {}) {
-    const allProducts = await this.stripe.products.list({ active: true });
+    const allProducts = await this._paginate((startingAfter) =>
+      this.stripe.products.list({
+        active: true,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      allProducts.data.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
+      allProducts.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
       (await this.stripe.products.create({
         active: true,
         name,
@@ -339,9 +367,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const product = await this._getOrCreateProduct(plan.tier);
     const interval = period === 'MONTHLY' ? 'month' : 'year';
     const unitAmount = planUnitAmountCents(plan, period);
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p?.recurring?.interval?.toLowerCase() === interval && p?.unit_amount === unitAmount,
       ) ||
       (await this.stripe.prices.create({
@@ -358,9 +393,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   private async _getOrCreateAddonPrice(addon: PaymentsAddonSpec) {
     const product = await this._getOrCreateProduct(addon.productName, { addon: addon.type });
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p.recurring?.interval === 'month' && p.unit_amount === addon.unitAmountCents,
       ) ||
       (await this.stripe.prices.create({
@@ -756,34 +798,74 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- charges
 
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
-    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
-    const succeeded = charges.data.filter((f) => f.status === 'succeeded');
+    const charges = await this._paginate((startingAfter) =>
+      this.stripe.charges.list({
+        customer: customerRef,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    const succeeded = charges.filter((f) => f.status === 'succeeded');
 
+    // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
+    // resolved from the payment intent through the Invoice Payments API.
+    const paymentIntentId = (charge: Stripe.Charge) =>
+      typeof charge.payment_intent === 'string'
+        ? charge.payment_intent
+        : charge.payment_intent?.id;
     const invoicePdfMap: Record<string, string> = {};
+    const lookedUp = new Set<string>();
     for (const charge of succeeded) {
-      const invoiceId = (charge as any).invoice;
-      if (!invoiceId || typeof invoiceId !== 'string') continue;
-      try {
-        const inv = await this.stripe.invoices.retrieve(invoiceId);
-        if (inv.invoice_pdf) {
-          invoicePdfMap[invoiceId] = inv.invoice_pdf;
-        }
-      } catch {
-        // ignore if invoice can't be fetched
+      const intentId = paymentIntentId(charge);
+      if (!intentId || lookedUp.has(intentId)) continue;
+      lookedUp.add(intentId);
+      const invoicePdf = await this._invoicePdfForPaymentIntent(intentId);
+      if (invoicePdf) {
+        invoicePdfMap[intentId] = invoicePdf;
       }
     }
 
-    return succeeded.map((charge) => ({
-      id: charge.id,
-      amountCents: charge.amount,
-      currency: charge.currency,
-      createdAt: new Date(charge.created * 1000),
-      refunded: charge.refunded,
-      amountRefundedCents: charge.amount_refunded,
-      description: charge.description,
-      receiptUrl: charge.receipt_url || null,
-      invoicePdfUrl: invoicePdfMap[(charge as any).invoice as string] || null,
-    }));
+    return succeeded.map((charge) => {
+      const intentId = paymentIntentId(charge);
+      return {
+        id: charge.id,
+        amountCents: charge.amount,
+        currency: charge.currency,
+        createdAt: new Date(charge.created * 1000),
+        refunded: charge.refunded,
+        amountRefundedCents: charge.amount_refunded,
+        description: charge.description,
+        receiptUrl: charge.receipt_url || null,
+        invoicePdfUrl: (intentId && invoicePdfMap[intentId]) || null,
+      };
+    });
+  }
+
+  /**
+   * Resolve the PDF for the invoice paid by a payment intent. `Charge.invoice`
+   * no longer exists (removed in API 2025-03-31.basil), and an invoice's
+   * payment intent can only be read from the invoice-payments side.
+   */
+  private async _invoicePdfForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = invoicePayment.invoice;
+        if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
+          const pdf = invoice.invoice_pdf;
+          if (pdf) {
+            return pdf;
+          }
+        }
+      }
+    } catch {
+      // Invoice lookup is decoration: a vendor error must not hide the charge.
+    }
+    return null;
   }
 
   async refund(customerRef: string, chargeIds: string[]) {
