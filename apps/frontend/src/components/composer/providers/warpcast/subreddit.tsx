@@ -135,7 +135,7 @@ export const Subreddit: FC<{
                   <button
                     type="button"
                     onClick={setResult(r)}
-                    className="w-full text-left px-[16px] py-[5px] hover:bg-secondary cursor-pointer bg-transparent border-none"
+                    className="w-full text-left px-[16px] py-[5px] hover:bg-secondary cursor-pointer bg-transparent border-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                   >
                     {r.name}
                   </button>
