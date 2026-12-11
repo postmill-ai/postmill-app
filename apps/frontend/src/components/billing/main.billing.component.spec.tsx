@@ -241,9 +241,9 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(screen.queryByText('Managed by your administrator')).toBeNull();
   });
 
-  it('shows only the store note for a manual grant on a store-billed deployment', () => {
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
     mockBillingConfig.mockReturnValue({
-      data: { org: { checkoutMode: 'native', capabilities: {
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
         periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
       } } },
     });
@@ -253,10 +253,26 @@ describe('MainBillingComponent cancellation actions', () => {
       />
     );
 
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
     expect(
-      screen.getByText('Your subscription is managed through the app store on your phone.')
-    ).toBeTruthy();
-    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
+        periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+      } } },
+    });
+    render(<MainBillingComponent sub={subscription(undefined, { isLifetime: true })} />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
   });
 });
 
