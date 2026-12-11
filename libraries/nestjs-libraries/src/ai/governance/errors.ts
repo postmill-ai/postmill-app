@@ -1,3 +1,17 @@
+export const AI_NOT_CONFIGURED_MESSAGE =
+  'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
+
+/**
+ * No active AI provider (or missing credentials) for the org. Routes map this
+ * to 422 with the settings message instead of a generic 500.
+ */
+export class AiNotConfiguredError extends Error {
+  constructor(message: string = AI_NOT_CONFIGURED_MESSAGE) {
+    super(message);
+    this.name = 'AiNotConfiguredError';
+  }
+}
+
 export class BudgetExceeded extends Error {
   constructor(
     message: string,

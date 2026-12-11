@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service', () => ({
@@ -104,7 +104,7 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { CapabilityNotAvailable, AiNotConfiguredError, BudgetExceeded, GuardrailViolation, AI_NOT_CONFIGURED_MESSAGE } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
 const mockUser = { id: 'user-1', email: 'u@test.com' } as any;
@@ -393,9 +393,20 @@ describe('AiUserController', () => {
   });
 
   describe('search', () => {
-    it('returns 503 when RAG is not wired', async () => {
+    it('answers 500 (with cause) for an unexpected search failure', async () => {
       await expect(controller.search(mockOrg, { query: 'test' })).rejects.toThrow(
-        expect.objectContaining({ status: HttpStatus.SERVICE_UNAVAILABLE }),
+        expect.objectContaining({ status: HttpStatus.INTERNAL_SERVER_ERROR }),
+      );
+    });
+
+    it('keeps a deliberate RAG-disabled 400', async () => {
+      (ragService as any).search = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new BadRequestException('RAG is not enabled for this organization'),
+        );
+      await expect(controller.search(mockOrg, { query: 'test' })).rejects.toThrow(
+        expect.objectContaining({ status: HttpStatus.BAD_REQUEST }),
       );
     });
   });
@@ -508,6 +519,111 @@ describe('AiUserController', () => {
       const result = await controller.searchBrandMemory(mockOrg, { prompt: 'campaign' } as any);
       expect(result).toEqual({ hits: [] });
     });
+  });
+
+  describe('error mapping for user-facing AI routes', () => {
+    const invoke = (kind: 'hashtags' | 'brand-memory') =>
+      kind === 'hashtags'
+        ? () =>
+            controller.generateHashtags(mockOrg, {
+              content: 'Hello world',
+              platform: 'twitter',
+            })
+        : () => controller.indexBrandMemory(mockOrg, mockUser);
+
+    const rejection = async (
+      kind: 'hashtags' | 'brand-memory',
+      error: unknown,
+    ): Promise<HttpException> => {
+      if (kind === 'hashtags') {
+        (aiModelProvider as any).generateObject = vi
+          .fn()
+          .mockRejectedValueOnce(error);
+      } else {
+        (ragService as any).indexTopPerformingPosts = vi
+          .fn()
+          .mockRejectedValueOnce(error);
+      }
+
+      try {
+        await invoke(kind)();
+      } catch (err) {
+        expect(err).toBeInstanceOf(HttpException);
+        return err as HttpException;
+      }
+      throw new Error(`expected ${kind} to reject`);
+    };
+
+    const cases: Array<[string, () => unknown, number]> = [
+      [
+        'BadRequestException',
+        () => new BadRequestException('RAG is not enabled for this organization'),
+        HttpStatus.BAD_REQUEST,
+      ],
+      [
+        'AiNotConfiguredError',
+        () => new AiNotConfiguredError(),
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      ],
+      [
+        'BudgetExceeded',
+        () => new BudgetExceeded('Monthly cap exceeded', 'utility', mockOrg.id),
+        HttpStatus.TOO_MANY_REQUESTS,
+      ],
+      [
+        'CapabilityNotAvailable',
+        () => new CapabilityNotAvailable('Embeddings are not available', 'embedding'),
+        HttpStatus.SERVICE_UNAVAILABLE,
+      ],
+      [
+        'GuardrailViolation',
+        () => new GuardrailViolation('Blocked by policy', 'pii', 'block'),
+        HttpStatus.FORBIDDEN,
+      ],
+    ];
+
+    it.each(cases)(
+      'generateHashtags maps %s to the deliberate status',
+      async (_name, makeError, status) => {
+        const err = await rejection('hashtags', makeError());
+        expect(err.getStatus()).toBe(status);
+      },
+    );
+
+    it.each(cases)(
+      'indexBrandMemory maps %s to the deliberate status',
+      async (_name, makeError, status) => {
+        const err = await rejection('brand-memory', makeError());
+        expect(err.getStatus()).toBe(status);
+      },
+    );
+
+    it('returns the settings message (not "temporarily unavailable") when AI is not configured', async () => {
+      const err = await rejection('hashtags', new AiNotConfiguredError());
+      expect(err.message).toBe(AI_NOT_CONFIGURED_MESSAGE);
+    });
+
+    it('tags BudgetExceeded the way the frontend recognises it', async () => {
+      const err = await rejection(
+        'hashtags',
+        new BudgetExceeded('Monthly cap exceeded', 'utility', mockOrg.id),
+      );
+      expect(err.getResponse()).toMatchObject({
+        error: 'BudgetExceeded',
+        message: 'Monthly cap exceeded',
+      });
+    });
+
+    it.each(['hashtags', 'brand-memory'] as const)(
+      'only a plain %s failure is a 500 — and it carries the cause',
+      async (kind) => {
+        const rootCause = new Error('boom');
+        const err = await rejection(kind, rootCause);
+
+        expect(err.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+        expect(err.cause).toBe(rootCause);
+      },
+    );
   });
 
   describe('suggestCompletion', () => {

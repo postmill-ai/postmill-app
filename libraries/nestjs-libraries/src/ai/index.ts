@@ -11,7 +11,7 @@ export type {
 } from './ai-provider.interface';
 
 export { RagService } from './governance/rag.service';
-export { BudgetExceeded, GuardrailViolation, CapabilityNotAvailable } from './governance/errors';
+export { BudgetExceeded, GuardrailViolation, CapabilityNotAvailable, AiNotConfiguredError, AI_NOT_CONFIGURED_MESSAGE } from './governance/errors';
 export { GuardrailService } from './governance/guardrail.service';
 export { TelemetryService } from './governance/telemetry.service';
 export { ProviderHealthService } from './governance/provider-health.service';

@@ -3,7 +3,7 @@
 import { FC, useState, useCallback } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import useSWR, { mutate } from 'swr';
+import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-display';
 
 interface BrandMemoryHit {
   text: string;
@@ -19,21 +19,31 @@ export const BrandMemoryPanel: FC = () => {
   const [hits, setHits] = useState<BrandMemoryHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [indexing, setIndexing] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<any>(null);
 
   const handleIndex = useCallback(async () => {
     setIndexing(true);
-    setError('');
+    setError(null);
     try {
       const res = await fetch('/ai/brand-memory/index', {
         method: 'POST',
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(
+          data || {
+            message: t('brand_memory_index_error', 'Failed to index brand memory'),
+          },
+        );
+        return;
+      }
       if (data?.indexed !== undefined) {
         setIndexing(false);
       }
     } catch (err) {
-      setError(t('brand_memory_index_error', 'Failed to index brand memory'));
+      setError({
+        message: t('brand_memory_index_error', 'Failed to index brand memory'),
+      });
     } finally {
       setIndexing(false);
     }
@@ -42,19 +52,33 @@ export const BrandMemoryPanel: FC = () => {
   const handleSearch = useCallback(async () => {
     if (!prompt.trim()) return;
     setLoading(true);
-    setError('');
+    setError(null);
     try {
       const res = await fetch('/ai/brand-memory/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: prompt.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(
+          data || {
+            message: t(
+              'brand_memory_search_error',
+              'Failed to search brand memory',
+            ),
+          },
+        );
+        return;
+      }
       setHits(data?.hits || []);
     } catch (err) {
-      setError(
-        t('brand_memory_search_error', 'Failed to search brand memory'),
-      );
+      setError({
+        message: t(
+          'brand_memory_search_error',
+          'Failed to search brand memory',
+        ),
+      });
     } finally {
       setLoading(false);
     }
@@ -105,7 +129,7 @@ export const BrandMemoryPanel: FC = () => {
         </button>
       </div>
       {error && (
-        <div className="text-red-500 text-[13px]">{error}</div>
+        <AiErrorDisplay error={error} onDismiss={() => setError(null)} />
       )}
       {hits.length > 0 && (
         <div className="flex flex-col gap-[8px]">

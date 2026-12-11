@@ -16,7 +16,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 
-import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { AiNotConfiguredError, CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
 import { ProviderHealthService } from './governance/provider-health.service';
 import { CircuitBreakerService } from './governance/circuit-breaker.service';
@@ -120,9 +120,6 @@ const CONTEXT_WINDOW_LIMITS: Record<string, number> = {
   'command-r': 128000,
   'command-r-plus': 128000,
 };
-
-const AI_NOT_CONFIGURED_MESSAGE =
-  'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
 
 /**
  * Best-effort media type for a remote image URL, from its path extension.
@@ -278,7 +275,7 @@ export class AIModelProvider {
     // (resolveConfigForScope) get null and surface "AI not configured"; the UI
     // routes the user to Settings → AI to configure a provider.
     if (!orgActive) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
 
     const selectedProviderId = orgActive.identifier;
@@ -310,7 +307,7 @@ export class AIModelProvider {
     };
 
     if (!this._hasRequiredCredentials(resolvedConfig)) {
-      throw new Error(
+      throw new AiNotConfiguredError(
         `AI provider "${selectedProviderId}" is missing required credentials for this organization. ` +
         `Go to Settings → AI to configure it.`,
       );
@@ -326,7 +323,11 @@ export class AIModelProvider {
         const config = await this._resolveConfig(scope, orgId, options);
         return config;
       } catch (err) {
-        if (err instanceof BudgetExceeded || err instanceof GuardrailViolation) {
+        if (
+          err instanceof AiNotConfiguredError ||
+          err instanceof BudgetExceeded ||
+          err instanceof GuardrailViolation
+        ) {
           throw err;
         }
         lastError = err as Error;
@@ -523,7 +524,7 @@ export class AIModelProvider {
     const raw = await this.languageModel(scope, orgId, options);
     const config = await this.resolveConfigForScope(scope, orgId, options);
     if (!config) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
     return this._wrapModelWithGovernance(raw, config, scope, orgId);
   }
@@ -1363,7 +1364,7 @@ export class AIModelProvider {
   ): Promise<string> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
@@ -1486,7 +1487,7 @@ export class AIModelProvider {
   ): Promise<T> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
@@ -1568,7 +1569,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return config.providerId;
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
   }
 
@@ -1715,7 +1716,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return { providerId: config.providerId, version: config.version ?? 'v1' };
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiNotConfiguredError();
     }
   }
 
