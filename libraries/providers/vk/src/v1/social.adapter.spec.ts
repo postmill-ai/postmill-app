@@ -15,6 +15,18 @@ class TestBadBodyError extends Error {
   }
 }
 
+class TestRefreshTokenError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: BodyInit,
+    message = '',
+  ) {
+    super(message);
+    this.name = 'RefreshTokenError';
+  }
+}
+
 const jsonResponse = (body: any, status = 200) =>
   ({
     ok: status >= 200 && status < 300,
@@ -37,7 +49,7 @@ beforeEach(() => {
     ssrfSafeDispatcher: {},
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: vkFetch as any,
-    RefreshTokenError: class extends Error {},
+    RefreshTokenError: TestRefreshTokenError,
     BadBodyError: TestBadBodyError,
     timer: async () => undefined,
     sharp: vi.fn(),
@@ -75,6 +87,44 @@ describe('VkProvider API errors returned in a 200 body', () => {
     expect(error.message).toContain('Access denied');
     expect(vkFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('raises RefreshTokenError when VK reports a revoked/expired token (code 5)', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({
+        error: {
+          error_code: 5,
+          error_msg: 'User authorization failed: invalid access_token.',
+        },
+      }),
+    );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails())
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('User authorization failed');
+  });
+
+  it.each([27, 28, 1114, 1116, 1117])(
+    'maps other VK token error code %i to RefreshTokenError',
+    async (errorCode) => {
+      vkFetch.mockResolvedValueOnce(
+        jsonResponse({
+          error: { error_code: errorCode, error_msg: 'Token is not valid' },
+        }),
+      );
+
+      const error = await new VkProvider()
+        .post('123', 'tok', postDetails())
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestRefreshTokenError);
+      expect(error).not.toBeInstanceOf(TestBadBodyError);
+      expect(error.message).toContain('Token is not valid');
+    },
+  );
 
   it('keeps flood control retriable', async () => {
     vkFetch.mockResolvedValueOnce(
