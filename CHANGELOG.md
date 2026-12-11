@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Provider upstream errors no longer create Sentry issues.** A third-party outage, timeout, bad key, exhausted plan, or Postmill's own circuit breaker tripping still returns the structured **502** envelope and logs the `provider upstream error …` warning, but no longer sends a Sentry event. These failures are operational signal — visible in provider health and the warning log — not application errors, so they no longer reopen Sentry issues on every outage.
-
 ## [1.7.0] - 2026-12-09
 
 ### Added

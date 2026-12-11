@@ -391,7 +391,8 @@ settings page where the org fixes the key or plan (`/settings/ai`, `/settings/co
 The backend logs one `provider upstream error <domain>/<provider> <kind> HTTP <status>` warning per
 occurrence. Sentry receives **no** events for these — a provider outage, a bad key, an exhausted
 plan, or Postmill's own circuit breaker tripping is operational signal, not an application error.
-Watch provider health (`GET /admin/providers/health`) and the warning log instead; reporting outages
+Watch provider health — `GET /admin/providers/health` for media, storage and the other kernel
+domains, and `GET /admin/ai-settings/health` for AI — and the warning log instead; reporting outages
 as Sentry issues only creates tickets that reopen on every outage. A 500 from the API therefore
 always means a Postmill-side failure — and since v1.4.0 every uncaught controller 500 is captured by
 the Sentry catch-all filter (`SentryReportFilter`), so expect such issues to appear in Sentry where
