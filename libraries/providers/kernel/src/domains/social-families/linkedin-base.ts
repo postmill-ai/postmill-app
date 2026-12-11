@@ -628,8 +628,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     const isVideo = hasExtension(mediaUrl, 'mp4');
     // mime-types looks at the extension of the whole string, so a query string
     // would hide it; strip it the same way hasExtension does.
-    const isGif =
-      lookup(stripUrlQuery(mediaUrl)) === 'image/gif';
+    const isGif = lookup(stripUrlQuery(mediaUrl)) === 'image/gif';
 
     if (isVideo || isGif) {
       return Buffer.from(await readOrFetch(mediaUrl));

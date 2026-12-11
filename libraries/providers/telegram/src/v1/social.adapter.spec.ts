@@ -25,6 +25,22 @@ describe('TelegramProvider.analytics', () => {
   });
 });
 
+describe('TelegramProvider.processMedia', () => {
+  it('classifies a query-string image as a photo with its real filename', () => {
+    const provider = new TelegramProvider();
+    const [media] = (provider as any).processMedia([
+      { id: 'm1', path: 'https://cdn.example.com/x/pic.png?x=1#f' },
+    ]);
+
+    expect(media.type).toBe('photo');
+    expect(media.media).toBe('https://cdn.example.com/x/pic.png?x=1#f');
+    expect(media.fileOptions).toEqual({
+      filename: 'pic.png',
+      contentType: 'image/png',
+    });
+  });
+});
+
 describe('TelegramProvider.getBotId', () => {
   const makeProvider = (bot: Record<string, unknown>) => {
     const provider = new TelegramProvider();
