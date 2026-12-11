@@ -133,12 +133,17 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
 
+    // Check before writing: an over-quota upload must not leave an orphaned object.
+    await this._storageService.assertWithinQuota(org.id, file.size);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile(file);
     return this._fileService.saveFile(
       org.id,
       getFile.originalname,
-      getFile.path
+      getFile.path,
+      undefined,
+      undefined,
+      file.size
     );
   }
 
@@ -184,6 +189,8 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: limitCheck.reason }, 400);
     }
 
+    // Check before writing: an over-quota import must not leave an orphaned object.
+    await this._storageService.assertWithinQuota(org.id, buffer.length);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile({
       buffer,
@@ -201,7 +208,10 @@ export class PublicIntegrationsController {
     return this._fileService.saveFile(
       org.id,
       getFile.originalname,
-      getFile.path
+      getFile.path,
+      undefined,
+      undefined,
+      buffer.length
     );
   }
 

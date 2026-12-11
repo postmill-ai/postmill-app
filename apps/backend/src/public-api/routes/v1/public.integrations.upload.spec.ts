@@ -47,6 +47,7 @@ const makeResponse = (contentLength?: string) => ({
 
 const makeController = () => {
   const storageService = {
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue({ uploadFile }),
   };
   const fileService = { saveFile };
@@ -63,6 +64,15 @@ const makeController = () => {
   );
   return { controller, storageService };
 };
+
+const multipartFile = (size: number = bytes.length) => ({
+  buffer: bytes,
+  size,
+  mimetype: 'image/png',
+  originalname: 'photo.png',
+  fieldname: 'file',
+  encoding: '7bit',
+});
 
 describe('PublicIntegrationsController upload limits', () => {
   beforeEach(() => {
@@ -141,6 +151,91 @@ describe('PublicIntegrationsController upload limits', () => {
     expect(readResponseCapped).toHaveBeenCalled();
     expect(checkUploadLimit).toHaveBeenCalledWith({ size: bytes.length, mimetype: 'image/png' });
     expect(uploadFile).toHaveBeenCalledWith(expect.objectContaining({ buffer: bytes }));
-    expect(saveFile).toHaveBeenCalledWith('org-1', 'upload.png', '/uploads/upload.png');
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      bytes.length,
+    );
+  });
+});
+
+describe('PublicIntegrationsController upload quota', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fromBuffer.mockResolvedValue({ mime: 'image/png', ext: 'png' });
+    readResponseCapped.mockResolvedValue(bytes);
+    checkUploadLimit.mockReturnValue({ ok: true });
+    uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    saveFile.mockResolvedValue({ id: 'file-1' });
+  });
+
+  it('rejects an over-quota multipart upload before storing it', async () => {
+    const { controller, storageService } = makeController();
+    storageService.assertWithinQuota.mockRejectedValue(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+    );
+
+    await expect(
+      controller.uploadSimple(org, multipartFile(2048) as any),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 2048);
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('meters the uploaded multipart bytes on the saved row', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+
+    await controller.uploadSimple(org, multipartFile(2048) as any);
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 2048);
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      2048,
+    );
+  });
+
+  it('rejects an over-quota URL import before storing it', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+    storageService.assertWithinQuota.mockRejectedValue(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+    );
+
+    await expect(
+      controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' }),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('meters the fetched URL bytes on the saved row', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+
+    await controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      bytes.length,
+    );
   });
 });
