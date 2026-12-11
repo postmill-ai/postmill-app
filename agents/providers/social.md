@@ -201,7 +201,7 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 - Downloading user/stored media URLs uses `safeFetch` from `@postmill-ai/provider-kernel` (port-bound to the real SSRF-safe implementation): `await safeFetch(m.path).then((r) => r.blob())`.
 - Override `handleErrors(body: string, status: number)` to map platform error payloads; return `undefined` to fall through to defaults:
   - `{ type: 'refresh-token', value }` → throws `RefreshTokenError` → the publish pipeline refreshes the token and retries (401 with no handler also becomes `RefreshTokenError`).
-  - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`).
+  - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`). When the same rejection surfaces over HTTP (comments reply/like), `ProviderExceptionFilter` answers **422** with that sanitized `value` and keeps it out of Sentry — never echo `BadBodyError.json`/`body`.
   - `{ type: 'retry', value }` → 5s sleep then retry (≤2).
 - Throw `RefreshTokenError`/`BadBodyError` via the deprecated kernel aliases `RefreshToken`/`BadBody` (Proxy constructors in `social-base.ts`) only in legacy-style code; new code should let `handleErrors` + `this.fetch()` raise them.
 - `runInConcurrent(fn)` wraps a call with the same `handleErrors` mapping for code paths that bypass `this.fetch()`.

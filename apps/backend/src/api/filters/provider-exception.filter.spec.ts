@@ -7,8 +7,12 @@ import {
   ProviderUpstreamError,
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
+import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 
-vi.mock('@sentry/nestjs', () => ({ captureMessage: vi.fn() }));
+vi.mock('@sentry/nestjs', () => ({
+  captureMessage: vi.fn(),
+  captureException: vi.fn(),
+}));
 import { ProviderExceptionFilter } from './provider-exception.filter';
 
 /**
@@ -96,6 +100,79 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
     expect(status).toHaveBeenCalledWith(402);
     const body = json.mock.calls[0][0];
     expect(body.message).toBe('Daily cap reached');
+  });
+
+  // Provider rejected the request body (4xx from the platform). This is a
+  // user-caused rejection — 422 to the caller, and the Sentry backstop must
+  // never see it as an unhandled 500.
+  describe('BadBodyError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps a provider rejection to 422 with the sanitized message, never the raw bodies, and no Sentry event', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+      const err = new BadBodyError(
+        'user-1',
+        '{"error":"raw upstream body","access_token":"secret"}',
+        '{"message":"request body"}',
+        'You are not permitted to perform this action',
+        403,
+      );
+
+      filter().catch(err, host);
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledTimes(1);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: 422,
+        error: 'BadBodyError',
+        message: 'You are not permitted to perform this action',
+      });
+      const serialized = JSON.stringify(json.mock.calls[0][0]);
+      expect(serialized).not.toContain('raw upstream body');
+      expect(serialized).not.toContain('access_token');
+      expect(serialized).not.toContain('request body');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not mirror the provider status (401/402/429 would be misread by the frontend)', () => {
+      const { host, status } = makeHost();
+
+      filter().catch(new BadBodyError('x', '{}', '{}', 'Rate limited', 429), host);
+
+      expect(status).toHaveBeenCalledWith(422);
+    });
+
+    it('redacts token query params from a provider message that embeds a URL', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(
+        new BadBodyError(
+          'x',
+          '{}',
+          '{}',
+          'Upload failed: https://graph.example.com/v1/me?access_token=EAAB123secret&fields=id',
+          400,
+        ),
+        host,
+      );
+
+      const message = json.mock.calls[0][0].message;
+      expect(message).toContain('access_token=[REDACTED]');
+      expect(message).not.toContain('EAAB123secret');
+    });
+
+    it('falls back to a generic message when the provider supplied none', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(new BadBodyError('x', '{}', '{}', 'Unknown Error', 400), host);
+
+      expect(json.mock.calls[0][0].message).toContain('rejected the request');
+      expect(json.mock.calls[0][0].message).not.toContain('Unknown Error');
+    });
   });
 
   // Upstream provider failures: 502 + an envelope the UI attributes to the
