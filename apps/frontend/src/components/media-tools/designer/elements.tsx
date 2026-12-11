@@ -133,6 +133,13 @@ interface ElementsProps {
    * (which is also what re-applies StyledLayer's explicit padded cache rect).
    */
   geometryNonce?: number;
+  /**
+   * The designer store's gesture depth. An image skips re-caching its filter
+   * pixels while a resize is in flight; this is the canvas-level signal that
+   * the gesture is over even when Konva never delivers the per-node
+   * `transformend` (its Transformer detaches the nodes before emitting it).
+   */
+  gestureDepth?: number;
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
@@ -548,6 +555,7 @@ interface ImageNodeProps {
   onSelect: SelectHandler;
   onContextMenu?: (elementId: string, clientX: number, clientY: number) => void;
   interactive: boolean;
+  gestureDepth?: number;
 }
 
 /**
@@ -618,7 +626,7 @@ export const shapeMaskClipFunc = (
   };
 };
 
-const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, interactive }) => {
+const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, interactive, gestureDepth }) => {
   const loaded = useLoadedImage(element.src);
   // A raster layer draws from its live paint buffer while it is being edited —
   // the uploaded `src` only catches up when the stroke commits, so rendering
@@ -630,7 +638,20 @@ const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, inter
   const flipY = element.flipY ? -1 : 1;
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
   const [filterKey, setFilterKey] = useState(0);
-  const [isTransforming, setIsTransforming] = useState(false);
+  const [transformInFlight, setTransformInFlight] = useState(false);
+  // Konva's Transformer.destroy() detaches its nodes before firing the final
+  // per-node `transformend`, so a resize interrupted by Escape, a tool switch,
+  // or undo never reaches this node's handler below. The canvas still ends the
+  // store gesture (see #1423's runGestureCommit), and that is the authoritative
+  // signal that no transform is in flight. Clear the latch on that transition,
+  // and keep the guard honest even if React coalesces the start and end into a
+  // single render where the prop never appears to change.
+  const [lastGestureDepth, setLastGestureDepth] = useState(gestureDepth);
+  if (gestureDepth !== lastGestureDepth) {
+    setLastGestureDepth(gestureDepth);
+    if (gestureDepth === 0) setTransformInFlight(false);
+  }
+  const isTransforming = transformInFlight && gestureDepth !== 0;
   // While the bitmap resolves, the box used to paint nothing — a pulsing
   // placeholder reads as loading instead of a hole in the layout.
   const [shimmer, setShimmer] = useState(false);
@@ -676,8 +697,13 @@ const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, inter
       node.clearCache();
     }
 
+    // Cancel any pending re-cache when a resize starts; the gesture-end pass
+    // below schedules the one that matters.
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     if (isTransforming) return;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       setFilterKey((k) => k + 1);
     }, 150);
@@ -741,9 +767,9 @@ const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, inter
         onSelect(element.id, e);
         onContextMenu?.(element.id, e.evt.clientX, e.evt.clientY);
       }}
-      onTransformStart={() => setIsTransforming(true)}
+      onTransformStart={() => setTransformInFlight(true)}
       onTransformEnd={() => {
-        setIsTransforming(false);
+        setTransformInFlight(false);
         // Re-cache filters immediately after a transform finishes.
         setFilterKey((k) => k + 1);
       }}
@@ -1129,6 +1155,7 @@ export const CanvasElements: FC<ElementsProps> = ({
   backdropKey,
   editingTextId,
   geometryNonce,
+  gestureDepth,
 }) => {
   const projected = useMemo(
     () => projectElementPreview(elements, previewPatches),
@@ -1515,7 +1542,7 @@ export const CanvasElements: FC<ElementsProps> = ({
           }
 
           case 'image':
-            return <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />;
+            return <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} gestureDepth={gestureDepth} />;
 
           case 'shape': {
             const grad = gradientFillProps(el.fillGradient, el.width, el.height);
@@ -1721,7 +1748,7 @@ export const CanvasElements: FC<ElementsProps> = ({
           case 'raster':
           case 'icon':
             return el.type === 'raster' ? (
-              <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />
+              <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} gestureDepth={gestureDepth} />
             ) : (
               <IconNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />
             );
