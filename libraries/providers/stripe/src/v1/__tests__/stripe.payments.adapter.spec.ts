@@ -334,6 +334,98 @@ describe('catalog + checkout', () => {
     );
   });
 
+  it('pages past the first 100 promotion codes to apply an auto-apply code on page 2 (KAN-909)', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+    });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `promo_${i}`,
+      code: `OTHER_${i}`,
+      metadata: {},
+      promotion: { coupon: { metadata: {} } },
+    }));
+    mockStripe.promotionCodes.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? {
+            data: [
+              {
+                id: 'promo_auto',
+                code: 'WELCOME',
+                metadata: { autoapply: 'true' },
+                promotion: { coupon: { metadata: {} } },
+              },
+            ],
+            has_more: false,
+          }
+        : { data: firstPage, has_more: true },
+    );
+
+    const r = await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'MONTHLY',
+      allowTrial: true,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'embedded',
+    });
+
+    expect(r).toEqual({ kind: 'client_secret', clientSecret: 'cs_1', autoApplyCoupon: 'WELCOME' });
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledWith(
+      expect.objectContaining({ active: true, limit: 100 }),
+    );
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledWith(
+      expect.objectContaining({ starting_after: 'promo_99' }),
+    );
+  });
+
+  it('stops paging promotion codes once a page holds a valid auto-apply code (KAN-909)', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+    });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
+    mockStripe.promotionCodes.list.mockImplementation(async (params: any) => {
+      if (params.starting_after) {
+        throw new Error('should not page past a page with a valid auto-apply code');
+      }
+      return {
+        data: [
+          {
+            id: 'promo_auto',
+            code: 'WELCOME',
+            metadata: { autoapply: 'true' },
+            promotion: { coupon: { metadata: {} } },
+          },
+        ],
+        has_more: true,
+      };
+    });
+
+    const r = await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'MONTHLY',
+      allowTrial: true,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'embedded',
+    });
+
+    expect(r).toEqual({ kind: 'client_secret', clientSecret: 'cs_1', autoApplyCoupon: 'WELCOME' });
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses an existing price and returns a hosted redirect', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'pro' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
@@ -356,6 +448,91 @@ describe('catalog + checkout', () => {
     expect(mockStripe.prices.create).not.toHaveBeenCalled();
     expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
       expect.objectContaining({ success_url: 's', cancel_url: 'c', allow_promotion_codes: false, line_items: [{ price: 'price_y', quantity: 1 }] }),
+    );
+  });
+
+  it('pages past the first 10 products to reuse a plan product instead of duplicating it (KAN-895)', async () => {
+    const firstPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `prod_${i}`,
+      name: `OTHER_${i}`,
+    }));
+    mockStripe.products.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? { data: [{ id: 'prod_pro', name: 'PRO' }], has_more: false }
+        : { data: firstPage, has_more: true },
+    );
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }],
+    });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
+
+    await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'YEARLY',
+      allowTrial: false,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'hosted',
+    });
+
+    expect(mockStripe.products.list).toHaveBeenCalledWith(
+      expect.objectContaining({ active: true, limit: 100 }),
+    );
+    expect(mockStripe.products.list).toHaveBeenCalledWith(
+      expect.objectContaining({ starting_after: 'prod_9' }),
+    );
+    expect(mockStripe.products.create).not.toHaveBeenCalled();
+    expect(mockStripe.prices.create).not.toHaveBeenCalled();
+    expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ line_items: [{ price: 'price_y', quantity: 1 }] }),
+    );
+  });
+
+  it('pages past the first 10 prices to reuse the matching price instead of creating one (KAN-895)', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    const firstPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `price_${i}`,
+      unit_amount: 100 + i,
+      recurring: { interval: 'year' },
+    }));
+    mockStripe.prices.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? {
+            data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }],
+            has_more: false,
+          }
+        : { data: firstPage, has_more: true },
+    );
+    mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
+
+    await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'YEARLY',
+      allowTrial: false,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'hosted',
+    });
+
+    expect(mockStripe.prices.list).toHaveBeenCalledWith(
+      expect.objectContaining({ active: true, product: 'prod_1', limit: 100 }),
+    );
+    expect(mockStripe.prices.list).toHaveBeenCalledWith(
+      expect.objectContaining({ starting_after: 'price_9' }),
+    );
+    expect(mockStripe.prices.create).not.toHaveBeenCalled();
+    expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ line_items: [{ price: 'price_y', quantity: 1 }] }),
     );
   });
 
