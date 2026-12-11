@@ -630,11 +630,43 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      const cleanPostId = postId.startsWith('t3_') ? postId.slice(3) : postId;
+      // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`);
+      // comment sync must read each post, not one invalid joined id.
+      const postIds = splitReleaseIds(postId)
+        .map((raw) => (raw.startsWith('t3_') ? raw.slice(3) : raw))
+        .filter(Boolean);
+
+      if (!postIds.length) {
+        return { comments: [] };
+      }
+
+      // `cursor` is a JSON map of post id -> Reddit `after` token, so each post
+      // pages independently. A post whose listing is exhausted drops out; an
+      // absent map means every post starts at its first page. A plain cursor is
+      // the legacy single-post form and applies to the first post.
+      let afterByPost: Record<string, string> | undefined;
+      if (cursor) {
+        try {
+          const parsed = JSON.parse(cursor);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            afterByPost = parsed as Record<string, string>;
+          }
+        } catch {}
+        if (!afterByPost) {
+          afterByPost = { [postIds[0]]: cursor };
+        }
+      }
+
+      const requestedIds = afterByPost ? Object.keys(afterByPost) : postIds;
+      if (!requestedIds.length) {
+        return { comments: [] };
+      }
 
       const info = await (
         await this.fetch(
-          `https://oauth.reddit.com/api/info?id=t3_${cleanPostId}`,
+          `https://oauth.reddit.com/api/info?id=${requestedIds
+            .map((id) => `t3_${id}`)
+            .join(',')}`,
           {
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -643,33 +675,69 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         )
       ).json() as any;
 
-      const subreddit = info?.data?.children?.[0]?.data?.subreddit;
-      if (!subreddit) {
+      const subreddits = new Map<string, string>();
+      for (const child of info?.data?.children ?? []) {
+        const data = child?.data;
+        if (data?.id && data?.subreddit) {
+          subreddits.set(String(data.id), data.subreddit);
+        }
+      }
+
+      if (!subreddits.size) {
+        // A deleted post mid-pagination is simply exhausted. On the first page
+        // an empty lookup means the response (or every id) is bad.
+        if (afterByPost) {
+          return { comments: [] };
+        }
         throw new Error('Reddit post metadata response is malformed');
       }
 
-      const afterParam = cursor ? `&after=${cursor}` : '';
-      const commentsResponse = await (
-        await this.fetch(
-          `https://oauth.reddit.com/r/${subreddit}/comments/${cleanPostId}?limit=100${afterParam}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-          }
-        )
-      ).json() as any[];
+      const comments: SocialCommentDTO[] = [];
+      const nextAfterByPost: Record<string, string> = {};
 
-      const commentsListing = commentsResponse?.[1];
-      if (!commentsListing?.data?.children) {
-        throw new Error('Reddit comments response is malformed');
+      for (const singlePostId of requestedIds) {
+        const subreddit = subreddits.get(singlePostId);
+        if (!subreddit) {
+          continue;
+        }
+
+        const after = afterByPost?.[singlePostId];
+        const afterParam = after
+          ? `&after=${encodeURIComponent(after)}`
+          : '';
+        const commentsResponse = await (
+          await this.fetch(
+            `https://oauth.reddit.com/r/${subreddit}/comments/${singlePostId}?limit=100${afterParam}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+            }
+          )
+        ).json() as any[];
+
+        const commentsListing = commentsResponse?.[1];
+        if (!commentsListing?.data?.children) {
+          throw new Error('Reddit comments response is malformed');
+        }
+
+        comments.push(
+          ...this.flattenRedditComments(commentsListing.data.children)
+        );
+
+        const nextAfter = commentsListing.data.after;
+        if (nextAfter) {
+          nextAfterByPost[singlePostId] = nextAfter;
+        }
       }
 
-      const after = commentsListing?.data?.after || undefined;
-      const comments = this.flattenRedditComments(commentsListing.data.children);
-
-      return { comments, nextCursor: after };
+      return {
+        comments,
+        nextCursor: Object.keys(nextAfterByPost).length
+          ? JSON.stringify(nextAfterByPost)
+          : undefined,
+      };
     } catch (err) {
       throw err;
     }

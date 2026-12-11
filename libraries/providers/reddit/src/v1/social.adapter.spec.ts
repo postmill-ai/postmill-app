@@ -58,3 +58,165 @@ describe('RedditProvider.postAnalytics', () => {
     expect(result).toEqual([]);
   });
 });
+
+describe('RedditProvider.fetchComments', () => {
+  const commentChild = (id: string, parentId: string) => ({
+    kind: 't1',
+    data: {
+      id,
+      parent_id: parentId,
+      author: 'alice',
+      body: `${id} body`,
+      created_utc: 1,
+      score: 1,
+      replies: { data: { children: [] } },
+    },
+  });
+
+  const listing = (children: any[], after: string | null = null) => [
+    {},
+    { data: { children, after } },
+  ];
+
+  const postChild = (id: string, subreddit: string) => ({
+    kind: 't3',
+    data: { id, subreddit },
+  });
+
+  const providerWith = (
+    handler: (url: string) => any
+  ): RedditProvider => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => ({
+      json: async () => handler(url),
+    }));
+    return provider;
+  };
+
+  it('reads comments from every subreddit post, never a joined id', async () => {
+    const urls: string[] = [];
+    const provider = providerWith((url) => {
+      urls.push(url);
+      if (url.includes('/api/info')) {
+        return {
+          data: {
+            children: [postChild('aaa', 'one'), postChild('bbb', 'two')],
+          },
+        };
+      }
+      if (url.includes('/r/one/comments/aaa')) {
+        return listing([commentChild('c1', 't3_aaa')]);
+      }
+      if (url.includes('/r/two/comments/bbb')) {
+        return listing([commentChild('c2', 't3_bbb')]);
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const result = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+
+    expect(urls[0]).toBe(
+      'https://oauth.reddit.com/api/info?id=t3_aaa,t3_bbb'
+    );
+    expect(urls.some((url) => url.includes('/comments/aaa,bbb'))).toBe(false);
+    expect(urls.some((url) => url.includes('/r/one/comments/aaa'))).toBe(true);
+    expect(urls.some((url) => url.includes('/r/two/comments/bbb'))).toBe(true);
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('paginates each subreddit post independently', async () => {
+    const urls: string[] = [];
+    let page = 1;
+    const provider = providerWith((url) => {
+      urls.push(url);
+      if (url.includes('/api/info')) {
+        return {
+          data: {
+            children: [postChild('aaa', 'one'), postChild('bbb', 'two')],
+          },
+        };
+      }
+      if (url.includes('/r/one/comments/aaa')) {
+        return page === 1
+          ? listing([commentChild('c1', 't3_aaa')], 'a1')
+          : listing([commentChild('c3', 't3_aaa')]);
+      }
+      if (url.includes('/r/two/comments/bbb')) {
+        return page === 1
+          ? listing([commentChild('c2', 't3_bbb')], 'b1')
+          : listing([commentChild('c4', 't3_bbb')]);
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const first = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+    expect(first.comments.map((c) => c.platformCommentId)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    expect(JSON.parse(first.nextCursor as string)).toEqual({
+      aaa: 'a1',
+      bbb: 'b1',
+    });
+
+    page = 2;
+    const second = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      first.nextCursor,
+      {} as any
+    );
+
+    expect(urls.some((url) => url.includes('after=a1'))).toBe(true);
+    expect(urls.some((url) => url.includes('after=b1'))).toBe(true);
+    expect(second.comments.map((c) => c.platformCommentId)).toEqual([
+      'c3',
+      'c4',
+    ]);
+    expect(second.nextCursor).toBeUndefined();
+  });
+
+  it('skips an id that no longer resolves and keeps the live one', async () => {
+    const provider = providerWith((url) => {
+      if (url.includes('/api/info')) {
+        return { data: { children: [postChild('aaa', 'one')] } };
+      }
+      return listing([commentChild('c1', 't3_aaa')]);
+    });
+
+    const result = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual(['c1']);
+  });
+
+  it('throws when no post id resolves on the first page', async () => {
+    const provider = providerWith(() => ({ data: { children: [] } }));
+
+    await expect(
+      provider.fetchComments('int', 'token', 'aaa,bbb', undefined, {} as any)
+    ).rejects.toThrow('Reddit post metadata response is malformed');
+  });
+});
