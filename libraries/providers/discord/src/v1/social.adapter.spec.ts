@@ -160,6 +160,58 @@ describe('DiscordProvider.fetchComments', () => {
     expect(result.comments[1].parentPlatformCommentId).toBe('thread-comment-1');
   });
 
+  it('marks only messages from the connected bot as own', async () => {
+    const provider = new DiscordProvider();
+    const fetched: string[] = [];
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      fetched.push(url);
+      if (url.endsWith('/users/@me')) {
+        return { json: async () => ({ id: 'bot-user' }) };
+      }
+      if (url.endsWith('/channels/channel-1/messages/post-1')) {
+        return { json: async () => ({ thread: { id: 'thread-1' } }) };
+      }
+      if (url.includes('/channels/thread-1/messages')) {
+        return {
+          json: async () => [
+            message('bot-follow-up', {
+              author: { id: 'bot-user', bot: true, username: 'postmill' },
+            }),
+            message('other-bot', {
+              author: { id: 'other-bot', bot: true, username: 'other' },
+            }),
+            message('customer', {
+              author: { id: 'customer-1', username: 'customer' },
+            }),
+          ],
+        };
+      }
+      return { json: async () => [] };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      'post-1',
+      undefined,
+      integration,
+      client
+    );
+
+    expect(
+      result.comments.map((comment) => [
+        comment.platformCommentId,
+        comment.author.id,
+        comment.isOwn,
+      ])
+    ).toEqual([
+      ['bot-follow-up', 'bot-user', true],
+      ['other-bot', 'other-bot', undefined],
+      ['customer', 'customer-1', undefined],
+    ]);
+    expect(fetched.filter((url) => url.endsWith('/users/@me'))).toHaveLength(1);
+  });
+
   it('continues channel pagination through the cursor', async () => {
     const provider = new DiscordProvider();
     const pages = [

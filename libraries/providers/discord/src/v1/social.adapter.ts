@@ -25,6 +25,10 @@ export const DISCORD_MENTION_MARKER_REGEX = /\[\[\[(@[^\[\]]*)]]]/g;
 
 export class DiscordProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(DiscordProvider.name);
+  // Bot user ids keyed by the client-information object, which is reused for
+  // every page of one sync sweep. This avoids one extra `/users/@me` request
+  // per page without retaining the bot token as a long-lived map key.
+  private readonly botUserIds = new WeakMap<object, string>();
   override maxConcurrentJob = 5; // Discord has generous rate limits for webhook posting
   identifier = 'discord';
   name = 'Discord';
@@ -499,6 +503,33 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // Discord stores the guild id as `Integration.internalId`, but messages the
+  // bot posts carry the bot's *user* id as author. Ask `/users/@me` with the bot
+  // token so sync can tell our own messages apart from customers' (and from
+  // other bots in the thread). A lookup failure must not fail comment sync;
+  // those messages simply stay unflagged for this sweep.
+  private async getBotUserId(
+    botToken: string,
+    clientInformation?: ClientInformation
+  ): Promise<string | undefined> {
+    if (!botToken || !clientInformation) return undefined;
+    const cached = this.botUserIds.get(clientInformation);
+    if (cached) return cached;
+    try {
+      const me = (await (
+        await this.fetch('https://discord.com/api/users/@me', {
+          headers: { Authorization: `Bot ${botToken}` },
+        })
+      ).json()) as any;
+      const id = me?.id ? String(me.id) : '';
+      if (!id) return undefined;
+      this.botUserIds.set(clientInformation, id);
+      return id;
+    } catch {
+      return undefined;
+    }
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -564,6 +595,15 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       );
       const threadComments = threadMessages.filter(isUserMessage);
 
+      // Only look up the bot identity when a candidate message was authored by
+      // a bot at all: human-only syncs (the common case) make no extra request.
+      const hasBotMessage = [...replies, ...threadComments].some(
+        (msg: any) => msg.author?.bot === true
+      );
+      const botUserId = hasBotMessage
+        ? await this.getBotUserId(botToken, clientInformation)
+        : undefined;
+
       const toComment = (msg: any): SocialCommentDTO => ({
         platformCommentId: msg.id,
         // Thread messages need not reference the post directly; their root is
@@ -581,6 +621,12 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         content: msg.content || '',
         createdAt: msg.timestamp,
         likeCount: msg.reactions?.reduce((sum: number, r: any) => sum + (r.count || 0), 0) || 0,
+        // Both `author.bot` and the id from `/users/@me` must agree: another
+        // bot's message in the thread is still an incoming comment.
+        isOwn:
+          botUserId && msg.author?.bot === true && String(msg.author?.id) === botUserId
+            ? true
+            : undefined,
         raw: msg,
       });
 

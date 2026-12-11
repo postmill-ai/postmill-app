@@ -546,6 +546,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let webhooksService: any;
     let syncService: SocialCommentsService;
     const post = {
       id: 'post-1',
@@ -583,6 +584,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
+      webhooksService = {
+        dispatchEvent: vi.fn().mockResolvedValue(undefined),
+      };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
@@ -593,7 +597,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationManager,
         { refresh: vi.fn() },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        webhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
@@ -721,6 +725,84 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({
           platformCommentId: 'external-comment',
           isOwn: undefined,
+        }),
+      );
+    });
+
+    it('stores a Discord thread message from the bot as own without firing the webhook', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-bot-follow-up',
+            parentPlatformCommentId: 'post-1',
+            // `internalId` is the guild id, so the author id cannot match it;
+            // the adapter asserts ownership after checking `author.bot` and
+            // the bot's `/users/@me` id.
+            author: { id: 'bot-user', name: 'Postmill' },
+            content: 'Follow-up posted by the bot',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+            raw: {
+              channel_id: 'thread-1',
+              author: { id: 'bot-user', bot: true },
+            },
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-bot-follow-up',
+          authorId: 'bot-user',
+          isOwn: true,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('fires the comment.new webhook for an incoming Discord comment', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-customer-comment',
+            author: { id: 'customer-1', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({
+          commentId: 'discord-customer-comment',
         }),
       );
     });

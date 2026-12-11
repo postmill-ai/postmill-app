@@ -572,7 +572,9 @@ export class SocialCommentsService {
   // the integration's platform id; LinkedIn reports the author as an actor URN
   // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
   // bare id. When a provider can only expose the author's handle (Threads), the
-  // channel profile is the fallback.
+  // channel profile is the fallback. Providers whose own author id genuinely
+  // differs from internalId (Discord stores the guild id) assert ownership on
+  // the DTO instead — see `SocialCommentDTO.isOwn`.
   private _isOwnComment(
     comment: SocialCommentDTO,
     integration: Integration,
@@ -681,6 +683,8 @@ export class SocialCommentsService {
         }
 
         for (const comment of comments) {
+          const isOwn =
+            comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
@@ -696,10 +700,14 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
-            isOwn: this._isOwnComment(comment, post.integration) || undefined,
+            isOwn: isOwn || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
+
+          // Our own replies are not incoming work: they must not fire the
+          // comment.new webhook (classification already excludes isOwn rows).
+          if (isOwn) continue;
 
           try {
             await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
