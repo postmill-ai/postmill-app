@@ -161,6 +161,23 @@ describe('CommsConfigService', () => {
       expect(item.webhookRegistered).toBe(false);
       expect(item.webhookError).toContain('its own bot');
     });
+
+    it('flags a legacy telegram row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByOrg.mockResolvedValue([
+        {
+          identifier: 'telegram',
+          enabled: true,
+          version: 'v1',
+          webhookToken: 'tok123',
+          credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 's' })}`,
+          extraConfig: { platformApp: true, webhookRegistered: true },
+        },
+      ]);
+      const [item] = await service.getProviders(ORG);
+      expect(item.webhookRegistered).toBe(false);
+      expect(item.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
+    });
   });
 
   describe('upsert', () => {
@@ -257,6 +274,23 @@ describe('CommsConfigService', () => {
       expect(extra.webhookRegistered).toBe(false);
       expect(extra.webhookError).toContain('its own bot');
     });
+
+    it('never registers a webhook for a legacy row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { platformApp: true, webhookRegistered: true },
+      });
+      await service.upsert(ORG, 'telegram', { enabled: false });
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
+    });
   });
 
   describe('test', () => {
@@ -311,6 +345,24 @@ describe('CommsConfigService', () => {
       const extra = repository.upsert.mock.calls[0][2].extraConfig;
       expect(extra.webhookRegistered).toBe(false);
       expect(extra.webhookError).toContain('its own bot');
+    });
+
+    it('never re-registers a webhook for a legacy row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { platformApp: true, webhookRegistered: false },
+      });
+      const result = await service.test(ORG, 'telegram');
+      expect(result.ok).toBe(true);
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
     });
 
     it('returns the adapter error on failure', async () => {
