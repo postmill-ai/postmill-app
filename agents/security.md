@@ -68,11 +68,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## Media paths — owned rows or safeFetch, never raw user paths
 
 - **Never read a filesystem path straight from a request.** `MediaDto.path` accepts an
-  absolute `http(s)` URL or an uploaded file reference. `PostsService.createPost` and
-  `PostsService.updateMedia` resolve every item through `FileService.getFileById(orgId, id)`
-  (or `getFileByPath(orgId, path)`) and persist/use the stored `File.path`; an id or path
-  that does not belong to the caller's organization is rejected with **400**. A relative
-  `../` path has no `File` row and can never reach a filesystem sink.
+  absolute `http(s)` URL or an uploaded file reference. `PostsService.createPost` resolves
+  every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
+  and persists the stored `File.path`; an id or path that does not belong to the caller's
+  organization is rejected with **400**. A relative `../` path has no `File` row and can
+  never reach a filesystem sink.
+- **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
+  It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
+  agent's `posts.get` tool. A File row deleted after scheduling must still let the user
+  open the post (writes were already gated by `createPost`).
 - **Local reads are confined to `UPLOAD_DIRECTORY`.** `readOrFetch`
   (`libraries/helpers/src/utils/read.or.fetch.ts`) routes absolute `http(s)` URLs through
   `safeFetch` and resolves every local path with

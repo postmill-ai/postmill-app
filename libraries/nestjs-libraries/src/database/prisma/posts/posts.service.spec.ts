@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  realpathSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Logger, NotFoundException } from '@nestjs/common';
@@ -370,7 +376,9 @@ describe('PostsService.updateMedia', () => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
 
-    uploadRoot = mkdtempSync(join(tmpdir(), 'postmill-posts-media-'));
+    uploadRoot = realpathSync(
+      mkdtempSync(join(tmpdir(), 'postmill-posts-media-'))
+    );
     mkdirSync(join(uploadRoot, 'local', 'images'), { recursive: true });
     mkdirSync(join(uploadRoot, 'uploads'), { recursive: true });
     writeFileSync(join(uploadRoot, 'local', 'images', 'test.png'), 'png');
@@ -450,50 +458,66 @@ describe('PostsService.updateMedia', () => {
     expect(storageServiceMock.getLocalAdapterForOrg).not.toHaveBeenCalled();
   });
 
-  it('uses the stored path for an owned media id and ignores a traversal path', async () => {
-    fileServiceMock.getFileById.mockResolvedValue({
-      id: 'file-1',
-      path: '/local/images/test.png',
-    });
+  it('never reads a stored traversal path', async () => {
+    const imagesList = [{ id: 'file-1', path: '/../../etc/passwd.png' }];
 
     const result = await service.updateMedia(
       'post-123',
-      [{ id: 'file-1', path: '/../../etc/passwd.png' }],
+      imagesList,
+      true,
+      'org-42'
+    );
+
+    expect(readOrFetch).not.toHaveBeenCalled();
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(postRepositoryMock.updateImages).not.toHaveBeenCalled();
+    expect(result).toBe(imagesList);
+  });
+
+  it('keeps a stored own-storage item whose File row is gone', async () => {
+    fileServiceMock.getFileById.mockResolvedValue(null);
+    fileServiceMock.getFileByPath.mockResolvedValue(null);
+    const imagesList = [
+      { id: 'gone', path: 'http://localhost:4200/uploads/org/a.png' },
+    ];
+
+    const result = await service.updateMedia(
+      'post-123',
+      imagesList,
       false,
       'org-42'
     );
 
-    expect(fileServiceMock.getFileById).toHaveBeenCalledWith('org-42', 'file-1');
-    expect(result[0].path).toBe(join(uploadRoot, 'local', 'images', 'test.png'));
-    expect(result[0].path).not.toContain('etc/passwd');
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject(imagesList[0]);
+    expect(result[0].path).toBe('http://localhost:4200/uploads/org/a.png');
   });
 
-  it("rejects a relative path that does not resolve to the caller's Media row", async () => {
-    await expect(
-      service.updateMedia(
-        'post-123',
-        [{ id: 'not-owned', path: '/../../etc/passwd.png' }],
-        false,
-        'org-42'
-      )
-    ).rejects.toMatchObject({ status: 400 });
-    expect(postRepositoryMock.updateImages).not.toHaveBeenCalled();
-  });
+  it('does not re-convert an item already converted to JPEG', async () => {
+    writeFileSync(join(uploadRoot, 'local', 'images', 'test.jpeg'), 'jpeg');
+    fileServiceMock.getFileById.mockResolvedValue({
+      id: 'file-1',
+      path: join(uploadRoot, 'local', 'images', 'test.png'),
+    });
+    vi.mocked(hasExtension).mockImplementation(
+      (path, ...extensions) =>
+        !!path &&
+        extensions.some((extension) =>
+          path.toLowerCase().endsWith(`.${extension.replace(/^\./, '')}`)
+        )
+    );
 
-  it("rejects another organization's media id", async () => {
-    await expect(
-      service.updateMedia(
-        'post-123',
-        [
-          {
-            id: 'other-org-file',
-            path: 'http://localhost:4200/uploads/other-org/a.png',
-          },
-        ],
-        false,
-        'org-42'
-      )
-    ).rejects.toMatchObject({ status: 400 });
+    const result = await service.updateMedia(
+      'post-123',
+      [{ id: 'file-1', path: '/local/images/test.jpeg' }],
+      true,
+      'org-42'
+    );
+
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(result[0].path).toBe(
+      join(uploadRoot, 'local', 'images', 'test.jpeg')
+    );
   });
 
   it('accepts an absolute http(s) URL even without a Media row', async () => {
@@ -779,7 +803,6 @@ function makePostsService(overrides: Record<string, any> = {}) {
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
-    createOrUpdatePost: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
@@ -1019,6 +1042,38 @@ describe('createPost — media ownership', () => {
     ).rejects.toMatchObject({ status: 400 });
 
     expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it("rejects another organization's media id", async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    const savedFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+
+    try {
+      await expect(
+        service.createPost(
+          'org-1',
+          body([
+            {
+              id: 'other-org-file',
+              path: 'https://app.example.com/uploads/other-org/a.png',
+            },
+          ]) as any,
+          'WEB'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(fileService.getFileByPath).toHaveBeenCalledWith(
+        'org-1',
+        'https://app.example.com/uploads/other-org/a.png'
+      );
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    } finally {
+      if (savedFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = savedFrontendUrl;
+    }
   });
 
   it('persists the stored path of an owned File row, not the client path', async () => {

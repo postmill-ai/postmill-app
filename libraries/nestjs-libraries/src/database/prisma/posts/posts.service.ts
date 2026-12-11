@@ -656,16 +656,25 @@ export class PostsService {
   }
 
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false, orgId: string) {
-    // Ownership is proven before the conversion try/catch: a resolution failure
-    // must never fall back to the client-supplied path.
-    const ownedImages = await Promise.all(
-      (imagesList || []).map((item) => this._resolveOwnedMedia(orgId, item))
-    );
-
+    // This runs on stored posts (getPost, publish, public API, agent tools), so
+    // it must not re-check ownership: a File row deleted after scheduling would
+    // otherwise make the post impossible to open. Writes are gated by
+    // createPost; every local read below is still confined by resolveUploadPath.
     try {
       let imageUpdateNeeded = false;
       const getImageList = await Promise.all(
-        ownedImages
+        (
+          await Promise.all(
+            (imagesList || []).map(async (p: any) => {
+              if (!p.path && p.id) {
+                imageUpdateNeeded = true;
+                return this._fileService.getFileById(orgId, p.id);
+              }
+
+              return p;
+            })
+          )
+        )
           .map((m) => {
             const remote = isHttpMediaUrl(m.path);
             return {
@@ -733,7 +742,7 @@ export class PostsService {
 
       return getImageList;
     } catch (err: any) {
-      return ownedImages;
+      return imagesList;
     }
   }
 
