@@ -416,7 +416,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   of internal prefixes. Disabled Knowledge is a typed client error and optional for visual generation,
   not an internal server error.
 
-## Channel credentials — org config wins, env fallback is channels-only
+## Credential resolution — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
   orgId, configId?, requireEnabledConfig = false)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts`):
@@ -427,9 +427,18 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - New connections opt into `requireEnabledConfig`: an explicitly selected config must
   exist in the org, match the provider, and be enabled before any env fallback.
   Reconnect and maintenance callers retain the default disabled-config exception.
-- The env path is **live, per-request, presence-based, never persisted** to a tenant
-  row — and **channels only**. AI, short-link, and other provider domains get NO env
-  fallback (their creds come from encrypted org config rows via the kernel).
+- The channels env path is **live, per-request, presence-based, never persisted** to a
+  tenant row — and **channels only**. AI, short-link, and other provider domains get NO
+  env fallback (their creds come from encrypted org config rows via the kernel).
+- **Comms platform apps are the explicit, opt-in exception to "channels-only" — not an
+  implicit env fallback.** When the operator configures a comms provider's platform app
+  (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
+  a user clicking Connect copies those credentials into the org's encrypted
+  `CommsProviderConfig.credentials` and enables the row
+  (`CommsConfigService.platformConnect`, `comms-config.service.ts:345-454`; Slack OAuth
+  callback `:488-535`). Resolution then reads that persisted per-org row. Without the
+  user action nothing is copied, comms never resolves env credentials per request, and
+  AI, short-link, and other domains still get no env fallback.
 - CI guard: `tools/security/check-provider-credentials.mjs` scans the
   `libraries/nestjs-libraries/src/integrations/social` shims, the shared social
   base classes in `libraries/providers/kernel/src/domains/social-families`, and
@@ -531,4 +540,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] No secrets/PII in Sentry breadcrumbs, logs, or stored errors.
 - [ ] New gated routes chose the right gate(s): `@CheckPolicies` (402) and/or `@RequirePermission` (403); `isSuperAdmin` not treated as a billing bypass.
 - [ ] Plan-granting and refund routes are operator-only (`SuperAdminGuard` + explicit super-admin check), not merely `billing:manage` — signed lifetime-code redemption excepted.
-- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback.
+- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback;
+      comms platform connect stays explicit and persists an encrypted per-org row (never a
+      per-request env fallback).
