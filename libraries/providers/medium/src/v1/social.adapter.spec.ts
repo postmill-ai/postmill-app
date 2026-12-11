@@ -23,6 +23,23 @@ beforeEach(() => {
   } as any);
 });
 
+describe('MediumProvider comments capabilities', () => {
+  const provider = new MediumProvider();
+
+  it('declares every comment capability as unsupported', () => {
+    expect(provider.commentsCapabilities).toEqual({
+      read: false,
+      reply: false,
+      like: false,
+    });
+  });
+
+  it('does not expose comment methods for unsupported capabilities', () => {
+    expect((provider as any).fetchComments).toBeUndefined();
+    expect((provider as any).replyToComment).toBeUndefined();
+  });
+});
+
 describe('MediumProvider.authenticate (S-19)', () => {
   it('accepts a valid apiKey callback', async () => {
     const provider = new MediumProvider();

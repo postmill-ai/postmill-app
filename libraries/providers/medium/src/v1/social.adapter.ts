@@ -3,7 +3,6 @@ import {
   ChannelSetupDescriptor,
   PostDetails,
   PostResponse,
-  SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
@@ -66,33 +65,6 @@ export class MediumProvider extends SocialAbstract implements SocialProvider {
 
   override get commentsCapabilities() {
     return { read: false, reply: false, like: false };
-  }
-
-  async fetchComments(
-    id: string,
-    accessToken: string,
-    postId: string,
-    cursor: string | undefined,
-    integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
-    return { comments: [] };
-  }
-
-  async replyToComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    parentCommentId: string,
-    message: string,
-    integration: Integration
-  ): Promise<SocialCommentDTO> {
-    return {
-      platformCommentId: '',
-      parentPlatformCommentId: parentCommentId,
-      author: { id: integration?.internalId || '', name: integration?.name || '' },
-      content: message,
-      createdAt: new Date().toISOString(),
-    };
   }
 
   async likeComment(
