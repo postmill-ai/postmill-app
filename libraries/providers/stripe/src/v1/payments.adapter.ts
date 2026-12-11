@@ -516,9 +516,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    */
   private async _findAutoApplyPromotionCode(): Promise<string | null> {
     try {
-      const promotionCodes = await this.stripe.promotionCodes.list({ active: true, limit: 100 });
+      const promotionCodes = await this._paginate((startingAfter) =>
+        this.stripe.promotionCodes.list({
+          active: true,
+          limit: 100,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        }),
+      );
       const now = Math.floor(Date.now() / 1000);
-      for (const promoCode of promotionCodes.data) {
+      for (const promoCode of promotionCodes) {
         const coupon =
           typeof promoCode.promotion.coupon === 'string' ? null : promoCode.promotion.coupon;
         const autoApply = Object.assign({}, promoCode.metadata, coupon?.metadata)?.autoapply;

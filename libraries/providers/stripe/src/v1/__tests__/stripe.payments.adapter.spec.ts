@@ -334,6 +334,57 @@ describe('catalog + checkout', () => {
     );
   });
 
+  it('pages past the first 100 promotion codes to apply an auto-apply code on page 2 (KAN-909)', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+    });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `promo_${i}`,
+      code: `OTHER_${i}`,
+      metadata: {},
+      promotion: { coupon: { metadata: {} } },
+    }));
+    mockStripe.promotionCodes.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? {
+            data: [
+              {
+                id: 'promo_auto',
+                code: 'WELCOME',
+                metadata: { autoapply: 'true' },
+                promotion: { coupon: { metadata: {} } },
+              },
+            ],
+            has_more: false,
+          }
+        : { data: firstPage, has_more: true },
+    );
+
+    const r = await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'MONTHLY',
+      allowTrial: true,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'embedded',
+    });
+
+    expect(r).toEqual({ kind: 'client_secret', clientSecret: 'cs_1', autoApplyCoupon: 'WELCOME' });
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledWith(
+      expect.objectContaining({ active: true, limit: 100 }),
+    );
+    expect(mockStripe.promotionCodes.list).toHaveBeenCalledWith(
+      expect.objectContaining({ starting_after: 'promo_99' }),
+    );
+  });
+
   it('reuses an existing price and returns a hosted redirect', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'pro' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
