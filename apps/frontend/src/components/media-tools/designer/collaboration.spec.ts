@@ -234,6 +234,44 @@ describe('collaboration Yjs contract', () => {
     expect(store.getState().gestureDepth).toBe(0);
   });
 
+  it('keeps the local clip selection and held geometry across repeated remote updates', () => {
+    const store = createDesignerStore();
+    store.getState().loadDesign(makeVideoDoc(), 'video-repeat-hold', 'Video repeat hold');
+    const before = store.getState().doc;
+    const selection = { outputIndex: 0, trackId: 'track-1', clipId: 'clip-a' };
+    store.getState().setSelectedClip(selection);
+    store.getState().beginGesture();
+    store.getState().updateClipSilent(0, 'track-1', 'clip-a', { x: 75 });
+    const firstRemote = deepClone(before);
+    (firstRemote.outputs[0] as VideoOutput).tracks[0].clips[1].opacity = 0.25;
+
+    applyRemoteDoc(store, firstRemote);
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([{ trackId: 'track-1', clipId: 'clip-a' }]);
+    const secondRemote = deepClone(firstRemote);
+    (secondRemote.outputs[0] as VideoOutput).tracks[0].clips[1].opacity = 0.4;
+    applyRemoteDoc(store, secondRemote);
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips[0].x).toBe(75);
+    expect(clips[1].opacity).toBe(0.4);
+    store.getState().endGesture();
+  });
+
+  it('drops a clip selection whose clip the remote document removed', () => {
+    const store = createDesignerStore();
+    store.getState().loadDesign(makeVideoDoc(), 'video-remote-removal', 'Video remote removal');
+    store.getState().setSelectedClip({ outputIndex: 0, trackId: 'track-1', clipId: 'clip-a' });
+    const remote = deepClone(store.getState().doc);
+    (remote.outputs[0] as VideoOutput).tracks[0].clips.splice(0, 1);
+
+    applyRemoteDoc(store, remote);
+
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().selectedClips).toEqual([]);
+  });
+
   it('suppresses broadcasts during a gesture and sends the latest document once on release', () => {
     const store = createDesignerStore();
     const sendUpdate = vi.fn();
