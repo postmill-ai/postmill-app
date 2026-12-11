@@ -689,49 +689,58 @@ export class InstagramProvider
     const isTrialReel = !!firstPost.settings.is_trial_reel;
     const medias = await Promise.all(
       firstPost?.media?.map(async (m) => {
-        const caption =
-          firstPost.media?.length === 1
-            ? `&caption=${encodeURIComponent(firstPost.message)}`
-            : ``;
-        const isCarousel =
-          (firstPost?.media?.length || 0) > 1 && !isStory
-            ? `&is_carousel_item=true`
-            : ``;
-        const mediaType = hasExtension(m.path, 'mp4')
-          ? firstPost?.media?.length === 1
-            ? isStory
-              ? `video_url=${m.path}&media_type=STORIES`
-              : `video_url=${m.path}&media_type=REELS&thumb_offset=${
-                  m?.thumbnailTimestamp || 0
-                }`
-            : isStory
-            ? `video_url=${m.path}&media_type=STORIES`
-            : `video_url=${m.path}&media_type=VIDEO&thumb_offset=${
-                m?.thumbnailTimestamp || 0
-              }`
-          : isStory
-          ? `image_url=${m.path}&media_type=STORIES`
-          : `image_url=${m.path}`;
+        const params = new URLSearchParams();
+        if (hasExtension(m.path, 'mp4')) {
+          params.set('video_url', m.path);
+          params.set(
+            'media_type',
+            isStory
+              ? 'STORIES'
+              : firstPost?.media?.length === 1
+              ? 'REELS'
+              : 'VIDEO'
+          );
+          if (!isStory) {
+            params.set('thumb_offset', String(m?.thumbnailTimestamp || 0));
+          }
+        } else {
+          params.set('image_url', m.path);
+          if (isStory) {
+            params.set('media_type', 'STORIES');
+          }
+        }
 
-        const trialParams = isTrialReel
-          ? `&trial_params=${encodeURIComponent(
-              JSON.stringify({
-                graduation_strategy:
-                  firstPost.settings.graduation_strategy || 'MANUAL',
-              })
-            )}`
-          : ``;
+        if ((firstPost?.media?.length || 0) > 1 && !isStory) {
+          params.set('is_carousel_item', 'true');
+        }
 
-        const collaborators =
-          firstPost?.settings?.collaborators?.length && !isStory
-            ? `&collaborators=${JSON.stringify(
-                firstPost?.settings?.collaborators.map((p) => p.label)
-              )}`
-            : ``;
+        if (firstPost?.settings?.collaborators?.length && !isStory) {
+          params.set(
+            'collaborators',
+            JSON.stringify(
+              firstPost.settings.collaborators.map((p) => p.label)
+            )
+          );
+        }
+
+        if (isTrialReel) {
+          params.set(
+            'trial_params',
+            JSON.stringify({
+              graduation_strategy:
+                firstPost.settings.graduation_strategy || 'MANUAL',
+            })
+          );
+        }
+
+        params.set('access_token', accessToken);
+        if (firstPost.media?.length === 1) {
+          params.set('caption', firstPost.message);
+        }
 
         const { id: photoId } = await (
           await this.fetch(
-            `https://${type}/v20.0/${id}/media?${mediaType}${isCarousel}${collaborators}${trialParams}&access_token=${accessToken}${caption}`,
+            `https://${type}/v20.0/${id}/media?${params.toString()}`,
             {
               method: 'POST',
             }

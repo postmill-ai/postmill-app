@@ -238,6 +238,120 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-1012 — Graph media container query encoding', () => {
+    function postFetchMock() {
+      return vi.fn(async (url: string) => {
+        if (url.includes('/media?') && !url.includes('/media_publish')) {
+          return jsonResponse({ id: 'MEDIA_1' });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        return jsonResponse({ permalink: 'https://instagram.com/p/abc' });
+      });
+    }
+
+    function mediaCreateUrl(
+      undiciFetch: ReturnType<typeof postFetchMock>
+    ): URL {
+      const call = undiciFetch.mock.calls.find(
+        ([url]) =>
+          (url as string).includes('/media?') &&
+          !(url as string).includes('/media_publish')
+      );
+      expect(call).toBeDefined();
+      return new URL(call![0] as string);
+    }
+
+    it('keeps every parameter of a multi-parameter media URL inside image_url', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const mediaPath = 'https://host/a.png?w=1&h=2';
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: {},
+            media: [{ path: mediaPath }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('image_url')).toBe(mediaPath);
+      expect(mediaUrl.searchParams.get('h')).toBeNull();
+      expect(mediaUrl.searchParams.get('access_token')).toBe('access');
+      expect(mediaUrl.toString()).toContain(
+        `image_url=${encodeURIComponent(mediaPath)}`
+      );
+    });
+
+    it('keeps access_token and caption when the media path contains a fragment', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const mediaPath = 'https://host/a.png?w=1#fragment';
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello #fragment & more',
+            settings: {},
+            media: [{ path: mediaPath }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('image_url')).toBe(mediaPath);
+      expect(mediaUrl.searchParams.get('access_token')).toBe('access');
+      expect(mediaUrl.searchParams.get('caption')).toBe(
+        'hello #fragment & more'
+      );
+      expect(mediaUrl.toString()).toContain(
+        `image_url=${encodeURIComponent(mediaPath)}`
+      );
+    });
+
+    it('encodes collaborator labels as one JSON query value', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const collaborators = [{ label: 'a&b' }, { label: 'c#d' }];
+      const serialized = JSON.stringify(['a&b', 'c#d']);
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: { collaborators },
+            media: [{ path: 'https://host/a.png' }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('collaborators')).toBe(serialized);
+      expect(mediaUrl.toString()).toContain(
+        `collaborators=${encodeURIComponent(serialized)}`
+      );
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 
