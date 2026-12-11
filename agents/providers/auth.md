@@ -94,7 +94,7 @@ Repository: `AuthProviderRepository` (`libraries/nestjs-libraries/src/database/p
 
 ## Frontend registration (required)
 
-The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints; without both, the provider never appears even when the backend advertises it:
+The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints. The first is always required: without it the provider never appears, even when the backend advertises it. The second applies only when the provider's OAuth callback lands outside `/auth`:
 
 - `providerComponents` (in `apps/frontend/src/components/auth/login.tsx`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (see `visibleProviders` in `login.tsx`).
 - Only if the provider's OAuth callback lands outside `/auth` (for example `/integrations/social/<name>`): add its callback path to the `callbackProvider` map in `apps/frontend/src/proxy.ts`. Callbacks under `/auth/callback/<provider>` set the `provider` param in their route handler and need no entry.
