@@ -14,6 +14,7 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { SlackDto } from '@postmill-ai/provider-kernel';
 import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
 export class SlackProvider extends SocialAbstract implements SocialProvider {
@@ -31,6 +32,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     'chat:write.customize',
   ];
   dto = SlackDto;
+  private readonly logger = new Logger(SlackProvider.name);
 
   // Beginner-friendly setup metadata for the per-tenant "Add channel" form.
   // The default callback URL is computed by the catalog
@@ -322,6 +324,10 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         )
       ).json());
     } catch {
+      // Do not log the raw error: a transport timeout includes the request URL.
+      this.logger.warn(
+        'Slack posted a message, but its permalink could not be read'
+      );
       permalink = '';
     }
 
@@ -396,6 +402,10 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         )
       ).json());
     } catch {
+      // Do not log the raw error: a transport timeout includes the request URL.
+      this.logger.warn(
+        'Slack posted a reply, but its permalink could not be read'
+      );
       permalink = '';
     }
 
