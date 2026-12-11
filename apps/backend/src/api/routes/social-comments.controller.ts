@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, UseFilters } from '@nestjs/common';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { ParseUuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-uuid.pipe';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
@@ -19,8 +19,10 @@ import {
 import { Organization, User } from '@prisma/client';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { ApiOperation } from '@nestjs/swagger';
+import { NotEnoughScopesFilter } from '@postmill-ai/nestjs-libraries/integrations/integration.missing.scopes';
 
 @Controller('/posts')
+@UseFilters(new NotEnoughScopesFilter())
 export class SocialCommentsController {
   constructor(private _socialCommentsService: SocialCommentsService) {}
 

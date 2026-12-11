@@ -506,6 +506,7 @@ export class IntegrationManager {
               providerName: this.getSocialProviderName(p.providerIdentifier),
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
+              commentsRefreshNeeded: p.commentsRefreshNeeded,
               isCustomFields: !!findIntegration.customFields,
               ...(findIntegration.customFields
                 ? { customFields: await findIntegration.customFields() }

@@ -20,6 +20,7 @@ import {
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
+import { ReconnectButton } from '@postmill-ai/frontend/components/analytics/kit/reconnect-button';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -162,6 +163,10 @@ export const CommentInbox: FC = () => {
   const integrations = useMemo(
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
+  );
+  const channelsPausedForComments = useMemo(
+    () => integrations.filter((integration) => integration.commentsRefreshNeeded),
+    [integrations]
   );
   const { data: campaignData } = useSWR('/campaigns', (url: string) =>
     fetch(url).then((r) => r.json())
@@ -440,6 +445,39 @@ export const CommentInbox: FC = () => {
         )}
         action={syncAction}
       />
+
+      {channelsPausedForComments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[12px] rounded-[8px] border border-priorityMedium/40 bg-priorityMedium/10 px-[14px] py-[12px]">
+          <div className="min-w-[220px] flex-1">
+            <p className="text-[13px] font-medium text-textColor">
+              {t(
+                'comment_inbox.reconnect_required_title',
+                'Comment sync and replies are paused for {{channels}}',
+                {
+                  channels: channelsPausedForComments
+                    .map((integration) => integration.name)
+                    .join(', '),
+                }
+              )}
+            </p>
+            <p className="mt-[2px] text-[12px] text-newTableText">
+              {t(
+                'comment_inbox.reconnect_required_description',
+                'Reconnect to grant the permissions comment sync needs. Scheduled publishing keeps working meanwhile.'
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {channelsPausedForComments.map((integration) => (
+              <ReconnectButton
+                key={integration.id}
+                integrationId={integration.id}
+                identifier={integration.identifier}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {filterBar}
 

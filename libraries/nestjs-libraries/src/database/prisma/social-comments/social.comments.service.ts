@@ -333,6 +333,12 @@ export class SocialCommentsService {
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
+    }
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
@@ -389,9 +395,6 @@ export class SocialCommentsService {
 
       return result;
     } catch (err: unknown) {
-      if (err instanceof NotEnoughScopes) {
-        await this._integrationService.refreshNeeded(orgId, post.integration.id);
-      }
       if (err instanceof RefreshToken && !retried) {
         return this.replyToComment(orgId, userId, postId, commentId, message, true);
       }
@@ -638,7 +641,14 @@ export class SocialCommentsService {
       } catch (err: unknown) {
         fullySynced = false;
         if (err instanceof NotEnoughScopes) {
-          await this._integrationService.refreshNeeded(orgId, post.integration.id);
+          // Missing history scopes pause comment sync for this channel only.
+          // Do NOT mark the channel refreshNeeded: that would also stop
+          // scheduled publishing. A reconnect clears this flag.
+          await this._integrationService.commentsRefreshNeeded(
+            orgId,
+            post.integration.id
+          );
+          await this._integrationManager.invalidateIntegrationListCache(orgId);
         }
         const detail = err instanceof RefreshToken || err instanceof BadBody
           ? err.message
@@ -1028,6 +1038,12 @@ Return valid JSON matching the requested schema.`,
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
+    }
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
@@ -1094,9 +1110,6 @@ Return valid JSON matching the requested schema.`,
 
       return result;
     } catch (err: unknown) {
-      if (err instanceof NotEnoughScopes) {
-        await this._integrationService.refreshNeeded(orgId, post.integration.id);
-      }
       if (err instanceof RefreshToken && !retried) {
         return this.replyToPost(orgId, userId, postId, message, true);
       }

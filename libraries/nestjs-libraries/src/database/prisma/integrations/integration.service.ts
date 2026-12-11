@@ -382,6 +382,10 @@ export class IntegrationService {
     return this._integrationRepository.refreshNeeded(org, id);
   }
 
+  async commentsRefreshNeeded(org: string, id: string) {
+    return this._integrationRepository.commentsRefreshNeeded(org, id);
+  }
+
   async setBetweenRefreshSteps(id: string, orgId: string) {
     return this._integrationRepository.setBetweenRefreshSteps(orgId, id);
   }

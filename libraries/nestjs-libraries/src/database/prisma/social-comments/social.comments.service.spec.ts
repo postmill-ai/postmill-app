@@ -585,11 +585,13 @@ describe('SocialCommentsService — controller-moved logic', () => {
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        invalidateIntegrationListCache: vi.fn().mockResolvedValue(undefined),
       };
       syncService = new SocialCommentsService(
         syncRepository,
@@ -655,15 +657,16 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
-    it('marks the channel for reconnect when Slack history scopes are missing', async () => {
+    it('pauses comment sync without blocking publishing when history scopes are missing', async () => {
       provider.fetchComments.mockRejectedValue(new NotEnoughScopes());
 
       await syncService.syncComments('org-1', post);
 
-      expect(integrationService.refreshNeeded).toHaveBeenCalledWith(
+      expect(integrationService.commentsRefreshNeeded).toHaveBeenCalledWith(
         'org-1',
         'integration-1',
       );
+      expect(integrationService.refreshNeeded).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
 
@@ -697,6 +700,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         internalId: 'T_TEAM',
         token: 'token',
         tokenExpiration: null,
+        commentsRefreshNeeded: false,
       },
     } as any;
     const comment = {
@@ -711,7 +715,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getCommentById: vi.fn().mockResolvedValue(comment),
         upsertComment: vi.fn().mockResolvedValue(undefined),
       };
-      integrationService = { refreshNeeded: vi.fn().mockResolvedValue(undefined) };
+      integrationService = {
+        refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
+      };
       service = new SocialCommentsService(
         repository,
         { getPostById: vi.fn().mockResolvedValue(post) } as any,
@@ -750,17 +757,14 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
-    it('marks the channel for reconnect when history scopes are missing', async () => {
-      provider.replyToComment.mockRejectedValue(new NotEnoughScopes());
+    it('rejects replies while comment sync is paused for missing scopes', async () => {
+      post.integration.commentsRefreshNeeded = true;
 
       await expect(
         service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!'),
       ).rejects.toBeInstanceOf(NotEnoughScopes);
 
-      expect(integrationService.refreshNeeded).toHaveBeenCalledWith(
-        'org-1',
-        'integration-1',
-      );
+      expect(provider.replyToComment).not.toHaveBeenCalled();
       expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });

@@ -240,6 +240,19 @@ describe('IntegrationRepository', () => {
       expect(create.rootInternalId).toBe('app-scoped-9');
       expect(update.rootInternalId).toBe('app-scoped-9');
     });
+
+    it('clears the comment-sync pause on a user-initiated reconnect but not on a token refresh', async () => {
+      await connect();
+      expect(mockIntegration.upsert.mock.calls[0][0].update.commentsRefreshNeeded).toBe(false);
+
+      await repository.createOrUpdateIntegration(
+        undefined, false, 'org-1', 'Name', undefined, 'social', 'internal-1', 'slack',
+        'tok', '', 3600,
+      );
+      expect(mockIntegration.upsert.mock.calls[1][0].update).not.toHaveProperty(
+        'commentsRefreshNeeded'
+      );
+    });
   });
 
   describe('createOrUpdateIntegration — Pinterest display name', () => {

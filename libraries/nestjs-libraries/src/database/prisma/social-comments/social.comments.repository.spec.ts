@@ -852,7 +852,7 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getPublishedPostsForSync', () => {
-    it('excludes posts on disabled, deleted, or credential-blocked channels', async () => {
+    it('excludes posts on disabled, deleted, credential-blocked, or comment-paused channels', async () => {
       await repository.getPublishedPostsForSync('org1', new Date('2024-01-01'));
 
       expect(mockPost.findMany).toHaveBeenCalledWith(
@@ -865,6 +865,7 @@ describe('SocialCommentsRepository', () => {
                 disabled: false,
                 deletedAt: null,
                 refreshNeeded: false,
+                commentsRefreshNeeded: false,
                 inBetweenSteps: false,
               },
             },

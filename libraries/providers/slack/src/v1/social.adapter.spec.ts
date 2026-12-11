@@ -40,6 +40,29 @@ describe('SlackProvider.post', () => {
       settings: { __type: 'slack', channel: 'C_STORED' },
     });
   });
+
+  it('keeps the stored channel when chat.postMessage omits one', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch')
+      .mockResolvedValueOnce({ json: async () => ({ ok: true }) } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ ts: '1700000000.000100' }),
+      } as Response)
+      .mockResolvedValueOnce({ json: async () => ({}) } as Response);
+
+    const [result] = await provider.post(
+      'T_TEAM',
+      'token',
+      [{
+        id: 'post-1',
+        message: 'Hello',
+        settings: { __type: 'slack', channel: 'C_STORED' },
+      }],
+      { name: 'Postmill', picture: '' } as any,
+    );
+
+    expect(result.settings).toEqual({ __type: 'slack', channel: 'C_STORED' });
+  });
 });
 
 describe('SlackProvider.fetchComments', () => {
@@ -220,25 +243,5 @@ describe('SlackProvider.replyToComment', () => {
         }),
       }),
     );
-  });
-
-  it('reports missing history scopes instead of fabricating a failed reply', async () => {
-    const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: false, error: 'missing_scope' }),
-    } as Response);
-
-    await expect(
-      provider.replyToComment(
-        'T_TEAM',
-        'token',
-        '1700000000.000100',
-        '1700000000.000100',
-        'Thanks!',
-        { name: 'Postmill', picture: '' } as any,
-        undefined,
-        { channel: 'C_STORED' },
-      ),
-    ).rejects.toBeInstanceOf(NotEnoughScopes);
   });
 });

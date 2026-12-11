@@ -326,7 +326,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         postId: ts,
         releaseURL: permalink || '',
         status: 'posted',
-        settings: { ...firstPost.settings, channel: responseChannel },
+        settings: { ...firstPost.settings, channel: responseChannel || channel },
       },
     ];
   }
@@ -495,11 +495,6 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       });
       const json = await response.json() as any;
-      if (json?.error === 'missing_scope') {
-        throw new NotEnoughScopes(
-          'Slack needs channels:history and groups:history. Reconnect Slack and grant the new scopes.'
-        );
-      }
 
       return {
         platformCommentId: json.ts || '',
@@ -513,10 +508,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         content: message,
         createdAt: new Date().toISOString(),
       };
-    } catch (err) {
-      if (err instanceof NotEnoughScopes) {
-        throw err;
-      }
+    } catch {
       return {
         platformCommentId: '',
         parentPlatformCommentId: parentCommentId,

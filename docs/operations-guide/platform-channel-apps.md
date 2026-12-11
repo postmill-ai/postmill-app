@@ -577,8 +577,9 @@ REDDIT_CLIENT_SECRET: '<your-client-secret>'
    App → From scratch**.
 2. Under **OAuth & Permissions**, add the redirect URL
    `https://<your-domain>/integrations/social/slack` and the bot token
-   scopes `channels:read`, `chat:write`, `users:read`, `groups:read`,
-   `channels:join`, `chat:write.customize`.
+   scopes `channels:read`, `channels:history`, `chat:write`, `users:read`,
+   `groups:read`, `groups:history`, `channels:join`, `chat:write.customize`.
+   Existing connections must be reconnected to grant the history scopes.
 3. Under **Basic Information**, copy the Client ID and Client Secret:
 
 ```yaml

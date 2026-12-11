@@ -362,6 +362,7 @@ model Integration {
   updatedAt             DateTime?              @updatedAt
   inBetweenSteps        Boolean                @default(false)
   refreshNeeded         Boolean                @default(false)
+  commentsRefreshNeeded Boolean                @default(false)
   postingTimes          String                 @default("[{\"time\":120}, {\"time\":400}, {\"time\":700}]")
   customInstanceDetails String?
   rootInternalId        String?
@@ -388,6 +389,7 @@ model Integration {
   @@index([deletedAt])
   @@index([inBetweenSteps])
   @@index([refreshNeeded])
+  @@index([commentsRefreshNeeded])
   @@index([disabled])
   @@index([providerConfigId])
   @@index([organizationId, providerIdentifier, disabled])
