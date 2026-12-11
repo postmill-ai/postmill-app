@@ -743,6 +743,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     });
   }
 
+  async cancelAddons(customerRef: string): Promise<void> {
+    const addons = (
+      await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
+    ).data.filter(
+      (s) =>
+        !!s.metadata?.addon &&
+        s.status !== 'canceled' &&
+        s.status !== 'incomplete_expired',
+    );
+    await Promise.all(addons.map((s) => this.stripe.subscriptions.cancel(s.id)));
+  }
+
   async listAddonQuantities(customerRef: string): Promise<Record<string, number>> {
     const quantities: Record<string, number> = {};
     for (const sub of await this._getAddonSubscriptions(customerRef)) {
