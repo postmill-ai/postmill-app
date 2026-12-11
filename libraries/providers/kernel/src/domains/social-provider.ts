@@ -1,5 +1,9 @@
 import { Integration } from '@prisma/client';
-import { SocialCommentDTO, SocialPublishedPost } from './social';
+import {
+  SocialCommentDTO,
+  SocialCommentUpdatesResult,
+  SocialPublishedPost,
+} from './social';
 
 /**
  * Legacy-named social provider types, relocated into the kernel (step 7.5.2) so
@@ -191,6 +195,13 @@ export interface ISocialMediaComments {
     read: boolean;
     reply: boolean;
     like: boolean;
+    /**
+     * Whether a successful fetch is an authoritative full list of the post's
+     * comments, so missing ids mean the comments were deleted on-platform.
+     * Defaults to true. Queue-backed sources (Telegram `getUpdates`) set this
+     * to false: an empty queue is "no new items", not "every comment is gone".
+     */
+    reconcileDeletions?: boolean;
   };
 
   // An empty list is authoritative only after a successful response. Fetch,
@@ -204,6 +215,20 @@ export interface ISocialMediaComments {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }>;
+
+  /**
+   * Queue-backed comment source (Telegram Bot API `getUpdates`). Reads pending
+   * updates for the bot once and returns every comment with the post it replies
+   * to. The caller persists the comments first and stores `nextCursor` after, so
+   * the platform cursor only advances once nothing can be lost.
+   */
+  fetchCommentUpdates?(
+    id: string,
+    accessToken: string,
+    integration: Integration,
+    cursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentUpdatesResult>;
 
   replyToComment?(
     id: string,

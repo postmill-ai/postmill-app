@@ -5,6 +5,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { SocialCommentsRepository } from './social.comments.repository';
 
 describe('SocialCommentsRepository', () => {
@@ -574,6 +575,7 @@ describe('SocialCommentsRepository', () => {
           authorUsername: 'author_user',
           authorPicture: 'https://pic.example.com/avatar.jpg',
           content: 'Test comment content',
+          platformCreatedAt: new Date('2024-01-01T12:00:00Z'),
           likeCount: 5,
           replyCount: 2,
           likedByMe: false,
@@ -583,6 +585,45 @@ describe('SocialCommentsRepository', () => {
         },
       });
       expect(result).toEqual(created);
+    });
+
+    it('corrects the stored platformCreatedAt when the provider returns a time', async () => {
+      const providerTime = new Date('2023-12-31T09:30:00Z');
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: providerTime,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).toMatchObject({ platformCreatedAt: providerTime });
+    });
+
+    it('keeps the stored platformCreatedAt when the provider returns no time', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: undefined,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).not.toHaveProperty('platformCreatedAt');
+      // A first insert still needs a timestamp; the create branch stamps "now".
+      expect(call.create.platformCreatedAt).toBeInstanceOf(Date);
     });
 
     it('updates an existing comment via upsert', async () => {
@@ -629,6 +670,7 @@ describe('SocialCommentsRepository', () => {
           authorUsername: undefined,
           authorPicture: undefined,
           content: 'Hello',
+          platformCreatedAt: new Date('2024-01-01'),
           deletedAt: null,
         },
       });
@@ -658,6 +700,7 @@ describe('SocialCommentsRepository', () => {
         authorUsername: undefined,
         authorPicture: undefined,
         content: 'Hello',
+        platformCreatedAt: new Date('2024-01-01'),
         likeCount: 7,
         likedByMe: true,
         deletedAt: null,
@@ -680,6 +723,110 @@ describe('SocialCommentsRepository', () => {
         select: { id: true, platformCommentId: true },
       });
       expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
+    });
+  });
+
+  describe('getPostsByCommentQueueTargets', () => {
+    it('decrypts tokens in memory and keeps only posts in the drained chats', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'p3',
+          releaseId: '42',
+          integrationId: 'i3',
+          organizationId: 'org3',
+          integration: { token: AuthService.fixedEncryption('-3003') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001', '-2002'],
+        ['42'],
+      );
+
+      // `Integration.token` is v2:-encrypted with a random IV, so the query
+      // must not filter on it; matching happens after decryption.
+      expect(mockPost.findMany).toHaveBeenCalledWith({
+        where: {
+          releaseId: { in: ['42'] },
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier: 'telegram',
+              deletedAt: null,
+            },
+          },
+        },
+        select: {
+          id: true,
+          releaseId: true,
+          integrationId: true,
+          organizationId: true,
+          integration: { select: { token: true } },
+        },
+      });
+      expect(result).toEqual([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('skips rows whose token cannot be decrypted', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: 'not-encrypted' },
+        },
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('no-ops on an empty chat or release id list', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', [], ['42']),
+      ).toEqual([]);
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
     });
   });
 

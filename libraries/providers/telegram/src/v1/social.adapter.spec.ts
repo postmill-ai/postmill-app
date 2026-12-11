@@ -204,6 +204,143 @@ describe('TelegramProvider.authenticate', () => {
 });
 
 
+describe('TelegramProvider queue-backed comments', () => {
+  const makeProvider = (getUpdates: ReturnType<typeof vi.fn>) => {
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ getUpdates }));
+    return provider;
+  };
+
+  it('drains every pending reply once, with the chat it came from', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 10,
+        message: {
+          message_id: 101,
+          text: 'reply on A',
+          date: 1700000000,
+          chat: { id: -1001 },
+          from: { id: 5, first_name: 'Ada', username: 'ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 11,
+        message: {
+          message_id: 102,
+          text: 'same message id in another chat',
+          date: 1700000001,
+          chat: { id: -2002 },
+          from: { id: 6, first_name: 'Linus' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 12,
+        message: {
+          message_id: 103,
+          text: 'not a reply',
+          date: 1700000002,
+          chat: { id: -1001 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      'chat-id',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith({
+      offset: undefined,
+      allowed_updates: ['message', 'channel_post'],
+      limit: 100,
+    });
+    expect(result.updates).toHaveLength(2);
+    // Message ids are per chat, so the update must carry the chat id too.
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001',
+      postPlatformId: '42',
+      comment: { platformCommentId: '101', content: 'reply on A' },
+    });
+    expect(result.updates[1]).toMatchObject({
+      chatPlatformId: '-2002',
+      postPlatformId: '42',
+      comment: {
+        platformCommentId: '102',
+        content: 'same message id in another chat',
+      },
+    });
+    // The cursor is only a hint; the caller stores it after persisting.
+    expect(result.nextCursor).toBe('13');
+  });
+
+  it('passes the persisted cursor as the acknowledgement offset', async () => {
+    const getUpdates = vi.fn(async () => []);
+    const provider = makeProvider(getUpdates);
+
+    await provider.fetchCommentUpdates(
+      'chat-id',
+      'chat-id',
+      {} as any,
+      '13',
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 13 }),
+    );
+  });
+
+  it('per-post fetchComments never acknowledges the bot queue or crosses chats', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 10,
+        message: {
+          message_id: 101,
+          text: 'reply on A',
+          date: 1700000000,
+          chat: { id: -1001 },
+          from: { id: 5, first_name: 'Ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 11,
+        message: {
+          message_id: 102,
+          text: 'reply to the same message id in another chat',
+          date: 1700000001,
+          chat: { id: -2002 },
+          from: { id: 6, first_name: 'Linus' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001',
+      '42',
+      '13',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: undefined }),
+    );
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('101');
+    expect(result.nextCursor).toBeUndefined();
+  });
+});
+
 describe('TelegramProvider.deletePost', () => {
   it('deletes the message from the connected chat', async () => {
     const deleteMessage = vi.fn().mockResolvedValue(true);

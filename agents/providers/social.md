@@ -191,9 +191,19 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
-The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
+The bridge exposes these on the kernel capability only when present (presence-probing consumers check `!!provider.fetchComments` / `!!provider.fetchCommentUpdates`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
+
+Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, or `''` when the platform returned none. Comment sync writes a non-empty value over the stored `platformCreatedAt` on every run, so never fall back to the current time: it would re-date the comment and move it to the top of the inbox on each sync.
+
+**Queue-backed sources** (Telegram Bot API `getUpdates`) are not per-post lists; an empty page means "no new updates", not "every stored comment was deleted". Implement `fetchCommentUpdates(id, accessToken, integration, cursor, clientInformation?)` instead of relying on per-post pagination, and set `commentsCapabilities.reconcileDeletions: false`:
+
+- Return `{ updates: { chatPlatformId, postPlatformId, comment }[], nextCursor? }` — `chatPlatformId` is the chat the update came from and `postPlatformId` is the post message id (the post's `releaseId`), so one drain can dispatch replies to multiple posts. Message ids are only unique within a chat, so both are required; the service resolves a target only among the provider's integrations whose `token` is that chat. `Integration.token` is encrypted at rest, so the repository decrypts it and compares in memory rather than in SQL (Telegram stores `String(chat.id)` at `authenticate()`).
+- The service reads the bot-wide cursor from Redis (`comments:update-cursor:<provider>:<bot hash>`), calls `fetchCommentUpdates`, persists every returned comment, and only then stores `nextCursor`. The cursor must never be returned/stored before the comments are committed: `getUpdates` deletes everything below the offset permanently.
+- The cursor is hashed from the bot credential, so channels sharing a bot share one offset. A missing cursor simply replays Telegram's pending updates; upserts are idempotent.
+- A shared bot (the platform `TELEGRAM_TOKEN` app, or two orgs pasting one BYO token) also shares that cursor across organizations. Target resolution therefore crosses organizations and each comment is written with its own post's `organizationId` (webhook and comment count use it too); otherwise one org's sync would acknowledge and drop another org's replies.
+- Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue, and must match both the chat and the post message id.
 
 ## 8. Outbound HTTP and error semantics
 
