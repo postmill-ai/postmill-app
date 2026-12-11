@@ -20,7 +20,6 @@ export const LinkedinContinue = withContinueProvider<
   LinkedinSelection
 >({
   endpoint: 'companies',
-  swrKey: 'load-linkedin-pages',
   titleKey: 'select_linkedin_page',
   titleDefault: 'Select Linkedin Page:',
   emptyStateMessages: [
