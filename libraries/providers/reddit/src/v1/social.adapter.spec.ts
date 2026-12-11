@@ -32,7 +32,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
-function setupPorts(undiciFetch: (url: string) => Promise<Response>) {
+function setupPorts(undiciFetch: (url: string, init?: any) => Promise<Response>) {
   setSocialFetchPorts({
     getVpnDispatcher: () => undefined,
     ssrfSafeDispatcher: undefined,
@@ -304,5 +304,104 @@ describe('RedditProvider.comment — 200 responses with json.errors', () => {
     expect(error).toBeInstanceOf(NonRetriableBadBodyError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
     expect(error.message).toContain('The thread is locked');
+  });
+});
+
+describe('RedditProvider.comment — multi-subreddit post ids', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const comment = (provider: RedditProvider, postId: string) =>
+    provider.comment(
+      'int',
+      postId,
+      undefined,
+      'token',
+      details,
+      undefined as any
+    );
+
+  const successBody = (n: number) => ({
+    json: {
+      data: {
+        things: [
+          {
+            data: {
+              id: `c${n}`,
+              permalink: `/r/test/comments/${n}/a_title/c${n}/`,
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  it('comments under each subreddit post and joins the returned ids', async () => {
+    const thingIds: string[] = [];
+    let calls = 0;
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        calls += 1;
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(successBody(calls));
+      }
+      return jsonResponse({});
+    });
+
+    const [response] = await comment(new RedditProvider(), 'aaa,bbb');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(thingIds).not.toContain('t3_aaa,bbb');
+    expect(response.postId).toBe('c1,c2');
+    expect(response.releaseURL).toBe(
+      'https://www.reddit.com/r/test/comments/1/a_title/c1/,https://www.reddit.com/r/test/comments/2/a_title/c2/'
+    );
+  });
+
+  it('keeps already-prefixed ids intact', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+
+    await comment(new RedditProvider(), 't3_aaa,t3_bbb');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+  });
+
+  it('does not repeat the first comment when a later subreddit is ratelimited', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        if (thingIds.length === 1) {
+          return jsonResponse(successBody(1));
+        }
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await comment(new RedditProvider(), 'aaa,bbb').catch(
+      (err) => err
+    );
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.message).toContain('later one failed');
   });
 });

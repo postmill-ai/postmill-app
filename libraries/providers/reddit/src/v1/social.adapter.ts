@@ -462,49 +462,79 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [commentPost] = postDetails;
 
-    // Reddit uses thing_id format like t3_xxx for posts
-    const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
+    // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`). Comment
+    // under every post, not a single invalid `t3_aaa,bbb` target.
+    const postIds = splitReleaseIds(postId);
+    const valueArray: PostResponse[] = [];
 
-    const response = await (
-      await this.fetch('https://oauth.reddit.com/api/comment', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          text: commentPost.message,
-          thing_id: thingId,
-          api_type: 'json',
-        }),
-      })
-    ).json();
+    for (const singlePostId of postIds) {
+      // Reddit uses thing_id format like t3_xxx for posts
+      const thingId = singlePostId.startsWith('t3_')
+        ? singlePostId
+        : `t3_${singlePostId}`;
 
-    // Reddit reports comment failures inside a 200 body, like submit. Nothing
-    // has been written yet, so a rate-limit rejection stays retriable while
-    // every other rejection fails with the platform's message.
-    const commentError = this.submitError(response);
-    if (commentError) {
-      throw commentError;
-    }
-
-    const {
-      json: {
-        data: {
-          things: [
-            {
-              data: { id: commentId, permalink },
+      const createComment = async () => {
+        const response = await (
+          await this.fetch('https://oauth.reddit.com/api/comment', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
             },
-          ],
-        },
-      },
-    } = response;
+            body: new URLSearchParams({
+              text: commentPost.message,
+              thing_id: thingId,
+              api_type: 'json',
+            }),
+          })
+        ).json();
+
+        // Reddit reports comment failures inside a 200 body, like submit.
+        // Nothing has been written yet, so a rate-limit rejection stays
+        // retriable while every other rejection fails with the platform's
+        // message.
+        const commentError = this.submitError(response);
+        if (commentError) {
+          throw commentError;
+        }
+
+        const {
+          json: {
+            data: {
+              things: [
+                {
+                  data: { id: commentId, permalink },
+                },
+              ],
+            },
+          },
+        } = response;
+
+        return {
+          postId: commentId,
+          releaseURL: 'https://www.reddit.com' + permalink,
+          id: commentPost.id,
+          status: 'published' as const,
+        };
+      };
+
+      // Only the first comment may surface a retriable throttle. Once one is
+      // live, a retry would comment on that subreddit again, so fence the rest.
+      valueArray.push(
+        valueArray.length
+          ? await this.fetchAfterWrite(
+              createComment,
+              'Reddit published the comment on an earlier subreddit, but a later one failed'
+            )
+          : await createComment()
+      );
+    }
 
     return [
       {
-        postId: commentId,
-        releaseURL: 'https://www.reddit.com' + permalink,
         id: commentPost.id,
+        postId: valueArray.map((p) => p.postId).join(','),
+        releaseURL: valueArray.map((p) => p.releaseURL).join(','),
         status: 'published',
       },
     ];
