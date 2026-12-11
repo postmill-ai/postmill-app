@@ -118,6 +118,9 @@ Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, 
 Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Discourse, Medium, Dev.to, Hashnode, WordPress.
 
+Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
+public API has no endpoint for creating comments or reacting to them.
+
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
 Matrix, Odysee.

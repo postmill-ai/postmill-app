@@ -91,7 +91,7 @@ be cross-checked against the live app.
 
 **linkPreview** — Only X supports link preview / link-card rendering.
 
-**comments** — 25 providers support fetching and replying to platform comments.
+**comments** — 25 providers support fetching and replying to platform comments (Dev.to: fetching only; replies are not available).
 
 **firstComment** — 30 providers support auto-posting a first comment after publish.
 
