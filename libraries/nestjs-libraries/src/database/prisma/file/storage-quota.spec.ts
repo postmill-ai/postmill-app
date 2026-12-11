@@ -69,6 +69,11 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     };
     const fileRepository = {
       getStorageBytes: vi.fn().mockResolvedValue(0),
+      withOrgQuotaLock: vi
+        .fn()
+        .mockImplementation(async (_org: string, fn: (tx?: unknown) => Promise<unknown>) =>
+          fn({})
+        ),
       ...((overrides.fileRepository as any) || {}),
     };
     const storageRepository = {
@@ -188,6 +193,85 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
 
       await expect(service.assertWithinQuota('org-1', gb)).resolves.toBeUndefined();
       expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('StorageService.withHostedStorageQuota', () => {
+    const gb = 1024 * 1024 * 1024;
+
+    it('runs the write without taking the lock when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const { service, fileRepository } = buildStorageService();
+      const write = vi.fn().mockResolvedValue('saved');
+
+      await expect(
+        service.withHostedStorageQuota('org-1', gb, write)
+      ).resolves.toBe('saved');
+
+      expect(write).toHaveBeenCalledWith();
+      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+
+    it('re-reads usage inside the org lock and hands the tx client to the write', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} };
+      fileRepository.withOrgQuotaLock.mockImplementation(
+        async (_org: string, fn: (t: unknown) => Promise<unknown>) => fn(tx)
+      );
+      fileRepository.getStorageBytes.mockResolvedValue(gb - 1);
+      const write = vi.fn(async () => 'saved');
+
+      await expect(
+        service.withHostedStorageQuota('org-1', 1, write)
+      ).resolves.toBe('saved');
+
+      expect(fileRepository.withOrgQuotaLock).toHaveBeenCalledWith(
+        'org-1',
+        expect.any(Function)
+      );
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+      expect(write).toHaveBeenCalledWith(tx);
+    });
+
+    it('throws the existing 402 and never inserts when usage already fills the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      fileRepository.getStorageBytes.mockResolvedValue(gb);
+      const write = vi.fn();
+
+      const err = await service
+        .withHostedStorageQuota('org-1', 1, write)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(402);
+      expect(err.message).toBe(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'
+      );
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it('skips the lock for a BYO-entitled org with a non-LOCAL provider mounted', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findMountedByOrg.mockResolvedValue([
+        { type: StorageProviderType.S3 },
+      ]);
+      const write = vi.fn().mockResolvedValue('saved');
+
+      await expect(
+        service.withHostedStorageQuota('org-1', gb, write)
+      ).resolves.toBe('saved');
+
+      expect(write).toHaveBeenCalledWith();
+      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
     });
   });
 });

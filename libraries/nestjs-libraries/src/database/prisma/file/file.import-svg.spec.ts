@@ -20,6 +20,7 @@ function svgResponse(contentType: string) {
 
 function makeService(assertQuota = vi.fn().mockResolvedValue(undefined)) {
   const writeBuffer = vi.fn().mockResolvedValue('/uploads/org-1/licensed.png');
+  const removeFile = vi.fn().mockResolvedValue(undefined);
   const saveGeneratedMedia = vi.fn().mockImplementation(async (_org, data) => ({ id: 'file-1', ...data }));
   const fileRepo = {
     saveGeneratedMedia,
@@ -27,13 +28,14 @@ function makeService(assertQuota = vi.fn().mockResolvedValue(undefined)) {
   };
   const storage = {
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: { writeBuffer },
+      adapter: { writeBuffer, removeFile },
       configId: null,
     }),
     assertWithinProviderQuota: assertQuota,
+    withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
   };
   const service = new FileService(fileRepo as any, storage as any);
-  return { service, writeBuffer, saveGeneratedMedia, assertQuota };
+  return { service, writeBuffer, saveGeneratedMedia, assertQuota, removeFile };
 }
 
 beforeEach(() => mockSafeFetch.mockReset());
@@ -87,8 +89,26 @@ describe('FileService.importFromUrl — SVG licensed downloads', () => {
     expect(saveGeneratedMedia).not.toHaveBeenCalled();
   });
 
-  it('renames the stored file to match the converted PNG', async () => {
+  it('removes the written object when the guarded insert rejects', async () => {
     mockSafeFetch.mockResolvedValue(svgResponse('image/svg+xml'));
+    const { service, saveGeneratedMedia, removeFile } = makeService();
+    saveGeneratedMedia.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached', 402)
+    );
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://cdn.example/licensed.svg',
+        name: 'vecteezy-1.png',
+        rasterizeSvg: true,
+      })
+      .catch((e) => e);
+
+    expect((err as HttpException).getStatus()).toBe(402);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/licensed.png');
+  });
+
+  it('renames the stored file to match the converted PNG', async () => {    mockSafeFetch.mockResolvedValue(svgResponse('image/svg+xml'));
     const { service, saveGeneratedMedia, assertQuota } = makeService();
 
     await service.importFromUrl('org-1', {

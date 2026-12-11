@@ -53,6 +53,12 @@ All four readers go through it: `PermissionsService` enforcement, the storage up
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
 (`dashboard.service.ts`). Never re-implement the merge at a call site.
 
+The per-org hosted-storage cap is `#hostedStorageCap` in `storage.service.ts`. A quota check and
+the media-row insert that follows it must run as one critical section: `withHostedStorageQuota`
+re-reads usage inside a Postgres advisory lock (`FileRepository.withOrgQuotaLock`) and the write
+inserts through the lock's transaction client. Never add a bare
+`assertWithinQuota`-then-insert pair — concurrent uploads will overshoot the cap.
+
 Per-section enforcement inside `check()`:
 
 - `CHANNEL` — count non-`refreshNeeded` integrations; a refresh (`?refresh=<id>` of an

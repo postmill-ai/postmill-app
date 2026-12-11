@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 /**
  * Build an optional `datasourceUrl` override that appends Prisma connection-pool
@@ -66,6 +66,19 @@ export class PrismaRepository<T extends keyof PrismaService> {
 
   async $queryRaw<TResult = unknown>(query: TemplateStringsArray, ...values: any[]): Promise<TResult> {
     return this._prismaService.$queryRaw(query, ...values);
+  }
+
+  /**
+   * Interactive-transaction passthrough. Repositories that must run a
+   * multi-statement critical section on one connection (e.g. a Postgres
+   * advisory lock held across a check-and-insert) call this rather than
+   * reaching for the private Prisma client.
+   */
+  $transaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number }
+  ): Promise<T> {
+    return this._prismaService.$transaction(fn, options);
   }
 }
 
