@@ -747,26 +747,37 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     post: PostDetails,
     parentPostId: string,
-    type: 'company' | 'personal'
+    type: 'company' | 'personal',
+    parentCommentId?: string
   ): Promise<string> {
     const actor =
       type === 'personal' ? `urn:li:person:${id}` : `urn:li:organization:${id}`;
+    const parentComment = parentCommentId
+      ? await this.threadParentCommentUrn(
+          accessToken,
+          parentPostId,
+          parentCommentId
+        )
+      : undefined;
 
+    // A nested reply posts to the parent comment's URN, with `object` set to
+    // the post and `parentComment` set to the parent comment's URN.
     const response = await this.fetch(
       `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-        parentPostId
+        parentComment ?? parentPostId
       )}/comments`,
       {
         method: 'POST',
         headers: {
-        'LinkedIn-Version': '202306',
-        'X-Restli-Protocol-Version': '2.0.0',
-        'Content-Type': 'application/json',
+          'LinkedIn-Version': '202306',
+          'X-Restli-Protocol-Version': '2.0.0',
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           actor,
           object: parentPostId,
+          ...(parentComment ? { parentComment } : {}),
           message: {
             text: this.fixText(post.message),
           },
@@ -780,6 +791,42 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     }
     const { id: commentId } = await response.json();
     return commentId || '';
+  }
+
+  // LinkedIn nests replies one level deep, and a comment URN is keyed by the
+  // thread LinkedIn reports (an activity URN), not by the post URN we store.
+  // Read the previous follow-up and reply to its top-level comment: its
+  // `parentComment` when it is itself a reply, otherwise its own `commentUrn`.
+  // If the read fails, comment on the post, as the first follow-up does.
+  private async threadParentCommentUrn(
+    accessToken: string,
+    postId: string,
+    commentId: string
+  ): Promise<string | undefined> {
+    try {
+      const response = await this.fetch(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postId
+        )}/comments/${encodeURIComponent(commentId)}`,
+        {
+          headers: {
+            'LinkedIn-Version': '202601',
+            'X-Restli-Protocol-Version': '2.0.0',
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      );
+      const comment = (await response.json()) as any;
+      const parent = comment?.parentComment || comment?.commentUrn;
+      return typeof parent === 'string' && parent.startsWith('urn:li:comment:')
+        ? parent
+        : undefined;
+    } catch {
+      this.logger.warn(
+        'LinkedIn thread follow-up: previous comment lookup failed; commenting on the post'
+      );
+      return undefined;
+    }
   }
 
   private createPostResponse(
@@ -889,7 +936,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       accessToken,
       commentPost,
       postId,
-      type
+      type,
+      lastCommentId
     );
 
     return [
