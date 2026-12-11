@@ -548,6 +548,7 @@ export class CampaignsService {
     await this._campaignTagService.copyTags(organizationId, id, copy.id, userId);
 
     const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
+    const draftIdsCopiedWithoutMedia = new Set<string>();
     for (const group of Object.values(sourceDrafts)) {
       for (const draft of group) {
         const dto = this._postsService.buildCreateDtoFromPost(draft);
@@ -561,8 +562,22 @@ export class CampaignsService {
                   (options.shiftDates ? 1 : 0),
                 new Date(draft.publishDate).getDate()
               ).toISOString();
+        let draftHadUnresolvedMedia = false;
         try {
-          const created = await this._postsService.createPost(organizationId, dto, 'WEB');
+          const created = await this._postsService.createPost(
+            organizationId,
+            dto,
+            'WEB',
+            undefined,
+            {
+              onUnresolvedMedia: () => {
+                draftHadUnresolvedMedia = true;
+              },
+            }
+          );
+          if (draftHadUnresolvedMedia && created.length) {
+            draftIdsCopiedWithoutMedia.add(draft.id);
+          }
           for (const c of created) {
             await this._postsService.setDraftPending(organizationId, c.postId);
           }
@@ -576,6 +591,7 @@ export class CampaignsService {
       }
     }
 
+    const draftsCopiedWithoutMedia = draftIdsCopiedWithoutMedia.size;
     await this._audit.create({
       organizationId,
       userId,
@@ -583,10 +599,18 @@ export class CampaignsService {
       entity: 'campaign',
       entityId: copy.id,
       entityName: copy.name,
-      details: JSON.stringify({ sourceId: id, sourceName: source.name }),
+      details: JSON.stringify({
+        sourceId: id,
+        sourceName: source.name,
+        draftsCopiedWithoutMedia,
+      }),
     });
 
-    return copy;
+    return {
+      ...copy,
+      draftsCopiedWithoutMedia,
+      draftIdsCopiedWithoutMedia: [...draftIdsCopiedWithoutMedia],
+    };
   }
 
   async mintShareToken(id: string, organizationId: string) {

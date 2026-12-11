@@ -48,7 +48,18 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
     }
 
     const data = await res.json();
+    const draftsCopiedWithoutMedia = Number(data?.draftsCopiedWithoutMedia) || 0;
     toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+    if (draftsCopiedWithoutMedia > 0) {
+      toast.show(
+        t(
+          'campaign_copy_missing_media',
+          '{{count}} drafts were copied without images that no longer exist',
+          { count: draftsCopiedWithoutMedia }
+        ),
+        'warning'
+      );
+    }
     onDone();
     modals.closeAll();
     router.push(`/campaigns/${data.id}`);
