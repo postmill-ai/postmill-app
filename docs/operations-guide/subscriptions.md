@@ -312,9 +312,14 @@ upsert the org's `Subscription` row. The `totalChannels` column is set to the pl
 
 ### Payment failure and dunning
 
-`invoice.payment_failed` does **not** immediately downgrade the org. Instead it enters a 7-day grace
-period (`GRACE_PERIOD_DAYS = 7`), records `gracePeriodEnd`, and sends a `budget` notification to the
-org with a link to `/billing`. Channels and features remain usable during the grace window.
+`invoice.payment_failed` for the base plan does **not** immediately downgrade the org. Instead it
+enters a 7-day grace period (`GRACE_PERIOD_DAYS = 7`), records `gracePeriodEnd`, and sends a
+`budget` notification to the org with a link to `/billing`. Channels and features remain usable
+during the grace window.
+
+A failed add-on invoice never opens the grace window or changes the plan. The org gets the same
+`budget` notification, and only that add-on's extra capacity is off while its subscription is
+unpaid.
 
 ### Terminal cancellation
 

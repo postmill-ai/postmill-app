@@ -798,9 +798,25 @@ export class PaymentsService {
         return result;
       }
       case 'subscription.past_due':
+        return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'payment.failed':
+        if (event.isAddon) {
+          await this._notifyPaymentFailed(
+            providerId,
+            event.customerRef,
+            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+          );
+          return { ok: true };
+        }
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'subscription.canceled': {
+        // The BASE subscription ended (an add-on's own end arrives as
+        // `addons.changed`). Cancel every remaining add-on too, or a
+        // dunning-exhausted / dashboard-cancelled plan keeps charging for extras.
+        // The adapter skips terminal add-ons, so a redelivery or retry after a
+        // partial failure is a no-op. Cancel before dropping the local row: a
+        // vendor failure leaves the event unrecorded and retryable.
+        await cap.cancelAddons?.(event.customerRef);
         await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
         if (org) {
           await this._auditSubscriptionChanged(org.id, 'deleted');
@@ -1198,25 +1214,34 @@ export class PaymentsService {
     const until = new Date(now.getTime() + this.GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
     await this._paymentEventRepository.setGracePeriod(customerRef, providerId, until);
 
-    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
-    if (org?.id) {
-      try {
-        await this._notificationService.notify({
-          orgId: org.id,
-          category: 'budget',
-          title: 'Payment failed — action needed',
-          message: `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
-          link: (process.env.FRONTEND_URL || '') + '/billing',
-        });
-      } catch (err) {
-        this._logger.warn(
-          `Failed to send dunning notification for customer ${customerRef}: ${
-            (err as Error)?.message ?? String(err)
-          }`
-        );
-      }
-    }
+    await this._notifyPaymentFailed(
+      providerId,
+      customerRef,
+      `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
+    );
     return { ok: true, grace: true };
+  }
+
+  private async _notifyPaymentFailed(providerId: string, customerRef: string, message: string) {
+    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
+    if (!org?.id) {
+      return;
+    }
+    try {
+      await this._notificationService.notify({
+        orgId: org.id,
+        category: 'budget',
+        title: 'Payment failed — action needed',
+        message,
+        link: (process.env.FRONTEND_URL || '') + '/billing',
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Failed to send dunning notification for customer ${customerRef}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
   }
 
   // F2(b): record a subscription state transition as a non-fatal audit event.

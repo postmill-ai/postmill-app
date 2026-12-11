@@ -169,7 +169,32 @@ describe('receiveWebhook', () => {
         data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: { id: 'sub_1' } } } } },
       }),
     );
-    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
+    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1', isAddon: false });
+  });
+
+  it('classifies a failed add-on invoice using its subscription metadata', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_addon',
+      customer: 'cus_1',
+      status: 'past_due',
+      metadata: { service: 'postmill', addon: 'channels' },
+    });
+
+    const failed = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_addon_fail',
+        type: 'invoice.payment_failed',
+        data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: 'sub_addon' } } } },
+      }),
+    );
+
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith('sub_addon');
+    expect(failed.events[0]).toEqual({
+      type: 'payment.failed',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_addon',
+      isAddon: true,
+    });
   });
 
   it('maps trial_will_end using the invoice preview amount and trial charge date', async () => {
@@ -381,6 +406,58 @@ describe('plan changes', () => {
     expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
   });
 
+  it('upgrades the base subscription when an add-on is listed first', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+      ],
+    });
+
+    const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'applied' });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', expect.objectContaining({
+      items: [{ id: 'si_base', price: 'price_m', quantity: 1 }],
+    }));
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
+  });
+
+  it('falls back to the portal without modifying an add-on when no base subscription exists', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } }],
+    });
+    const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
+
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it('previews proration against the base subscription when an add-on is listed first', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+      ],
+    });
+    mockStripe.invoices.createPreview.mockResolvedValue({ amount_remaining: 1200 });
+
+    expect(await adapter.previewProration({ customerRef: 'cus_1', plan: PLAN, period: 'MONTHLY' })).toEqual({ amountCents: 1200 });
+    expect(mockStripe.invoices.createPreview).toHaveBeenCalledWith(expect.objectContaining({
+      subscription: 'sub_base',
+      subscription_details: expect.objectContaining({
+        items: [{ id: 'si_base', price: 'price_m', quantity: 1 }],
+      }),
+    }));
+  });
+
   it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
@@ -423,10 +500,183 @@ describe('cancel', () => {
     expect(r).toEqual({ cancelAt: null, cancelAtPeriodEnd: false, canceledNow: false });
   });
 
-  it('cancels immediately when the latest payment already failed', async () => {
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: { status: 'open' } })] });
+  it('cancels immediately when the latest invoice was written off', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'uncollectible' });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
     expect(r.canceledNow).toBe(true);
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith('in_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('keeps a period-end cancel while an active renewal payment is still processing', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'open' });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r).toEqual({
+      cancelAt: new Date(1_800_000_000 * 1000),
+      cancelAtPeriodEnd: true,
+      canceledNow: false,
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch the latest invoice of a past_due base', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: 'in_1' })],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('cancelNow cancels the base and every related add-on, regardless of list order', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        base({ id: 'sub_base' }),
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_base');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_canceled');
+  });
+
+  it('cancelNow tears down remaining add-ons without a base and skips terminal subscriptions', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'storage' } },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
+  });
+
+  it('finds and cancels a past_due base subscription (KAN-650)', async () => {
+    // The status alone (no open/uncollectible invoice) must reach the cancel call.
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: null })],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(r).toMatchObject({ cancelAtPeriodEnd: false, canceledNow: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('still prefers an active base subscription over a past_due one', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({ id: 'sub_old', status: 'past_due' }),
+        base({ id: 'sub_new', status: 'active' }),
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_new', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('does not widen other base-subscription lookups to past_due (KAN-650)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({
+          status: 'past_due',
+          items: { data: [{ id: 'si', price: { recurring: { interval: 'month' } } }] },
+        }),
+      ],
+    });
+
+    await expect(
+      adapter.changePlan({
+        customerRef: 'cus_1',
+        currentTier: 'TEAM',
+        plan: PLAN,
+        period: 'MONTHLY',
+        direction: 'downgrade',
+        identifier: 'id-1',
+        userId: 'u',
+        metadata: {},
+      })
+    ).rejects.toThrow('No active base subscription to downgrade');
+
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'cus_1' })).resolves.toBeNull();
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it('cancels a past_due add-on along with the failed base subscription (KAN-711)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({ status: 'past_due' }),
+        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+      ],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_a');
+  });
+
+  it('schedules a past_due add-on for period-end cancel (KAN-711)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base(),
+        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_a', {
+      cancel_at_period_end: true,
+    });
+  });
+
+  it('cancels an incomplete add-on instead of scheduling it at period end (KAN-711)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base(),
+        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+        { id: 'sub_i', status: 'incomplete', metadata: { addon: 'storage' } },
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_a', {
+      cancel_at_period_end: true,
+    });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_i', expect.anything());
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_i');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_1');
+  });
+
+  it('cancelNow tears down the base subscription and every add-on (KAN-711)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_a', status: 'active', metadata: { addon: 'storage' } },
+        { id: 'sub_1', status: 'active', metadata: {} },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_a');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
@@ -447,6 +697,22 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } }] });
     expect(await adapter.applyDiscount('cus_1')).toBe(true);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { discounts: [{ coupon: 'coupon_1' }] });
+  });
+
+  it('checks and applies discounts only to the base subscription', async () => {
+    process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+        { id: 'sub_base', status: 'active', metadata: {}, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+      ],
+    });
+
+    expect(await adapter.checkDiscount('cus_1')).toBe(true);
+    expect(await adapter.applyDiscount('cus_1')).toBe(true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', { discounts: [{ coupon: 'coupon_1' }] });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
   });
 
   it('listAddonQuantities sums packs per type and upsertAddon updates or creates', async () => {
@@ -470,6 +736,117 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.prices.create.mockResolvedValue({ id: 'price_addon' });
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
+  });
+
+  it('cancelAddons cancels active add-ons and skips terminal ones', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_active', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_past_due', status: 'past_due', metadata: { addon: 'posts' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'team_seats' } },
+        { id: 'sub_base', status: 'canceled', metadata: {} },
+      ],
+    });
+
+    await adapter.cancelAddons('cus_1');
+
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({
+      customer: 'cus_1',
+      status: 'all',
+      limit: 100,
+    });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_active');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_past_due');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_canceled');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_expired');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_base');
+  });
+
+  it('cancelAddons is idempotent when every remaining add-on is terminal', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'posts' } },
+      ],
+    });
+
+    await expect(adapter.cancelAddons('cus_1')).resolves.toBeUndefined();
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('pages past the first 10 subscriptions so a live add-on on page 2 is counted and cancelled (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_old_${i}`,
+      status: 'canceled',
+      metadata: { addon: 'storage' },
+      items: { data: [{ quantity: 1 }] },
+    }));
+    const liveAddon = {
+      id: 'sub_live_addon',
+      status: 'active',
+      metadata: { addon: 'channels' },
+      items: { data: [{ quantity: 3 }] },
+    };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) => {
+      if (params.status === 'trialing') {
+        return { data: [], has_more: false };
+      }
+      return params.starting_after
+        ? { data: [liveAddon], has_more: false }
+        : { data: terminalPage, has_more: true };
+    });
+
+    // The only live add-on is on page 2; the first page is full of terminal rows.
+    expect(await adapter.listAddonQuantities('cus_1')).toEqual({ channels: 3 });
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'active', limit: 100 }),
+    );
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'active',
+        limit: 100,
+        starting_after: 'sub_old_9',
+      }),
+    );
+
+    await adapter.cancelAddons('cus_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_live_addon');
+  });
+
+  it('finds a base plan and add-on on the second page when scheduling cancellation (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_canceled_${i}`,
+      status: 'canceled',
+      metadata: {},
+    }));
+    const base = {
+      id: 'sub_base',
+      status: 'active',
+      cancel_at_period_end: false,
+      latest_invoice: null,
+      items: { data: [{ id: 'si' }] },
+      metadata: {},
+    };
+    const addon = { id: 'sub_addon', status: 'past_due', metadata: { addon: 'storage' } };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? { data: [base, addon], has_more: false }
+        : { data: terminalPage, has_more: true },
+    );
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_addon', {
+      cancel_at_period_end: true,
+    });
   });
 
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {

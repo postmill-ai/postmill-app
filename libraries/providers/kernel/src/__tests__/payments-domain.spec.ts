@@ -79,6 +79,14 @@ describe('runPaymentsConformance', () => {
 
   it('requires the method behind every true flag', () => {
     expect(() => runPaymentsConformance(moduleWith({ addons: true }, WEB_METHODS))).toThrow(/upsertAddon/);
+    expect(() =>
+      runPaymentsConformance(
+        moduleWith(
+          { addons: true },
+          [...WEB_METHODS, 'upsertAddon', 'cancelAddon', 'listAddonQuantities'],
+        ),
+      ),
+    ).toThrow(/cancelAddons/);
     expect(() => runPaymentsConformance(moduleWith({ trials: true }, WEB_METHODS))).toThrow(/finishTrial/);
     expect(() =>
       runPaymentsConformance(moduleWith({ trials: true, checkoutMode: 'native' }, ['verifyPurchase'])),
