@@ -728,6 +728,7 @@
   "billing_coupon_applied": "تم تطبيق القسيمة بنجاح!",
   "billing_coupon_removed": "تمت إزالة القسيمة",
   "billing_error_removing_coupon": "حدث خطأ أثناء إزالة القسيمة",
+  "billing_error_unsupported": "هذا الإجراء غير متاح مع مزوّد الدفع الخاص بك",
   "billing_have_discount_coupon": "هل لديك قسيمة خصم؟",
   "billing_discount_coupon": "قسيمة خصم",
   "billing_cancel": "إلغاء",

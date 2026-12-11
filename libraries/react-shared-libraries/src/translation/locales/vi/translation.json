@@ -716,6 +716,7 @@
   "billing_coupon_applied": "Áp dụng mã giảm giá thành công!",
   "billing_coupon_removed": "Đã xóa mã giảm giá",
   "billing_error_removing_coupon": "Lỗi khi xóa mã giảm giá",
+  "billing_error_unsupported": "Tác vụ này không khả dụng với nhà cung cấp thanh toán của bạn",
   "billing_have_discount_coupon": "Bạn có mã giảm giá?",
   "billing_discount_coupon": "Mã giảm giá",
   "billing_cancel": "Hủy",

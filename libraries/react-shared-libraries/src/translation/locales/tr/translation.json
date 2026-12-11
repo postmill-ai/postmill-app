@@ -716,6 +716,7 @@
   "billing_coupon_applied": "Kupon başarıyla uygulandı!",
   "billing_coupon_removed": "Kupon kaldırıldı",
   "billing_error_removing_coupon": "Kupon kaldırılırken hata oluştu",
+  "billing_error_unsupported": "Bu işlem ödeme sağlayıcınızda kullanılamıyor",
   "billing_have_discount_coupon": "İndirim kuponunuz mu var?",
   "billing_discount_coupon": "İndirim Kuponu",
   "billing_cancel": "İptal Et",

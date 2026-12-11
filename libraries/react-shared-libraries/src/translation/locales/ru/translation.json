@@ -722,6 +722,7 @@
   "billing_coupon_applied": "Промокод успешно применён!",
   "billing_coupon_removed": "Промокод удалён",
   "billing_error_removing_coupon": "Ошибка при удалении промокода",
+  "billing_error_unsupported": "Это действие недоступно у вашего платёжного провайдера",
   "billing_have_discount_coupon": "Есть промокод на скидку?",
   "billing_discount_coupon": "Промокод на скидку",
   "billing_cancel": "Отмена",

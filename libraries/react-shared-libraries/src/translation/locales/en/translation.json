@@ -727,6 +727,7 @@
   "billing_coupon_applied": "Coupon applied successfully!",
   "billing_coupon_removed": "Coupon removed",
   "billing_error_removing_coupon": "Error removing coupon",
+  "billing_error_unsupported": "This action isn't available with your payment provider",
   "billing_have_discount_coupon": "Have a discount coupon?",
   "billing_discount_coupon": "Discount Coupon",
   "billing_cancel": "Cancel",

@@ -716,6 +716,7 @@
   "billing_coupon_applied": "优惠券应用成功！",
   "billing_coupon_removed": "优惠券已移除",
   "billing_error_removing_coupon": "移除优惠券时出错",
+  "billing_error_unsupported": "此操作在你的支付服务商处不可用",
   "billing_have_discount_coupon": "有优惠券吗？",
   "billing_discount_coupon": "优惠券",
   "billing_cancel": "取消",

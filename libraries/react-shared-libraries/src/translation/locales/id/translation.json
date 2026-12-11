@@ -717,6 +717,7 @@
   "billing_coupon_applied": "Kupon berhasil diterapkan!",
   "billing_coupon_removed": "Kupon dihapus",
   "billing_error_removing_coupon": "Gagal menghapus kupon",
+  "billing_error_unsupported": "Tindakan ini tidak tersedia dengan penyedia pembayaran Anda",
   "billing_have_discount_coupon": "Punya kupon diskon?",
   "billing_discount_coupon": "Kupon diskon",
   "billing_cancel": "Batal",
