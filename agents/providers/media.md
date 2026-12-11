@@ -6,7 +6,7 @@ See `agents/providers/overview.md` for kernel concepts (manifest, `ProviderModul
 
 ## 1. Contract: `MediaCapability`
 
-Defined in `libraries/providers/kernel/src/domains/media.ts`. `MediaProviderAdapter` is a legacy type alias for `MediaCapability` (media.ts:154) — same shape.
+Defined in `libraries/providers/kernel/src/domains/media.ts`. `MediaProviderAdapter` is a legacy type alias for `MediaCapability` (both in `media.ts`) — same shape.
 
 Required members:
 
@@ -101,11 +101,11 @@ Boot path: `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) regi
 |---|---|
 | Own key (default) | Per-org row in `MediaProviderConfig`; user enters one API key at Settings → Media. Omit `credentialFields` — the settings surface falls back to a single `API Key` password field (`DEFAULT_CREDENTIAL_FIELDS` in `apps/frontend/src/components/settings/shared/kit/descriptors/media.descriptor.ts`) |
 | Multi-field | Set `credentialFields` on the adapter (`MediaCredentialField[]`, e.g. Vertex project + location + service-account JSON); the modal renders them dynamically. Adapters read values from `options.credentials[key]` |
-| Universal AI-key fallback | Provider shares one key with its LLM provider (Qwen on DashScope, hub providers). Add the identifier to the hardcoded `UNIVERSAL_AI_CREDENTIAL` set in `libraries/nestjs-libraries/src/database/prisma/media-providers/org-media-provider-settings.service.ts:23` — with no media row the org's AI key counts as configured/enabled. An explicit row's `enabled:false` always wins |
+| Universal AI-key fallback | Provider shares one key with its LLM provider (Qwen on DashScope, hub providers). Add the identifier to the hardcoded `UNIVERSAL_AI_CREDENTIAL` set in `libraries/nestjs-libraries/src/database/prisma/media-providers/org-media-provider-settings.service.ts` — with no media row the org's AI key counts as configured/enabled. An explicit row's `enabled:false` always wins |
 
-Key resolution inside adapters: `resolveApiKey(options)` (media.ts:58) tolerates `apiKey` / `credentials.apiKey` / `credentials.key` / `credentials.token`.
+Key resolution inside adapters: `resolveApiKey(options)` (`media.ts`) tolerates `apiKey` / `credentials.apiKey` / `credentials.key` / `credentials.token`.
 
-Note: the kernel `ProviderManifest` type has an optional `universalCredentialFrom?: string` field (`kernel/src/manifest.ts:31`), set only by OpenAI (`libraries/providers/openai/src/v1/media.manifest.ts:25`). Nothing in nestjs-libraries consumes it — the runtime fallback is the `UNIVERSAL_AI_CREDENTIAL` set above (OpenAI additionally write-mirrors credentials via `ProviderCredentialLinkService`). For a new shared-key provider, the set is the mechanism that works today.
+Note: the kernel `ProviderManifest` type has an optional `universalCredentialFrom?: string` field (`kernel/src/manifest.ts`), set only by OpenAI (`libraries/providers/openai/src/v1/media.manifest.ts`). Nothing in nestjs-libraries consumes it — the runtime fallback is the `UNIVERSAL_AI_CREDENTIAL` set above (OpenAI additionally write-mirrors credentials via `ProviderCredentialLinkService`). For a new shared-key provider, the set is the mechanism that works today.
 
 ## 5. Studio frontend (required to expose a studio)
 

@@ -120,8 +120,8 @@ ALTER TYPE "StorageProviderType" ADD VALUE 'EXAMPLE';
 
 Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql`. Follow the migration workflow in `agents/database.md` (edit schema → `pnpm run prisma-migrate-dev` → diff/check → deploy). The enum value must exactly equal the factory's `type` (`'EXAMPLE'`), because:
 
-- `StorageService.#storageTypeToKernelId` (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts:121`) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
-- `CreateStorageConfigDto` (`libraries/nestjs-libraries/src/dtos/providers/provider-config.dtos.ts:159`) validates `type` with `@IsEnum(StorageProviderType)` — the new enum value automatically passes the global validation pipe; no DTO change needed.
+- `StorageService.#storageTypeToKernelId` (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts`) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
+- `CreateStorageConfigDto` (`libraries/nestjs-libraries/src/dtos/providers/provider-config.dtos.ts`) validates `type` with `@IsEnum(StorageProviderType)` — the new enum value automatically passes the global validation pipe; no DTO change needed.
 
 ## DB: `StorageProviderConfig`
 
@@ -141,7 +141,7 @@ The operator-selected platform base is separate from these rows: `STORAGE_PROVID
 
 Org-mounted S3-family adapters retain their original behavior: flat keys, last-segment key extraction from stored URLs, and unscoped listing/usage. `PlatformS3StorageBase` is selected only when `StorageService.getBaseAdapterForOrg` supplies a platform `tenantId`; it adds tenant/date partitioning, strict tenant URL/key validation, and tenant-scoped listing/usage without changing org-mounted providers. The frontend `/api/uploads` redirect reads only `STORAGE_PROVIDER` and `S3_PUBLIC_URL`; backend storage operations and the migration command require the complete `S3_*` configuration.
 
-`StorageService.#buildAdapter` (`storage.service.ts:101`) decrypts `credentials` and calls `ProviderResolutionService.resolveStorage(providerId, { version, credentials, orgId, extras: { bucket, region, endpoint, publicUrl } })` — so the factory's `ctx.credentials` / `ctx.extras` map 1:1 to these columns. The kernel (`ProviderResolutionService`) is the sole resolution path.
+`StorageService.#buildAdapter` (`storage.service.ts`) decrypts `credentials` and calls `ProviderResolutionService.resolveStorage(providerId, { version, credentials, orgId, extras: { bucket, region, endpoint, publicUrl } })` — so the factory's `ctx.credentials` / `ctx.extras` map 1:1 to these columns. The kernel (`ProviderResolutionService`) is the sole resolution path.
 
 ## Registration (backend)
 
