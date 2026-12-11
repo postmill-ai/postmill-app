@@ -7,7 +7,7 @@ How to add a new platform login provider (OAuth/OIDC sign-in) to Postmill: a ker
 Unlike every other provider domain (AI, media, social, …), auth providers are **not** configured per org. They control how users sign into the whole deployment.
 
 - Platform login providers are managed by a **separate administration app** (a distinct repo). This repo only **reads** `AuthProviderConfig` rows (DB-first) and falls back to deployment env vars. There is no `/admin` frontend or login-provider write API here.
-- `LOCAL` (email/password) auth is always available. Self-service registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister`, `apps/backend/src/services/auth/auth.service.ts:68`) — when `DISABLE_REGISTRATION=true`, registration is blocked **except** via `Provider.GENERIC` (OIDC SSO), which always bypasses the gate.
+- `LOCAL` (email/password) auth is always available. Self-service registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister` in `apps/backend/src/services/auth/auth.service.ts`) — when `DISABLE_REGISTRATION=true`, registration is blocked **except** via `Provider.GENERIC` (OIDC SSO), which always bypasses the gate.
 - OIDC SSO for self-hosted deployments is already covered by the `GENERIC` provider (`libraries/providers/generic/src/v1/auth.adapter.ts`) via the `POSTMILL_OAUTH_*` env vars — do not add a new provider just to point at a different OIDC IdP.
 - Consequence: adding a new auth provider is **rare**. Confirm the work is not better done as a `GENERIC` OIDC configuration before writing code.
 
@@ -34,7 +34,7 @@ export interface AuthCapability {
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
-- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
+- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration — `postRegistration` is called in `apps/backend/src/services/auth/auth.service.ts`).
 
 ### Missing-email providers (`emailRequired`)
 
@@ -50,7 +50,7 @@ address instead:
 
 Do **not** use this to weaken an adapter that can always fetch an email — it exists for platforms that structurally withhold it.
 
-Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts:359`, `:364`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
+Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
 
 ## Config resolution: DB-first, env fallback
 
