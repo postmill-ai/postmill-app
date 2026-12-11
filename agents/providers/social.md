@@ -207,6 +207,8 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 
 Every `SocialCommentDTO.author.id` must be the platform's stable author identity, not a comment/post id or a display name — sync compares it with `Integration.internalId` to mark the connected account's own comments as `isOwn`. LinkedIn actor URNs (`urn:li:person:<id>` / `urn:li:organization:<id>`), Reddit's `t2_` fullname prefix and TikTok's dashes are normalized before the comparison. Only Threads falls back to matching the profile handle, because its replies expose no author id; WordPress author ids are `<domain>_<user id>`, so guest comments never count as own. `isOwn` is one-way: an upsert marks a row own but never clears it.
 
+`postId` is the stored `releaseId` and may be comma-joined when one Postmill post maps to several platform posts (multi-subreddit, multi-community). Split it, read each post, and paginate each independently — never treat the joined string as one platform id.
+
 ## 8. Outbound HTTP and error semantics
 
 - **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
