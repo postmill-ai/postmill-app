@@ -120,6 +120,13 @@ super-admin branch to the billing path.
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
   (`PaymentsUnsupportedOperationFilter`). See `billing.controller.plan-change.spec.ts` for the
   deferred-downgrade (`pendingTier`) contract.
+- **Operator-only billing actions:** `POST /billing/add-subscription` (manual plan grant) and
+  `POST /billing/refund-charges` are **not tenant self-service**. Both carry `SuperAdminGuard`
+  plus an explicit `isSuperAdmin` check in the handler, on top of `billing:manage` RBAC.
+  `billing:manage` only proves the caller owns the org; plan grants and refunds require
+  `User.isSuperAdmin` (the separate admin app authenticates with the super-admin JWT in the
+  custom `auth` header). Never re-open these by removing the guard or relying on RBAC alone.
+  Regression: `billing.controller.operator-only.spec.ts`.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).

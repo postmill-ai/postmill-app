@@ -342,7 +342,10 @@ This path is intended for special deals, migration credits, or operator-granted 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs.
+- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
+  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
+  (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined
   billing address with the user's feedback. An optional reason and comment are also stored in
   `SubscriptionCancellationFeedback`; storing feedback and the operator email are best-effort and
