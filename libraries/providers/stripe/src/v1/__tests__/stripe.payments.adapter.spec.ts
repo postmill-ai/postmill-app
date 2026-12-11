@@ -1,44 +1,51 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const mockStripe = vi.hoisted(() => ({
-  webhooks: { constructEvent: vi.fn() },
-  subscriptions: {
-    retrieve: vi.fn(),
-    list: vi.fn().mockResolvedValue({ data: [] }),
-    update: vi.fn().mockResolvedValue({}),
-    cancel: vi.fn().mockResolvedValue({}),
-    create: vi.fn().mockResolvedValue({}),
-  },
-  customers: { create: vi.fn(), update: vi.fn().mockResolvedValue({}) },
-  products: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
-  prices: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
-  checkout: { sessions: { create: vi.fn() } },
-  promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
-  charges: { list: vi.fn().mockResolvedValue({ data: [] }) },
-  invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
-  refunds: { create: vi.fn() },
-  paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
-  paymentIntents: { create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
-  billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: 'https://portal' }) } },
-}));
+// Build a fresh client mock per test: implementations set by one test (e.g.
+// products.list) must never leak into another, which matters under shuffle.
+const stripeMockState = vi.hoisted(() => {
+  const build = () => ({
+    webhooks: { constructEvent: vi.fn() },
+    subscriptions: {
+      retrieve: vi.fn(),
+      list: vi.fn().mockResolvedValue({ data: [] }),
+      update: vi.fn().mockResolvedValue({}),
+      cancel: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({}),
+    },
+    customers: { create: vi.fn(), update: vi.fn().mockResolvedValue({}) },
+    products: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
+    prices: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
+    checkout: { sessions: { create: vi.fn() } },
+    promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
+    charges: { list: vi.fn().mockResolvedValue({ data: [] }) },
+    invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
+    refunds: { create: vi.fn() },
+    paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
+    paymentIntents: { create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
+    billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: 'https://portal' }) } },
+  });
+  return { build, current: build() };
+});
 
 vi.mock('stripe', () => ({
   default: class MockStripe {
-    webhooks = mockStripe.webhooks;
-    subscriptions = mockStripe.subscriptions;
-    customers = mockStripe.customers;
-    products = mockStripe.products;
-    prices = mockStripe.prices;
-    checkout = mockStripe.checkout;
-    promotionCodes = mockStripe.promotionCodes;
-    charges = mockStripe.charges;
-    invoices = mockStripe.invoices;
-    refunds = mockStripe.refunds;
-    paymentMethods = mockStripe.paymentMethods;
-    paymentIntents = mockStripe.paymentIntents;
-    billingPortal = mockStripe.billingPortal;
+    webhooks = stripeMockState.current.webhooks;
+    subscriptions = stripeMockState.current.subscriptions;
+    customers = stripeMockState.current.customers;
+    products = stripeMockState.current.products;
+    prices = stripeMockState.current.prices;
+    checkout = stripeMockState.current.checkout;
+    promotionCodes = stripeMockState.current.promotionCodes;
+    charges = stripeMockState.current.charges;
+    invoices = stripeMockState.current.invoices;
+    refunds = stripeMockState.current.refunds;
+    paymentMethods = stripeMockState.current.paymentMethods;
+    paymentIntents = stripeMockState.current.paymentIntents;
+    billingPortal = stripeMockState.current.billingPortal;
   },
 }));
+
+let mockStripe = stripeMockState.current;
 
 import { StripePaymentsAdapter } from '../payments.adapter';
 import { PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
@@ -65,7 +72,7 @@ const subEvent = (type: string, status = 'active', metadata: Record<string, stri
 let adapter: StripePaymentsAdapter;
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  mockStripe = stripeMockState.current = stripeMockState.build();
   process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
   process.env.STRIPE_SECRET_KEY = 'sk_test';
   process.env.STRIPE_SIGNING_KEY = 'whsec';
