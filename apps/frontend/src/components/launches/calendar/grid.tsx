@@ -26,7 +26,6 @@ import {
 } from './model';
 import { Button } from '@postmill-ai/react/form/button';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
-import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { isInHourRange } from './hour-date';
 
 const startOfHourInstant = (date: dayjs.Dayjs) =>
@@ -372,55 +371,21 @@ const CalendarColumn: FC<{
         ? newDayjs(undefined, timezone).add(10, 'minute')
         : getDate;
 
-    if (set) {
-      // Open the composer in place with the full template — the same Set shape
-      // Settings → Content → Sets applies. Passing only the first value's text
-      // through the URL dropped the channels, repeat interval and media.
-      let parsedSet: any;
-      try {
-        parsedSet = JSON.parse(set.content || '{}');
-      } catch {
-        // Malformed Set.content — open the composer with the slot's date only.
-        parsedSet = undefined;
-      }
-
-      modal.openModal({
-        id: 'add-edit-modal',
-        closeOnClickOutside: false,
-        removeLayout: true,
-        closeOnEscape: false,
-        withCloseButton: false,
-        askClose: true,
-        fullScreen: true,
-        classNames: { modal: 'w-[100%] max-w-[1400px] text-textColor' },
-        children: (
-          <Composer
-            integrations={integrations}
-            allIntegrations={integrations.map((channel) => ({ ...channel }))}
-            date={date}
-            timezone={timezone}
-            brandId={activeBrandId}
-            set={parsedSet}
-            mutate={reloadCalendarView}
-            customClose={() => modal.closeAll()}
-          />
-        ),
-        title: '',
-      });
-      return;
-    }
-
     const params = new URLSearchParams();
     params.set('date', date.utc().toISOString());
     params.set('timezone', timezone);
     if (activeBrandId) params.set('brandId', activeBrandId);
 
-    if (signature?.id) {
+    if (set?.id) {
+      // The composer page loads the full Set by id (channels, repeat interval,
+      // media). Passing only the first value's text dropped the rest.
+      params.set('set', set.id);
+    } else if (signature?.id && !set) {
       params.set('content', encodeURIComponent('\n' + signature.content));
     }
 
     router.push(`/posts/post?${params.toString()}`);
-  }, [getDate, sets, signature, router, modal, randomHour, t, timezone, activeBrandId, canCreatePosts, integrations, reloadCalendarView]);
+  }, [getDate, sets, signature, router, modal, randomHour, t, timezone, activeBrandId, canCreatePosts]);
 
   const addProvider = useAddProvider();
   const newPostTime = getDate.format('LT');

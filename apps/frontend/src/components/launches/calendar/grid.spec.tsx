@@ -98,6 +98,7 @@ vi.mock('./context', () => ({
     sets: mocks.sets,
     signature: undefined,
     loading: false,
+    timezone: 'UTC',
   }),
 }));
 
@@ -123,10 +124,6 @@ vi.mock('./card', () => ({
     mocks.cardProps = props;
     return null;
   },
-}));
-
-vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => null,
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -444,7 +441,7 @@ describe('CalendarColumn set selection', () => {
     mocks.sets = [];
   });
 
-  it('opens the composer with the set\u2019s channels, repeat interval and slot date', async () => {
+  it('opens the composer page with the full set and slot date', async () => {
     render(<CalendarColumn getDate={slotDate} />);
 
     fireEvent.click(screen.getByRole('button', { name: /New post at/ }));
@@ -453,20 +450,16 @@ describe('CalendarColumn set selection', () => {
     render(<>{mocks.openModal.mock.calls[0][0].children}</>);
     fireEvent.click(screen.getByRole('button', { name: /Weekly launch/ }));
 
-    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(2));
-    const composer = mocks.openModal.mock.calls[1][0].children;
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledTimes(1));
 
-    expect(composer.props.set).toEqual({
-      inter: 7,
-      posts: [
-        {
-          integration: { id: channel.id },
-          settings: { some: 'setting' },
-          value: [{ content: 'Weekly launch body', delay: 0 }],
-        },
-      ],
-    });
-    expect(composer.props.date.valueOf()).toBe(slotDate.valueOf());
-    expect(mocks.push).not.toHaveBeenCalled();
+    // Only the set picker opened; the composer is a page, not a modal.
+    expect(mocks.openModal).toHaveBeenCalledTimes(1);
+
+    const [path, query] = mocks.push.mock.calls[0][0].split('?');
+    const params = new URLSearchParams(query);
+    expect(path).toBe('/posts/post');
+    expect(params.get('set')).toBe('set-1');
+    expect(params.get('content')).toBeNull();
+    expect(params.get('date')).toBe(slotDate.utc().toISOString());
   });
 });
