@@ -640,22 +640,13 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         return { comments: [] };
       }
 
-      // `cursor` is a JSON map of post id -> Reddit `after` token, so each post
-      // pages independently. A post whose listing is exhausted drops out; an
-      // absent map means every post starts at its first page. A plain cursor is
-      // the legacy single-post form and applies to the first post.
-      let afterByPost: Record<string, string> | undefined;
-      if (cursor) {
-        try {
-          const parsed = JSON.parse(cursor);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            afterByPost = parsed as Record<string, string>;
-          }
-        } catch {}
-        if (!afterByPost) {
-          afterByPost = { [postIds[0]]: cursor };
-        }
-      }
+      // `cursor` is the per-post `after`-token map this method returned for the
+      // previous page, so each post pages independently. A post whose listing
+      // is exhausted drops out; an absent map means every post starts at its
+      // first page.
+      const afterByPost: Record<string, string> | undefined = cursor
+        ? JSON.parse(cursor)
+        : undefined;
 
       const requestedIds = afterByPost ? Object.keys(afterByPost) : postIds;
       if (!requestedIds.length) {
@@ -684,11 +675,10 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       }
 
       if (!subreddits.size) {
-        // A deleted post mid-pagination is simply exhausted. On the first page
-        // an empty lookup means the response (or every id) is bad.
-        if (afterByPost) {
-          return { comments: [] };
-        }
+        // Match a single-post read on every page: an empty lookup is a malformed
+        // response, never an authoritative empty comment listing. Returning an
+        // empty list here would make sync treat a failed page as the end of the
+        // listing and soft-delete comments it never fetched.
         throw new Error('Reddit post metadata response is malformed');
       }
 

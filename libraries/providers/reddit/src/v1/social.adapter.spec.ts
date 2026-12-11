@@ -219,4 +219,18 @@ describe('RedditProvider.fetchComments', () => {
       provider.fetchComments('int', 'token', 'aaa,bbb', undefined, {} as any)
     ).rejects.toThrow('Reddit post metadata response is malformed');
   });
+
+  it('throws when a later page lookup resolves no post', async () => {
+    const provider = providerWith(() => ({ data: { children: [] } }));
+
+    await expect(
+      provider.fetchComments(
+        'int',
+        'token',
+        'aaa,bbb',
+        JSON.stringify({ aaa: 'a1' }),
+        {} as any
+      )
+    ).rejects.toThrow('Reddit post metadata response is malformed');
+  });
 });

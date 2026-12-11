@@ -59,7 +59,7 @@ describe('Reddit - comment capabilities', () => {
   describe('fetchComments', () => {
     it('returns comments when API responds successfully', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([
           {},
           {
@@ -99,7 +99,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('throws when the comment listing response is malformed', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, {}]));
       await expect(
         provider.fetchComments('user-123', 'tok', 'post-1', undefined, mockIntegration),
@@ -115,7 +115,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('strips t3_ prefix from postId for API calls', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, { data: { children: [] } }]));
       await provider.fetchComments('user-123', 'tok', 't3_post-1', undefined, mockIntegration);
       expect(globalThis.fetch).toHaveBeenCalledWith(
