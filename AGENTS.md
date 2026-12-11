@@ -186,8 +186,11 @@ The one-paragraph version of the conventions — details and recipes in the link
 - **Channel credentials:** per-org `OrgProviderConfiguration` (encrypted) always wins; the platform
   env OAuth-app fallback is live, per-request, never persisted, and **channels only** — AI,
   short-link, and other provider credentials do NOT get an env fallback. Resolution funnels through
-  `IntegrationManager.getClientInformation`. Channels can opt into VPN-region proxy egress
-  (SOCKS5/HTTP-CONNECT only).
+  `IntegrationManager.getClientInformation`. **Comms platform apps are the explicit, opt-in
+  exception to "channels-only":** an operator-configured shared app is copied into the org's
+  encrypted `CommsProviderConfig.credentials` only when a user clicks connect
+  (`CommsConfigService.platformConnect` / Slack OAuth), then resolved from that row — never a
+  per-request env fallback. Channels can opt into VPN-region proxy egress (SOCKS5/HTTP-CONNECT only).
 
 ### Numbers stated once (do not let them drift)
 
