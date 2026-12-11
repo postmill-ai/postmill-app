@@ -85,6 +85,12 @@ export interface CommsCapability {
   ): CommsInboundMessage[];
   /** Point the provider's webhook at `webhookUrl`, guarded by `secret` (e.g. Telegram setWebhook). */
   registerWebhook?(webhookUrl: string, secret: string): Promise<void>;
+  /**
+   * Detach a previously registered webhook, leaving the bot on polling
+   * (e.g. Telegram deleteWebhook). Used to self-heal a legacy comms row that
+   * was pointed at a posting-channel bot.
+   */
+  unregisterWebhook?(): Promise<void>;
   /** One-time provider-side setup beyond the webhook (e.g. Discord slash-command upsert). */
   provision?(): Promise<void>;
   /** Lightweight credential check (e.g. Slack auth.test, Telegram getMe). */

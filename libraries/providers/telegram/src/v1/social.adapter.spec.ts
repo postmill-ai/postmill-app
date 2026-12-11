@@ -83,6 +83,90 @@ describe('TelegramProvider.getBotId', () => {
 
     expect(result).toEqual({ chatId: -1001234567890 });
   });
+
+  it("detaches a stale comms webhook on the org's channel bot and retries", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi
+      .fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce([
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: -1001234567890, type: 'channel' },
+          },
+        },
+      ]);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = makeProvider({
+      getUpdates,
+      deleteWebHook,
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({
+        status: 'administrator',
+        can_delete_messages: true,
+      })),
+      deleteMessage: vi.fn(async () => true),
+      sendMessage: vi.fn(async () => ({ message_id: 8 })),
+    });
+    (provider as any).resolveBotToken = vi.fn(() => 'channel-bot');
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    const result = await provider.getBotId(
+      { word: 'ab12' },
+      { organizationId: 'org-1' } as any
+    );
+
+    expect(deleteWebHook).toHaveBeenCalledTimes(1);
+    expect(getUpdates).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ chatId: -1001234567890 });
+  });
+});
+
+describe('TelegramProvider.fetchComments', () => {
+  it("detaches a stale comms webhook on the org's channel bot and still returns comments", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi
+      .fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce([
+        {
+          update_id: 20,
+          message: {
+            message_id: 10,
+            text: 'nice post',
+            date: 1700000000,
+            reply_to_message: { message_id: 7 },
+            from: { id: 55, first_name: 'Ada' },
+            chat: { id: -1001234567890 },
+          },
+        },
+      ]);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ getUpdates, deleteWebHook }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    const result = await provider.fetchComments(
+      'chan',
+      'chat-id',
+      '7',
+      undefined,
+      {} as any,
+      { client_id: 'channel-bot' } as any
+    );
+
+    expect(deleteWebHook).toHaveBeenCalledTimes(1);
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('10');
+    expect(result.nextCursor).toBe('21');
+  });
 });
 
 describe('TelegramProvider.post media resolution', () => {

@@ -129,6 +129,46 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return (orgId && getOrgCredential(orgId, this.identifier, 'clientId')) || '';
   }
 
+  // Telegram permits either a webhook or getUpdates for a bot, never both.
+  // Comms used to accept an org's own channel bot token and registered its
+  // webhook there, leaving channel connect (getBotId) and comment sync with a
+  // 409 "webhook is active" forever. Comms now rejects those tokens, but a bot
+  // that still carries the legacy webhook self-heals on the next poll: detach
+  // it once and retry. Postmill only polls bots it is responsible for, so a
+  // webhook on the polled bot is by definition a stale comms registration.
+  private _isWebhookConflict(error: unknown): boolean {
+    const message = String((error as Error)?.message || '').toLowerCase();
+    return message.includes('webhook') && message.includes('getupdates');
+  }
+
+  private async _getUpdates(
+    bot: TelegramBot,
+    token: string,
+    params: Parameters<TelegramBot['getUpdates']>[0]
+  ) {
+    try {
+      return await bot.getUpdates(params);
+    } catch (error) {
+      if (
+        !this._isWebhookConflict(error) ||
+        !token ||
+        typeof bot.deleteWebHook !== 'function'
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        'Telegram bot has a webhook set; detaching it so getUpdates can resume'
+      );
+      try {
+        await bot.deleteWebHook();
+      } catch {
+        // Keeping the original conflict is more useful than the cleanup error.
+        throw error;
+      }
+      return bot.getUpdates(params);
+    }
+  }
+
   // Bot identity (getMe) for the connect dialog — the frontend renders the
   // returned username so the user knows which bot to add to their channel.
   async getBotMe(
@@ -140,9 +180,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
   async getBotId(query: { id?: number; word: string }, integration?: Integration) {
     const orgId = integration?.organizationId || '';
-    const bot = this.createBot(this.resolveBotToken(orgId));
+    const token = this.resolveBotToken(orgId);
+    const bot = this.createBot(token);
     // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await bot.getUpdates({
+    const res = await this._getUpdates(bot, token, {
       ...(query.id ? { offset: query.id } : {}),
       allowed_updates: ['message', 'channel_post'],
     });
@@ -443,11 +484,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
-    const bot = this.createBot(this.botToken(clientInformation));
+    const botToken = this.botToken(clientInformation);
+    const bot = this.createBot(botToken);
     try {
       const chatId = accessToken;
       const offset = cursor ? parseInt(cursor, 10) : undefined;
-      const updates = await bot.getUpdates({
+      const updates = await this._getUpdates(bot, botToken, {
         offset,
         allowed_updates: ['message'],
         limit: 100,
