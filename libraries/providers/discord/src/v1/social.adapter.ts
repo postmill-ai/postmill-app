@@ -591,7 +591,14 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       }
       return { liked: like };
     } catch (err) {
-      return { liked: like };
+      // Surface the failure so the comments service keeps the stored state and
+      // the UI can revert its optimistic toggle. Other providers (Mastodon,
+      // Facebook, Instagram, LinkedIn) rethrow too; swallowing it here used to
+      // report a like/unlike that Discord rejected (e.g. missing Add Reactions).
+      this.logger.error(
+        `Discord likeComment error: ${(err as Error)?.message || String(err)}`
+      );
+      throw err;
     }
   }
 

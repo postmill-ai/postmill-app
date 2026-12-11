@@ -23,6 +23,52 @@ describe('DiscordProvider.analytics', () => {
   });
 });
 
+describe('DiscordProvider.likeComment', () => {
+  const integration = { internalId: 'guild-1' } as any;
+
+  it('rethrows instead of reporting a like when Discord rejects the reaction with 403', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw Object.assign(new Error('Missing Permissions'), { status: 403 });
+    });
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(
+      () => undefined
+    );
+
+    await expect(
+      provider.likeComment(
+        'channel-1',
+        'token',
+        'post-1',
+        'comment-1',
+        true,
+        integration
+      )
+    ).rejects.toThrow('Missing Permissions');
+  });
+
+  it('rethrows instead of reporting an unlike when Discord rejects the request with 403', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw Object.assign(new Error('Missing Permissions'), { status: 403 });
+    });
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(
+      () => undefined
+    );
+
+    await expect(
+      provider.likeComment(
+        'channel-1',
+        'token',
+        'post-1',
+        'comment-1',
+        false,
+        integration
+      )
+    ).rejects.toThrow('Missing Permissions');
+  });
+});
+
 describe('DiscordProvider.authenticate', () => {
   const client = { client_id: 'id', client_secret: 'secret' } as any;
 
