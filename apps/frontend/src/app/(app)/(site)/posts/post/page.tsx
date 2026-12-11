@@ -114,22 +114,31 @@ export default function CreatePostPage() {
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
-  const posts = handoff?.length
-    ? handoff
-    : contentParam
-      ? [{ content: decodeURIComponent(contentParam), imageIds: mediaIds }]
-      : undefined;
-  const mediaById = new Map((media || []).map((file) => [file.id, file]));
-  const onlyValues = posts?.map((post) => {
-    const image = post.imageIds
-      .map((id) => mediaById.get(id))
-      .filter((file): file is HandoffMedia => !!file);
-    return {
-      content: post.content,
-      id: 'new',
-      ...(image.length ? { image } : {}),
-    };
-  });
+  // The composer's setup effect lists `onlyValues` in its dependencies and
+  // resets + re-seeds the editor when it changes identity. Keep this array
+  // stable across unrelated re-renders (e.g. an integrations SWR mutate) so a
+  // user's edits are not discarded. `media` must stay in the dependencies: it
+  // resolves from the by-ids lookup after the first render, and leaving it out
+  // would freeze the image-less first value. Its SWR entry disables
+  // revalidation, so it keeps its identity across ordinary re-renders.
+  const onlyValues = useMemo(() => {
+    const posts = handoff?.length
+      ? handoff
+      : contentParam
+        ? [{ content: decodeURIComponent(contentParam), imageIds: mediaIds }]
+        : undefined;
+    const mediaById = new Map((media || []).map((file) => [file.id, file]));
+    return posts?.map((post) => {
+      const image = post.imageIds
+        .map((id) => mediaById.get(id))
+        .filter((file): file is HandoffMedia => !!file);
+      return {
+        content: post.content,
+        id: 'new',
+        ...(image.length ? { image } : {}),
+      };
+    });
+  }, [handoff, contentParam, mediaIds, media]);
 
   const handleLoadDraft = useCallback(
     (group: string) => {

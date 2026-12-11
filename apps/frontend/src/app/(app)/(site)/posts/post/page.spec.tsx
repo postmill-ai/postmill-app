@@ -262,6 +262,83 @@ describe('CreatePostPage', () => {
     ]);
   });
 
+  it('keeps onlyValues stable when the integrations data re-renders', () => {
+    h.params = { content: encodeURIComponent('H\nhello') };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+    expect(seeded).toEqual([{ content: 'H\nhello', id: 'new' }]);
+
+    // Connecting a channel from the no-channels banner calls mutate(), which
+    // hands the page a new integrations array and re-renders it.
+    stubSWR({ data: [{ id: 'int-1' }, { id: 'int-2' }] });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toBe(seeded);
+  });
+
+  it('keeps a Generator thread with resolved pictures stable across an integrations re-render', () => {
+    const handoff = saveGeneratorHandoff([
+      { content: 'H\nfirst', imageIds: ['file-1'] },
+      { content: 'second', imageIds: [] },
+    ]);
+    const media = [{ id: 'file-1', path: '/uploads/org/one.png' }];
+    h.params = { handoff: handoff! };
+    stubSWR({ data: [{ id: 'int-1' }], media });
+
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+    expect(seeded).toEqual([
+      {
+        content: 'H\nfirst',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+      { content: 'second', id: 'new' },
+    ]);
+
+    stubSWR({ data: [{ id: 'int-1' }, { id: 'int-2' }], media });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toBe(seeded);
+  });
+
+  it('rebuilds onlyValues when the handoff content changes', () => {
+    h.params = { content: encodeURIComponent('first') };
+    stubSWR({ data: [{ id: 'int-1' }] });
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+
+    h.params = { content: encodeURIComponent('second') };
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).not.toBe(seeded);
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'second', id: 'new' },
+    ]);
+  });
+
+  it('attaches handoff pictures that resolve after the first render', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({ data: [{ id: 'int-1' }], isMediaLoading: true });
+
+    const { rerender } = render(<CreatePostPage />);
+    expect(screen.getByTestId('loading')).toBeTruthy();
+
+    const media = [{ id: 'file-1', path: '/uploads/org/one.png' }];
+    stubSWR({ data: [{ id: 'int-1' }], media });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      {
+        content: 'hello',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+    ]);
+  });
+
   it('ignores a handoff id this tab did not store', () => {
     h.params = {
       handoff: 'forged',
