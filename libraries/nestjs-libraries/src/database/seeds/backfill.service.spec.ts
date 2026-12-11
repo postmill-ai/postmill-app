@@ -5,6 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
+
+const TEST_JWT_SECRET = 'test-jwt-secret-for-backfill-fingerprints';
+
+// Real crypto: stored credentials are `v2:` GCM blobs, as in production.
+const encryptCredentials = (credentials: Record<string, string>) => {
+  process.env.JWT_SECRET = TEST_JWT_SECRET;
+  return AuthService.fixedEncryption(JSON.stringify(credentials));
+};
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
@@ -14,8 +23,16 @@ type Tx = {
     updateMany: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
-  storageProviderConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
-  orgShortLinkConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  storageProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    findFirst: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  orgShortLinkConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    findFirst: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -43,8 +60,16 @@ const makeTx = (): Tx => ({
     updateMany: vi.fn(),
   },
   aIBrandProfile: { updateMany: vi.fn() },
-  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
-  orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  storageProviderConfig: {
+    findMany: vi.fn().mockResolvedValue([]),
+    findFirst: vi.fn().mockResolvedValue(null),
+    updateMany: vi.fn(),
+  },
+  orgShortLinkConfig: {
+    findMany: vi.fn().mockResolvedValue([]),
+    findFirst: vi.fn().mockResolvedValue(null),
+    updateMany: vi.fn(),
+  },
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
@@ -408,15 +433,16 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
     });
   });
 
-  it('only writes a storage fingerprint while it is still null', async () => {
+  it('writes the same storage fingerprint the live save path computes', async () => {
     tx.storageProviderConfig.findMany.mockResolvedValue([
       {
         id: 'spc-1',
+        organizationId: 'org-1',
         type: 'S3',
         region: 'us-east-1',
         bucket: 'bucket',
         endpoint: null,
-        credentials: 'credentials',
+        credentials: encryptCredentials({ accessKeyId: 'AKIA-test' }),
       },
     ]);
     tx.storageProviderConfig.updateMany.mockResolvedValue({ count: 0 });
@@ -426,18 +452,56 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
 
     expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
       where: { id: 'spc-1', accountFingerprint: null },
-      data: { accountFingerprint: expect.any(String) },
+      data: { accountFingerprint: accountFingerprint('S3', 'AKIA-test') },
+    });
+    // SHA-256, not the old 16-char SHA-1 of the encrypted blob.
+    expect(
+      tx.storageProviderConfig.updateMany.mock.calls[0][0].data.accountFingerprint,
+    ).toHaveLength(64);
+  });
+
+  it('keys a Backblaze B2 fingerprint on keyId like StorageService', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-b2',
+        organizationId: 'org-1',
+        type: 'BACKBLAZE_B2',
+        credentials: encryptCredentials({ keyId: 'b2-key', applicationKey: 'secret' }),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillStorageProviderFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'spc-b2', accountFingerprint: null },
+      data: { accountFingerprint: accountFingerprint('BACKBLAZE_B2', 'b2-key') },
     });
   });
 
-  it('only fills short-link fields while they are still null', async () => {
+  it('leaves a storage fingerprint unset when credentials are missing or unreadable', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      { id: 'spc-none', organizationId: 'org-1', type: 'S3', credentials: null },
+      { id: 'spc-junk', organizationId: 'org-1', type: 'S3', credentials: 'not-encrypted' },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillStorageProviderFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('writes the same short-link fingerprint the live save path computes', async () => {
     tx.orgShortLinkConfig.findMany.mockResolvedValue([
       {
         id: 'sl-1',
+        organizationId: 'org-1',
         identifier: 'slug',
+        version: 'v1',
         name: null,
+        customDomain: 'go.example.com',
         accountFingerprint: null,
-        credentials: 'credentials',
+        credentials: encryptCredentials({ token: 'abc', secret: 'def' }),
       },
     ]);
     tx.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 0 });
@@ -447,7 +511,14 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
 
     expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
       where: { id: 'sl-1', name: null, accountFingerprint: null },
-      data: { name: 'slug', accountFingerprint: expect.any(String) },
+      data: {
+        name: 'slug',
+        accountFingerprint: accountFingerprint(
+          'slug',
+          'go.example.com',
+          'secret=def&token=abc',
+        ),
+      },
     });
   });
 
@@ -472,6 +543,114 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
       where: { id: 'sl-2', name: null },
       data: { name: 'slug' },
     });
+  });
+});
+
+describe('BackfillService — account fingerprint repair', () => {
+  let tx: Tx;
+
+  beforeEach(() => {
+    tx = makeTx();
+  });
+
+  it('replaces a stale storage fingerprint with the live value', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        organizationId: 'org-1',
+        type: 'S3',
+        credentials: encryptCredentials({ accessKeyId: 'AKIA-live' }),
+        accountFingerprint: 'deadbeefdeadbeef',
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).repairAccountFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'spc-1', accountFingerprint: 'deadbeefdeadbeef' },
+      data: { accountFingerprint: accountFingerprint('S3', 'AKIA-live') },
+    });
+  });
+
+  it('replaces a stale short-link fingerprint with the live value', async () => {
+    tx.orgShortLinkConfig.findMany.mockResolvedValue([
+      {
+        id: 'sl-1',
+        organizationId: 'org-1',
+        identifier: 'slug',
+        version: 'v1',
+        customDomain: 'go.example.com',
+        credentials: encryptCredentials({ token: 'abc', secret: 'def' }),
+        accountFingerprint: 'deadbeefdeadbeef',
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).repairAccountFingerprints(tx);
+
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sl-1', accountFingerprint: 'deadbeefdeadbeef' },
+      data: {
+        accountFingerprint: accountFingerprint(
+          'slug',
+          'go.example.com',
+          'secret=def&token=abc',
+        ),
+      },
+    });
+  });
+
+  it('leaves a fingerprint that already matches the live value', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        organizationId: 'org-1',
+        type: 'S3',
+        credentials: encryptCredentials({ accessKeyId: 'AKIA-live' }),
+        accountFingerprint: accountFingerprint('S3', 'AKIA-live'),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).repairAccountFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('skips a row whose recomputed fingerprint would collide with another row', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        organizationId: 'org-1',
+        type: 'S3',
+        credentials: encryptCredentials({ accessKeyId: 'AKIA-live' }),
+        accountFingerprint: 'deadbeefdeadbeef',
+      },
+    ]);
+    tx.storageProviderConfig.findFirst.mockResolvedValue({ id: 'spc-duplicate' });
+
+    const service = makeService(tx);
+    await (service as any).repairAccountFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('leaves rows it cannot decrypt untouched', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        organizationId: 'org-1',
+        type: 'S3',
+        credentials: 'not-encrypted',
+        accountFingerprint: 'deadbeefdeadbeef',
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).repairAccountFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -591,15 +770,17 @@ describe('BackfillService — loop backfills continue past vanished rows', () =>
   it('keeps fingerprinting later storage configs after one is gone', async () => {
     const config = (id: string) => ({
       id,
+      organizationId: 'org-1',
       type: 's3',
       region: 'us-east-1',
       bucket: 'bucket',
       endpoint: null,
-      credentials: 'credentials',
+      credentials: encryptCredentials({ accessKeyId: 'AKIA-test' }),
     });
     const tx = {
       storageProviderConfig: {
         findMany: vi.fn().mockResolvedValue([config('s-1'), config('s-2')]),
+        findFirst: vi.fn().mockResolvedValue(null),
         updateMany: firstRowGone(),
       },
     };
@@ -610,7 +791,7 @@ describe('BackfillService — loop backfills continue past vanished rows', () =>
     ).resolves.toBeUndefined();
     expect(tx.storageProviderConfig.updateMany).toHaveBeenNthCalledWith(2, {
       where: { id: 's-2', accountFingerprint: null },
-      data: { accountFingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+      data: { accountFingerprint: accountFingerprint('s3', 'AKIA-test') },
     });
   });
 

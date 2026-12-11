@@ -1,20 +1,78 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
-function deriveFingerprint(data: (string | null | undefined)[]): string {
-  const hash = createHash('sha1');
-  for (const part of data) {
-    if (part) hash.update(part);
+/**
+ * Decrypt a stored credentials blob (`v2:` GCM, or legacy CBC before the
+ * re-encryption step has run) and parse it. Returns null when the value is
+ * absent, not decryptable, or not a JSON object — the fingerprint is left
+ * unset rather than written from a value the live paths would never produce.
+ */
+function decryptCredentials(
+  value: string | null | undefined,
+): Record<string, string> | null {
+  if (!value) return null;
+  let plaintext: string;
+  try {
+    plaintext = AuthService.fixedDecryption(value);
+  } catch {
+    try {
+      plaintext = decryptLegacyCbc(value);
+    } catch {
+      return null;
+    }
   }
-  return hash.digest('hex').substring(0, 16);
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirror `StorageService.#computeFingerprint`: Backblaze B2 keys on `keyId`,
+ * every other S3-compatible provider on `accessKeyId`. Uses the shared
+ * `accountFingerprint` util so a backfilled value matches the one the live
+ * save paths compute (and therefore the unique/dedupe checks).
+ */
+function storageAccountFingerprint(
+  type: string,
+  credentials: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed) return undefined;
+  const key =
+    type === 'BACKBLAZE_B2' ? parsed.keyId : parsed.accessKeyId;
+  return key ? accountFingerprint(type, key) : undefined;
+}
+
+/**
+ * Mirror `OrgShortLinkSettingsService.computeAccountFingerprint`: identifier,
+ * custom domain, then the canonical sorted credentials.
+ */
+function shortLinkAccountFingerprint(
+  identifier: string,
+  credentials: string | null | undefined,
+  customDomain: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed || Object.keys(parsed).length === 0) return undefined;
+  const canonical = Object.keys(parsed)
+    .sort()
+    .map((k) => `${k}=${parsed[k]}`)
+    .join('&');
+  return accountFingerprint(identifier, customDomain ?? '', canonical);
 }
 
 @Injectable()
@@ -49,6 +107,13 @@ export class BackfillService {
     );
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
+    );
+    // One-time repair for fingerprints written by the old backfill, whose
+    // SHA-1 hash of the encrypted blob never matched the live SHA-256 value.
+    await this._runStep(
+      'account fingerprint repair',
+      (tx) => this.repairAccountFingerprints(tx),
+      true,
     );
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
@@ -287,13 +352,11 @@ export class BackfillService {
     });
 
     for (const config of configs) {
-      const fp = deriveFingerprint([
-        config.type,
-        config.region,
-        config.bucket,
-        config.endpoint,
-        config.credentials,
-      ]);
+      // Same values and util as the live save path: a backfilled fingerprint
+      // has to match the one StorageService computes or dedupe misses the row.
+      const fp = storageAccountFingerprint(config.type, config.credentials);
+      if (!fp) continue;
+      if (await this._storageFingerprintTaken(tx, config, fp)) continue;
 
       // Compare-and-set: only derive the fingerprint from the values we read
       // while the column is still null; a concurrent config save may have
@@ -318,10 +381,14 @@ export class BackfillService {
       }
 
       if (config.accountFingerprint === null) {
-        updates.accountFingerprint = deriveFingerprint([
+        const fp = shortLinkAccountFingerprint(
           config.identifier,
           config.credentials,
-        ]);
+          config.customDomain,
+        );
+        if (fp && !(await this._shortLinkFingerprintTaken(tx, config, fp))) {
+          updates.accountFingerprint = fp;
+        }
       }
 
       if (Object.keys(updates).length > 0) {
@@ -339,6 +406,111 @@ export class BackfillService {
         });
       }
     }
+  }
+
+  /**
+   * One-time repair for rows the old backfill stamped with its SHA-1/16-char
+   * hash of the *encrypted* credentials. That value never matches the live
+   * SHA-256 account fingerprint, and the `accountFingerprint: null` predicate
+   * never revisits it. Recompute from the decrypted credentials and correct
+   * mismatches; a row whose recomputed value would collide with another row's
+   * fingerprint is left alone (the duplicate is real data, not this step's job).
+   */
+  private async repairAccountFingerprints(tx: Prisma.TransactionClient) {
+    let repaired = 0;
+    let collisions = 0;
+
+    const storageConfigs = await tx.storageProviderConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of storageConfigs) {
+      const expected = storageAccountFingerprint(config.type, config.credentials);
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._storageFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.storageProviderConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    const shortLinks = await tx.orgShortLinkConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        identifier: true,
+        version: true,
+        customDomain: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of shortLinks) {
+      const expected = shortLinkAccountFingerprint(
+        config.identifier,
+        config.credentials,
+        config.customDomain,
+      );
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._shortLinkFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.orgShortLinkConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    this._logger.log(
+      `account fingerprints: ${repaired} repaired, ${collisions} left as duplicates`,
+    );
+  }
+
+  private async _storageFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.storageProviderConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
+  }
+
+  private async _shortLinkFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string; identifier: string; version: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.orgShortLinkConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        identifier: config.identifier,
+        version: config.version,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
   }
 
   private async backfillDefaultModels() {
