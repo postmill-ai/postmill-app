@@ -70,7 +70,7 @@ export type PostResponse = {
 
 `postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`).
 
-**Classify media by filename, not by the whole URL string.** Use `hasExtension(m.path, 'mp4')` from `@postmill-ai/helpers/utils/has.extension`; it ignores the query string and fragment, so a cached CDN URL like `https://host/clip.mp4?x=1` is a video. Never `endsWith('.mp4')`/`indexOf('mp4')` on the path, and strip the query string before MIME lookups (`stripUrlQueryAndFragment(m.path)`), otherwise `mime-types` returns `false` for the same URL. Post-media validation (`ValidUrlExtension`) reads the filename the same way — it ignores the query string and rejects a `#fragment` after the extension — so a post that passes validation is classified the same at publish time.
+**Classify media by filename, not by the whole URL string.** Use `hasExtension(m.path, 'mp4')` from `@postmill-ai/helpers/utils/has.extension`; it ignores the query string, so a cached CDN URL like `https://host/clip.mp4?x=1` is a video. Never `endsWith('.mp4')`/`indexOf('mp4')` on the path, and strip the query string before MIME lookups (`stripUrlQuery(m.path)`), otherwise `mime-types` returns `false` for the same URL. Post-media validation (`ValidUrlExtension`) cuts the path at the first `?` the same way, and neither cuts at `#` (validation rejects `clip.mp4#t=2`), so a post that passes validation is classified the same at publish time.
 
 ## 3. Package layout and module export
 

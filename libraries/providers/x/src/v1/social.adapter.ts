@@ -29,7 +29,7 @@ import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import {
   hasExtension,
-  stripUrlQueryAndFragment,
+  stripUrlQuery,
 } from '@postmill-ai/helpers/utils/has.extension';
 import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
 
@@ -478,9 +478,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       await Promise.all(
         postDetails.flatMap((p) =>
           p?.media?.flatMap(async (m) => {
-            // Query strings and fragments are not part of the filename: a
-            // `clip.mp4?x=1` URL must be sniffed (and uploaded) as a video.
-            const mediaPath = m.path ? stripUrlQueryAndFragment(m.path) : '';
+            // The query string is not part of the filename: a `clip.mp4?x=1`
+            // URL must be sniffed (and uploaded) as a video.
+            const mediaPath = m.path ? stripUrlQuery(m.path) : '';
             return {
               id: await this.runInConcurrent(
                 async () =>
