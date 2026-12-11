@@ -75,7 +75,11 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // Forem's API only exposes reactions to platform admins
+    // (`ReactionPolicy#api?`) and its comment payloads carry the alphanumeric
+    // `id_code`, not the numeric id the reaction endpoint wants. Keep likes off
+    // until Forem supports reacting to comments through the public API.
+    return { read: true, reply: true, like: false };
   }
 
   async fetchComments(

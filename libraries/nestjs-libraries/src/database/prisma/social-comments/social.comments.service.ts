@@ -305,7 +305,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0 };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -319,7 +319,7 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration) };
   }
 
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
@@ -412,6 +412,9 @@ export class SocialCommentsService {
     );
     if (!provider?.likeComment) {
       throw new BadRequestException('Comments not supported for this channel');
+    }
+    if (provider.commentsCapabilities?.like === false) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
     }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider);
@@ -874,6 +877,7 @@ Return valid JSON matching the requested schema.`,
       aiSuggestionsEnabled,
       comments: inbox.comments.map((comment) => ({
         ...comment,
+        canLike: this.canLikeComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -1002,6 +1006,18 @@ Return valid JSON matching the requested schema.`,
     );
     if (!existing) throw new BadRequestException('Saved reply not found');
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
+  }
+
+  private canLikeComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.like !== false;
   }
 
   private async _assertBrandInOrg(orgId: string, brandId: string) {
