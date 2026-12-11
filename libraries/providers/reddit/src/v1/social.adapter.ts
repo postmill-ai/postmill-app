@@ -238,24 +238,45 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   }
 
   /**
+   * Reddit's processing-failure frame is `{"type":"failed"}` and usually
+   * carries no detail (PRAW's test fixture is `{"payload": {}, "type":
+   * "failed"}`). Include any reason Reddit does send, and fall back to PRAW's
+   * explanation of what a failed media upload means.
+   */
+  private submitFailedMessage(message: any): string {
+    const reason = [
+      message?.payload?.error,
+      message?.payload?.message,
+      message?.payload?.reason,
+    ].find((value: unknown) => typeof value === 'string' && value.trim());
+    return reason
+      ? `Reddit failed to process the post: ${reason}`
+      : 'Reddit failed to process the post; the media may be corrupt or unsupported';
+  }
+
+  /**
    * Reddit finishes a submission over a websocket and sends the post redirect
-   * once it is live. The write has already happened, so this wait is
-   * best-effort: a socket that stays silent, errors, or closes early must not
-   * hang the Inngest step (a retry would submit the post again) nor throw an
-   * unhandled `error` event (which can stop the backend). Every failure
-   * resolves with the empty fallback and logs a warning.
+   * once it is live. The write has already happened, so silence, a socket
+   * error, or an early close must not hang the Inngest step (a retry would
+   * submit the post again) nor throw an unhandled `error` event (which can stop
+   * the backend): those outcomes resolve with the empty fallback and log a
+   * warning.
+   *
+   * A `{"type":"failed"}` message is not silence: it is Reddit rejecting the
+   * media during processing (PRAW raises `MediaPostFailed` for the same shape).
+   * That is a real publish failure, so it rejects with the non-retriable
+   * `BadBodyError` and surfaces Reddit's reason instead of reporting success
+   * with an empty URL.
    */
   private waitForSubmitRedirect(
     websocketUrl: string
   ): Promise<{ id: string; name: string; url: string }> {
-    return new Promise((res) => {
+    return new Promise((res, rej) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let ws: WebSocket | undefined;
 
-      const finish = (result: { id: string; name: string; url: string }) => {
-        if (settled) return;
-        settled = true;
+      const close = () => {
         if (timer) {
           clearTimeout(timer);
           timer = undefined;
@@ -263,7 +284,28 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         try {
           ws?.close();
         } catch (err) {}
+      };
+
+      const finish = (result: { id: string; name: string; url: string }) => {
+        if (settled) return;
+        settled = true;
+        close();
         res(result);
+      };
+
+      const rejectSubmit = (message: any) => {
+        if (settled) return;
+        settled = true;
+        close();
+        rej(
+          new BadBody(
+            this.identifier,
+            JSON.stringify(message ?? {}),
+            '{}',
+            this.submitFailedMessage(message),
+            200
+          )
+        );
       };
 
       const fallback = (reason: string) => {
@@ -289,6 +331,10 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         if (settled) return;
         try {
           const parsedData = JSON.parse(data.toString());
+          if (parsedData?.type === 'failed') {
+            rejectSubmit(parsedData);
+            return;
+          }
           const redirect = parsedData?.payload?.redirect;
           if (redirect) {
             const onlyId = redirect.replace(
