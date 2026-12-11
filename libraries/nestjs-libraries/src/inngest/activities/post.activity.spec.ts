@@ -274,6 +274,54 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
   });
 });
 
+describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
+  it('returns the publish result when streak/start send rejects after a successful post()', async () => {
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+    };
+    const publishResult = [{ postId: 'x1', id: 'p1' }];
+    const postSpy = vi.fn().mockResolvedValue(publishResult);
+    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+    const { activity } = build({
+      _postService: {
+        updateTags: vi.fn().mockResolvedValue([post]),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi
+          .fn()
+          .mockResolvedValue({ editor: 'normal', post: postSpy }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+    await expect(
+      activity.postSocial(
+        {
+          id: 'int-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'x',
+          internalId: 'x-1',
+          token: 'TOKEN',
+        } as any,
+        [post as any]
+      )
+    ).resolves.toBe(publishResult);
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'streak/start' })
+    );
+    expect(Logger.prototype.warn).toHaveBeenCalledWith(
+      expect.stringContaining('streak/start')
+    );
+  });
+});
+
 describe('postSocial/postComment delete-after-claim guard', () => {
   it('postSocial returns [] without touching the provider when the post was deleted', async () => {
     const isDeleted = vi.fn().mockResolvedValue(true);

@@ -607,12 +607,23 @@ export class PostActivity {
       throw err;
     }
 
+    // KAN-912: the provider has already accepted the post, so nothing here may
+    // fail the step — a retry would publish it again. The streak event is
+    // best-effort; a failed send must not surface as a publish failure.
     if (isInngestEnabled()) {
-      await inngest.send({
-        name: 'streak/start',
-        data: { organizationId: integration.organizationId },
-        id: `streak_${integration.organizationId}`,
-      });
+      try {
+        await inngest.send({
+          name: 'streak/start',
+          data: { organizationId: integration.organizationId },
+          id: `streak_${integration.organizationId}`,
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     } else {
       this.logger.debug(
         `Inngest disabled; skipping streak/start for org ${integration.organizationId}`
