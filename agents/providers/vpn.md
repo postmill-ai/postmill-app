@@ -82,7 +82,7 @@ export const nordvpnVpnModule: ProviderModule<any, any> = {
 | Auth | `resolveProxyAuth` parses `serviceCredentials` (`user:pass`) | `resolveProxyAuth` returns stored `username`/`password` verbatim |
 | `healthCheck` | stub `{ ok: true }` | real 5s TCP connect to the configured host:port |
 
-Effective catalog resolution lives in `OrgVpnConfigService._regionsFor` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts:76`): `resolveRegions` wins if present, else `proxyRegions ?? []`.
+Effective catalog resolution lives in `OrgVpnConfigService._regionsFor` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts`): `resolveRegions` wins if present, else `proxyRegions ?? []`.
 
 ## Database
 
@@ -92,7 +92,7 @@ Channel opt-in: `OrgProviderConfiguration.vpnSelection` (`schema.prisma:875`) �
 
 ## Backend runtime path (no new code needed)
 
-- Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts:341`) — kernel is the sole path.
+- Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts`) — kernel is the sole path.
 - Service: `OrgVpnConfigService` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts`) — lists adapters from `kernel.listManifests('vpn')`, validates the pinned version via `resolveWriteVersion` (deprecated rejects fresh writes, retired 410), encrypts creds only when supplied, and invalidates dispatcher + kernel caches on upsert/delete.
 - Controller: `OrgVpnSettingsController` (`apps/backend/src/api/routes/org-vpn-settings.controller.ts`) — `GET /settings/vpn/providers`, `GET /settings/vpn/config`, `PUT /settings/vpn/config/:identifier`, `POST .../test` (throttled 10/min), `DELETE .../config/:identifier`; RBAC `settings:read`/`settings:update`. There is intentionally **no set-active/primary route** — egress selection is per-channel.
 - Dispatch: `vpn-dispatcher.factory.ts` builds an undici `Dispatcher` per (org, provider, creds-fingerprint); SOCKS5 sockets go through the `socks` package, HTTP-CONNECT through undici `ProxyAgent`.
