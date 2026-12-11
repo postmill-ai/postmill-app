@@ -332,10 +332,15 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
 
 ## Lifetime codes
 
-Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code
-(produced out-of-band), decrypts it with `AuthService.fixedDecryption`, and applies the `AGENCY`
-plan permanently (`isLifetime: true`). A code can only be used once; the plaintext is recorded in
-`UsedCodes` to prevent reuse.
+Operators can mint encrypted lifetime codes. `POST /billing/lifetime` accepts a code encrypted with
+`AuthService.fixedEncryption` (a `v2:` AES-256-GCM value, not a JWT), decrypts it with
+`AuthService.fixedDecryption`, and applies the `AGENCY` plan permanently (`isLifetime: true`). Mint
+codes out-of-band: encrypt a unique plaintext with `AuthService.fixedEncryption` in a script that runs
+with the backend's `ENCRYPTION_KEY` (or `JWT_SECRET` when `ENCRYPTION_KEY` is unset). A code encrypted
+under any other key is rejected. `CodesService.generateCodes(encryptedSeed)` mints a batch, but no
+route or CLI command calls it: it decrypts the seed and emits
+`AuthService.fixedEncryption('<seed>:<index>')` for indexes 0–9,999, one per line. A code can only be
+used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
@@ -357,7 +362,7 @@ This path is intended for special deals, migration credits, or operator-granted 
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Most billing-management routes require the `billing:manage` RBAC permission, but not all — `POST /billing/finish-trial` (`BillingController.finishTrial`) and `GET /billing/portal` (`BillingController.modifyPayment`) are org-scoped without the `billing:manage` decorator; the first handler that carries `@RequirePermission('billing','manage')` is `BillingController.cancel` (all in `apps/backend/src/api/routes/billing.controller.ts`).
+Every billing mutation requires the `billing:manage` RBAC permission. Billing-state reads (`GET /billing`, `/config`, `/check/:id`, `/check-discount`, and `/is-trial-finished`) require `billing:read`; charge history and the payment portal (`GET /portal`) remain restricted to `billing:manage`.
 
 ## Related
 
