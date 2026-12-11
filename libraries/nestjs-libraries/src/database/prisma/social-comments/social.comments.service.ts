@@ -305,7 +305,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -319,7 +319,7 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration) };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
   }
 
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
@@ -339,6 +339,9 @@ export class SocialCommentsService {
     );
     if (!provider?.replyToComment) {
       throw new BadRequestException('Comments not supported for this channel');
+    }
+    if (provider.commentsCapabilities?.reply === false) {
+      throw new BadRequestException('Replying to comments is not supported for this channel');
     }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider);
@@ -878,6 +881,7 @@ Return valid JSON matching the requested schema.`,
       comments: inbox.comments.map((comment) => ({
         ...comment,
         canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -1020,6 +1024,18 @@ Return valid JSON matching the requested schema.`,
     return provider?.commentsCapabilities?.like !== false;
   }
 
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
+  }
+
   private async _assertBrandInOrg(orgId: string, brandId: string) {
     const brand = await this._brands.getBrand(orgId, brandId);
     if (!brand) throw new BadRequestException('Brand not found');
@@ -1042,6 +1058,9 @@ Return valid JSON matching the requested schema.`,
     );
     if (!provider?.replyToComment) {
       throw new BadRequestException('Comments not supported for this channel');
+    }
+    if (provider.commentsCapabilities?.reply === false) {
+      throw new BadRequestException('Replying to comments is not supported for this channel');
     }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider);

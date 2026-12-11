@@ -243,11 +243,12 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
       integrationManager.getSocialIntegrationUnchecked = vi
         .fn()
-        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: false } });
 
       const result = await service.getInbox('org-1', 'user-1', {});
 
       expect(result.comments[0].canLike).toBe(false);
+      expect(result.comments[0].canReply).toBe(false);
     });
   });
 
@@ -716,6 +717,49 @@ describe('SocialCommentsService — controller-moved logic', () => {
       await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
         canLike: true,
       });
+    });
+
+    it('tells the UI when the provider cannot reply to comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: false,
+      });
+    });
+
+    it('keeps replies enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: true,
+      });
+    });
+
+    it('rejects a reply request when the provider turns replies off', async () => {
+      const replyToComment = vi.fn();
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: false, like: false },
+        replyToComment,
+      });
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Hello'),
+      ).rejects.toThrow('Replying to comments is not supported for this channel');
+      expect(replyToComment).not.toHaveBeenCalled();
     });
 
     it('rejects a like request when the provider turns likes off', async () => {

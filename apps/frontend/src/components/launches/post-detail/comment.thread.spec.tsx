@@ -300,6 +300,24 @@ describe('CommentThread', () => {
     expect(screen.queryByLabelText('Like')).toBeNull();
   });
 
+  it('hides the reply action when the provider does not support replies', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canReply: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Reply')).toBeNull();
+  });
+
   it('like button triggers POST to like endpoint', async () => {
     mockFetchFn.mockResolvedValueOnce({ ok: true });
     stubSwr({

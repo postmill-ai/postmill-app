@@ -27,6 +27,8 @@ export interface InboxComment {
   likedByMe?: boolean;
   /** Provider supports liking comments (`commentsCapabilities.like`). */
   canLike?: boolean;
+  /** Provider supports replying to comments (`commentsCapabilities.reply`). */
+  canReply?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
@@ -332,7 +334,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && postId && (
+          {enableReply && comment.canReply !== false && postId && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -383,7 +385,7 @@ export const CommentCard: FC<CommentCardProps> = ({
           </div>
         )}
 
-        {replying && postId && integration && (
+        {replying && comment.canReply !== false && postId && integration && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}
