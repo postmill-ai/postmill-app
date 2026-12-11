@@ -1,5 +1,6 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
@@ -251,9 +252,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
   ): Promise<{ id: string; type: string }[]> {
     return await Promise.all(
       (post?.media || []).map(async (media) => {
+        const isVideo = hasExtension(media.path, 'mp4');
         const all = await (
           await this.fetch(
-            hasExtension(media.path, 'mp4')
+            isVideo
               ? `https://api.vk.com/method/video.save?access_token=${accessToken}&v=5.251`
               : `https://api.vk.com/method/photos.getWallUploadServer?owner_id=${userId}&access_token=${accessToken}&v=5.251`
           )
@@ -274,7 +276,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         });
 
         const formData = new FormData();
-        formData.append('photo', blob, slash);
+        // VK's video upload endpoint expects `video_file`; the photo upload
+        // server expects `photo`. Sending a video as `photo` uploads nothing
+        // while the post is still reported as published with an attachment.
+        formData.append(isVideo ? 'video_file' : 'photo', blob, slash);
         const value = await (
           await this.fetch(all.response.upload_url, {
             method: 'POST',
@@ -282,9 +287,20 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
           })
         ).json();
 
-        if (hasExtension(media.path, 'mp4')) {
+        if (isVideo) {
+          if (value?.error || value?.video_id == null) {
+            throw new BadBody(
+              this.identifier,
+              JSON.stringify(value ?? {}),
+              '{}',
+              value?.error?.error_msg
+                ? `VK rejected the video upload: ${value.error.error_msg}`
+                : 'VK did not return a video id',
+              200
+            );
+          }
           return {
-            id: all.response.video_id,
+            id: value.video_id,
             type: 'video',
           };
         }

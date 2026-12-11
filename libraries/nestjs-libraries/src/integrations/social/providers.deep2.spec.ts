@@ -807,7 +807,7 @@ describe('vk deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { video_id: 'vid-123', upload_url: 'https://upload.vk.com/video' } }))) // video.save
       .mockImplementationOnce(() => Promise.resolve(resp({}))) // media download
-      .mockImplementationOnce(() => Promise.resolve(resp({}))) // upload to VK
+      .mockImplementationOnce(() => Promise.resolve(resp({ video_id: 'vid-123' }))) // upload to VK
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { post_id: 789 } }))); // wall.post
     const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'With video', settings: {}, media: [{ path: 'https://ex.com/vid.mp4' }] }]);
     expect(r[0].postId).toBe('789');
