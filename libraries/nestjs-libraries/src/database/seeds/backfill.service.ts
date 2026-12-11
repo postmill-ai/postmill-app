@@ -461,9 +461,14 @@ export class BackfillService {
 
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
+    // Compare-and-set on the value we read: a settings save that lands while
+    // this step runs must not be overwritten with the migrated copy of the old
+    // blob. The predicate matches nothing when the blob changed, so the newer
+    // value is kept. The step is ledger-gated and is not retried. A leftover
+    // mediaProviders key is inert, because no code uses it any more.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
-    await tx.aISystemSettings.update({
-      where: { id: aiSettings.id },
+    await tx.aISystemSettings.updateMany({
+      where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
   }
@@ -514,9 +519,12 @@ export class BackfillService {
       });
     }
 
+    // Compare-and-set on the blob we read, like the RAG step above: a budget
+    // save that lands while the per-org caps are being copied must not be
+    // overwritten with the migrated copy of the old blob.
     const { perOrgCaps: _migrated, ...remaining } = budget;
-    await tx.aISystemSettings.update({
-      where: { id: aiSettings.id },
+    await tx.aISystemSettings.updateMany({
+      where: { id: aiSettings.id, budgetSettings: aiSettings.budgetSettings },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
   }
@@ -552,8 +560,16 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the value we read: only rewrite the legacy
+        // double-encoded metadata while the column still holds it. A concurrent
+        // metadata save (design metadata, reclassify) makes the predicate miss
+        // and the newer object is kept instead of being replaced by the parse
+        // of the stale string.
+        await tx.file.updateMany({
+          where: {
+            id: row.id,
+            metadata: { equals: raw as Prisma.InputJsonValue },
+          },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
       }
