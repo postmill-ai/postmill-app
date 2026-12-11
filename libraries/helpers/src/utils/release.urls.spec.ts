@@ -56,10 +56,10 @@ describe('releaseUrlDestinationLabel', () => {
     ).toBe('r/selfhosted');
   });
 
-  it('labels a Warpcast permalink with its author', () => {
+  it('does not label a Warpcast permalink with its author', () => {
     expect(
       releaseUrlDestinationLabel('https://warpcast.com/alice/0xabc')
-    ).toBe('@alice');
+    ).toBeNull();
   });
 
   it('returns null when the URL does not encode a destination', () => {
