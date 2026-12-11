@@ -24,9 +24,10 @@ beforeEach(() => {
 });
 
 describe('DevToProvider comments capabilities', () => {
-  it('advertises likes as unsupported because Forem reactions are admin-only', () => {
+  it('advertises likes and replies as unsupported because Forem has no public write route', () => {
     const provider = new DevToProvider();
-    expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: false });
+    expect(provider.commentsCapabilities).toEqual({ read: true, reply: false, like: false });
+    expect(provider.replyToComment).toBeUndefined();
   });
 });
 

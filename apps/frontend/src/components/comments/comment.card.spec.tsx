@@ -100,6 +100,30 @@ describe('CommentCard', () => {
     expect(screen.getByText(/high/i)).toBeTruthy();
   });
 
+  it('shows the reply action when the provider supports comment replies', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canReply: true }}
+        onChanged={vi.fn()}
+        enableReply
+      />
+    );
+
+    expect(screen.getByText('Reply')).toBeTruthy();
+  });
+
+  it('hides the reply action when the provider does not support comment replies', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canReply: false }}
+        onChanged={vi.fn()}
+        enableReply
+      />
+    );
+
+    expect(screen.queryByText('Reply')).toBeNull();
+  });
+
   it('shows the like button when the provider supports comment likes', () => {
     render(
       <CommentCard

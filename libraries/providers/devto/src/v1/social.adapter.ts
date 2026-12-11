@@ -75,11 +75,12 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    // Forem's API only exposes reactions to platform admins
-    // (`ReactionPolicy#api?`) and its comment payloads carry the alphanumeric
-    // `id_code`, not the numeric id the reaction endpoint wants. Keep likes off
-    // until Forem supports reacting to comments through the public API.
-    return { read: true, reply: true, like: false };
+    // Forem's public API only exposes comments read methods and admin-only
+    // reactions. `POST /api/comments` is not an API route, and the comment
+    // payloads carry the alphanumeric `id_code` rather than the numeric id the
+    // reaction endpoint needs, so neither replies nor likes can work. Keep both
+    // off until Forem exposes supported write endpoints.
+    return { read: true, reply: false, like: false };
   }
 
   async fetchComments(
@@ -121,55 +122,6 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
       return { comments, nextCursor };
     } catch (err) {
       throw err;
-    }
-  }
-
-  async replyToComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    parentCommentId: string,
-    message: string,
-    integration: Integration
-  ): Promise<SocialCommentDTO> {
-    try {
-      const response = await this.fetch('https://dev.to/api/comments', {
-        method: 'POST',
-        headers: {
-          'api-key': accessToken,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          comment: {
-            body_markdown: message,
-            commentable_id: parseInt(postId, 10),
-            commentable_type: 'Article',
-            parent_id: parseInt(parentCommentId, 10),
-          },
-        }),
-      });
-      const data = await response.json() as any;
-
-      return {
-        platformCommentId: String(data.id_code),
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
     }
   }
 

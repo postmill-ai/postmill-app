@@ -85,12 +85,13 @@ const CommentItem: FC<{
   likeCount: number;
   likePending: boolean;
   canLike: boolean;
+  canReply: boolean;
   onLike: (comment: SocialComment, liked: boolean) => void;
   depth: number;
   postId: string;
   integrationName: string;
   mutate: () => void;
-}> = ({ comment, likedByMe, likeCount, likePending, canLike, onLike, depth, postId, integrationName, mutate }) => {
+}> = ({ comment, likedByMe, likeCount, likePending, canLike, canReply, onLike, depth, postId, integrationName, mutate }) => {
   const t = useT();
   const fetch = useFetch();
   const [replying, setReplying] = useState(false);
@@ -208,14 +209,16 @@ const CommentItem: FC<{
               {likeCount > 0 && likeCount}
             </button>
           )}
-          <button
-            type="button"
-            aria-label={t('reply_to_comment', 'Reply')}
-            onClick={() => setReplying(!replying)}
-            className="text-[11px] text-newTableText hover:text-textColor transition-colors"
-          >
-            {t('reply', 'Reply')}
-          </button>
+          {canReply && (
+            <button
+              type="button"
+              aria-label={t('reply_to_comment', 'Reply')}
+              onClick={() => setReplying(!replying)}
+              className="text-[11px] text-newTableText hover:text-textColor transition-colors"
+            >
+              {t('reply', 'Reply')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAssigning(!assigning)}
@@ -243,7 +246,7 @@ const CommentItem: FC<{
             </button>
           </div>
         )}
-        {replying && (
+        {replying && canReply && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}
@@ -271,6 +274,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
   const { data, error, isLoading, mutate } = useSocialComments(postId);
   const fetch = useFetch();
   const canLike = data?.canLike !== false;
+  const canReply = data?.canReply !== false;
 
   // Cursor pagination: page 1 comes from SWR; "load more" appends extra pages.
   const [extraPages, setExtraPages] = useState<{ comments: SocialComment[]; nextCursor?: string; nextCursorId?: string }[]>([]);
@@ -430,6 +434,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
           likeCount={override?.likeCount ?? comment.likeCount}
           likePending={!!pendingLikes[comment.id]}
           canLike={canLike}
+          canReply={canReply}
           onLike={handleLike}
           depth={depth}
           postId={postId}
