@@ -59,7 +59,7 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 `GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
 
-Each post's `releaseURL` contains the first destination's URL. When a post published to more than one destination (for example several subreddits), the complete list is also returned as `releaseURLs`; use that array instead of splitting `releaseURL` on commas.
+A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
 
 | Param | Description |
 |-------|-------------|
