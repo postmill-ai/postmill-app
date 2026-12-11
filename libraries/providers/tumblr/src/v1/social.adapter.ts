@@ -2,9 +2,9 @@ import {
   AuthTokenDetails, ChannelSetupDescriptor, ClientInformation, DeletePostDetails, PostDetails, PostResponse, SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 export class TumblrProvider extends SocialAbstract implements SocialProvider {
