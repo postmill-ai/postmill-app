@@ -500,48 +500,6 @@ pnpm exec prisma migrate diff \
 The `mastra_*` tables are created at runtime by the Mastra chat agent, outside the Prisma schema,
 so they always appear as out-of-schema drift — that is **expected noise**, not a real diff.
 
-## Verify a production deploy
-
-Run these checks on the host as the user that runs the backend (the `systemd --user` unit's user),
-from the deployed checkout. They are the checks that unit tests cannot cover: the render image is
-present for the deploying user, the backend reports a Sentry release, and the import-chunk validator
-works on the production Node runtime.
-
-1. **Tag backend Sentry events with the deployed revision.** In the backend unit's environment set
-   `SENTRY_RELEASE` to `$(git rev-parse HEAD)` (or the release tag, for example `v2.0.0`), then
-   reload and restart:
-
-   ```bash
-   systemctl --user daemon-reload
-   systemctl --user restart postmill-backend
-   ```
-
-   Unset means backend events carry no release.
-
-2. **Verify the deploy prerequisites.** The script checks the render image, the running backend's
-   `SENTRY_RELEASE`, and the import-chunk validator. It is read-only unless
-   `--build-render-image` is passed:
-
-   ```bash
-   node tools/release/verify-deploy.mjs \
-     --build-render-image \
-     --expect-sha "$(git rev-parse HEAD)"
-   ```
-
-   Expected output ends with `Deploy prerequisites verified.` Each failed check prints the command
-   or setting it needs. The import check exercises the same `ValidationPipe` options as
-   `apps/backend/src/main.ts` and the same 12 MiB character bound as the upload DTO; a stack
-   overflow is reported as a failure, never as a normal validation rejection.
-
-3. **Finish with the two end-to-end checks.** Trigger one Designer video export and confirm the job
-   completes without a render-image error, then run **Setup → Import** with an export archive over
-   3 MiB and confirm it finishes. Record the Node version, chunk size, and result in the release
-   ticket.
-
-> The script does not start a render, send a Sentry event, or touch the database. It reads
-> `/proc/<pid>/environ` for the backend unit; pass `--backend-pid` or `--env-file` when the backend
-> does not run under a `systemd --user` unit.
-
 ## Building from source
 
 If you prefer to build the container image locally:

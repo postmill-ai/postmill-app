@@ -40,7 +40,7 @@ local compute; without bounds a backlog can starve the host.
    podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .
    ```
    `node tools/release/verify-deploy.mjs --build-render-image` does the same build and verifies the
-   image is visible to that user; see [Verify a production deploy](./upgrading.md#verify-a-production-deploy).
+   image is visible to that user.
 2. Enable it:
    ```bash
    VIDEO_RENDER_PODMAN_ENABLED=true

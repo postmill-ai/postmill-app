@@ -117,7 +117,7 @@ export function usage() {
   return `Usage: node tools/release/verify-deploy.mjs [options]
 
 Options:
-  --build-render-image   Build the Podman render image if it is missing.
+  --build-render-image   Build (or rebuild) the Podman render image before checking it.
   --expect-sha <sha>     Fail unless SENTRY_RELEASE matches this git SHA/tag.
   --backend-pid <pid>    Backend PID to inspect (default: the user unit's MainPID).
   --backend-unit <unit>  systemd --user unit (default: ${DEFAULT_BACKEND_UNIT}).
@@ -277,17 +277,17 @@ async function checkRenderImage(options, deps) {
     };
   }
 
-  if (exists.status !== 0) {
-    if (!options.buildRenderImage) {
-      return {
-        status: 'fail',
-        detail:
-          `Render image ${image} is missing. Build it as the backend user:\n` +
-          `  podman build -f docker/Containerfile.render -t ${image} .\n` +
-          'or re-run this script with --build-render-image.',
-      };
-    }
+  if (exists.status !== 0 && !options.buildRenderImage) {
+    return {
+      status: 'fail',
+      detail:
+        `Render image ${image} is missing. Build it as the backend user:\n` +
+        `  podman build -f docker/Containerfile.render -t ${image} .\n` +
+        'or re-run this script with --build-render-image.',
+    };
+  }
 
+  if (exists.status !== 0 || options.buildRenderImage) {
     const build = deps.run('podman', ['build', '-f', 'docker/Containerfile.render', '-t', image, '.'], {
       cwd: deps.repoRoot,
     });
@@ -345,10 +345,22 @@ function resolveBackendEnv(options, deps) {
     }
   }
 
+  const envFile = join(deps.repoRoot, '.env');
+  let fileEnv = {};
+  let envFileRead = false;
+  try {
+    fileEnv = parseEnvBlock(deps.readFile(envFile));
+    envFileRead = true;
+  } catch {
+    // No readable repo .env; the process environment is the only source.
+  }
+
   return {
-    source: `/proc/${pid}/environ`,
+    source: envFileRead ? `/proc/${pid}/environ + ${envFile}` : `/proc/${pid}/environ`,
     pid: Number(pid),
-    env: parseEnvBlock(deps.readFile(`/proc/${pid}/environ`)),
+    // dotenv does not override the process environment, and dotenv-cli spawns
+    // node as a child, so values loaded from .env never appear in /proc.
+    env: { ...fileEnv, ...parseEnvBlock(deps.readFile(`/proc/${pid}/environ`)) },
   };
 }
 
@@ -408,13 +420,20 @@ async function checkImportChunks(options, deps) {
     for (const testCase of buildImportChunkCases(maxLength)) {
       try {
         await pipe.transform({ offset: 0, data: testCase.data }, meta);
-        results.push({ ...testCase, outcome: 'accept' });
+        results.push({
+          name: testCase.name,
+          expect: testCase.expect,
+          length: testCase.data.length,
+          outcome: 'accept',
+        });
       } catch (error) {
         const message = error?.message ?? String(error);
         const stackOverflow =
           error?.constructor?.name === 'RangeError' && /Maximum call stack/i.test(message);
         results.push({
-          ...testCase,
+          name: testCase.name,
+          expect: testCase.expect,
+          length: testCase.data.length,
           outcome: stackOverflow ? 'stack-overflow' : 'reject',
           message: stackOverflow ? 'RangeError: Maximum call stack size exceeded (would be a 500)' : undefined,
         });

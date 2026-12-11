@@ -170,6 +170,51 @@ test('verifyDeploy fails when the render image is missing and no build was reque
   assert.match(summary.checks.render.detail, /podman build/);
 });
 
+test('verifyDeploy rebuilds an existing render image when asked', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 0,
+    stdout: 'deadbeefcafe|2026-12-11T00:00:00Z|1234\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), buildRenderImage: true, skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
+});
+
+test('verifyDeploy lets the process environment override repo .env values', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/srv/apps/postmill/postmill-app/.env',
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=old\n',
+  );
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0SENTRY_RELEASE=abc123\0');
+  deps.responses.set('systemctl --user show -p MainPID --value postmill-backend.service', () => ({
+    status: 0,
+    stdout: '4321\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.sentry.status, 'pass');
+  assert.equal(summary.checks.sentry.release, 'abc123');
+  assert.match(summary.checks.sentry.source, /\/proc\/4321\/environ/);
+  assert.match(summary.checks.sentry.source, /\/\.env$/);
+});
+
 test('verifyDeploy builds a missing render image only when asked', async () => {
   const deps = fakeDeps();
   deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
