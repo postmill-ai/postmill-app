@@ -4876,6 +4876,7 @@
   "select_type": "اختيار النوع",
   "select_channel": "اختيار القناة",
   "select_template": "اختيار القالب",
+  "all_provider_accounts_already_connected": "جميع الحسابات المتاحة متصلة بالفعل.",
   "select_list": "اختيار القائمة",
   "select_board": "اختيار اللوحة",
   "select_forum": "اختيار المنتدى",

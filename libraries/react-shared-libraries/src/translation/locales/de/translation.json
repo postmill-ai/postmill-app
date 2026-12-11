@@ -4844,6 +4844,7 @@
   "select_type": "Typ auswählen",
   "select_channel": "Kanal auswählen",
   "select_template": "Vorlage auswählen",
+  "all_provider_accounts_already_connected": "Alle verfügbaren Konten sind bereits verbunden.",
   "select_list": "Liste auswählen",
   "select_board": "Pinnwand auswählen",
   "select_forum": "Forum auswählen",

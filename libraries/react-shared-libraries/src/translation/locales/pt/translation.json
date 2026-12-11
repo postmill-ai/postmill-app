@@ -4849,6 +4849,7 @@
   "select_type": "Selecionar tipo",
   "select_channel": "Selecionar canal",
   "select_template": "Selecionar modelo",
+  "all_provider_accounts_already_connected": "Todas as contas disponíveis já estão conectadas.",
   "select_list": "Selecionar lista",
   "select_board": "Selecionar quadro",
   "select_forum": "Selecionar fórum",
