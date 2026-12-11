@@ -699,6 +699,7 @@
   "billing_hosted_description": "سيتم نقلك إلى {{provider}} للموافقة على الاشتراك ثم إعادتك إلى هنا.",
   "billing_continue_with_provider": "المتابعة عبر {{provider}}",
   "billing_native_only": "تُدار اشتراكات هذا النشر عبر متجر تطبيقات الهاتف.",
+  "billing_managed_by_admin": "تتم إدارته من قِبل المسؤول لديك",
   "billing_managed_by_store": "يُدار اشتراكك عبر متجر التطبيقات على هاتفك.",
   "billing_manage_in_store": "إدارة الاشتراك",
   "billing_resubscribe_after_end": "يمكنك الاشتراك مجددًا بعد انتهاء الفترة الحالية.",

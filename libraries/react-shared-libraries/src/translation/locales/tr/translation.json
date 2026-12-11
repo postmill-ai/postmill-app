@@ -687,6 +687,7 @@
   "billing_hosted_description": "Aboneliği onaylamak için {{provider}} sayfasına yönlendirilecek ve ardından buraya geri getirileceksiniz.",
   "billing_continue_with_provider": "{{provider}} ile devam et",
   "billing_native_only": "Bu kurulumdaki abonelikler mobil uygulama mağazası üzerinden yönetilir.",
+  "billing_managed_by_admin": "Yöneticiniz tarafından yönetiliyor",
   "billing_managed_by_store": "Aboneliğiniz telefonunuzdaki uygulama mağazası üzerinden yönetiliyor.",
   "billing_manage_in_store": "Aboneliği yönet",
   "billing_resubscribe_after_end": "Mevcut dönem sona erdiğinde yeniden abone olabilirsiniz.",
