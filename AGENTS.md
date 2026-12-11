@@ -233,8 +233,8 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   without renewal; legacy exp-less session tokens are rejected. Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
   rejected.
-  `POST /enterprise/create-user`, `/enterprise/url`, and `/enterprise/delete-channel` use only
-  a separate `ENTERPRISE_PROVISIONING_SECRET`, require
+  `POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and
+  `POST /public/modify-subscription` use only a separate `ENTERPRISE_PROVISIONING_SECRET`, require
   `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.
   IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
