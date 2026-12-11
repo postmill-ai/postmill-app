@@ -116,6 +116,15 @@ export interface FindFreeDateTimeOptions {
   timezone?: string;
 }
 
+export interface CreatePostOptions {
+  /**
+   * Campaign copy only: drop a media item that no longer resolves to an owned
+   * File row instead of failing the whole draft. Callers that write a post
+   * from user input must not set this.
+   */
+  onUnresolvedMedia?: (item: any) => void;
+}
+
 const LEGACY_POSTING_TIMES = [120, 400, 700];
 const LOCAL_DAYTIME_POSTING_TIMES = [560, 850, 1140];
 
@@ -646,8 +655,17 @@ export class PostsService {
    * Resolve a client-supplied media item to an owned File row or an absolute
    * http(s) URL. A path that does not resolve to the caller's organization is
    * rejected — never read a filesystem path straight from the request body.
+   *
+   * `onUnresolvedMedia` is only supplied by the campaign-copy flow: a draft
+   * whose file was permanently deleted must still be copied, without that
+   * image, instead of being dropped silently. Every other caller omits it and
+   * keeps the strict 400.
    */
-  private async _resolveOwnedMedia(orgId: string, item: any) {
+  private async _resolveOwnedMedia(
+    orgId: string,
+    item: any,
+    onUnresolvedMedia?: (item: any) => void
+  ) {
     const rawPath = typeof item?.path === 'string' ? item.path : '';
     const fileId = typeof item?.id === 'string' ? item.id : '';
 
@@ -670,7 +688,7 @@ export class PostsService {
           if (file?.path) {
             return this._mediaFromFile(item, file);
           }
-          throw this._mediaNotOwnedError();
+          return this._unresolvedMedia(item, onUnresolvedMedia);
         }
       }
       return { ...item, path: rawPath, url: rawPath };
@@ -683,6 +701,17 @@ export class PostsService {
       }
     }
 
+    return this._unresolvedMedia(item, onUnresolvedMedia);
+  }
+
+  private _unresolvedMedia(
+    item: any,
+    onUnresolvedMedia?: (item: any) => void
+  ) {
+    if (onUnresolvedMedia) {
+      onUnresolvedMedia(item);
+      return null;
+    }
     throw this._mediaNotOwnedError();
   }
 
@@ -1477,7 +1506,8 @@ export class PostsService {
     orgId: string,
     body: CreatePostDto,
     creationMethod: CreationMethod,
-    createdById?: string
+    createdById?: string,
+    options?: CreatePostOptions
   ): Promise<any[]> {
     if (body.type === 'schedule' || body.type === 'now') {
       const existingPostIds = billingEnabled()
@@ -1518,11 +1548,17 @@ export class PostsService {
         post.value = await Promise.all(
           post.value.map(async (value) => ({
             ...value,
-            image: await Promise.all(
-              (value.image || []).map((item) =>
-                this._resolveOwnedMedia(orgId, item)
+            image: (
+              await Promise.all(
+                (value.image || []).map((item) =>
+                  this._resolveOwnedMedia(
+                    orgId,
+                    item,
+                    options?.onUnresolvedMedia
+                  )
+                )
               )
-            ),
+            ).filter(Boolean),
           }))
         );
       }

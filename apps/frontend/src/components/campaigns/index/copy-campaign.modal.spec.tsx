@@ -26,7 +26,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
+  useT: () => (_key: string, fallback?: string, options?: { count?: number }) =>
+    options?.count === undefined
+      ? fallback || _key
+      : (fallback || _key).replace('{{count}}', String(options.count)),
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -220,5 +223,57 @@ describe('CopyCampaignModal', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/campaigns/campaign-1/copy');
     expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copied-id');
     expect(h.closeAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when drafts were copied without media that no longer exists', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 2 }),
+    });
+
+    render(
+      <CopyCampaignModal
+        campaignId="campaign-1"
+        name="Launch"
+        onDone={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith(
+        '2 drafts were copied without images that no longer exist',
+        'warning'
+      )
+    );
+    expect(toastShow).toHaveBeenCalledWith('Campaign copied', 'success');
+    expect(push).toHaveBeenCalledWith('/campaigns/copy-1');
+    expect(closeAll).toHaveBeenCalled();
+  });
+
+  it('does not warn when every draft kept its media', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 0 }),
+    });
+
+    render(
+      <CopyCampaignModal
+        campaignId="campaign-1"
+        name="Launch"
+        onDone={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith('/campaigns/copy-1')
+    );
+    expect(toastShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('copied without images'),
+      'warning'
+    );
   });
 });
