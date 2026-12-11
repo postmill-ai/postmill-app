@@ -213,6 +213,60 @@ describe('DiscourseProvider', () => {
     });
   });
 
+  it('replies to the previous post for later thread follow-ups', async () => {
+    undiciFetchMock
+      .mockResolvedValueOnce(jsonResponse({ id: 60, post_number: 2 }))
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 61, topic_id: 42, topic_slug: 'hello-world-this-is-a-topic', post_number: 3 })
+      );
+
+    const responses = await provider.comment(
+      '1',
+      '42',
+      '60',
+      '',
+      [{ id: 'comment-2', message: 'nested reply', settings: {} }],
+      integration
+    );
+
+    const [lookupUrl, lookupInit] = undiciFetchMock.mock.calls[0];
+    expect(lookupUrl).toBe('https://forum.example.com/posts/60.json');
+    expect(lookupInit.headers['Api-Key']).toBe('discourse-api-key');
+
+    const [createUrl, createInit] = undiciFetchMock.mock.calls[1];
+    expect(createUrl).toBe('https://forum.example.com/posts.json');
+    expect(JSON.parse(createInit.body)).toEqual({
+      topic_id: 42,
+      raw: 'nested reply',
+      reply_to_post_number: 2,
+    });
+    expect(responses[0]).toMatchObject({
+      id: 'comment-2',
+      postId: '61',
+      releaseURL: 'https://forum.example.com/t/hello-world-this-is-a-topic/42/3',
+    });
+  });
+
+  it('does not create the reply when the previous post lookup fails', async () => {
+    undiciFetchMock.mockResolvedValueOnce(
+      jsonResponse({ errors: ['The requested URL or resource could not be found.'] }, 404)
+    );
+
+    await expect(
+      provider.comment(
+        '1',
+        '42',
+        '60',
+        '',
+        [{ id: 'comment-2', message: 'nested reply', settings: {} }],
+        integration
+      )
+    ).rejects.toBeInstanceOf(BadBodyError);
+
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    expect(undiciFetchMock.mock.calls[0][0]).toBe('https://forum.example.com/posts/60.json');
+  });
+
   it('maps a 403 response to a refresh-token (reconnect) error', async () => {
     undiciFetchMock.mockResolvedValue(
       jsonResponse({ errors: ['You are not permitted to view the requested resource.'] }, 403)
