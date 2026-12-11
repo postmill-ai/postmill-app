@@ -238,6 +238,50 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('comment() — thread follow-ups', () => {
+    const comment = (lastCommentId?: string) =>
+      provider.comment(
+        'igId',
+        'POST_1',
+        lastCommentId,
+        'access___user',
+        [{ id: 'local-1', message: 'follow-up', settings: {} } as any],
+        {} as Integration
+      );
+
+    it('starts a comment on the post for the first follow-up', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/comments?')) {
+          return jsonResponse({ id: 'COMMENT_1' });
+        }
+        return jsonResponse({ permalink: 'https://www.instagram.com/p/abc/' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const [response] = await comment();
+
+      expect(undiciFetch.mock.calls[0][0]).toContain('/POST_1/comments?message=');
+      expect(response.postId).toBe('COMMENT_1');
+    });
+
+    it('replies to the previous comment when lastCommentId is set', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/replies?')) {
+          return jsonResponse({ id: 'COMMENT_2' });
+        }
+        return jsonResponse({ permalink: 'https://www.instagram.com/p/abc/' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const [response] = await comment('COMMENT_1');
+
+      expect(undiciFetch.mock.calls[0][0]).toContain(
+        '/COMMENT_1/replies?message='
+      );
+      expect(response.postId).toBe('COMMENT_2');
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 
