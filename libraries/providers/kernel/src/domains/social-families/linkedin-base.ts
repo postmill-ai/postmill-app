@@ -747,10 +747,16 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     post: PostDetails,
     parentPostId: string,
-    type: 'company' | 'personal'
+    type: 'company' | 'personal',
+    parentCommentId?: string
   ): Promise<string> {
     const actor =
       type === 'personal' ? `urn:li:person:${id}` : `urn:li:organization:${id}`;
+    const parentComment = parentCommentId
+      ? parentCommentId.startsWith('urn:li:comment:')
+        ? parentCommentId
+        : `urn:li:comment:(${parentPostId},${parentCommentId})`
+      : undefined;
 
     const response = await this.fetch(
       `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
@@ -767,6 +773,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         body: JSON.stringify({
           actor,
           object: parentPostId,
+          ...(parentComment ? { parentComment } : {}),
           message: {
             text: this.fixText(post.message),
           },
@@ -889,7 +896,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       accessToken,
       commentPost,
       postId,
-      type
+      type,
+      lastCommentId
     );
 
     return [

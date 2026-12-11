@@ -24,6 +24,61 @@ describe('LinkedinProvider.fetchComments', () => {
   });
 });
 
+describe('LinkedinProvider.comment', () => {
+  const postId = 'urn:li:post:abc';
+  const post = [{ id: 'local-1', message: 'follow-up', settings: {} }] as any;
+
+  it('creates a top-level comment for the first follow-up', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'x-restli-id': 'comment-1' },
+      }),
+    );
+
+    const [response] = await provider.comment(
+      'person-1',
+      postId,
+      undefined,
+      'token',
+      post,
+      {} as any,
+    );
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.object).toBe(postId);
+    expect(body.parentComment).toBeUndefined();
+    expect(response.postId).toBe('comment-1');
+  });
+
+  it('replies to the previous comment with its composite URN', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'x-restli-id': 'comment-2' },
+      }),
+    );
+
+    const [response] = await provider.comment(
+      'person-1',
+      postId,
+      'comment-1',
+      'token',
+      post,
+      {} as any,
+    );
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.object).toBe(postId);
+    expect(body.parentComment).toBe(
+      'urn:li:comment:(urn:li:post:abc,comment-1)',
+    );
+    expect(response.postId).toBe('comment-2');
+  });
+});
+
 describe('LinkedinProvider comment creation IDs', () => {
   const parentUrn = 'urn:li:share:parent';
   const integration = {
