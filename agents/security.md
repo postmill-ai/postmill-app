@@ -351,10 +351,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - The env path is **live, per-request, presence-based, never persisted** to a tenant
   row — and **channels only**. AI, short-link, and other provider domains get NO env
   fallback (their creds come from encrypted org config rows via the kernel).
-- CI guard: `tools/security/check-provider-credentials.mjs` scans both the
-  `libraries/nestjs-libraries/src/integrations/social` shims and the real
-  `libraries/providers/*/src/*social.adapter.ts` implementations for credential env
-  reads, and enforces the short-link no-`process.env`/no-bare-`fetch()` rules.
+- CI guard: `tools/security/check-provider-credentials.mjs` scans the
+  `libraries/nestjs-libraries/src/integrations/social` shims, the shared social
+  base classes in `libraries/providers/kernel/src/domains/social-families`, and
+  every social provider package's full `src/**/*.ts` surface (helper files
+  included; `auth.adapter.ts`/`comms.adapter.ts` are other domains and exempt)
+  for credential env reads, and enforces the short-link
+  no-`process.env`/no-bare-`fetch()` rules.
   Tests: `node --test tools/security/check-provider-credentials.test.mjs`.
 
 ## Inbound comms webhooks — signed, token-routed, uniform 404

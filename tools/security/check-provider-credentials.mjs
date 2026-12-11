@@ -10,9 +10,10 @@
  * checks nothing, so this script scans both surfaces.
  *
  * Checks:
- *   social          — social adapters must not read channel credential env vars
- *                     or use `getEnvOr()`. Credentials come from the org config
- *                     or the platform env app resolved by IntegrationManager.
+ *   social          — social provider code must not read channel credential env
+ *                     vars or use `getEnvOr()`. Credentials come from the org
+ *                     config or the platform env app resolved by
+ *                     IntegrationManager.
  *   shortlink-env   — short-link adapters must not read `process.env` at all
  *                     (short links have no env fallback).
  *   shortlink-fetch — short-link adapters must use the injected safe fetch,
@@ -47,6 +48,14 @@ const SHORTLINK_SHIM_DIR = join(
   'adapters'
 );
 const PROVIDERS_DIR = join('libraries', 'providers');
+const SOCIAL_FAMILIES_DIR = join(
+  'libraries',
+  'providers',
+  'kernel',
+  'src',
+  'domains',
+  'social-families'
+);
 
 // Keep in sync with CHANNEL_ENV_MAPPINGS in
 // libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts.
@@ -112,6 +121,11 @@ const IDENTITY_COMPARISON_ALLOWED = new Map([
 
 const SOCIAL_ADAPTER = 'social.adapter.ts';
 const SHORTLINK_ADAPTER = 'shortlink.adapter.ts';
+// Provider packages also contain other domains' adapters. Auth legitimately
+// bootstraps from env (platform OAuth apps), and comms bots have their own
+// reviewed env exception, so neither is part of the social surface.
+const NON_SOCIAL_ADAPTERS = ['/auth.adapter.ts', '/comms.adapter.ts'];
+const SPEC_FILE = /\.(spec|test)\.ts$/;
 
 const CHECKS = new Set(['social', 'shortlink-env', 'shortlink-fetch', 'all']);
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
@@ -139,11 +153,29 @@ function typescriptFiles(root, dir) {
   return walk(join(root, dir)).filter((file) => file.endsWith('.ts'));
 }
 
-// Social adapters: the old shim directory plus every provider's social adapter.
+// Social code: the old shim directory, the shared social base classes, and every
+// provider package that ships a social adapter. Scanning the whole package (not
+// just <name>.social.adapter.ts) catches helpers and sibling files such as
+// `hashnode.tags.ts` or `x/metadata.ts`.
 function socialFiles(root) {
+  const packages = new Set(
+    filesNamed(root, PROVIDERS_DIR, SOCIAL_ADAPTER).map((file) =>
+      relative(join(root, PROVIDERS_DIR), file).split(/[\\/]/)[0]
+    )
+  );
+  const packageFiles = [...packages].flatMap((name) =>
+    typescriptFiles(root, join(PROVIDERS_DIR, name, 'src')).filter(
+      (file) =>
+        !SPEC_FILE.test(file) &&
+        !NON_SOCIAL_ADAPTERS.some((suffix) => file.endsWith(suffix))
+    )
+  );
   return [
     ...typescriptFiles(root, SOCIAL_SHIM_DIR),
-    ...filesNamed(root, PROVIDERS_DIR, SOCIAL_ADAPTER),
+    ...typescriptFiles(root, SOCIAL_FAMILIES_DIR).filter(
+      (file) => !SPEC_FILE.test(file)
+    ),
+    ...packageFiles,
   ];
 }
 
@@ -170,7 +202,11 @@ function isAllowedIdentityComparison(root, file, variable, line) {
   const relativePath = relative(root, file).split('\\').join('/');
   if (!relativePath.endsWith(expectedPath)) return false;
   const read = `process\\.env\\.${escapeRegExp(variable)}(?![A-Za-z0-9_])`;
-  return new RegExp(`(?:===|!==)\\s*${read}|${read}\\s*(?:===|!==)`).test(line);
+  const compared = new RegExp(`(?:===|!==)\\s*${read}|${read}\\s*(?:===|!==)`, 'g');
+  if (!compared.test(line)) return false;
+  // Every occurrence on the line must be one side of a comparison. A read left
+  // over after removing the compared ones is being used as a credential.
+  return !new RegExp(read).test(line.replace(compared, ''));
 }
 
 function findSocialViolations(root) {

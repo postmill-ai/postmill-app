@@ -26,6 +26,10 @@ const SHORTLINK_ADAPTER =
   'libraries/providers/dub/src/v1/shortlink.adapter.ts';
 const AUTH_ADAPTER =
   'libraries/providers/linkedin/src/v1/auth.adapter.ts';
+const SOCIAL_HELPER =
+  'libraries/providers/x/src/v1/x.helpers.ts';
+const SOCIAL_FAMILY_BASE =
+  'libraries/providers/kernel/src/domains/social-families/linkedin-base.ts';
 
 function fixture(files) {
   const root = mkdtempSync(join(tmpdir(), 'postmill-provider-gate-'));
@@ -98,6 +102,35 @@ test('fails on a probe channel env read in the old shim directory', () => {
   );
 });
 
+test('fails on a probe channel env read in a provider helper file', () => {
+  withFixture(
+    {
+      [SOCIAL_ADAPTER]: "const key = clientInformation?.client_id || '';\n",
+      [SOCIAL_HELPER]: 'const key = process.env.X_API_KEY;\n',
+    },
+    (root) => {
+      const result = run(root, 'social');
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /x\.helpers\.ts:1:/);
+      assert.match(result.stderr, /process\.env\.X_API_KEY must not be read/);
+    }
+  );
+});
+
+test('fails on a probe channel env read in a shared social base class', () => {
+  withFixture(
+    {
+      [SOCIAL_FAMILY_BASE]: "const id = process.env.LINKEDIN_CLIENT_ID || '';\n",
+    },
+    (root) => {
+      const result = run(root, 'social');
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /linkedin-base\.ts:1:/);
+      assert.match(result.stderr, /process\.env\.LINKEDIN_CLIENT_ID must not be read/);
+    }
+  );
+});
+
 test('fails on getEnvOr() in a provider social adapter', () => {
   withFixture(
     {
@@ -155,6 +188,20 @@ test('still fails when Telegram reads the token as a credential', () => {
   withFixture(
     {
       [TELEGRAM_ADAPTER]: "const bot = createBot(process.env.TELEGRAM_TOKEN);\n",
+    },
+    (root) => {
+      const result = run(root, 'social');
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /process\.env\.TELEGRAM_TOKEN must not be read/);
+    }
+  );
+});
+
+test('fails when an exempted token read is also used as a credential on the same line', () => {
+  withFixture(
+    {
+      [TELEGRAM_ADAPTER]:
+        'const t = token === process.env.TELEGRAM_TOKEN ? process.env.TELEGRAM_TOKEN : token;\n',
     },
     (root) => {
       const result = run(root, 'social');
