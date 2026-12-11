@@ -26,7 +26,10 @@ import WebSocket from 'ws';
 import { Logger } from '@nestjs/common';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 
 
 import { metadata as providerMetadata } from './metadata';
@@ -200,9 +203,12 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   }
 
   private async uploadFileToReddit(accessToken: string, path: string) {
-    const mimeType = lookup(path);
+    // mime-types looks at the extension of the whole string, so a media URL
+    // with a query string would fall back to application/octet-stream.
+    const mediaPath = stripUrlQuery(path);
+    const mimeType = lookup(mediaPath);
     const formData = new FormData();
-    formData.append('filepath', path.split('/').pop());
+    formData.append('filepath', mediaPath.split('/').pop());
     formData.append('mimetype', mimeType || 'application/octet-stream');
 
     const {
