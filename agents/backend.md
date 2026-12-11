@@ -263,6 +263,9 @@ Invariants:
      catches **`HttpForbiddenException`** only.
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
   `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `BadBodyError` (the connected platform rejected the request
+  body — bad content, or a like/reply permission error) to a quiet **422** carrying only the
+  provider's sanitized message, never the raw upstream/request body and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
