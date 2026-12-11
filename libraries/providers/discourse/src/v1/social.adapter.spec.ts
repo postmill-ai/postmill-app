@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { DiscourseProvider } from './social.adapter';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { PROVIDER_CAPABILITIES, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: {
@@ -226,5 +226,18 @@ describe('DiscourseProvider', () => {
         integration
       )
     ).rejects.toBeInstanceOf(RefreshTokenError);
+  });
+});
+
+describe('DiscourseProvider capability matrix', () => {
+  it('keeps the comments flag consistent with the adapter comment surface', () => {
+    // Discourse posts replies into a topic via comment(), but never implements
+    // fetchComments/replyToComment, so the comments inbox is not supported.
+    const provider = new DiscourseProvider();
+    expect(provider.commentsCapabilities.read).toBe(false);
+    expect(PROVIDER_CAPABILITIES['discourse'].comments).toBe(false);
+    expect(PROVIDER_CAPABILITIES['discourse'].comments).toBe(
+      provider.commentsCapabilities.read
+    );
   });
 });
