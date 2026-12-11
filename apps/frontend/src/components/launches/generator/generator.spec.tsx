@@ -106,4 +106,21 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     expect(showMock).not.toHaveBeenCalled();
     expect(pushMock.mock.calls[0][0]).toContain('/posts/post?');
   });
+
+  it('carries generated pictures into the composer navigation', async () => {
+    const reader = makeReader([
+      '{"name":"post-time","data":{"output":{"content":[{"content":"hello","image":{"id":"file-1","name":"gen.png","path":"/uploads/gen.png"}}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalled());
+    const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
+    expect(url.searchParams.get('content')).toBe(
+      encodeURIComponent('H\nhello')
+    );
+    expect(url.searchParams.get('image')).toBe('file-1');
+  });
 });
