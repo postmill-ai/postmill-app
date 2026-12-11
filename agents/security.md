@@ -8,7 +8,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - **Never read `OPENAI_API_KEY` or any env AI key as a tenant fallback.** Why: a
   deployment's env key must never be silently billed/used as a tenant's AI. Enforcement:
-  `AIModelProvider._resolveConfig` throws `AI_NOT_CONFIGURED_MESSAGE` when
+  `AIModelProvider._resolveConfig` throws the typed `AiNotConfiguredError` (message
+  `AI_NOT_CONFIGURED_MESSAGE`, `libraries/nestjs-libraries/src/ai/governance/errors.ts`) when
   `OrgAiSettingsService.getActiveProvider(orgId)` returns null —
   `libraries/nestjs-libraries/src/ai/ai-model.provider.ts:241-248` (comment: the
   pre-v3.6.0 env-`OPENAI_API_KEY` fallback was removed in v3.6.3).

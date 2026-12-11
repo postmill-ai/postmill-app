@@ -38,6 +38,12 @@ const humanizeAiError = (
   if (providerError) {
     return providerErrorToastText(t, providerError);
   }
+  if (body?.error === 'BudgetExceeded') {
+    return t(
+      'ai_budget_exceeded',
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+  }
   if (status === 429) {
     const message = body?.message || body?.error;
     return t('ai_rate_limited', 'Rate limited: {{message}}', {
@@ -57,10 +63,19 @@ const humanizeAiError = (
           'AI request blocked by content guardrail.'
         );
   }
-  if (status === 422 || body?.error === 'CapabilityNotAvailable') {
-    return t(
-      'ai_comment_drafting_unavailable',
-      'AI comment drafting is not available on this provider.'
+  if (
+    status === 422 ||
+    status === 409 ||
+    body?.error === 'CapabilityNotAvailable'
+  ) {
+    // 422 also carries "configure AI"; prefer the server's own explanation.
+    const message = typeof body?.message === 'string' ? body.message.trim() : '';
+    return (
+      message ||
+      t(
+        'ai_comment_drafting_unavailable',
+        'AI comment drafting is not available on this provider.'
+      )
     );
   }
   if (status === 402) {

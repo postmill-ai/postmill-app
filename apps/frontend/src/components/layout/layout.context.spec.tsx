@@ -142,6 +142,17 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).not.toHaveBeenCalled();
     expect(result).toBe(true);
   });
+
+  it('does not toast the rate-limit warning for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/hashtags',
+      {},
+      makeResponse(429, {}, { error: 'BudgetExceeded', message: 'org_budget_exceeded' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
 });
 
 describe('LayoutContext afterRequest — payment required', () => {

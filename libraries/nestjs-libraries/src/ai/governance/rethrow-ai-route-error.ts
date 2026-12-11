@@ -1,4 +1,5 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { DefaultNotConfiguredError } from '../defaults/defaults.errors';
 import {
   AiNotConfiguredError,
   BudgetExceeded,
@@ -6,6 +7,8 @@ import {
   GuardrailViolation,
 } from './errors';
 import { rethrowProviderError } from './rethrow-provider-error';
+
+const logger = new Logger('AiRouteError');
 
 /**
  * Shared catch-all for user-facing AI routes.
@@ -56,10 +59,21 @@ export function rethrowAiRouteError(
     );
   }
 
-  if (err instanceof CapabilityNotAvailable) {
-    // Keep in step with the media-operation mapping in ai-user.controller.
-    throw new HttpException(err.message, HttpStatus.SERVICE_UNAVAILABLE);
+  if (
+    err instanceof CapabilityNotAvailable ||
+    err instanceof DefaultNotConfiguredError
+  ) {
+    // Org-state, not an app failure: answer 409 like MediaCapabilityFilter.
+    // A 5xx here would still be captured by SentryReportFilter (>= 500).
+    throw new HttpException(err.message, HttpStatus.CONFLICT);
   }
+
+  // Make the root cause visible to self-hosters without a Sentry DSN: the
+  // backstop filter only logs this wrapper's message and stack.
+  logger.error(
+    `${unavailableMessage}: ${err instanceof Error ? err.message : String(err)}`,
+    err instanceof Error ? err.stack : undefined,
+  );
 
   throw new HttpException(unavailableMessage, HttpStatus.INTERNAL_SERVER_ERROR, {
     cause: err instanceof Error ? err : new Error(String(err)),

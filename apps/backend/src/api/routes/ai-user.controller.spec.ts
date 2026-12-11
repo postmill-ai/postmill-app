@@ -368,7 +368,7 @@ describe('AiUserController', () => {
       );
     });
 
-    it('maps CapabilityNotAvailable → 503 with real message', async () => {
+    it('maps CapabilityNotAvailable → 409 with real message', async () => {
       (mediaService.generateImage as any).mockRejectedValueOnce(
         new CapabilityNotAvailable('Image generation is not available', 'image'),
       );
@@ -376,7 +376,7 @@ describe('AiUserController', () => {
         controller.createMediaJob(mockOrg, mockUser, { operation: 'image', prompt: 'x' }),
       ).rejects.toThrow(
         expect.objectContaining({
-          status: HttpStatus.SERVICE_UNAVAILABLE,
+          status: HttpStatus.CONFLICT,
           message: 'Image generation is not available',
         }),
       );
@@ -573,7 +573,7 @@ describe('AiUserController', () => {
       [
         'CapabilityNotAvailable',
         () => new CapabilityNotAvailable('Embeddings are not available', 'embedding'),
-        HttpStatus.SERVICE_UNAVAILABLE,
+        HttpStatus.CONFLICT,
       ],
       [
         'GuardrailViolation',

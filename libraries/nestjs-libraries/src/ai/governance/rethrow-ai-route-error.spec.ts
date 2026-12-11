@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { DefaultNotConfiguredError } from '../defaults/defaults.errors';
 import {
   AiNotConfiguredError,
   BudgetExceeded,
@@ -60,11 +66,20 @@ describe('rethrowAiRouteError', () => {
     expect(result.getStatus()).toBe(HttpStatus.FORBIDDEN);
   });
 
-  it('maps CapabilityNotAvailable to 503', () => {
+  it('maps CapabilityNotAvailable to 409 with its message', () => {
     const result = capture(
       new CapabilityNotAvailable('No embedding model', 'embedding'),
     ) as HttpException;
-    expect(result.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(result.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect(result.message).toBe('No embedding model');
+  });
+
+  it('maps DefaultNotConfiguredError to 409 with its message', () => {
+    const result = capture(
+      new DefaultNotConfiguredError('vision'),
+    ) as HttpException;
+    expect(result.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect(result.message).toBe('No default configured for category: vision');
   });
 
   it('keeps only real failures as 500 and attaches the cause', () => {
@@ -73,5 +88,20 @@ describe('rethrowAiRouteError', () => {
 
     expect(result.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
     expect(result.cause).toBe(rootCause);
+  });
+
+  it('logs the root cause of a real failure', () => {
+    const errorSpy = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
+    const rootCause = new Error('database exploded');
+
+    capture(rootCause);
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Thing is temporarily unavailable: database exploded'),
+      expect.stringContaining('database exploded'),
+    );
+    errorSpy.mockRestore();
   });
 });

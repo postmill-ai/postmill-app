@@ -156,6 +156,14 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressRateLimitToast) {
           return true;
         }
+        // An exhausted AI budget is a 429 too, but it is an org-state answer
+        // with its own message — not throttling. The component renders it.
+        const budgetExceeded = await response
+          .clone()
+          .json()
+          .then((body: any) => body?.error === 'BudgetExceeded')
+          .catch(() => false);
+        if (budgetExceeded) return true;
         const now = Date.now();
         if (now - lastRateLimitToastAt > RATE_LIMIT_TOAST_WINDOW_MS) {
           lastRateLimitToastAt = now;
