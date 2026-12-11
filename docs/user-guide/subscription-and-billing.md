@@ -56,7 +56,8 @@ Add-ons are managed from Settings → Subscription and are available only when y
 billed through Stripe (PayPal and the app stores have no add-on packs). Pack sizes are configured server-side and
 mirrored to the frontend via `NEXT_PUBLIC_*` variables. Add-ons survive a plan downgrade — if you
 move to a lower plan, excess channels and seats are only pruned down to what your new plan plus
-your active add-on packs allow. Add-ons are not available to organizations on lifetime plans.
+your active add-on packs allow. Add-ons are not available to organizations on lifetime or
+admin-granted (manual) plans, or organizations without a subscription.
 
 ### Managing your subscription
 

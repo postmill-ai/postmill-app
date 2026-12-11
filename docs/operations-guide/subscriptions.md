@@ -238,9 +238,10 @@ Operational notes:
 - **Downgrades:** when a plan downgrade prunes excess channels/team seats, it prunes to the
   org's **effective** limits (new plan + surviving add-on packs + overrides) — add-ons survive a
   downgrade.
-- **Lifetime orgs:** organizations on a lifetime code cannot purchase add-ons (the UI hides the
-  section and the backend rejects the purchase) — they have no base Stripe subscription for
-  add-on items to ride on.
+- **Lifetime, manual, and never-subscribed orgs:** organizations on a lifetime code, with an
+  admin-granted (manual) subscription, or with no subscription at all cannot purchase add-ons (the
+  UI hides the section and the backend rejects the purchase) — they have no base Stripe
+  subscription for add-on items to ride on, and no local row to hold the add-on capacity.
 
 ### Manual overrides
 
