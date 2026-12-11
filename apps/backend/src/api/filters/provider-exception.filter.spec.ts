@@ -194,5 +194,48 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
         warn.mockRestore();
       }
     });
+
+    it('reports an unclassified 4xx (unknown) as a warning per provider and status', () => {
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status } = makeHost();
+
+      filter().catch(
+        new ProviderUpstreamError(
+          { domain: 'media', providerId: 'runway', providerName: 'Runway' },
+          'unknown',
+          'Method Not Allowed',
+          405,
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(502);
+      expect(Sentry.captureMessage).toHaveBeenCalledTimes(1);
+      expect(Sentry.captureMessage).toHaveBeenCalledWith(
+        'Runway returned an error (HTTP 405): Method Not Allowed',
+        {
+          level: 'warning',
+          tags: { provider: 'runway', domain: 'media', kind: 'unknown' },
+          fingerprint: ['provider-upstream', 'media', 'runway', 'unknown', '405'],
+        },
+      );
+    });
+
+    it('does not report a status-less unknown', () => {
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status } = makeHost();
+
+      filter().catch(
+        new ProviderUpstreamError(
+          { domain: 'media', providerId: 'runway', providerName: 'Runway' },
+          'unknown',
+          'unknown error',
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(502);
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
   });
 });
