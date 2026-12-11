@@ -44,7 +44,8 @@ settings UI lists.
      `testConnection`, `listFiles`, `getFileUrl`, `deleteFile`, `getUsageBytes`, `writeBuffer`,
      `writeFileStream`, `readFile`, `readFileStream` + readonly `type`; both reads share the same
      tenant/key guards.
-   - Reuse kernel helpers `parseDataUrl`/`fromBuffer`/`fromFile` and preserve the mime gating (step 7).
+   - Reuse kernel helpers `parseDataUrl`/`fromBuffer`/`fromFile`/`detectTextDocument` and preserve the
+     mime gating (step 7).
 5. **Register — 3 edits + install.**
    - `apps/backend/src/providers.generated.ts` (hand-maintained despite the name): alphabetical
      `import <id>Modules from '@postmill-ai/provider-<id>';` + spread `...<id>Modules,` into `providerModules`.
@@ -62,11 +63,14 @@ settings UI lists.
      fall back to `DEFAULT_CREDENTIAL_SPECS`/`DEFAULT_CONFIG_SPECS` (precedent: `MEDIALOCKER` entry).
    - Optional icon: `apps/frontend/src/components/shared/provider-icon.tsx`
      (`ICONS`/`FALLBACK_COLORS`/`LABEL_MAP`); otherwise a 2-letter fallback tile renders.
-7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes
-   (`ALLOWED_MIME_TYPES` in `storage-helpers.ts`); `writeBuffer` uses
-   `STORED_ARTIFACT_ALLOWED_MIME`. Bespoke adapters must preserve equivalent gating.
+7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes plus PDF and
+   the five supported text-document types (`ALLOWED_MIME_TYPES` in `storage-helpers.ts`); because
+   file-type cannot sniff plain text, `uploadFile` must fall back to `detectTextDocument`.
+   `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`. Bespoke adapters must preserve equivalent
+   gating.
 8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` calling
-   `runDomainConformance('storage', mod, { requiredMethods: [...] })` — copy the full list from
+   `runDomainConformance('storage', mod, { requiredMethods: ['uploadSimple', 'uploadFile', 'removeFile', 'testConnection', 'listFiles', 'getFileUrl', 'deleteFile', 'getUsageBytes', 'writeBuffer', 'writeFileStream', 'readFile', 'readFileStream'] })`.
+   Copy the spec's shape (finding the storage module in the package's default export) from
    `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`. The repo-wide
    `kernel/src/__tests__/all-providers.conformance.spec.ts` covers it once registered.
 9. **Inventory.** Update `libraries/providers/PROVIDERS_INVENTORY.md` by hand (no generator script
