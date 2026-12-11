@@ -479,11 +479,15 @@ describe('DesignerCanvas gesture wiring', () => {
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
 
     await act(async () => {
-      transformer.fire('transformstart');
+      // Begin the gesture directly so onTransformStart never captures nodes.
+      // This test exercises the empty-target/empty-nodes guard; the captured
+      // node fallback is covered by the unmount spec below.
+      store.getState().beginGesture();
     });
-    // Spy after transformstart: beginGesture replaces the store state object.
+    // Spy after beginGesture: beginGesture replaces the store state object.
     const endGesture = vi.spyOn(store.getState(), 'endGesture');
-    const updateElement = vi.spyOn(store.getState(), 'updateElement');
+    const doc = store.getState().doc;
+    const historyDepth = store.getState().history.length;
     const unhandled = captureUnhandledRejections();
 
     try {
@@ -506,7 +510,8 @@ describe('DesignerCanvas gesture wiring', () => {
 
     expect(unhandled.rejections).toEqual([]);
     expect(endGesture).toHaveBeenCalledTimes(1);
-    expect(updateElement).not.toHaveBeenCalled();
+    expect(store.getState().doc).toBe(doc);
+    expect(store.getState().history).toHaveLength(historyDepth);
     expect(store.getState().gestureDepth).toBe(0);
   });
 
