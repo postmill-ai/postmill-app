@@ -504,6 +504,61 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-908 — permalink read after a successful story publish', () => {
+    it('returns the published story id when the last story permalink times out', async () => {
+      let container = 0;
+      let publish = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          publish += 1;
+          return jsonResponse({ id: `PUBLISHED_${publish}` });
+        }
+        if (url.includes('fields=permalink')) {
+          throw Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+          });
+        }
+        return jsonResponse({});
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const responses = await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: { post_type: 'story' },
+            media: [
+              { path: 'https://cdn.example.com/one.jpg' },
+              { path: 'https://cdn.example.com/two.jpg' },
+            ],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      expect(publishCalls).toHaveLength(2);
+      expect(responses[0]).toMatchObject({
+        id: 'post1',
+        postId: 'PUBLISHED_2',
+        releaseURL: '',
+        status: 'success',
+      });
+    });
+  });
+
   describe('instagramOAuthErrorDetail', () => {
     it('surfaces structured Meta error details instead of Unknown Error', () => {
       const body = JSON.stringify({
