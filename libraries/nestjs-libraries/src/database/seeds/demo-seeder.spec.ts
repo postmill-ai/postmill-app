@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel';
 import { DemoSeeder } from './demo-seeder';
 
 // The cast contract the e2e personas bind to. e2e/tests/auth.setup.ts signs in
@@ -22,6 +23,8 @@ type Prisma = {
   appRole: { findFirst: any };
   userOrganization: { findFirst: any; create: any };
   organization: { updateMany: any };
+  socialComment: { upsert: any };
+  postCommentRead: { findFirst: any; create: any };
 };
 
 const makePrisma = (): Prisma => {
@@ -49,6 +52,11 @@ const makePrisma = (): Prisma => {
       create: vi.fn().mockResolvedValue(undefined),
     },
     organization: { updateMany: vi.fn().mockResolvedValue(undefined) },
+    socialComment: { upsert: vi.fn().mockResolvedValue(undefined) },
+    postCommentRead: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue(undefined),
+    },
   };
 };
 
@@ -155,6 +163,51 @@ describe('DemoSeeder._seedCast', () => {
       expect(d.roleId).toBe(`role-${CAST[i].roleKey}`);
       expect(d.disabled).toBe(false);
     });
+  });
+});
+
+describe('DemoSeeder._seedComments', () => {
+  const posts = [
+    { id: 'post-x', integrationId: 'int-x', identifier: 'x', state: 'PUBLISHED', offset: 0 },
+    {
+      id: 'post-tiktok',
+      integrationId: 'int-tiktok',
+      identifier: 'tiktok',
+      state: 'PUBLISHED',
+      offset: 0,
+    },
+    {
+      id: 'post-youtube',
+      integrationId: 'int-youtube',
+      identifier: 'youtube',
+      state: 'PUBLISHED',
+      offset: 0,
+    },
+  ];
+
+  it('only seeds comments for channels that advertise comments capability', async () => {
+    const prisma = makePrisma();
+    const seeder = makeSeeder(prisma);
+
+    await (seeder as any)._seedComments(ORG_ID, OWNER_ID, [], [], posts, () => 0.5);
+
+    const integrationIds = prisma.socialComment.upsert.mock.calls.map(
+      ([{ where }]: any[]) =>
+        where.integrationId_platformCommentId.integrationId as string,
+    );
+    expect(integrationIds.length).toBeGreaterThan(0);
+
+    const identifierByIntegration = new Map(
+      posts.map((post) => [post.integrationId, post.identifier]),
+    );
+    for (const integrationId of integrationIds) {
+      const identifier = identifierByIntegration.get(integrationId);
+      expect(identifier).toBeDefined();
+      expect(PROVIDER_CAPABILITIES[identifier!]?.comments).toBe(true);
+    }
+
+    // TikTok has no comments capability, so no inbox threads may be seeded for it.
+    expect(new Set(integrationIds)).toEqual(new Set(['int-x', 'int-youtube']));
   });
 });
 
