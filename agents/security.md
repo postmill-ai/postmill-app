@@ -109,7 +109,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`) with sliding renewal.
+- New tokens carry `exp` with sliding renewal: `AuthService.signJWT` in
+  `libraries/helpers/src/auth/auth.service.ts` sets `expiresIn: '30d'`.
   v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
