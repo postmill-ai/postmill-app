@@ -316,6 +316,12 @@ describe('discord deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ id: 'nested-msg-123' })));
     const r = await provider.comment('guild-123', 'post-msg-456', 'thread-123', 'tok', [{ id: 'c2', message: 'Nested', settings: { channel: 'ch-1' }, media: [] }], {} as any);
+    // The message-started thread's id is the post id; follow-ups must not go to
+    // the parent channel from settings.
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/channels/post-msg-456/messages',
+      expect.anything()
+    );
     expect(r[0].postId).toBe('nested-msg-123');
   });
 

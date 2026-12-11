@@ -23,6 +23,70 @@ describe('DiscordProvider.analytics', () => {
   });
 });
 
+describe('DiscordProvider.comment', () => {
+  const commentPost = {
+    id: 'c1',
+    message: 'Follow-up',
+    settings: { channel: 'channel-1' },
+    media: [],
+  };
+
+  it('creates a thread on the first comment and posts into it', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ json: async () => ({ id: 'thread-1' }) })
+      .mockResolvedValueOnce({ json: async () => ({ id: 'comment-1' }) });
+
+    const result = await provider.comment(
+      'guild-1',
+      'post-msg-1',
+      undefined,
+      'token',
+      [commentPost] as any,
+      {} as any,
+      { token: 'bot-token' } as any
+    );
+
+    expect((provider as any).fetch.mock.calls[0][0]).toBe(
+      'https://discord.com/api/channels/channel-1/messages/post-msg-1/threads'
+    );
+    expect((provider as any).fetch.mock.calls[1][0]).toBe(
+      'https://discord.com/api/channels/thread-1/messages'
+    );
+    expect(result[0].releaseURL).toBe(
+      'https://discord.com/channels/guild-1/thread-1/comment-1'
+    );
+  });
+
+  it('posts follow-ups into the post thread, not the parent channel', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ json: async () => ({ id: 'comment-2' }) });
+
+    const result = await provider.comment(
+      'guild-1',
+      'post-msg-1',
+      'comment-1',
+      'token',
+      [commentPost] as any,
+      {} as any,
+      { token: 'bot-token' } as any
+    );
+
+    expect((provider as any).fetch).toHaveBeenCalledTimes(1);
+    // A message-started Discord thread's id equals the post message id, so the
+    // thread channel is the post id — never the parent channel from settings.
+    expect((provider as any).fetch.mock.calls[0][0]).toBe(
+      'https://discord.com/api/channels/post-msg-1/messages'
+    );
+    expect(result[0].releaseURL).toBe(
+      'https://discord.com/channels/guild-1/post-msg-1/comment-2'
+    );
+  });
+});
+
 describe('DiscordProvider.authenticate', () => {
   const client = { client_id: 'id', client_secret: 'secret' } as any;
 
