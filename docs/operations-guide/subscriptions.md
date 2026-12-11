@@ -342,7 +342,10 @@ This path is intended for special deals, migration credits, or operator-granted 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs.
+- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
+  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
+  (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined
   billing address with the user's feedback. An optional reason and comment are also stored in
   `SubscriptionCancellationFeedback`; storing feedback and the operator email are best-effort and
@@ -354,7 +357,7 @@ This path is intended for special deals, migration credits, or operator-granted 
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Most billing-management routes require the `billing:manage` RBAC permission, but not all — `GET /billing/portal` and `POST /billing/finish-trial` are org-scoped without the `billing:manage` decorator (`billing.controller.ts:71,124`; the `@RequirePermission('billing','manage')` gate begins at line 135).
+Most billing-management routes require the `billing:manage` RBAC permission, but not all — `POST /billing/finish-trial` (`BillingController.finishTrial`) and `GET /billing/portal` (`BillingController.modifyPayment`) are org-scoped without the `billing:manage` decorator; the first handler that carries `@RequirePermission('billing','manage')` is `BillingController.cancel` (all in `apps/backend/src/api/routes/billing.controller.ts`).
 
 ## Related
 

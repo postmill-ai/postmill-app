@@ -315,6 +315,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   HTTP **403** (`org-rbac.guard.ts:98`). Question: "is this member allowed?"
 - `User.isSuperAdmin` bypasses RBAC (`org-rbac.guard.ts:75`) — **not** billing. A route
   may carry both decorators.
+- **Operator-only actions need `SuperAdminGuard`, not just RBAC.** Plan grants
+  (`POST /billing/add-subscription`) and refunds (`POST /billing/refund-charges`) move money or
+  open paid capacity; `billing:manage` only proves the caller owns the org. Both routes carry
+  `SuperAdminGuard` + an explicit `isSuperAdmin` handler check, so a tenant owner gets **403**.
+  Apply the same gate to any new plan-granting or refund route; signed lifetime-code redemption
+  (`POST /billing/lifetime`) is the exception — the operator-issued code is the authorization.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
@@ -426,4 +432,5 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
 - [ ] No secrets/PII in Sentry breadcrumbs, logs, or stored errors.
 - [ ] New gated routes chose the right gate(s): `@CheckPolicies` (402) and/or `@RequirePermission` (403); `isSuperAdmin` not treated as a billing bypass.
+- [ ] Plan-granting and refund routes are operator-only (`SuperAdminGuard` + explicit super-admin check), not merely `billing:manage` — signed lifetime-code redemption excepted.
 - [ ] Channel credential changes keep org-config-wins order and channels-only env fallback.
