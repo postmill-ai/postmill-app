@@ -56,14 +56,14 @@ Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) �
 
 Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `libraries/providers/github/src/v1/auth.adapter.ts:30`):
 
-1. **DB first** — `AuthProviderManager.getProvider` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts:143`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
+1. **DB first** — `AuthProviderManager.getProvider` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
 2. **Decrypt with `ctx.encryption`** — `clientId` and `clientSecret` are stored encrypted (AES-GCM via `EncryptionService`); always `await ctx.encryption.decrypt(...)`. Never read them as plaintext.
 3. **Env fallback** — e.g. `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`; throw `'<Provider> auth provider is not configured'` when neither source yields a full credential set.
 4. **Outbound HTTP via `ctx.fetch`** — never bare `fetch` (see `agents/security.md`).
 
 The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`libraries/providers/kernel/src/module.ts:11`) — cast it locally.
 
-`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`auth-provider.manager.ts:83-131`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on `STRIPE_PUBLISHABLE_KEY` — a known misalignment flagged in a code comment; do not copy that pattern.
+`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`AuthProviderManager.getProviders()`, in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
 
 ## Dual-use platform channel apps: FACEBOOK / X / LINKEDIN
 
@@ -75,11 +75,11 @@ Each is gated by an opt-in flag: `FACEBOOK_SSO_ENABLED`, `X_SSO_ENABLED`, `LINKE
 
 ## Prisma enum quirk (required)
 
-The `provider` column is the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/schema.prisma:1621`): `LOCAL`, `GITHUB`, `GOOGLE`, `FARCASTER`, `WALLET`, `GENERIC` (the FACEBOOK/X/LINKEDIN dual-use providers add their own uppercase values via migration). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (enum alteration — follow the migration workflow in `agents/database.md`). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup (`auth-provider.manager.ts:147`). `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts:17`).
+The `provider` column is the Prisma `Provider` enum (`enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`): `LOCAL`, `GITHUB`, `GOOGLE`, `FARCASTER`, `WALLET`, `GENERIC` (the FACEBOOK/X/LINKEDIN dual-use providers add their own uppercase values via migration). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (enum alteration — follow the migration workflow in `agents/database.md`). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup. `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts:17`).
 
 ## Database: `AuthProviderConfig`
 
-`schema.prisma:1387`. One row per `(provider, version)` (`@@unique([provider, version])`, `version` defaults to `"v1"`):
+`model AuthProviderConfig` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. One row per `(provider, version)` (`@@unique([provider, version])`, `version` defaults to `"v1"`):
 
 | Column | Type | Notes |
 |---|---|---|
@@ -96,8 +96,8 @@ Repository: `AuthProviderRepository` (`libraries/nestjs-libraries/src/database/p
 
 The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints; without both, the provider never appears even when the backend advertises it:
 
-- `providerComponents` (`apps/frontend/src/components/auth/login.tsx:42`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (`login.tsx:64-66`).
-- The OAuth-callback redirect map in `apps/frontend/src/proxy.ts:94` (`const providers = ['google', 'settings']`) rewrites an unauthenticated callback URL to `/auth?...&provider=<NAME>` by matching a substring of the URL (with the `settings` fragment resolving to `generic` or `github`). Add the new provider's callback-path fragment (e.g. `'facebook'`) so the OAuth callback lands on the login flow carrying the right `provider` param.
+- `providerComponents` (in `apps/frontend/src/components/auth/login.tsx`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (see `visibleProviders` in `login.tsx`).
+- The OAuth-callback redirect map (`callbackProvider`) in `apps/frontend/src/proxy.ts` rewrites an unauthenticated callback URL to `/auth?...&provider=<NAME>` by mapping the callback pathname to a provider (with `/settings` resolving to `generic` or `github`). Add the new provider's callback path (e.g. `/integrations/social/facebook`) so the OAuth callback lands on the login flow carrying the right `provider` param.
 
 ## Universal steps (compressed)
 
@@ -105,7 +105,7 @@ The full universal provider-package procedure (workspace package scaffold, `meta
 
 - Domain is `auth`; manifest carries `authType: 'oauth2'` and typically `credentialFields: []` (credentials come from `AuthProviderConfig`/env, not org-scoped kernel credentials) — copy the manifest shape from `githubAuthModule` (`libraries/providers/github/src/v1/auth.adapter.ts:116`).
 - Export a default array of modules from `libraries/providers/<id>/src/index.ts` (`export default [xAuthModule]`).
-- Register by hand in `apps/backend/src/providers.generated.ts` (alphabetical import + spread). Despite the name the file is **hand-maintained**; `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) registers every module into the kernel at boot — the `auth` domain is never feature-flag-gated (`domainFlag` returns `true` for `auth`, `providers.bootstrap.ts:35`).
+- Register by hand in `apps/backend/src/providers.generated.ts` (alphabetical import + spread). Despite the name the file is **hand-maintained**; `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) registers every module into the kernel at boot — the `auth` domain is never feature-flag-gated (`domainFlag` returns `true` for `auth`, in `ProvidersBootstrap`).
 
 ## Tests
 

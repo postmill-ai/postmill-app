@@ -20,7 +20,7 @@ Wire a new sign-in method (OAuth/OIDC) into the platform: kernel auth module + `
 
 ## Procedure
 
-1. **Enum first.** Add the new uppercase value to `enum Provider` (`libraries/nestjs-libraries/src/database/prisma/schema.prisma:1621`: `LOCAL, GITHUB, GOOGLE, FARCASTER, WALLET, GENERIC`) via a committed migration — one line `ALTER TYPE "Provider" ADD VALUE '<NEW>';`, following the medialocker precedent `migrations/20260714150606_add_medialocker_storage_type/migration.sql` (detail: `agents/database.md` § Enum additions). Run `pnpm run prisma-generate`.
+1. **Enum first.** Add the new uppercase value to `enum Provider` (in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`: `LOCAL, GITHUB, GOOGLE, FARCASTER, WALLET, GENERIC`) via a committed migration — one line `ALTER TYPE "Provider" ADD VALUE '<NEW>';`, following the medialocker precedent `migrations/20260714150606_add_medialocker_storage_type/migration.sql` (detail: `agents/database.md` § Enum additions). Run `pnpm run prisma-generate`.
 2. **Scaffold** `libraries/providers/<id>/` per the universal recipe (`agents/providers/overview.md` § Package layout): `package.json` (`@postmill-ai/provider-<id>`, dep on `@postmill-ai/provider-kernel`), `src/index.ts` default-exporting the module array, `src/v1/{index.ts, metadata.ts, auth.adapter.ts}`.
 3. **Implement `AuthCapability`** (`libraries/providers/kernel/src/domains/auth.ts`) — reference `libraries/providers/github/src/v1/auth.adapter.ts`:
    - `generateLink(query?)` → authorization URL; `getToken(code, redirectUri?)` → access token; `getUser(providerToken)` → `AuthUserInfo` (`email`, `id` required; may return `false`); optional `postRegistration(providerToken, orgId)` (errors swallowed by `AuthService`, never fails registration).
@@ -43,7 +43,7 @@ vitest run --root apps/backend         # manager + auth controller specs
 ## Pitfalls
 
 - **Treating this as org-level config.** Auth providers have no per-org settings UI and no write API in this repo — credentials live in `AuthProviderConfig` (written by the external admin app) or deployment env vars.
-- **Copying the WALLET env-gate pattern.** The `WALLET` gate in `getProviders()` keys on `STRIPE_PUBLISHABLE_KEY` — a known misalignment flagged in a code comment (`auth-provider.manager.ts:123-124`). Gate on your provider's real env credentials.
+- **Copying the WALLET env-gate pattern.** The `WALLET` gate in `getProviders()` keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment. Gate on your provider's real env credentials.
 - **Skipping the Prisma enum migration.** The `provider` column is the `Provider` enum; a kernel module alone is not enough — without the enum value, `AuthProviderRepository.findByProvider` and the DB rows cannot reference it.
 - **Adding a provider for OIDC SSO.** `Provider.GENERIC` + `POSTMILL_OAUTH_*` already covers arbitrary OIDC IdPs and bypasses `DISABLE_REGISTRATION`.
 - **Resurrecting legacy paths.** Comments referencing the `PROVIDER_KERNEL=legacy` decorator path (e.g. in the GitHub adapter) describe removed code — resolution is only through the kernel via `AuthProviderManager.getProvider`.
