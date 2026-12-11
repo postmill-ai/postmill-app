@@ -237,6 +237,81 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     );
   }
 
+  /**
+   * Reddit finishes a submission over a websocket and sends the post redirect
+   * once it is live. The write has already happened, so this wait is
+   * best-effort: a socket that stays silent, errors, or closes early must not
+   * hang the Inngest step (a retry would submit the post again) nor throw an
+   * unhandled `error` event (which can stop the backend). Every failure
+   * resolves with the empty fallback and logs a warning.
+   */
+  private waitForSubmitRedirect(
+    websocketUrl: string
+  ): Promise<{ id: string; name: string; url: string }> {
+    return new Promise((res) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let ws: WebSocket | undefined;
+
+      const finish = (result: { id: string; name: string; url: string }) => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        try {
+          ws?.close();
+        } catch (err) {}
+        res(result);
+      };
+
+      const fallback = (reason: string) => {
+        if (settled) return;
+        this.logger.warn(
+          `Reddit submit websocket ${reason}; continuing with an unknown post URL`
+        );
+        finish({ id: '', name: '', url: '' });
+      };
+
+      try {
+        ws = new WebSocket(websocketUrl);
+      } catch (err) {
+        fallback(`failed to open: ${(err as Error)?.message || 'unknown error'}`);
+        return;
+      }
+
+      // Start the fallback before any event: a socket that never messages must
+      // not leave the promise pending until the Inngest step times out.
+      timer = setTimeout(() => fallback('timed out'), 30_000);
+
+      ws.on('message', (data: any) => {
+        if (settled) return;
+        try {
+          const parsedData = JSON.parse(data.toString());
+          const redirect = parsedData?.payload?.redirect;
+          if (redirect) {
+            const onlyId = redirect.replace(
+              /https:\/\/www\.reddit\.com\/r\/.*?\/comments\/(.*?)\/.*/g,
+              '$1'
+            );
+            finish({ id: onlyId, name: `t3_${onlyId}`, url: redirect });
+          }
+        } catch (err) {}
+      });
+
+      // Always attach `error`/`close` listeners: an unhandled `error` event
+      // throws as an uncaught exception.
+      ws.on('error', (err: Error) => {
+        fallback(`errored: ${err?.message || 'unknown error'}`);
+      });
+
+      ws.on('close', () => {
+        fallback('closed before sending a redirect');
+      });
+    });
+  }
+
   private async uploadFileToReddit(accessToken: string, path: string) {
     const mimeType = lookup(path);
     const formData = new FormData();
@@ -394,33 +469,9 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           );
         }
 
-        const { id: redditId, url } = await new Promise<{
-          id: string;
-          name: string;
-          url: string;
-        }>((res) => {
-          const ws = new WebSocket(submitted.websocket_url);
-          ws.on('message', (data: any) => {
-            setTimeout(() => {
-              res({ id: '', name: '', url: '' });
-              ws.close();
-            }, 30_000);
-            try {
-              const parsedData = JSON.parse(data.toString());
-              if (parsedData?.payload?.redirect) {
-                const onlyId = parsedData?.payload?.redirect.replace(
-                  /https:\/\/www\.reddit\.com\/r\/.*?\/comments\/(.*?)\/.*/g,
-                  '$1'
-                );
-                res({
-                  id: onlyId,
-                  name: `t3_${onlyId}`,
-                  url: parsedData?.payload?.redirect,
-                });
-              }
-            } catch (err) {}
-          });
-        });
+        const { id: redditId, url } = await this.waitForSubmitRedirect(
+          submitted.websocket_url
+        );
 
         return { redditId, url };
       };
