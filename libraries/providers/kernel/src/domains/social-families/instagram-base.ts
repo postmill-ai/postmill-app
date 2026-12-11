@@ -913,9 +913,15 @@ export class InstagramProvider
     const [accessToken, userToken] = token.split('___');
     const [commentPost] = postDetails;
 
+    // A thread follow-up replies to the previous comment; the first one
+    // comments on the post itself.
+    const endpoint = lastCommentId
+      ? `https://${type}/v20.0/${lastCommentId}/replies`
+      : `https://${type}/v20.0/${postId}/comments`;
+
     const { id: commentId } = await (
       await this.fetch(
-        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+        `${endpoint}?message=${encodeURIComponent(
           commentPost.message
         )}&access_token=${accessToken}`,
         {
