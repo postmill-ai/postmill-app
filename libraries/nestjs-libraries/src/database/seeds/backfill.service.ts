@@ -464,7 +464,8 @@ export class BackfillService {
     // Compare-and-set on the value we read: a settings save that lands while
     // this step runs must not be overwritten with the migrated copy of the old
     // blob. The predicate matches nothing when the blob changed, so the newer
-    // value is kept and the row is left for the next boot.
+    // value is kept. The step is ledger-gated and is not retried. A leftover
+    // mediaProviders key is inert, because no code uses it any more.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
     await tx.aISystemSettings.updateMany({
       where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
