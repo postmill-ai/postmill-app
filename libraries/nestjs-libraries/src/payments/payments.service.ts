@@ -615,10 +615,15 @@ export class PaymentsService {
 
   async cancelAddon(organizationId: string, type: AddonType) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'cancelAddon')(customerRef!, type);
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+    const binding = await this.resolveOrgProvider(org);
+    // Cancelling never creates a vendor customer. An org that never subscribed,
+    // or holds a manual/lifetime grant, has no add-on to cancel.
+    const customerRef = binding?.customerRef;
+    if (!binding || !customerRef) {
+      return { ok: true };
+    }
+    await this._require(binding, 'cancelAddon')(customerRef, type);
+    await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
     return { ok: true };
   }
 
