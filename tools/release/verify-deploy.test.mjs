@@ -1,0 +1,216 @@
+/**
+ * Unit tests for verify-deploy.mjs.
+ *
+ * Run with: node --test tools/release/verify-deploy.test.mjs
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildImportChunkCases,
+  evaluateImportResults,
+  evaluateSentryEnv,
+  formatHuman,
+  parseArgs,
+  parseEnvBlock,
+  verifyDeploy,
+} from './verify-deploy.mjs';
+
+test('parseEnvBlock reads NUL-separated /proc/<pid>/environ blocks', () => {
+  const env = parseEnvBlock(Buffer.from('NODE_ENV=production\0SENTRY_RELEASE=abc123\0EMPTY=\0'));
+
+  assert.equal(env.NODE_ENV, 'production');
+  assert.equal(env.SENTRY_RELEASE, 'abc123');
+  assert.equal(env.EMPTY, '');
+});
+
+test('parseEnvBlock reads dotenv-style files, quotes and comments', () => {
+  const env = parseEnvBlock(
+    ['# comment', 'NODE_ENV=production', 'SENTRY_RELEASE="v2.0.0"', "DSN='https://x'", ''].join('\n'),
+  );
+
+  assert.equal(env.NODE_ENV, 'production');
+  assert.equal(env.SENTRY_RELEASE, 'v2.0.0');
+  assert.equal(env.DSN, 'https://x');
+  assert.equal(env['# comment'], undefined);
+});
+
+test('evaluateSentryEnv skips when Sentry is disabled', () => {
+  assert.equal(evaluateSentryEnv({}).status, 'skip');
+});
+
+test('evaluateSentryEnv fails when the DSN is set but SENTRY_RELEASE is missing', () => {
+  const result = evaluateSentryEnv({ NEXT_PUBLIC_SENTRY_DSN: 'https://x' });
+
+  assert.equal(result.status, 'fail');
+  assert.match(result.detail, /SENTRY_RELEASE is not set/);
+});
+
+test('evaluateSentryEnv passes when SENTRY_RELEASE is set', () => {
+  const result = evaluateSentryEnv({
+    NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+    SENTRY_RELEASE: '1d8f6e3f1',
+  });
+
+  assert.equal(result.status, 'pass');
+  assert.equal(result.release, '1d8f6e3f1');
+});
+
+test('evaluateSentryEnv enforces --expect-sha, allowing an abbreviated SHA', () => {
+  const base = { NEXT_PUBLIC_SENTRY_DSN: 'https://x', SENTRY_RELEASE: '1d8f6e3f1' };
+
+  assert.equal(evaluateSentryEnv(base, { expectSha: '1d8f6e3f1773' }).status, 'pass');
+  assert.equal(evaluateSentryEnv(base, { expectSha: 'deadbeef' }).status, 'fail');
+});
+
+test('buildImportChunkCases hits both sides of the 12 MiB character bound', () => {
+  const cases = buildImportChunkCases(16);
+
+  assert.equal(cases.length, 8);
+  assert.ok(cases.some((entry) => entry.expect === 'accept' && entry.data.length === 16));
+  assert.ok(cases.some((entry) => entry.expect === 'reject' && entry.data.length === 20));
+  assert.equal(cases.find((entry) => entry.name.includes('invalid char')).data.length, 16);
+});
+
+test('evaluateImportResults passes only when every case matches its expectation', () => {
+  const pass = evaluateImportResults([
+    { name: 'valid', expect: 'accept', outcome: 'accept' },
+    { name: 'invalid', expect: 'reject', outcome: 'reject' },
+  ]);
+  assert.equal(pass.status, 'pass');
+
+  const overflow = evaluateImportResults([
+    { name: 'valid', expect: 'accept', outcome: 'stack-overflow', message: 'RangeError' },
+  ]);
+  assert.equal(overflow.status, 'fail');
+  assert.match(overflow.detail, /valid.*stack-overflow/);
+
+  const acceptedTooMuch = evaluateImportResults([
+    { name: 'invalid', expect: 'reject', outcome: 'accept' },
+  ]);
+  assert.equal(acceptedTooMuch.status, 'fail');
+});
+
+test('parseArgs rejects unknown flags and missing values', () => {
+  assert.throws(() => parseArgs(['--nope']), /Unknown argument/);
+  assert.throws(() => parseArgs(['--expect-sha']), /requires a value/);
+});
+
+function fakeDeps(overrides = {}) {
+  const calls = [];
+  const files = new Map();
+  const responses = new Map();
+
+  return {
+    calls,
+    files,
+    responses,
+    run(command, args) {
+      calls.push([command, ...args].join(' '));
+      const key = `${command} ${args.join(' ')}`;
+      const handler = responses.get(key);
+      if (handler) return handler();
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    readFile(path) {
+      if (!files.has(path)) throw new Error(`ENOENT: ${path}`);
+      return Buffer.from(files.get(path));
+    },
+    require() {
+      throw new Error('not used in this test');
+    },
+    env: {},
+    repoRoot: '/srv/apps/postmill/postmill-app',
+    nodeVersion: 'v24.22.1',
+    hostname: 'host-2',
+    ...overrides,
+  };
+}
+
+test('verifyDeploy passes render/image, env-file Sentry and skips import', async () => {
+  const deps = fakeDeps();
+  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
+  deps.files.set('/tmp/backend.env', 'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n');
+  deps.responses.set('git rev-parse HEAD', () => ({ status: 0, stdout: 'abc123\n' }));
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 0,
+    stdout: 'deadbeefcafe|2026-12-11T00:00:00Z|1234\n',
+  }));
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs([]),
+      envFile: '/tmp/backend.env',
+      skipImport: true,
+      expectSha: 'abc123',
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.sentry.status, 'pass');
+  assert.equal(summary.checks.import.status, 'skip');
+  assert.equal(summary.gitSha, 'abc123');
+});
+
+test('verifyDeploy fails when the render image is missing and no build was requested', async () => {
+  const deps = fakeDeps();
+  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 1 }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /podman build/);
+});
+
+test('verifyDeploy builds a missing render image only when asked', async () => {
+  const deps = fakeDeps();
+  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
+  let existsCalls = 0;
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({
+    status: existsCalls++ === 0 ? 1 : 0,
+  }));
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 0,
+    stdout: 'deadbeefcafe|2026-12-11T00:00:00Z|1234\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), buildRenderImage: true, skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
+  assert.equal(existsCalls, 2);
+});
+
+test('formatHuman summarises every check', () => {
+  const text = formatHuman({
+    ok: false,
+    node: 'v24.22.1',
+    host: 'host-2',
+    gitSha: 'abc123',
+    checks: {
+      render: { status: 'pass', detail: 'image present' },
+      sentry: { status: 'fail', detail: 'release missing' },
+      import: { status: 'skip', detail: 'skipped' },
+    },
+  });
+
+  assert.match(text, /\[ok\] render image: image present/);
+  assert.match(text, /\[FAIL\] sentry release: release missing/);
+  assert.match(text, /\[skip\] import chunks: skipped/);
+  assert.match(text, /NOT met/);
+});
