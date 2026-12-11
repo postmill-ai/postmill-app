@@ -331,9 +331,15 @@ import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/pris
           backfill,
           featured,
           designTemplates,
+          onError: (step, e) => {
+            const msg = e instanceof Error ? e.message : String(e);
+            new Logger('DatabaseModule').error(`Seed-on-init step "${step}" failed: ${msg}`);
+          },
         }).catch((e: unknown) => {
+          // Backstop: runDatabaseSeedOnInit isolates each step, so only an
+          // unexpected orchestration error reaches here.
           const msg = e instanceof Error ? e.message : String(e);
-          new Logger('DatabaseModule').error(`RBAC seed/backfill/featured/templates failed: ${msg}`);
+          new Logger('DatabaseModule').error(`Seed-on-init orchestration failed: ${msg}`);
         });
         return true;
       },
