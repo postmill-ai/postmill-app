@@ -298,6 +298,63 @@ describe('NotificationService', () => {
     expect(payload.message).toContain('1 analytics alert flagged this week');
   });
 
+  describe('notifyPostPublished', () => {
+    it('includes the release URL and link when the platform URL is known', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished(
+        'org-1',
+        'Reddit',
+        'https://www.reddit.com/r/test/comments/abc123/post/',
+        'post-1'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_published',
+          title: 'Your post has been published on Reddit',
+          message:
+            'Your post has been published on Reddit at https://www.reddit.com/r/test/comments/abc123/post/',
+          link: 'https://www.reddit.com/r/test/comments/abc123/post/',
+          digest: true,
+        })
+      );
+    });
+
+    it('omits the "at …" text and link when releaseURL is empty', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_published',
+          title: 'Your post has been published on Reddit',
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+          digest: true,
+        })
+      );
+      const payload = notifySpy.mock.calls[0][0];
+      expect(payload.message).not.toMatch(/at\s*$/);
+    });
+
+    it('treats a whitespace-only releaseURL as empty', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '   ', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+        })
+      );
+    });
+  });
+
   it('NOTIF-01: escapes user strings in comment digest email HTML', async () => {
     const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
