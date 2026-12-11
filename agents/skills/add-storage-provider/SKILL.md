@@ -20,9 +20,10 @@ settings UI lists.
    - Author a committed migration containing only `ALTER TYPE "StorageProviderType" ADD VALUE 'EXAMPLE';`
      (precedent: `libraries/nestjs-libraries/src/database/prisma/migrations/20260714150606_add_medialocker_storage_type/migration.sql`).
    - Workflow per `agents/database.md`: `pnpm run prisma-migrate-dev`, then `pnpm run prisma-generate`.
-   - The enum value must exactly equal the factory `type`: `StorageService.#storageTypeToKernelId`
-     (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts:121`) maps it via
-     `type.toLowerCase()` with underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`).
+   - The enum value must exactly equal the factory `type`: `storageProviderTypeToKernelId`
+     (`libraries/helpers/src/utils/storage-provider-id.ts`, used by `StorageService` and
+     Settings → Storage) maps it via `type.toLowerCase()` with underscores preserved
+     (`BACKBLAZE_B2` → `backblaze_b2`).
 2. **Scaffold the package** at `libraries/providers/<id>/` (S3 family). Model on
    `libraries/providers/backblaze-b2` or `libraries/providers/s3`
    (detail: `agents/providers/overview.md` § Package layout):

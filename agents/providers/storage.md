@@ -120,7 +120,7 @@ ALTER TYPE "StorageProviderType" ADD VALUE 'EXAMPLE';
 
 Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql`. Follow the migration workflow in `agents/database.md` (edit schema → `pnpm run prisma-migrate-dev` → diff/check → deploy). The enum value must exactly equal the factory's `type` (`'EXAMPLE'`), because:
 
-- `StorageService.#storageTypeToKernelId` (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts:121`) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
+- `storageProviderTypeToKernelId` (`libraries/helpers/src/utils/storage-provider-id.ts`, used by `StorageService` and Settings → Storage) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
 - `CreateStorageConfigDto` (`libraries/nestjs-libraries/src/dtos/providers/provider-config.dtos.ts:159`) validates `type` with `@IsEnum(StorageProviderType)` — the new enum value automatically passes the global validation pipe; no DTO change needed.
 
 ## DB: `StorageProviderConfig`
@@ -179,7 +179,7 @@ Icon (optional): `apps/frontend/src/components/shared/provider-icon.tsx`. Withou
 
 1. [ ] Add the `StorageProviderType` enum value in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` and author the migration (`ALTER TYPE ... ADD VALUE`) per `agents/database.md`; run `pnpm run prisma-generate`.
 2. [ ] Create `libraries/providers/<id>/` with `package.json`, `src/index.ts`, `src/v1/index.ts`, `src/v1/metadata.ts`, `src/v1/storage.adapter.ts` using `makeS3StorageModule` (or a bespoke `StorageCapability` only if the S3 factory genuinely doesn't fit).
-3. [ ] Set the factory `type` to the exact enum value; verify `providerId` (`type.toLowerCase()`) matches `StorageService.#storageTypeToKernelId` output.
+3. [ ] Set the factory `type` to the exact enum value; verify `providerId` (`type.toLowerCase()`) matches `storageProviderTypeToKernelId` output.
 4. [ ] Register the package: import + spread in `apps/backend/src/providers.generated.ts`, dependency in `apps/backend/package.json`, two paths in `tsconfig.base.json`; run `pnpm install`.
 5. [ ] Refresh `libraries/providers/PROVIDERS_INVENTORY.md` (module row + per-domain count).
 6. [ ] Frontend: add the type to `allProviderTypes` in `provider-form.modal.tsx`, `PROVIDER_TYPE_LABELS` and `CLOUD_TYPES` in `storage.tab.tsx`; add `TYPE_FIELD_SPECS` only for non-default fields; optionally add icon entries in `provider-icon.tsx`.
