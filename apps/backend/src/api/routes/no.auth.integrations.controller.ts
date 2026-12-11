@@ -110,6 +110,11 @@ export class NoAuthIntegrationsController {
       : null;
     const refresh = refreshRow?.internalId ?? refreshKey;
 
+    // A channel re-authorisation (OAuth "refresh") must keep the row's pinned
+    // provider version; only a brand-new connect takes the credential source's
+    // version. Resolved after the provider reports the account id below.
+    const isRefresh = Boolean(refresh || body.refresh);
+
     // F11: the OAuth state is a single-use capability key — consume it so a
     // second POST with the same state is rejected for every provider
     // (customFields providers have no `login:` key to consume). Two-step
@@ -270,6 +275,13 @@ export class NoAuthIntegrationsController {
       );
     }
 
+    // A refresh re-authorises the row identified by the provider account id;
+    // keep that row's pin instead of repinning it to the credential source's
+    // version (the env app's `v1` default in particular).
+    const pinnedProviderVersion = isRefresh
+      ? await this._integrationService.getProviderVersion(org.id, String(id))
+      : undefined;
+
     let validName = name;
     if (!validName) {
       if (username) {
@@ -319,7 +331,7 @@ export class NoAuthIntegrationsController {
             )
           : undefined,
         providerConfigId || undefined,
-        (clientInformation as any)?.version ?? 'v1',
+        pinnedProviderVersion ?? (clientInformation as any)?.version ?? 'v1',
         rootId ? String(rootId) : undefined
       );
 
