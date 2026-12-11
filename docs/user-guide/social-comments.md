@@ -116,11 +116,11 @@ When viewing a post detail modal (from the schedule), the comments section is **
 
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
 Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
-Friendica, Misskey, Sharkey, Bluesky, Telegram, Discourse, Dev.to, Hashnode, WordPress.
+Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
 
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
-Matrix, Odysee, Medium.
+Matrix, Odysee, Medium, Discourse.
 
 ## First-Comment Auto-Post
 

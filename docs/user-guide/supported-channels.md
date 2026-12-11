@@ -74,7 +74,7 @@ be cross-checked against the live app.
 | Sharkey | true | true | true | false | true | false | true | 16 | false | false | false |
 | LINE | true | false | false | false | true | false | false | 4 | false | false | false |
 | Matrix | false | false | false | false | true | false | true | 10 | false | false | false |
-| Discourse | false | true | true | false | true | false | true | 10 | false | false | false |
+| Discourse | false | false | true | false | true | false | true | 10 | false | false | false |
 | Odysee | false | false | false | false | true | false | false | 1 | false | false | false |
 
 ## Summary
