@@ -20,11 +20,19 @@ type InsertContentToolsResult = (
 const tabs = ['Repurpose', 'Translate', 'A/B Variants'] as const;
 type Tab = (typeof tabs)[number];
 
-// The labels were hardcoded English; in an overflow menu that is conspicuous.
-const TAB_LABEL_KEYS: Record<Tab, string> = {
-  Repurpose: 'ai_tool_repurpose',
-  Translate: 'ai_tool_translate',
-  'A/B Variants': 'ai_tool_ab_variants',
+// Keep each key in a literal `t()` call so the static i18n audit
+// (tools/codegen/collect-i18n-keys.mjs) sees them. A key map indexed by a
+// variable is invisible to the extractor and lets a missing catalog entry ship
+// as a silent English fallback.
+const tabLabel = (translate: ReturnType<typeof useT>, tab: Tab): string => {
+  switch (tab) {
+    case 'Repurpose':
+      return translate('ai_tool_repurpose', 'Repurpose');
+    case 'Translate':
+      return translate('ai_tool_translate', 'Translate');
+    case 'A/B Variants':
+      return translate('ai_tool_ab_variants', 'A/B Variants');
+  }
 };
 
 const platforms = [
@@ -209,7 +217,7 @@ const ContentToolsModal: FC<{
   return (
     <div className="flex flex-col gap-[16px]">
       <OverflowTabs
-        items={tabs.map((tab) => ({ key: tab, label: t(TAB_LABEL_KEYS[tab], tab) }))}
+        items={tabs.map((tab) => ({ key: tab, label: tabLabel(t, tab) }))}
         activeKey={activeTab}
         onSelect={(key) => {
           setActiveTab(key as Tab);
