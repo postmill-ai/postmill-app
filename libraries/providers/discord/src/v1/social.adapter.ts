@@ -812,6 +812,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       },
       content: message,
       createdAt: new Date().toISOString(),
+      raw: data,
     };
   }
 
