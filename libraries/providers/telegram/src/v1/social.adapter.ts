@@ -22,6 +22,7 @@ import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmi
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+import { getTelegramUpdateReader } from './update-reader';
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -139,22 +140,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { username: me.username, first_name: me.first_name };
   }
 
-  async getBotId(query: { id?: number; word: string }, integration?: Integration) {
+  async getBotId(
+    query: { id?: number; word: string },
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const orgId = integration?.organizationId || '';
-    const bot = this.createBot(this.resolveBotToken(orgId));
-    // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await bot.getUpdates({
-      ...(query.id ? { offset: query.id } : {}),
-      allowed_updates: ['message', 'channel_post'],
-    });
-    //message.text is for groups, channel_post.text is for channels
-    const match = res.find(
-      (p) =>
-        (p?.message?.text === `/connect ${query.word}` &&
-          p?.message?.chat?.id) ||
-        (p?.channel_post?.text === `/connect ${query.word}` &&
-          p?.channel_post?.chat?.id)
-    );
+    const token =
+      this.botToken(clientInformation) || this.resolveBotToken(orgId);
+    const bot = this.createBot(token);
+    // `getUpdates` is a single queue per bot: reading it here with the
+    // client-supplied offset used to acknowledge pending comment replies
+    // without saving them. Both this connect poll and the comment drain go
+    // through the shared per-bot reader, which only advances the offset once
+    // the comment sync has persisted its batch. `query.id` is intentionally
+    // ignored — a browser-supplied id can never be an acknowledgement cursor.
+    const reader = getTelegramUpdateReader(token);
+    await reader.poll(bot);
+    const match = reader.takeConnect(query.word);
     // get correct chatId based on the channel type
     const chatId = match?.message?.chat?.id || match?.channel_post?.chat?.id;
 
@@ -165,52 +168,63 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     const chatType =
       match?.message?.chat?.type || match?.channel_post?.chat?.type;
     if (chatId && chatType === 'private') {
-      await bot.sendMessage(
-        chatId,
-        `Almost! Post "/connect ${query.word}" in your channel or group (where this bot is an admin) — not here in our private chat.`
-      );
-      return { lastChatId: res[res.length - 1].update_id + 1 };
+      try {
+        await bot.sendMessage(
+          chatId,
+          `Almost! Post "/connect ${query.word}" in your channel or group (where this bot is an admin) — not here in our private chat.`
+        );
+      } catch (err) {
+        reader.releaseConnect(match.update_id);
+        throw err;
+      }
+      const cursor = reader.candidateCursor();
+      return cursor ? { lastChatId: Number(cursor) } : {};
     }
 
     // prevents the code from running while chatId is still undefined to avoid the error 'ETELEGRAM: 400 Bad Request: chat_id is empty'. the code would still work eventually but console spam is not pretty
     if (chatId) {
-      //get the numberic ID of the bot
-      const botId = (await bot.getMe()).id;
-      // check if the bot is an admin in the chat
-      const isAdmin = await this.botIsAdmin(chatId, botId, orgId);
-      // get the messageId of the message that triggered the connection
-      const connectMessageId =
-        match?.message?.message_id || match?.channel_post?.message_id;
+      try {
+        //get the numberic ID of the bot
+        const botId = (await bot.getMe()).id;
+        // check if the bot is an admin in the chat
+        const isAdmin = await this.botIsAdmin(chatId, botId, orgId);
+        // get the messageId of the message that triggered the connection
+        const connectMessageId =
+          match?.message?.message_id || match?.channel_post?.message_id;
 
-      if (!isAdmin) {
-        // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status
-        bot.sendMessage(
-          chatId,
-          "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
-        );
-      } else {
-        // Delete the message that triggered the connection
-        await bot.deleteMessage(chatId, connectMessageId);
-        // Send success message to the chat
-        const successMessage = await bot.sendMessage(
-          chatId,
-          'Connection Successful. Message will be deleted in 10 seconds.'
-        );
-        // Delete the success message after 10 seconds
-        setTimeout(async () => {
-          await bot.deleteMessage(chatId, successMessage.message_id);
-          console.log('Success message deleted.');
-        }, 10000);
+        if (!isAdmin) {
+          // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status
+          bot.sendMessage(
+            chatId,
+            "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
+          );
+        } else {
+          // Delete the message that triggered the connection
+          await bot.deleteMessage(chatId, connectMessageId);
+          // Send success message to the chat
+          const successMessage = await bot.sendMessage(
+            chatId,
+            'Connection Successful. Message will be deleted in 10 seconds.'
+          );
+          // Delete the success message after 10 seconds
+          setTimeout(async () => {
+            await bot.deleteMessage(chatId, successMessage.message_id);
+            console.log('Success message deleted.');
+          }, 10000);
+        }
+      } catch (err) {
+        reader.releaseConnect(match.update_id);
+        throw err;
       }
     }
 
-    // modified lastChatId to work with any type of channel (private/public groups/channels)
+    // `lastChatId` is kept for older clients, which send it back as `id`; the
+    // adapter no longer treats it as an acknowledgement cursor.
+    const cursor = chatId ? undefined : reader.candidateCursor();
     return chatId
       ? { chatId }
-      : res.length > 0
-      ? {
-          lastChatId: res[res.length - 1].update_id + 1,
-        }
+      : cursor
+      ? { lastChatId: Number(cursor) }
       : {};
   }
 
@@ -484,63 +498,14 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     cursor: string | undefined,
     clientInformation?: ClientInformation
   ): Promise<SocialCommentUpdatesResult> {
-    const bot = this.createBot(this.botToken(clientInformation));
-    const parsedOffset = cursor ? parseInt(cursor, 10) : undefined;
-    const offset =
-      parsedOffset !== undefined && Number.isFinite(parsedOffset)
-        ? parsedOffset
-        : undefined;
-
-    const updates = await bot.getUpdates({
-      offset,
-      allowed_updates: ['message', 'channel_post'],
-      limit: 100,
-    });
-
-    const result = updates.flatMap((u) => {
-      const msg = u.message || u.channel_post;
-      const replyTo = msg?.reply_to_message?.message_id;
-      const chatId = msg?.chat?.id;
-      if (
-        !msg ||
-        chatId === undefined ||
-        chatId === null ||
-        replyTo === undefined ||
-        replyTo === null
-      ) {
-        return [];
-      }
-
-      return [
-        {
-          // Message ids are per chat: dispatch must match (chat, message id),
-          // otherwise a reply to message 42 in another chat lands here too.
-          chatPlatformId: String(chatId),
-          postPlatformId: String(replyTo),
-          comment: {
-            platformCommentId: String(msg.message_id),
-            // Replies straight to a post are top-level; Telegram does not tell
-            // us the thread root here, so don't fabricate a comment parent.
-            parentPlatformCommentId: undefined,
-            author: {
-              id: String(msg.from?.id || ''),
-              name: msg.from?.first_name || '',
-              username: msg.from?.username,
-            },
-            content: msg.text || msg.caption || '',
-            createdAt: new Date((msg.date || 0) * 1000).toISOString(),
-            raw: msg,
-          },
-        },
-      ];
-    });
-
-    const nextCursor =
-      updates.length > 0
-        ? String(updates[updates.length - 1].update_id + 1)
-        : undefined;
-
-    return { updates: result, nextCursor };
+    const token = this.botToken(clientInformation);
+    const bot = this.createBot(token);
+    // Shared with `getBotId` so a connect poll and a comment drain never
+    // acknowledge each other's updates. The cursor is only a hint: the reader
+    // returns a new one after the caller persists this batch.
+    const reader = getTelegramUpdateReader(token);
+    await reader.poll(bot, cursor);
+    return reader.takeReplies();
   }
 
   async replyToComment(

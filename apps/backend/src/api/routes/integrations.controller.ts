@@ -409,7 +409,10 @@ export class IntegrationsController {
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg),
+        // Pass the resolved credential so the connect poll and the comment
+        // drain key the same per-bot update reader even if the org credential
+        // cache was not warmed for this request.
+        provider.getBotId(query, boundOrg, info),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);

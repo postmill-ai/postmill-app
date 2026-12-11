@@ -1,5 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { clearAllCredentials, setCredentials } from '@postmill-ai/provider-kernel';
 import { TelegramProvider } from './social.adapter';
+import { resetTelegramUpdateReaders } from './update-reader';
+
+beforeEach(() => {
+  resetTelegramUpdateReaders();
+  clearAllCredentials();
+});
+
+afterEach(() => {
+  clearAllCredentials();
+});
 
 describe('TelegramProvider.analytics', () => {
   it('logs a warning and returns [] when the member-count call throws', async () => {
@@ -82,6 +93,122 @@ describe('TelegramProvider.getBotId', () => {
     const result = await provider.getBotId({ word: 'ab12' });
 
     expect(result).toEqual({ chatId: -1001234567890 });
+  });
+});
+
+describe('TelegramProvider shared per-bot update reader', () => {
+  const botToken = 'bot-token';
+  const integration = { organizationId: 'org-1' } as any;
+
+  const makeProvider = (bot: Record<string, unknown>) => {
+    setCredentials('org-1', 'telegram', { clientId: botToken });
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => bot);
+    return provider;
+  };
+
+  const connectUpdate = {
+    update_id: 100,
+    message: {
+      message_id: 4,
+      text: '/connect ab12',
+      chat: { id: -1001234567890, type: 'channel' },
+    },
+  };
+
+  const replyUpdate = {
+    update_id: 101,
+    message: {
+      message_id: 201,
+      text: 'reply on the post',
+      date: 1700000000,
+      from: { id: 5, first_name: 'Ada', username: 'ada' },
+      reply_to_message: { message_id: 42 },
+    },
+  };
+
+  const makeBot = (updates: unknown[]) => ({
+    getUpdates: vi.fn(async () => updates),
+    getMe: vi.fn(async () => ({ id: 42, username: 'postmill_bot' })),
+    getChatMember: vi.fn(async () => ({
+      status: 'administrator',
+      can_delete_messages: true,
+    })),
+    deleteMessage: vi.fn(async () => true),
+    sendMessage: vi.fn(async () => ({ message_id: 8 })),
+  });
+
+  it('a connect poll does not drop pending comment replies', async () => {
+    const bot = makeBot([connectUpdate, replyUpdate]);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+
+    // The connect poll must not acknowledge the queue: the reply is still
+    // available to the comment drain that follows.
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+
+    expect(drained.updates).toHaveLength(1);
+    expect(drained.updates[0].postPlatformId).toBe('42');
+    expect(drained.updates[0].comment.platformCommentId).toBe('201');
+    // Both consumers have now handled the batch, so the next cursor is safe to
+    // persist (it acknowledges updates 100 and 101).
+    expect(drained.nextCursor).toBe('102');
+  });
+
+  it('a comment drain does not swallow a pending /connect message', async () => {
+    const bot = makeBot([replyUpdate, connectUpdate]);
+    const provider = makeProvider(bot);
+
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+
+    // The reply is delivered, but the unclaimed connect update pins the
+    // acknowledgement cursor so the next read replays the batch.
+    expect(drained.updates).toHaveLength(1);
+    expect(drained.nextCursor).toBeUndefined();
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('never uses the browser-supplied id as the polling offset', async () => {
+    const bot = makeBot([connectUpdate]);
+    const provider = makeProvider(bot);
+
+    await provider.getBotId({ word: 'ab12', id: 999 }, integration);
+
+    expect(bot.getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: undefined })
+    );
+  });
+
+  it('releases a connect command when the handler throws so the next poll retries', async () => {
+    const bot = makeBot([connectUpdate]);
+    (bot.getMe as any).mockRejectedValueOnce(new Error('telegram down'));
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).rejects.toThrow('telegram down');
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
   });
 });
 
