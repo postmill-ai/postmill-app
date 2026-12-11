@@ -162,6 +162,10 @@ function checkIdempotencyFallback(key: string): boolean {
 type McpCaller = {
   org: { id: string };
   userId?: string;
+  // Non-secret identifier for the authenticated credential (API-key or OAuth
+  // authorization record id). Only used when there is no user id, so the raw
+  // token/key never reaches the hash.
+  callerId: string;
 };
 
 async function runMcpIdempotency(
@@ -169,7 +173,6 @@ async function runMcpIdempotency(
   res: Response,
   entrypoint: string,
   caller: McpCaller,
-  credential: string,
 ): Promise<boolean> {
   const header = req.headers['x-idempotency-key'];
   const idempotencyKey = Array.isArray(header) ? header[0] : header;
@@ -177,7 +180,7 @@ async function runMcpIdempotency(
 
   const scopedKey = `mcp:idempotency:${createHash('sha256')
     .update(
-      [entrypoint, caller.org.id, caller.userId ?? credential, idempotencyKey].join('\0'),
+      [entrypoint, caller.org.id, caller.userId ?? caller.callerId, idempotencyKey].join('\0'),
     )
     .digest('hex')}`;
 
@@ -253,6 +256,9 @@ interface ResolvedMcpAuth {
   scopes: string[];
   userId?: string;
   role?: string;
+  // Non-secret id of the authenticated credential row (API key or OAuth
+  // authorization). Used to scope idempotency keys without hashing secrets.
+  callerId: string;
 }
 
 const DEFAULT_MCP_SCOPES = ['mcp:read'];
@@ -379,6 +385,7 @@ export const startMcp = async (app: INestApplication) => {
         auth: authorization.organization,
         userId: (authorization as any).user?.id,
         scopes: mapPersistedScopes((authorization as any).scope),
+        callerId: authorization.id,
       };
     }
     // Not password storage: deterministic digest of a high-entropy CSPRNG API
@@ -401,13 +408,14 @@ export const startMcp = async (app: INestApplication) => {
       userId: apiKey.user.id,
       role,
       scopes,
+      callerId: apiKey.id,
     };
   };
 
   const resolveAuth = async (token: string) => {
     const ctx = await resolveAuthContext(token);
     if (!ctx) return null;
-    return { org: ctx.auth, userId: ctx.userId, role: ctx.role };
+    return { org: ctx.auth, userId: ctx.userId, role: ctx.role, callerId: ctx.callerId };
   };
 
   // ── Boot-time tool snapshot (hot provider/model changes are OK; tool-set changes need restart) ──
@@ -572,7 +580,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(req, res, 'mcp-oauth', auth, token))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-oauth', auth))) {
       return;
     }
 
@@ -665,7 +673,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(req, res, 'mcp', req.auth, token))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp', req.auth))) {
       return;
     }
 
@@ -729,7 +737,7 @@ export const startMcp = async (app: INestApplication) => {
     const role =
       userOrg?.roleRef?.key ??
       (apiKey.user.isSuperAdmin ? 'owner' : 'member');
-    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role };
+    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role, callerId: apiKey.id };
 
     // NOTE: The raw API key from the URL param is passed as `Bearer ${id}` to
     // scopeStrategy.authenticate(). This works correctly for long API keys, but
@@ -757,7 +765,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(req, res, 'mcp-id', req.auth, id))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-id', req.auth))) {
       return;
     }
 
@@ -824,7 +832,7 @@ export const startMcp = async (app: INestApplication) => {
     const sseRole =
       sseUserOrg?.roleRef?.key ??
       (apiKey.user.isSuperAdmin ? 'owner' : 'member');
-    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role: sseRole };
+    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role: sseRole, callerId: apiKey.id };
 
     const authResult = await scopeStrategy.authenticate({
       headers: { authorization: `Bearer ${id}` },
@@ -848,7 +856,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!(await runMcpIdempotency(req, res, 'mcp-sse', req.auth, id))) {
+    if (!(await runMcpIdempotency(req, res, 'mcp-sse', req.auth))) {
       return;
     }
 

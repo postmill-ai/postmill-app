@@ -314,13 +314,14 @@ describe('startMcp idempotency', () => {
     }
 
     const idempotencyKey = randomUUID();
-    const apiKeys = new Map(
-      ['token-1', 'token-2'].map((token, index) => {
+    const apiKeys = new Map([
+      ...['token-1', 'token-2'].map((token, index) => {
         const organizationId = 'org-1';
         const userId = `user-${index + 1}`;
         return [
           createHash('sha256').update(token).digest('hex'),
           {
+            id: `api-key-${index + 1}`,
             organizationId,
             organization: { id: organizationId },
             user: {
@@ -331,9 +332,26 @@ describe('startMcp idempotency', () => {
               ],
             },
           },
-        ];
-      })
-    );
+        ] as const;
+      }),
+      // A credential row without a user id: the idempotency key must fall back
+      // to the non-secret API-key record id, never the raw credential.
+      [
+        createHash('sha256').update('token-3').digest('hex'),
+        {
+          id: 'api-key-3',
+          organizationId: 'org-1',
+          organization: { id: 'org-1' },
+          user: {
+            id: undefined,
+            isSuperAdmin: false,
+            organizations: [
+              { organizationId: 'org-1', roleRef: { key: 'owner' } },
+            ],
+          },
+        },
+      ] as const,
+    ]);
 
     const expressApp = express();
     expressApp.use(express.json());
@@ -439,6 +457,30 @@ describe('startMcp idempotency', () => {
     expect(first.status).toBe(200);
     expect(otherCaller).toEqual({ status: 200, body: { execution: 2 } });
     expect(mcpServerConfigs.executions).toBe(2);
+  });
+
+  it('keys on the non-secret credential id when the caller has no user id', async () => {
+    const { call, idempotencyKey } = await mountMcp();
+
+    const first = await call('token-3');
+    await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
+    await flush();
+    const repeated = await call('token-3');
+
+    const scopedKey = `mcp:idempotency:${createHash('sha256')
+      .update(['mcp', 'org-1', 'api-key-3', idempotencyKey].join('\0'))
+      .digest('hex')}`;
+    expect(vi.mocked(ioRedis.set).mock.calls[0]).toEqual([
+      scopedKey,
+      'pending',
+      'EX',
+      900,
+      'NX',
+    ]);
+    expect(scopedKey).not.toContain('token-3');
+    expect(first.status).toBe(200);
+    expect(repeated.status).toBe(409);
+    expect(mcpServerConfigs.executions).toBe(1);
   });
 
   it('authenticates before claiming a key', async () => {
