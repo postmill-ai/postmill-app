@@ -277,6 +277,23 @@ export class SocialCommentsRepository {
     });
   }
 
+  // Resolve the posts a bot-wide comment queue refers to (by platform release
+  // id) so one drain can dispatch replies to every post, not just the one being
+  // synced. Scoped to the org; deleted posts are excluded.
+  getPostsByReleaseIds(orgId: string, releaseIds: string[]) {
+    if (!releaseIds.length) {
+      return Promise.resolve([]);
+    }
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        releaseId: { in: releaseIds },
+        deletedAt: null,
+      },
+      select: { id: true, releaseId: true, integrationId: true },
+    });
+  }
+
   softDeleteCommentsByIds(ids: string[], orgId: string) {
     if (!ids.length) {
       return Promise.resolve({ count: 0 });

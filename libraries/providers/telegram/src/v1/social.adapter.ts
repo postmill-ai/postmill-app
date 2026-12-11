@@ -6,6 +6,7 @@ import {
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialCommentUpdatesResult,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -432,37 +433,81 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: false };
+    // `getUpdates` is a bot-wide queue, not a per-post list: an empty page means
+    // "no new updates", never "every stored comment was deleted". Reconcile is
+    // therefore disabled for Telegram (see SocialCommentsService.syncComments).
+    return { read: true, reply: true, like: false, reconcileDeletions: false };
   }
 
+  // Kept for the per-post comment surface (presence probes and older callers).
+  // It deliberately does not advance the bot offset: a per-post sync must never
+  // acknowledge updates that belong to other posts. The service drains the queue
+  // through fetchCommentUpdates and persists the results before acknowledging.
   async fetchComments(
     id: string,
     accessToken: string,
     postId: string,
-    cursor: string | undefined,
+    _cursor: string | undefined,
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
-    const bot = this.createBot(this.botToken(clientInformation));
-    try {
-      const chatId = accessToken;
-      const offset = cursor ? parseInt(cursor, 10) : undefined;
-      const updates = await bot.getUpdates({
-        offset,
-        allowed_updates: ['message'],
-        limit: 100,
-      });
+    const { updates } = await this.fetchCommentUpdates(
+      id,
+      accessToken,
+      integration,
+      undefined,
+      clientInformation
+    );
 
-      const comments: SocialCommentDTO[] = updates
-        .filter((u) => {
-          const msg = u.message || u.channel_post;
-          return msg && (msg.reply_to_message?.message_id === parseInt(postId, 10));
-        })
-        .map((u) => {
-          const msg = u.message || u.channel_post!;
-          return {
+    return {
+      comments: updates
+        .filter((u) => u.postPlatformId === postId)
+        .map((u) => u.comment),
+    };
+  }
+
+  /**
+   * Drain the bot's pending `getUpdates` queue once. Every reply is returned
+   * with the post message id it belongs to, so one read can dispatch comments to
+   * multiple posts. `nextCursor` is only an acknowledgement hint: the sync
+   * service stores it after the comments are persisted, and passes it back here
+   * on the next read (which is what confirms the previous batch to Telegram).
+   */
+  async fetchCommentUpdates(
+    _id: string,
+    _accessToken: string,
+    _integration: Integration,
+    cursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentUpdatesResult> {
+    const bot = this.createBot(this.botToken(clientInformation));
+    const parsedOffset = cursor ? parseInt(cursor, 10) : undefined;
+    const offset =
+      parsedOffset !== undefined && Number.isFinite(parsedOffset)
+        ? parsedOffset
+        : undefined;
+
+    const updates = await bot.getUpdates({
+      offset,
+      allowed_updates: ['message', 'channel_post'],
+      limit: 100,
+    });
+
+    const result = updates.flatMap((u) => {
+      const msg = u.message || u.channel_post;
+      const replyTo = msg?.reply_to_message?.message_id;
+      if (!msg || replyTo === undefined || replyTo === null) {
+        return [];
+      }
+
+      return [
+        {
+          postPlatformId: String(replyTo),
+          comment: {
             platformCommentId: String(msg.message_id),
-            parentPlatformCommentId: String(postId),
+            // Replies straight to a post are top-level; Telegram does not tell
+            // us the thread root here, so don't fabricate a comment parent.
+            parentPlatformCommentId: undefined,
             author: {
               id: String(msg.from?.id || ''),
               name: msg.from?.first_name || '',
@@ -471,17 +516,17 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
             content: msg.text || msg.caption || '',
             createdAt: new Date((msg.date || 0) * 1000).toISOString(),
             raw: msg,
-          };
-        });
+          },
+        },
+      ];
+    });
 
-      const nextCursor = updates.length > 0
+    const nextCursor =
+      updates.length > 0
         ? String(updates[updates.length - 1].update_id + 1)
         : undefined;
 
-      return { comments, nextCursor };
-    } catch (err) {
-      throw err;
-    }
+    return { updates: result, nextCursor };
   }
 
   async replyToComment(

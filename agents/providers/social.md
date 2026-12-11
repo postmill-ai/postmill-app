@@ -191,9 +191,16 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
-The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
+The bridge exposes these on the kernel capability only when present (presence-probing consumers check `!!provider.fetchComments` / `!!provider.fetchCommentUpdates`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
+
+**Queue-backed sources** (Telegram Bot API `getUpdates`) are not per-post lists; an empty page means "no new updates", not "every stored comment was deleted". Implement `fetchCommentUpdates(id, accessToken, integration, cursor, clientInformation?)` instead of relying on per-post pagination, and set `commentsCapabilities.reconcileDeletions: false`:
+
+- Return `{ updates: { postPlatformId, comment }[], nextCursor? }` — `postPlatformId` is the post message id (the post's `releaseId`), so one drain can dispatch replies to multiple posts.
+- The service reads the bot-wide cursor from Redis (`comments:update-cursor:<provider>:<bot hash>`), calls `fetchCommentUpdates`, persists every returned comment, and only then stores `nextCursor`. The cursor must never be returned/stored before the comments are committed: `getUpdates` deletes everything below the offset permanently.
+- The cursor is hashed from the bot credential, so channels sharing a bot share one offset. A missing cursor simply replays Telegram's pending updates; upserts are idempotent.
+- Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue.
 
 ## 8. Outbound HTTP and error semantics
 

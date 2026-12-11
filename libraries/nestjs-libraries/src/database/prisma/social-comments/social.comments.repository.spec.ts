@@ -683,6 +683,38 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getPostsByReleaseIds', () => {
+    it('resolves org posts by platform release id for queue dispatch', async () => {
+      mockPost.findMany.mockResolvedValue([
+        { id: 'p1', releaseId: 'release-1', integrationId: 'i1' },
+      ]);
+
+      const result = await repository.getPostsByReleaseIds('org1', [
+        'release-1',
+        'release-2',
+      ]);
+
+      expect(mockPost.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org1',
+          releaseId: { in: ['release-1', 'release-2'] },
+          deletedAt: null,
+        },
+        select: { id: true, releaseId: true, integrationId: true },
+      });
+      expect(result).toEqual([
+        { id: 'p1', releaseId: 'release-1', integrationId: 'i1' },
+      ]);
+    });
+
+    it('no-ops on an empty release id list', async () => {
+      const result = await repository.getPostsByReleaseIds('org1', []);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
+      expect(result).toEqual([]);
+    });
+  });
+
   describe('softDeleteCommentsByIds', () => {
     it('no-ops on an empty id list', async () => {
       const result = await repository.softDeleteCommentsByIds([], 'org-1');

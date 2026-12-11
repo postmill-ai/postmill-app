@@ -99,6 +99,38 @@ export interface SocialCommentsResult {
   nextCursor?: string;
 }
 
+/**
+ * One item drained from a bot-wide update queue (Telegram Bot API `getUpdates`).
+ * `postPlatformId` is the platform id of the post message the update replies to
+ * — the post's `releaseId` — so the sync service can dispatch the comment to the
+ * right post instead of the one it happened to be syncing.
+ */
+export interface SocialCommentUpdate {
+  postPlatformId: string;
+  comment: SocialCommentDTO;
+}
+
+export interface SocialCommentUpdatesResult {
+  updates: SocialCommentUpdate[];
+  nextCursor?: string;
+}
+
+/**
+ * Comment sources that return a *queue* (one bot-wide stream) rather than an
+ * authoritative per-post list. The caller drains the queue, persists every
+ * returned comment, and only then stores `nextCursor`; that is the only safe
+ * point to acknowledge the platform, because earlier items are gone for good.
+ */
+export interface SocialCommentsQueueIntegration {
+  fetchCommentUpdates?(
+    id: string,
+    accessToken: string,
+    integration: any,
+    cursor: string | undefined,
+    clientInformation?: SocialClientInformation
+  ): Promise<SocialCommentUpdatesResult>;
+}
+
 export interface SocialMentionResult {
   id: string;
   label: string;
@@ -145,8 +177,19 @@ export interface SocialMediaIntegration {
   deletePost?(id: string, accessToken: string, postDetails: SocialDeletePostDetails, integration: any, clientInformation?: SocialClientInformation): Promise<SocialDeletePostResult>;
 }
 
-export interface SocialCommentsIntegration {
-  commentsCapabilities?: { read: boolean; reply: boolean; like: boolean };
+export interface SocialCommentsIntegration extends SocialCommentsQueueIntegration {
+  commentsCapabilities?: {
+    read: boolean;
+    reply: boolean;
+    like: boolean;
+    /**
+     * Whether a successful fetch is an authoritative full list of the post's
+     * comments, so missing ids mean the comments were deleted on-platform.
+     * Defaults to true. Queue-backed sources (Telegram `getUpdates`) set this
+     * to false: an empty queue is "no new items", not "every comment is gone".
+     */
+    reconcileDeletions?: boolean;
+  };
   fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentsResult>;
   replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;
