@@ -217,6 +217,36 @@ describe('PodmanRenderService', () => {
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
+  it('clears the cached present image when a run reports "image not known"', async () => {
+    // Job 1: probe ok, pod ok, run ok. Job 2: cached image, but `run` exits 125
+    // with "image not known" (removed after the preflight). Job 3: the cache is
+    // cleared, so it probes again and fails as a missing image.
+    shared.codes.push(0, 0, 0, 125, 1);
+    shared.stderr.push(
+      '',
+      '',
+      '',
+      'Error: localhost/postmill-render:latest: image not known',
+      '',
+    );
+    const workDir = makeWorkDir();
+    const svc = new PodmanRenderService();
+
+    await svc.run(workDir, designSpec);
+    await expect(svc.run(workDir, designSpec)).rejects.toBeInstanceOf(
+      RenderMisconfiguredError,
+    );
+    await expect(svc.run(workDir, designSpec)).rejects.toBeInstanceOf(
+      RenderMisconfiguredError,
+    );
+
+    expect(
+      shared.calls.filter((call) => call.args[0] === 'image' && call.args[1] === 'exists'),
+    ).toHaveLength(2);
+    expect(shared.calls.filter((call) => call.args[0] === 'run')).toHaveLength(2);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
   it('degrades to per-container even-split caps when the pod cannot be created', async () => {
     // image exists -> 0; pod exists -> 1 (absent); pod create -> 125 (fails); run -> 0
     shared.codes.push(0, 1, 125, 0);

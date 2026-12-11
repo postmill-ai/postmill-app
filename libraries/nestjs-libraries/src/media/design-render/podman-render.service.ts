@@ -106,6 +106,14 @@ export class PodmanRenderService {
       }
       throw new Error(`Podman render timed out after ${budgetMs}ms`);
     }
+    if (res.code === 125 && /image not known/.test(res.stderr)) {
+      // The image passed the preflight but was removed since (`podman rmi`, or
+      // `podman image prune -a` between renders). Forget the cache so the next
+      // job probes again, and report it as the operator misconfiguration it is
+      // instead of a per-job render failure with raw podman stderr.
+      this.imagePresent = false;
+      throw this.missingImage(cfg);
+    }
     if (res.code !== 0) {
       throw new Error(`Podman render exited ${res.code}: ${this.errorDetail(res.stderr)}`);
     }
@@ -152,12 +160,17 @@ export class PodmanRenderService {
       );
     }
 
+    throw this.missingImage(cfg);
+  }
+
+  /** Build (and once-per-process log) the operator error for a missing image. */
+  private missingImage(cfg: PodmanRenderConfig): RenderMisconfiguredError {
     const err = new RenderMisconfiguredError(cfg.image, podmanUserLabel());
     if (!this.imageMissingLogged) {
       this.imageMissingLogged = true;
       this.logger.error(err.message);
     }
-    throw err;
+    return err;
   }
 
   /** Idempotently create the shared resource pool (aggregate cgroup cap). */
