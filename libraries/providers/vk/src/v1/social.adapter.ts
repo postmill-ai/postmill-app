@@ -403,6 +403,11 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     const body = new FormData();
     body.append('message', commentPost.message);
     body.append('post_id', postId);
+    // A thread follow-up replies to the previous comment; VK uses
+    // reply_to_comment for that. Without it the comment lands on the wall post.
+    if (lastCommentId) {
+      body.append('reply_to_comment', lastCommentId);
+    }
 
     if (mediaList.length) {
       body.append(

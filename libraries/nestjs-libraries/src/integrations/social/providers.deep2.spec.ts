@@ -819,6 +819,17 @@ describe('vk deep', () => {
     const r = await provider.comment('123', 'post-456', undefined, 'tok', [{ id: 'c1', message: 'Nice post!', settings: {}, media: [] }], {} as any);
     expect(r).toHaveLength(1);
     expect(r[0].postId).toBe('999');
+    expect(String((globalThis.fetch as any).mock.calls[0][1].body)).not.toContain('reply_to_comment');
+  });
+
+  it('comment with lastCommentId replies to the previous comment', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ response: { comment_id: 1000 } })));
+    const r = await provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c2', message: 'Nested', settings: {}, media: [] }], {} as any);
+    expect(r[0].postId).toBe('1000');
+    const body = String((globalThis.fetch as any).mock.calls[0][1].body);
+    expect(body).toContain('reply_to_comment');
+    expect(body).toContain('999');
   });
 
   it('comment with media uploads then replies', async () => {
