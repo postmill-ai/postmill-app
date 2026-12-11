@@ -38,7 +38,7 @@ If neither path yields credentials, `requireClientInformation` throws `ProviderN
 | `discord` | `DISCORD_CLIENT_ID` | `DISCORD_CLIENT_SECRET` |
 | `telegram` | `TELEGRAM_TOKEN` | — (token-only) |
 
-Token-only providers (e.g. Telegram bots) carry a single token instead of an id/secret pair. Id-only providers (e.g. `vk`, `whop`) require only the primary env var. See `CHANNEL_ENV_MAPPINGS` for the full list.
+Token-only providers (e.g. Telegram bots) carry a single token instead of an id/secret pair. Id-only providers (e.g. `vk`, `whop`) require only the primary env var. See `CHANNEL_ENV_MAPPINGS` for the full list. This mapping is channels-only: comms has its own dedicated `TELEGRAM_COMMS_TOKEN` so its webhook never shares the posting bot that channel connect and comment sync poll.
 
 The add-channel list and `isEnabled`/`getSocialIntegration` gates union `getEnvEnabledIdentifiers()` so env-backed providers always stay connectable.
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Telegram comms no longer breaks channel connect and comment sync.** Comms now uses a dedicated chat bot (`TELEGRAM_COMMS_TOKEN`) instead of registering a webhook on the posting bot (`TELEGRAM_TOKEN`). Telegram allows a bot either a webhook or `getUpdates`, never both, so sharing one bot silently stopped channel connect and comment sync once any org connected comms. Manual comms credentials that point at the posting bot are rejected, and the posting bot's stale webhook is detached automatically on the next connect/comment poll. Operators upgrading from v1.6.0/v1.7.0 must create a second bot with @BotFather, set `TELEGRAM_COMMS_TOKEN`, and reconnect Telegram in **Settings → Comms**.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

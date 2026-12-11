@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TelegramProvider } from './social.adapter';
+import { setCredentials } from '@postmill-ai/provider-kernel';
 
 describe('TelegramProvider.analytics', () => {
   it('logs a warning and returns [] when the member-count call throws', async () => {
@@ -236,5 +237,114 @@ describe('TelegramProvider.deletePost', () => {
     );
 
     expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('TelegramProvider posting-bot resilience', () => {
+  const webhookConflict = () =>
+    new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+
+  it('channel connect detaches a stale comms webhook from the posting bot and still receives the update', async () => {
+    const savedPosting = process.env.TELEGRAM_TOKEN;
+    const savedComms = process.env.TELEGRAM_COMMS_TOKEN;
+    process.env.TELEGRAM_TOKEN = 'posting-bot';
+    process.env.TELEGRAM_COMMS_TOKEN = 'comms-bot';
+    setCredentials('org-posting', 'telegram', { clientId: 'posting-bot' });
+    try {
+      const getUpdates = vi
+        .fn()
+        .mockRejectedValueOnce(webhookConflict())
+        .mockResolvedValueOnce([
+          {
+            update_id: 100,
+            channel_post: {
+              message_id: 7,
+              text: '/connect ab12',
+              chat: { id: -1001234567890, type: 'channel' },
+            },
+          },
+        ]);
+      const deleteWebHook = vi.fn(async () => true);
+      const provider = new TelegramProvider();
+      (provider as any).createBot = vi.fn(() => ({
+        getUpdates,
+        deleteWebHook,
+        getMe: vi.fn(async () => ({ id: 42 })),
+        getChatMember: vi.fn(async () => ({
+          status: 'administrator',
+          can_delete_messages: true,
+        })),
+        deleteMessage: vi.fn(async () => true),
+        sendMessage: vi.fn(async () => ({ message_id: 8 })),
+      }));
+
+      const result = await provider.getBotId(
+        { word: 'ab12' },
+        { organizationId: 'org-posting' } as any
+      );
+
+      expect(deleteWebHook).toHaveBeenCalledTimes(1);
+      expect(getUpdates).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({ chatId: -1001234567890 });
+    } finally {
+      if (savedPosting === undefined) delete process.env.TELEGRAM_TOKEN;
+      else process.env.TELEGRAM_TOKEN = savedPosting;
+      if (savedComms === undefined) delete process.env.TELEGRAM_COMMS_TOKEN;
+      else process.env.TELEGRAM_COMMS_TOKEN = savedComms;
+    }
+  });
+
+  it('comment sync detaches a stale comms webhook from the posting bot and still receives replies', async () => {
+    const savedPosting = process.env.TELEGRAM_TOKEN;
+    const savedComms = process.env.TELEGRAM_COMMS_TOKEN;
+    process.env.TELEGRAM_TOKEN = 'posting-bot';
+    process.env.TELEGRAM_COMMS_TOKEN = 'comms-bot';
+    try {
+      const getUpdates = vi
+        .fn()
+        .mockRejectedValueOnce(webhookConflict())
+        .mockResolvedValueOnce([
+          {
+            update_id: 11,
+            message: {
+              message_id: 101,
+              text: 'reply on the post',
+              date: 1700000000,
+              from: { id: 5, first_name: 'Ada', username: 'ada' },
+              reply_to_message: { message_id: 42 },
+            },
+          },
+        ]);
+      const deleteWebHook = vi.fn(async () => true);
+      const provider = new TelegramProvider();
+      (provider as any).createBot = vi.fn(() => ({
+        getUpdates,
+        deleteWebHook,
+      }));
+
+      const result = await provider.fetchComments(
+        'chat',
+        'chat',
+        '42',
+        undefined,
+        {} as any,
+        { client_id: 'posting-bot' } as any
+      );
+
+      expect(deleteWebHook).toHaveBeenCalledTimes(1);
+      expect(getUpdates).toHaveBeenCalledTimes(2);
+      expect(result.comments).toHaveLength(1);
+      expect(result.comments[0]).toMatchObject({
+        platformCommentId: '101',
+        content: 'reply on the post',
+      });
+    } finally {
+      if (savedPosting === undefined) delete process.env.TELEGRAM_TOKEN;
+      else process.env.TELEGRAM_TOKEN = savedPosting;
+      if (savedComms === undefined) delete process.env.TELEGRAM_COMMS_TOKEN;
+      else process.env.TELEGRAM_COMMS_TOKEN = savedComms;
+    }
   });
 });

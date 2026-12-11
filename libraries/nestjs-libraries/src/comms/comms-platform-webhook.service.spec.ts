@@ -9,6 +9,7 @@ const ENV_VARS = [
   'DISCORD_CLIENT_ID',
   'DISCORD_BOT_TOKEN',
   'DISCORD_PUBLIC_KEY',
+  'TELEGRAM_COMMS_TOKEN',
   'TELEGRAM_TOKEN',
   'LINE_CHANNEL_ACCESS_TOKEN',
   'LINE_CHANNEL_SECRET',
@@ -65,7 +66,7 @@ describe('CommsPlatformWebhookService', () => {
   });
 
   it('401s on a bad signature and resolves nothing', async () => {
-    process.env.TELEGRAM_TOKEN = 'tg-1';
+    process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
     adapter.verifyWebhook.mockReturnValue(false);
     await expect(service.handle('telegram', body({}), {})).rejects.toMatchObject({
       status: 401,
@@ -74,7 +75,7 @@ describe('CommsPlatformWebhookService', () => {
   });
 
   it('passes the derived webhook secret to the telegram adapter', async () => {
-    process.env.TELEGRAM_TOKEN = 'tg-1';
+    process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
     await service.handle('telegram', body({}), {});
     expect(resolution.resolveComms).toHaveBeenCalledWith('telegram', {
       version: 'v1',
@@ -192,7 +193,7 @@ describe('CommsPlatformWebhookService', () => {
   });
 
   it('resolves telegram/line senders through the link tables', async () => {
-    process.env.TELEGRAM_TOKEN = 'tg-1';
+    process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
     links.findOrgByExternalUser.mockResolvedValue({ config });
     adapter.parseInbound.mockReturnValue([
       { kind: 'message', externalUserId: '777', text: 'yo', messageId: '777:5' },
@@ -218,7 +219,7 @@ describe('CommsPlatformWebhookService', () => {
   });
 
   it('ack-ignores unknown senders without a code', async () => {
-    process.env.TELEGRAM_TOKEN = 'tg-1';
+    process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
     adapter.parseInbound.mockReturnValue([
       { kind: 'message', externalUserId: '999', text: 'random chat', messageId: 'm-3' },
     ]);

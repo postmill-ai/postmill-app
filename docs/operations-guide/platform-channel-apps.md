@@ -282,6 +282,11 @@ the message up from the bot's updates, links that chat to the tenant's channel,
 and — when the bot has admin rights with message-delete permission — deletes
 the `/connect` message and its own confirmation.
 
+> Chat apps (Settings → Comms) use a **different, dedicated bot** via
+> `TELEGRAM_COMMS_TOKEN`. A bot can serve either a webhook or `getUpdates`, not
+> both, so reusing this posting bot for comms would break channel connect and
+> comment sync. See [Platform Comms Apps → Telegram](./platform-comms-apps.md#telegram).
+
 ## LINE
 
 LINE is token-only (same pattern as Telegram): the platform's Messaging API
