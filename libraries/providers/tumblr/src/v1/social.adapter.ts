@@ -2,6 +2,7 @@ import {
   AuthTokenDetails, ChannelSetupDescriptor, ClientInformation, DeletePostDetails, PostDetails, PostResponse, SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 
@@ -168,7 +169,7 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
       const blob = await safeFetch(m.path).then((r) => r.blob());
       form.append(key, blob);
       content.push({
-        type: m.path.endsWith('.mp4') ? 'video' : 'image',
+        type: hasExtension(m.path, 'mp4') ? 'video' : 'image',
         media: [{ type: blob.type, identifier: key }],
         ...(m.alt ? { alt_text: m.alt } : {}),
       });
