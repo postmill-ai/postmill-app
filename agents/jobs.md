@@ -45,7 +45,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-collection` | `TZ=UTC 0 2 * * *` | 1 | Daily sweep: fans out `analytics/sync-org` per org, then prunes email logs. |
 | `analytics-sync-org`* | event | 5 | *(event-triggered, listed below)* |
 | `comments-collection` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comments/sync-org` per org; function-wide `rateLimit: { limit: 1, period: '${intervalMinutes}m' }` discards redundant cron runs. Sleeping does not hold a concurrency slot and must not be used as a sweep throttle. |
-| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events; also recovers stale `PUBLISHING` rows (reconcile, flag for review, or reset — see §3.5). |
+| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events; also recovers stale `PUBLISHING` rows (reset never-attempted rows to QUEUE, flag attempted or unstamped rows ERROR — see §3.5). |
 | `media-jobs-poll` | `TZ=UTC * * * * *` (minutely) | 1 | Polls pending media-generation jobs; fans out `media/poll-job` per job. Also drives template-store submission recovery by re-dispatching `template-store/submit`. Selling requires working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`); there is no Nest inline cron fallback. |
 | `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). |
 | `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`). |
@@ -81,7 +81,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `autopost-process` | `autopost/process` | `cancelOn: [{ event: 'autopost/cancel', if: 'async.data.id == event.data.id' }]` | Process autopost, `step.sleep('wait-1h','1h')`, re-emit `autopost/process` (self-loop, **no event id** — a constant id would kill recurrence). |
 | `refresh-token` | `integration/refresh-token` | `cancelOn: [{ event: 'integration/refresh-token/cancel', ... }]` | Refresh one integration token; self-chains with `retries` counter in event data, capped at `MAX_REFRESH_RETRIES = 5`; next cycle id `` `refresh_${integrationId}_${randomUUID()}` `` (unique per cycle — a constant id lands in the dedupe store and black-holes the chain). |
 | `streak-tracker` | `streak/start` | `cancelOn: [{ event: 'streak/cancel', if: 'async.data.organizationId == event.data.organizationId' }]` | 22h sleep → streak reminder via `postActivity.notifyStreakReminder` (NotificationService, category `streak`) → 2h sleep → streak end. |
-| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``). Re-reads the organization pause after scheduling sleeps and before claims/side effects; delayed comments/plugs wait for `post/resume`, while queued and repeat work exits without an error. Resume-dispatched repeats carry `scheduledAt`. |
+| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``). Once a provider accepts the post, post-publish bookkeeping (`update-post`, `notify-published`) is outside the publish try: a bookkeeping failure never flips the live post to ERROR or sends a false "post failed" notification. A terminal `update-post` failure retries the write once in `record-published` (never rethrown: a failed run would leave the row PUBLISHING for the stale-claim recovery to flag ERROR), while `notify-published` is best-effort. Re-reads the organization pause after scheduling sleeps and before claims/side effects; delayed comments/plugs wait for `post/resume`, while queued and repeat work exits without an error. Resume-dispatched repeats carry `scheduledAt`. |
 
 ## 3. Patterns
 
@@ -136,28 +136,39 @@ Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 
 ### 3.5 Stale `PUBLISHING` recovery (KAN-948)
 
-`claimForPublish` writes `state: PUBLISHING` **and** `publishClaimedAt` (+ `publishRunId`)
-in one atomic update. That marker is the rule the recovery sweep follows: a stale
-`PUBLISHING` row is **never** put back on the automatic publish path just because its run
-died — the run may have called the provider and then lost `update-post` and `mark-error`
+`claimForPublish` writes `state: PUBLISHING`, `publishClaimedAt` and `publishRunId` in one
+atomic update. When the run reaches the provider, `markPublishAttempt` stamps
+`publishAttemptedAt` inside the existing `post-social` step (before `postSocial`), so an
+in-flight run replays its memo instead of re-stamping.
+
+A stale `PUBLISHING` row is **never** put back on the automatic publish path just because its
+run died — the run may have called the provider and then lost `update-post` and `mark-error`
 (a long DB outage), so re-queueing would publish twice.
 
 `PostsRepository.recoverStalePublishing()` (called by `PostActivity
-.searchForMissingThreeHoursPosts` before the QUEUE finder, same >3 h grace / 2-day floor)
-partitions stale rows:
+.searchForMissingThreeHoursPosts` before the QUEUE finder) uses the same 2-day `publishDate`
+floor as the finder, but measures staleness from `publishClaimedAt` (`null` or older than
+3 h), not `publishDate`: a recovery-enqueued run already has an old publish date and must not
+be flagged while it is still live. It partitions stale rows:
 
-- **release id or release URL present** — the provider accepted the post; reconcile the row
-  to `PUBLISHED` (it was only missing its final bookkeeping write).
-- **claim marker present, no release id** — the outcome is unknown. Move the row to `ERROR`
-  with `STALE_PUBLISHING_REVIEW_MESSAGE`, log the ids, and send `post/cancel` so any
-  lingering run stops. An operator verifies the channel before rescheduling.
-- **no marker at all** — a row that never went through the current claim path (the migration
-  backfills the marker for rows already `PUBLISHING` at deploy). Reset to `QUEUE` so the
-  finder retries it.
+- **claimed but never attempted** (`publishClaimedAt` set, `publishAttemptedAt` null) — the
+  run died before reaching the provider (for example in `get-posts-list`, a pause check or a
+  token refresh). Reset to `QUEUE` so the finder retries it.
+- **attempted** (`publishAttemptedAt` set) — the outcome is unknown; the provider may have
+  accepted the post. Move the row to `ERROR` with `STALE_PUBLISHING_REVIEW_MESSAGE`, send
+  `post/cancel` so any lingering run stops, and notify the user through
+  `notifyPostFailed` (`post_failed`, also fires the `post.failed` webhook). An operator
+  verifies the channel before rescheduling.
+- **unstamped** (no `publishClaimedAt` at all, e.g. rows already `PUBLISHING` at deploy) —
+  treat as potentially published: flag `ERROR` the same way rather than re-queueing.
+
+A stale release id is **not** evidence: `updatePost` writes `state: PUBLISHED` and the release
+id together, so a `PUBLISHING` row with a release id holds one from an earlier cycle.
 
 Do not "simplify" this back to an unconditional `PUBLISHING → QUEUE` update: that was the
-double-publish bug. The flagging pass removes rows from `PUBLISHING`, so re-running the sweep
-is idempotent.
+double-publish bug. The flagging pass removes rows from `PUBLISHING`, and the reset write
+re-checks `publishAttemptedAt: null`, so re-running the sweep is idempotent and cannot race a
+live attempt into a re-queue.
 
 ## 4. Recipe: add a new function (5 steps)
 

@@ -22,7 +22,10 @@ import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-b
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
-import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
+import {
+  PostsRepository,
+  STALE_PUBLISHING_REVIEW_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { v4 as uuidv4 } from 'uuid';
 import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governance/circuit-breaker.service';
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -97,9 +100,14 @@ export class PostActivity {
   // `updateMany({ state: 'QUEUE' → 'PUBLISHING' })` which returns the row count
   // (1 = this run won the claim, 0 = a concurrent/stale run already claimed it).
   // KAN-948: the same write records the claim marker + Inngest run id so a later
-  // recovery sweep knows the row was at least attempted.
+  // recovery sweep knows the row was at least claimed. The attempt stamp is
+  // written separately, immediately before the provider call.
   async claimForPublish(id: string, orgId: string, runId?: string) {
     return this._postsRepository.claimForPublish(id, orgId, runId);
+  }
+
+  async markPublishAttempt(id: string, orgId: string) {
+    return this._postsRepository.markPublishAttempt(id, orgId);
   }
 
   async isOrganizationPaused(orgId: string) {
@@ -203,28 +211,34 @@ export class PostActivity {
 
   async searchForMissingThreeHoursPosts() {
     // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
-    // run loss after the atomic claim). Only rows with no publish-claim evidence
-    // go back to QUEUE for the finder below; rows that may already have published
-    // are reconciled or flagged for an operator instead. Idempotent.
+    // run loss after the atomic claim). Only rows that were claimed but never
+    // attempted go back to QUEUE for the finder below; rows that may already
+    // have published are flagged for an operator instead. Idempotent.
     const recovery = await this._postService.recoverStalePublishing();
 
     if (recovery.flagged.length) {
       this.logger.error(
         `Publish outcome unknown for ${recovery.flagged.length} stale PUBLISHING post(s); ` +
-          `flagged for operator review: ${recovery.flagged.join(', ')}`
+          `flagged for operator review: ${recovery.flagged
+            .map((row) => row.id)
+            .join(', ')}`
       );
-      if (isInngestEnabled()) {
-        for (const postId of recovery.flagged) {
+      for (const flagged of recovery.flagged) {
+        if (isInngestEnabled()) {
           // Stop any lingering run before an operator decides what to do.
-          await inngest.send({ name: 'post/cancel', data: { postId } });
+          await inngest.send({
+            name: 'post/cancel',
+            data: { postId: flagged.id },
+          });
         }
+        await this.notifyPostFailed(
+          flagged.organizationId,
+          flagged.integrationName,
+          flagged.id,
+          undefined,
+          STALE_PUBLISHING_REVIEW_MESSAGE
+        );
       }
-    }
-
-    if (recovery.reconciled) {
-      this.logger.log(
-        `Reconciled ${recovery.reconciled} stale PUBLISHING post(s) to PUBLISHED`
-      );
     }
 
     const list = await this._postService.searchForMissingThreeHoursPosts();

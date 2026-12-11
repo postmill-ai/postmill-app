@@ -568,12 +568,14 @@ model Post {
   updatedAt                  DateTime                  @updatedAt
   deletedAt                  DateTime?
   pausedAt                   DateTime?
-  // KAN-948: durable publish-claim marker. Written atomically with the
-  // QUEUE -> PUBLISHING claim so a lost run can never be blindly re-queued:
-  // a stale PUBLISHING row with this stamp (or a release id) may already have
-  // published and is flagged for review instead of being reset to QUEUE.
+  // KAN-948: durable publish markers. `publishClaimedAt`/`publishRunId` are
+  // written atomically with the QUEUE -> PUBLISHING claim; `publishAttemptedAt`
+  // is stamped immediately before the provider call. Recovery only re-queues a
+  // stale row that was claimed but never attempted — anything that may have
+  // published is flagged for review instead.
   publishClaimedAt           DateTime?
   publishRunId               String?
+  publishAttemptedAt         DateTime?
   comments                   Comments[]
   errors                     Errors[]
   integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)

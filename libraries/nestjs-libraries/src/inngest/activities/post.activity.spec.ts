@@ -69,6 +69,18 @@ describe('PostActivity.claimForPublish (0.7)', () => {
   });
 });
 
+describe('PostActivity.markPublishAttempt (KAN-948)', () => {
+  it('delegates the attempt stamp to the repository', async () => {
+    const markPublishAttempt = vi.fn().mockResolvedValue(1);
+    const { activity } = build({ _postsRepository: { markPublishAttempt } });
+
+    await expect(
+      activity.markPublishAttempt('post-1', 'org-1')
+    ).resolves.toBe(1);
+    expect(markPublishAttempt).toHaveBeenCalledWith('post-1', 'org-1');
+  });
+});
+
 describe('PostActivity.isOrganizationPaused', () => {
   it('re-reads the current organization pause state', async () => {
     const getPauseState = vi.fn().mockResolvedValue({ pausedAt: new Date() });
@@ -90,7 +102,6 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
       _postService: {
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
-          reconciled: 0,
           flagged: [],
         }),
         searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue([post, post]),
@@ -124,7 +135,7 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
       .fn()
       .mockImplementation(async () => {
         order.push('recover');
-        return { reset: 1, reconciled: 0, flagged: [] };
+        return { reset: 1, flagged: [] };
       });
     const searchForMissingThreeHoursPosts = vi
       .fn()
@@ -148,16 +159,30 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
     expect(order).toEqual(['recover', 'find']);
   });
 
-  it('cancels lingering runs for rows whose publish outcome is unknown (KAN-948)', async () => {
+  it('cancels lingering runs and notifies the user for rows whose publish outcome is unknown (KAN-948)', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
     const { activity } = build({
       _postService: {
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
-          reconciled: 1,
-          flagged: ['post-a', 'post-b'],
+          flagged: [
+            {
+              id: 'post-a',
+              organizationId: 'org-1',
+              integrationName: 'X',
+            },
+            {
+              id: 'post-b',
+              organizationId: 'org-2',
+              integrationName: 'Bluesky',
+            },
+          ],
         }),
         searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue([]),
       },
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
     });
 
     await activity.searchForMissingThreeHoursPosts();
@@ -170,6 +195,29 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
     expect(
       sendMock.mock.calls.filter((c) => c[0]?.name === 'post/publish')
     ).toHaveLength(0);
+    // Each flagged row notifies through NotificationService and the webhook.
+    expect(notifyPostPublishFailure).toHaveBeenCalledTimes(2);
+    expect(notifyPostPublishFailure).toHaveBeenNthCalledWith(
+      1,
+      'org-1',
+      'X',
+      'post-a',
+      undefined,
+      expect.stringContaining('Publish outcome unknown')
+    );
+    expect(notifyPostPublishFailure).toHaveBeenNthCalledWith(
+      2,
+      'org-2',
+      'Bluesky',
+      'post-b',
+      undefined,
+      expect.stringContaining('Publish outcome unknown')
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith(
+      'org-1',
+      'post.failed',
+      expect.objectContaining({ postId: 'post-a' })
+    );
   });
 });
 
