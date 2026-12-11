@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ArgumentsHost } from '@nestjs/common';
+import { ArgumentsHost, Logger } from '@nestjs/common';
 import {
   ProviderVersionRetiredError,
   ProviderKernel,
@@ -8,7 +8,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
 
-vi.mock('@sentry/nestjs', () => ({ captureMessage: vi.fn() }));
+vi.mock('@sentry/nestjs', () => ({ captureMessage: vi.fn(), captureException: vi.fn() }));
 import { ProviderExceptionFilter } from './provider-exception.filter';
 
 /**
@@ -143,17 +143,56 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
       expect(json.mock.calls[0][0]).toMatchObject({ kind: 'auth', upstreamStatus: 401, settingsUrl: '/settings/ai' });
     });
 
-    it('captures outages (unavailable/timeout/unknown) as Sentry warnings tagged by provider', () => {
-      (Sentry.captureMessage as any).mockClear();
-      const { host } = makeHost();
-      filter().catch(
-        new ProviderUpstreamError({ domain: 'media', providerId: 'runway', providerName: 'Runway' }, 'unavailable', 'overloaded', 503),
-        host,
-      );
-      expect(Sentry.captureMessage).toHaveBeenCalledWith(
-        'Runway is unavailable right now (HTTP 503): overloaded',
-        expect.objectContaining({ level: 'warning', tags: { provider: 'runway', domain: 'media', kind: 'unavailable' } }),
-      );
+    it('does not report any upstream kind to Sentry — outages are not application errors', () => {
+      const phrases: Record<string, string> = {
+        auth: 'rejected the API key',
+        quota: "reports the account's quota or billing limit was reached",
+        rate_limit: 'is rate-limiting requests',
+        invalid_request: 'rejected the request',
+        timeout: 'did not answer in time',
+        unavailable: 'is unavailable right now',
+        unknown: 'returned an error',
+      };
+
+      for (const kind of Object.keys(phrases) as (keyof typeof phrases)[]) {
+        (Sentry.captureMessage as any).mockClear();
+        (Sentry.captureException as any).mockClear();
+        const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const { host, status, json } = makeHost();
+
+        filter().catch(
+          new ProviderUpstreamError(
+            { domain: 'media', providerId: 'runway', providerName: 'Runway', operation: 'video' },
+            kind,
+            'provider said no',
+            503,
+          ),
+          host,
+        );
+
+        expect(Sentry.captureMessage).not.toHaveBeenCalled();
+        expect(Sentry.captureException).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toContain(
+          `provider upstream error media/runway ${kind} HTTP 503 (video)`,
+        );
+
+        expect(status).toHaveBeenCalledWith(502);
+        expect(json).toHaveBeenCalledWith({
+          statusCode: 502,
+          error: 'ProviderUpstreamError',
+          provider: 'runway',
+          providerName: 'Runway',
+          domain: 'media',
+          operation: 'video',
+          kind,
+          upstreamStatus: 503,
+          retryable: kind === 'rate_limit' || kind === 'timeout' || kind === 'unavailable',
+          message: `Runway ${phrases[kind]} (HTTP 503): provider said no`,
+          settingsUrl: '/settings/content/ai-media',
+        });
+        warn.mockRestore();
+      }
     });
   });
 });

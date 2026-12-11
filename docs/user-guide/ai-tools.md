@@ -225,7 +225,7 @@ The `/agents` page (and `/agents/<thread>` for a saved thread) is the conversati
 
 ## Provider errors
 
-When your own provider account refuses a call (bad key, quota or billing exhausted, upstream outage), the API answers **HTTP 502** with a structured envelope instead of a generic 500: `provider`, `providerName`, `domain`, `operation`, `kind` (`auth`, `quota`, `rate_limit`, `invalid_request`, `timeout`, `unavailable`, or `unknown`), `upstreamStatus`, `retryable`, `message`, and a `settingsUrl` pointing at the settings page where the key is managed. Account-side errors are not reported to Sentry.
+When your own provider account refuses a call (bad key, quota or billing exhausted, upstream outage), the API answers **HTTP 502** with a structured envelope instead of a generic 500: `provider`, `providerName`, `domain`, `operation`, `kind` (`auth`, `quota`, `rate_limit`, `invalid_request`, `timeout`, `unavailable`, or `unknown`), `upstreamStatus`, `retryable`, `message`, and a `settingsUrl` pointing at the settings page where the key is managed. Provider upstream errors are not reported to Sentry; operators see them in the warning log and provider health.
 
 When a background media job (video, audio, avatar) fails because your media provider's quota or billing is exhausted, the organisation's active owners also receive a **media** notification linking to **Settings → Content → AI Media** — at most once per provider every 24 hours, and subject to each owner's notification preferences. Failed jobs show the provider's sanitised error message rather than raw provider output.
 
