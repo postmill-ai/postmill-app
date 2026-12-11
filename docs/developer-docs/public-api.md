@@ -182,7 +182,7 @@ Base: `/public`
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | POST | `/public/t` | None | Track analytics/behaviour event |
-| POST | `/public/modify-subscription` | JWT | Modify subscription billing |
+| POST | `/public/modify-subscription` | Provisioning JWT | Modify subscription billing (dedicated `ENTERPRISE_PROVISIONING_SECRET`, `purpose: 'enterprise-provision'`) |
 | GET | `/public/stream` | None | Proxy-stream an external MP4 (SSRF-safe) |
 | GET | `/public/integrations/list` | None | Anonymous integrations catalogue (see below) |
 

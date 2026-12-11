@@ -1,9 +1,25 @@
 import 'reflect-metadata';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { expectTypeOf } from 'vitest';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { sign } from 'jsonwebtoken';
 import { SubscriptionService, type BillingTier } from './subscription.service';
 import { pricing } from './pricing';
+
+const JWT_SECRET = 'subscription-service-session-secret-for-tests';
+const PROVISIONING_SECRET =
+  'subscription-service-provisioning-secret-for-tests';
+
+function provisioningToken(
+  claims: Record<string, unknown>,
+  options: { secret?: string; expiresIn?: number } = {}
+) {
+  return sign(
+    { purpose: 'enterprise-provision', ...claims },
+    options.secret ?? PROVISIONING_SECRET,
+    { algorithm: 'HS256', expiresIn: options.expiresIn ?? 300 }
+  );
+}
 
 describe('SubscriptionService', () => {
   const orgId = 'org-1';
@@ -124,6 +140,108 @@ describe('SubscriptionService', () => {
     it('returns false when organizationId is empty', async () => {
       const { service } = buildService();
       expect(await service.modifySubscriptionByOrg('', 10, 'PRO')).toBe(false);
+    });
+  });
+
+  describe('modifyFromJwtToken', () => {
+    beforeEach(() => {
+      vi.stubEnv('JWT_SECRET', JWT_SECRET);
+      vi.stubEnv('ENTERPRISE_PROVISIONING_SECRET', PROVISIONING_SECRET);
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('rejects a JWT_SECRET-signed payload without a purpose claim', async () => {
+      const {
+        service,
+        subscriptionRepository,
+        integrationService,
+        organizationService,
+      } = buildService();
+      const modifySpy = vi.spyOn(service, 'modifySubscriptionByOrg');
+      const token = sign(
+        { orgId, billing: 'PRO' },
+        JWT_SECRET,
+        { algorithm: 'HS256', expiresIn: 300 }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(modifySpy).not.toHaveBeenCalled();
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).not.toHaveBeenCalled();
+    });
+
+    it('rejects an enterprise-purpose token signed with the session secret', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken(
+        { orgId, billing: 'PRO' },
+        { secret: JWT_SECRET }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('applies the tier for a dedicated provisioning-secret token', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO' });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: true,
+      });
+      expect(subscriptionRepository.applyTier).toHaveBeenCalledWith(
+        orgId,
+        'PRO',
+        pricing.PRO.channel
+      );
+    });
+
+    it.each([
+      ['missing purpose', { purpose: undefined }],
+      ['wrong purpose', { purpose: 'password_reset' }],
+      ['missing orgId', { orgId: undefined }],
+      ['unknown billing tier', { billing: 'ENTERPRISE' }],
+    ])('rejects a provisioning token with %s', async (_name, claims) => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO', ...claims });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired provisioning token', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken(
+        { orgId, billing: 'PRO' },
+        { expiresIn: -1 }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the provisioning secret is not configured', async () => {
+      vi.stubEnv('ENTERPRISE_PROVISIONING_SECRET', '');
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO' });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
     });
   });
 

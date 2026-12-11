@@ -143,28 +143,39 @@ export class SubscriptionService {
   }
 
   /**
-   * Parse a JWT-signed `params` payload from the public `/modify-subscription`
-   * webhook and apply the requested billing tier. Non-fatal: returns { success: false }
-   * on any validation or processing error.
+   * Parse a provisioning-JWT-signed `params` payload from the public
+   * `/modify-subscription` webhook and apply the requested billing tier.
+   *
+   * This route mutates billing for an arbitrary organization, so it must never
+   * accept the app-wide `JWT_SECRET`: any other signing site that signs
+   * caller-controlled JSON with that secret would otherwise become a free
+   * tier-upgrade primitive. It uses the dedicated enterprise provisioning
+   * credential instead (same rules as the enterprise routes): separate
+   * `ENTERPRISE_PROVISIONING_SECRET`, `purpose: 'enterprise-provision'`,
+   * `iat`/`exp`, and a lifetime of at most five minutes. Non-fatal: returns
+   * { success: false } on any validation or processing error.
    */
   async modifyFromJwtToken(params: string): Promise<{ success: boolean }> {
     try {
-      const load = AuthService.verifyJWT(params) as {
-        orgId: string;
-        billing: BillingTier;
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
+        orgId?: unknown;
+        billing?: unknown;
       };
 
-      if (!load || !load.orgId || !load.billing || !pricing[load.billing]) {
+      const orgId = load.orgId;
+      const billing = load.billing;
+      if (
+        typeof orgId !== 'string' ||
+        !orgId ||
+        typeof billing !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(pricing, billing)
+      ) {
         return { success: false };
       }
 
-      const plan = pricing[load.billing];
+      const plan = pricing[billing as BillingTier];
 
-      await this.modifySubscriptionByOrg(
-        load.orgId,
-        plan.channel,
-        load.billing
-      );
+      await this.modifySubscriptionByOrg(orgId, plan.channel, billing as BillingTier);
 
       return { success: true };
     } catch {
