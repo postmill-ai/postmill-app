@@ -187,6 +187,11 @@ jobs:
       - name: Destructive schema guard unit tests
         run: node --test tools/db/schema-destructive-guard.test.mjs
 
+      - name: Legacy AGENCY audit tests
+        env:
+          AUDIT_TEST_DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
+        run: node --test tools/db/audit-legacy-agency-orgs.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository

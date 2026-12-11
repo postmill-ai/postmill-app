@@ -284,6 +284,73 @@ with per-session revoke under Profile → Security (`GET /user/sessions`,
 `POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). The JWT access token above
 is unchanged.
 
+## Lifetime AGENCY audit
+
+`POST /enterprise/create-user` is an optional external provisioning hook. Before v1.7.0 it
+accepted any HS256 token signed with `JWT_SECRET`, so a caller's own session, reset,
+activation or invite token could create a lifetime AGENCY organization. v1.7.0 requires a
+dedicated `ENTERPRISE_PROVISIONING_SECRET` and a purpose-scoped token (see
+[Configuration](./configuration.md)), and disables provisioning when the secret is unset.
+
+Deploy the fix first. Then audit existing lifetime AGENCY organizations on any instance that
+exposed the backend publicly, including self-hosted deployments. The audit is strictly
+read-only:
+
+```bash
+DATABASE_URL=postgresql://... \
+  node tools/db/audit-legacy-agency-orgs.mjs \
+  --output ./legacy-agency-audit-$(date +%F).json
+```
+
+Or run the SQL directly:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt
+```
+
+Both commands above need a source checkout with `node_modules` installed. A Docker Compose
+install has neither on the host, but the image ships the runner and the Compose service already
+sets `DATABASE_URL`, so run it in the app container instead (substitute your app container name,
+`postmill` for the Compose quick-start, if it differs):
+
+```bash
+(umask 077; docker exec -w /app postmill node tools/db/audit-legacy-agency-orgs.mjs \
+  > legacy-agency-audit-$(date +%F).json)
+```
+
+The JSON goes to stdout and the summary to stderr; `umask 077` keeps the redirected evidence
+file private to the host user.
+
+The SQL opens `BEGIN TRANSACTION READ ONLY`, sets a statement timeout, and ends with
+`ROLLBACK`; the runner additionally refuses to trust results unless
+`transaction_read_only` is `on`.
+
+Review the reports:
+
+| Report | Meaning |
+|---|---|
+| `legacy_lifetime_agency_candidates` | Every active lifetime AGENCY subscription with its organization, users, provisioning id (`###<id>` suffix), risk flags and risk level. |
+| `email_pattern_distribution` | Distinct `+alias`/fallback email patterns and counts. Use it to spot unexpected `saasName` values. |
+| `soft_deleted_lifetime_agency` | Lifetime AGENCY subscriptions with `deletedAt` set; outside the active entitlement surface but preserved as evidence. |
+
+Risk levels:
+
+- **critical** — a user email contains `+undefined@` or matches the
+  `undefined+<random>@postmill.ai` fallback. These are direct artifacts of the legacy
+  endpoint being called without a real `saasName`.
+- **high** — the organization name ends in `###<provisioning id>` and/or the subscription
+  has the legacy 1,000,000-channel yearly lifetime shape. Compare these with the
+  provisioning records you expect; they include legitimate enterprise tenants.
+- **review** — other lifetime AGENCY rows.
+
+For every critical/high row, record the organization and user IDs, creation timestamps,
+email pattern, and whether the tenant matches an expected enterprise provision. Do not
+modify data during the audit. If an organization is unauthorized, preserve the evidence and
+prepare a separate remediation plan: revoke sessions, rotate secrets if compromise is
+suspected, and disable/delete the organization only after review. The audit output contains
+user emails and IDs; store it as restricted evidence, not in tickets or chat.
+
 ## Sentry scrubbing
 
 Error and breadcrumb data sent to Sentry is scrubbed of secrets and PII before transmission.
