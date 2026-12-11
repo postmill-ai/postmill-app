@@ -97,7 +97,7 @@ Repository: `AuthProviderRepository` (`libraries/nestjs-libraries/src/database/p
 The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints; without both, the provider never appears even when the backend advertises it:
 
 - `providerComponents` (in `apps/frontend/src/components/auth/login.tsx`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (see `visibleProviders` in `login.tsx`).
-- The OAuth-callback redirect map (`callbackProvider`) in `apps/frontend/src/proxy.ts` rewrites an unauthenticated callback URL to `/auth?...&provider=<NAME>` by mapping the callback pathname to a provider (with `/settings` resolving to `generic` or `github`). Add the new provider's callback path (e.g. `/integrations/social/facebook`) so the OAuth callback lands on the login flow carrying the right `provider` param.
+- Only if the provider's OAuth callback lands outside `/auth` (for example `/integrations/social/<name>`): add its callback path to the `callbackProvider` map in `apps/frontend/src/proxy.ts`. Callbacks under `/auth/callback/<provider>` set the `provider` param in their route handler and need no entry.
 
 ## Universal steps (compressed)
 
