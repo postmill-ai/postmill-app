@@ -725,6 +725,7 @@
   "billing_coupon_applied": "Kupon został zastosowany!",
   "billing_coupon_removed": "Kupon usunięty",
   "billing_error_removing_coupon": "Błąd podczas usuwania kuponu",
+  "billing_error_unsupported": "Ta czynność nie jest dostępna u Twojego dostawcy płatności",
   "billing_have_discount_coupon": "Masz kupon rabatowy?",
   "billing_discount_coupon": "Kupon rabatowy",
   "billing_cancel": "Anuluj",

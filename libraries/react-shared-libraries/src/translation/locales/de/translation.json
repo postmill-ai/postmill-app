@@ -716,6 +716,7 @@
   "billing_coupon_applied": "Gutschein erfolgreich angewendet!",
   "billing_coupon_removed": "Gutschein entfernt",
   "billing_error_removing_coupon": "Fehler beim Entfernen des Gutscheins",
+  "billing_error_unsupported": "Diese Aktion ist mit Ihrem Zahlungsanbieter nicht verfügbar",
   "billing_have_discount_coupon": "Haben Sie einen Rabattgutschein?",
   "billing_discount_coupon": "Rabattgutschein",
   "billing_cancel": "Abbrechen",

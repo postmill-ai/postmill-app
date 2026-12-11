@@ -719,6 +719,7 @@
   "billing_coupon_applied": "Coupon applicato con successo!",
   "billing_coupon_removed": "Coupon rimosso",
   "billing_error_removing_coupon": "Errore durante la rimozione del coupon",
+  "billing_error_unsupported": "Questa azione non è disponibile con il tuo fornitore di pagamenti",
   "billing_have_discount_coupon": "Hai un coupon sconto?",
   "billing_discount_coupon": "Coupon sconto",
   "billing_cancel": "Annulla",

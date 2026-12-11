@@ -717,6 +717,7 @@
   "billing_coupon_applied": "Coupon toegepast!",
   "billing_coupon_removed": "Coupon verwijderd",
   "billing_error_removing_coupon": "Fout bij verwijderen van coupon",
+  "billing_error_unsupported": "Deze actie is niet beschikbaar bij uw betalingsprovider",
   "billing_have_discount_coupon": "Heb je een kortingscoupon?",
   "billing_discount_coupon": "Kortingscoupon",
   "billing_cancel": "Annuleren",

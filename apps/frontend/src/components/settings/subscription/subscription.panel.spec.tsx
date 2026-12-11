@@ -3,7 +3,7 @@ import { SubscriptionPanel } from './subscription.panel';
 
 const {
   mockFetch, mockDecisionOpen, mockOpenFeedback, mockToast, mockSearchGet,
-  mockReplace, mockRefresh, mockState,
+  mockReplace, mockRefresh, mockState, mockTranslations,
 } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockDecisionOpen: vi.fn(),
@@ -13,11 +13,12 @@ const {
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
   mockState: { cancelAt: null as Date | null },
+  mockTranslations: {} as Record<string, string>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (key: string, fallback: string) => mockTranslations[key] ?? fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
@@ -61,6 +62,7 @@ const response = (cancelAt?: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mockState.cancelAt = null;
+  for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
@@ -102,6 +104,53 @@ describe('SubscriptionPanel cancellation actions', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/billing/resume', { method: 'POST' }));
     expect(mockDecisionOpen).not.toHaveBeenCalled();
     expect(mockOpenFeedback).not.toHaveBeenCalled();
+  });
+
+  it('shows translated copy, not the English server message, when a mutation fails', async () => {
+    mockState.cancelAt = new Date('2031-01-01');
+    mockTranslations.cancel_failed = "Échec de la mise à jour de l'annulation";
+    const serverMessage = 'stripe does not support setCancelAtPeriodEnd';
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ statusCode: 400, message: serverMessage }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume subscription' }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith("Échec de la mise à jour de l'annulation", 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
+    warn.mockRestore();
+  });
+
+  it('maps a stable server error code to translated copy', async () => {
+    mockState.cancelAt = new Date('2031-01-01');
+    mockTranslations.billing_error_unsupported =
+      "Cette action n'est pas disponible avec votre prestataire de paiement";
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({
+        statusCode: 400,
+        code: 'PAYMENTS_UNSUPPORTED',
+        message: 'stripe does not support setCancelAtPeriodEnd',
+      }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume subscription' }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        "Cette action n'est pas disponible avec votre prestataire de paiement",
+        'warning'
+      )
+    );
+    warn.mockRestore();
   });
 
   it('opens feedback-only mode from the email link and never cancels again', async () => {

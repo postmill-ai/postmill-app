@@ -716,6 +716,7 @@
   "billing_coupon_applied": "쿠폰이 성공적으로 적용되었습니다!",
   "billing_coupon_removed": "쿠폰이 제거되었습니다",
   "billing_error_removing_coupon": "쿠폰 제거 중 오류가 발생했습니다",
+  "billing_error_unsupported": "이 작업은 결제 제공업체에서 사용할 수 없습니다",
   "billing_have_discount_coupon": "할인 쿠폰이 있으신가요?",
   "billing_discount_coupon": "할인 쿠폰",
   "billing_cancel": "취소",
