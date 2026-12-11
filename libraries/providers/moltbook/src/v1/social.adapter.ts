@@ -7,7 +7,11 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import {
+  BadBody,
+  SocialAbstract,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 
@@ -136,6 +140,26 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  /**
+   * Moltbook reports failures inside a 200 response body as `{ success: false,
+   * error }`. Treat a rate-limit message as retriable while nothing is live and
+   * every other rejection as permanent.
+   */
+  private moltbookWriteError(data: any, action: string): Error {
+    const detail = typeof data?.error === 'string' ? data.error : '';
+    const message = detail ? `${action}: ${detail}` : action;
+    if (/ratelimit|rate limit|too many requests|try again later/i.test(detail)) {
+      return new SocialRateLimitError(this.identifier, 429, message);
+    }
+    return new BadBody(
+      this.identifier,
+      JSON.stringify(data ?? {}),
+      '{}',
+      message,
+      200
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -144,38 +168,50 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const results: PostResponse[] = [];
 
+    let published = false;
     for (const post of postDetails) {
-      const postData: {
-        submolt: string;
-        title: string;
-        content?: string;
-        url?: string;
-      } = {
-        submolt: post.settings?.submolt || 'general',
-        title: post.message.slice(0, 100),
-        content: post.message,
+      const create = async () => {
+        const postData: {
+          submolt: string;
+          title: string;
+          content?: string;
+          url?: string;
+        } = {
+          submolt: post.settings?.submolt || 'general',
+          title: post.message.slice(0, 100),
+          content: post.message,
+        };
+
+        const response = await this.fetch(
+          `${MOLTBOOK_API_BASE}/posts`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(postData),
+          },
+          'moltbook-post'
+        );
+
+        const data = await response.json();
+
+        if (!data?.success) {
+          throw this.moltbookWriteError(data, 'Moltbook rejected the post');
+        }
+        // Read the id inside the write: a 2xx reply without one must fail as
+        // non-retriable through fetchAfterWrite, not escape as a TypeError.
+        return data.post.id;
       };
 
-      const response = await this.fetch(
-        `${MOLTBOOK_API_BASE}/posts`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(postData),
-        },
-        'moltbook-post'
-      );
+      // Only the first post may surface a retriable failure: once a post is
+      // live, retrying the step would publish the earlier posts again.
+      const postId = published
+        ? await this.fetchAfterWrite(create)
+        : await create();
+      published = true;
 
-      const data = await response.json();
-
-      if (!data.success) {
-        throw new Error(data.error || 'Failed to create post');
-      }
-
-      const postId = data.post.id;
       results.push({
         id: post.id,
         postId: String(postId),
@@ -197,35 +233,47 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const results: PostResponse[] = [];
 
+    let published = false;
     for (const post of postDetails) {
-      const commentData: { content: string; parent_id?: string } = {
-        content: post.message,
+      const create = async () => {
+        const commentData: { content: string; parent_id?: string } = {
+          content: post.message,
+        };
+
+        if (lastCommentId) {
+          commentData.parent_id = lastCommentId;
+        }
+
+        const response = await this.fetch(
+          `${MOLTBOOK_API_BASE}/posts/${postId}/comments`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(commentData),
+          },
+          'moltbook-comment'
+        );
+
+        const data = await response.json();
+
+        if (!data?.success) {
+          throw this.moltbookWriteError(data, 'Moltbook rejected the comment');
+        }
+        // Same rule as post(): read the id inside the write so a later 2xx
+        // reply without one fails as non-retriable through fetchAfterWrite.
+        return data.comment.id;
       };
 
-      if (lastCommentId) {
-        commentData.parent_id = lastCommentId;
-      }
+      // Only the first comment may surface a retriable failure: once a comment
+      // is live, retrying the step would publish the earlier comments again.
+      const commentId = published
+        ? await this.fetchAfterWrite(create)
+        : await create();
+      published = true;
 
-      const response = await this.fetch(
-        `${MOLTBOOK_API_BASE}/posts/${postId}/comments`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(commentData),
-        },
-        'moltbook-comment'
-      );
-
-      const data = await response.json();
-
-      if (!data.success) {
-        throw new Error(data.error || 'Failed to create comment');
-      }
-
-      const commentId = data.comment.id;
       results.push({
         id: post.id,
         postId: String(commentId),

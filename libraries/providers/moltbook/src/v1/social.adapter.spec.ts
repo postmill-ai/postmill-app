@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import {
+  setSocialFetchPorts,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { MoltbookProvider } from './social.adapter';
 
 const mockResponse = (body: any) =>
@@ -150,5 +154,254 @@ describe('MoltbookProvider (S-01)', () => {
         status: 'completed',
       },
     ]);
+  });
+});
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+  }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+function setupPorts(undiciFetch: () => Promise<Response> = vi.fn() as any) {
+  setSocialFetchPorts({
+    getVpnDispatcher: () => undefined,
+    ssrfSafeDispatcher: undefined,
+    isSafePublicHttpsUrl: async () => true,
+    undiciFetch: undiciFetch as any,
+    RefreshTokenError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
+    timer: vi.fn(async () => {}),
+    sharp: undefined as any,
+    readOrFetch: vi.fn(async () => Buffer.from('')),
+    safeFetch: vi.fn() as any,
+  } as any);
+}
+
+describe('MoltbookProvider multi-write batching', () => {
+  const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+
+  it('does not repost the first item when a later post is rejected', async () => {
+    setupPorts();
+    const provider = new MoltbookProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(mockResponse({ success: true, post: { id: 123 } }))
+      .mockResolvedValueOnce(
+        mockResponse({ success: false, error: 'content rejected' })
+      );
+
+    const error = await provider
+      .post(
+        'id',
+        'access-token',
+        [
+          { id: 'post-1', message: 'first', settings: { submolt: 'general' } },
+          { id: 'post-2', message: 'second', settings: { submolt: 'general' } },
+        ] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('does not re-comment the first item when a later comment is rejected', async () => {
+    setupPorts();
+    const provider = new MoltbookProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(
+        mockResponse({ success: true, comment: { id: 456 } })
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ success: false, error: 'content rejected' })
+      );
+
+    const error = await provider
+      .comment(
+        'id',
+        'post-123',
+        undefined,
+        'access-token',
+        [
+          { id: 'comment-1', message: 'first' },
+          { id: 'comment-2', message: 'second' },
+        ] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('keeps a rate-limit rejection of the first post retriable', async () => {
+    setupPorts();
+    const provider = new MoltbookProvider();
+    vi.spyOn(provider as any, 'fetch').mockResolvedValue(
+      mockResponse({ success: false, error: 'rate limit exceeded' })
+    );
+
+    const error = await provider
+      .post(
+        'id',
+        'access-token',
+        [{ id: 'post-1', message: 'first', settings: { submolt: 'general' } }] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+});
+
+describe('MoltbookProvider multi-entry writes (KAN-923)', () => {
+  const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+  const twoPosts = [
+    { id: 'post-1', message: 'one', settings: { submolt: 'general' } },
+    { id: 'post-2', message: 'two', settings: { submolt: 'general' } },
+  ] as any;
+  const twoComments = [
+    { id: 'comment-1', message: 'one' },
+    { id: 'comment-2', message: 'two' },
+  ] as any;
+
+  it('does not let a throttled later post become retriable', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ success: true, post: { id: 1 } });
+      }
+      return jsonResponse(
+        { success: false, error: 'rate limit exceeded' },
+        429
+      );
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .post('id', 'access-token', twoPosts, integration)
+      .catch((err) => err);
+
+    // The first post is created once; the second's four attempts are retries.
+    expect(calls).toBe(5);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('does not let a later success:false post become retriable', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ success: true, post: { id: 1 } });
+      }
+      return jsonResponse({ success: false, error: 'submolt is locked' });
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .post('id', 'access-token', twoPosts, integration)
+      .catch((err) => err);
+
+    expect(calls).toBe(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('does not let a throttled later comment become retriable', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ success: true, comment: { id: 1 } });
+      }
+      return jsonResponse(
+        { success: false, error: 'rate limit exceeded' },
+        429
+      );
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .comment('id', 'post-1', undefined, 'access-token', twoComments, integration)
+      .catch((err) => err);
+
+    expect(calls).toBe(5);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('keeps a throttle on the first post retriable', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      return jsonResponse(
+        { success: false, error: 'rate limit exceeded' },
+        429
+      );
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .post('id', 'access-token', twoPosts, integration)
+      .catch((err) => err);
+
+    expect(calls).toBe(4);
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('fails a single rejected post permanently with the platform message', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      return jsonResponse({ success: false, error: 'content rejected' });
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .post('id', 'access-token', [twoPosts[0]], integration)
+      .catch((err) => err);
+
+    expect(calls).toBe(1);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toBe('Moltbook rejected the post: content rejected');
+  });
+
+  it('does not let a later success reply without an id become retriable', async () => {
+    let calls = 0;
+    setupPorts(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ success: true, post: { id: 1 } });
+      }
+      return jsonResponse({ success: true });
+    });
+
+    const provider = new MoltbookProvider();
+    const error = await provider
+      .post('id', 'access-token', twoPosts, integration)
+      .catch((err) => err);
+
+    expect(calls).toBe(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
   });
 });
