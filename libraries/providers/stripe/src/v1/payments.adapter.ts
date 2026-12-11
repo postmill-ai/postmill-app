@@ -798,8 +798,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- charges
 
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
-    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
-    const succeeded = charges.data.filter((f) => f.status === 'succeeded');
+    const charges = await this._paginate((startingAfter) =>
+      this.stripe.charges.list({
+        customer: customerRef,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    const succeeded = charges.filter((f) => f.status === 'succeeded');
 
     const invoicePdfMap: Record<string, string> = {};
     for (const charge of succeeded) {

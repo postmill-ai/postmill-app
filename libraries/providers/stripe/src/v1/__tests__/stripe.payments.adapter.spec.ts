@@ -571,6 +571,56 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.refunds.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('x'));
     expect(await adapter.refund('cus_1', ['ch_1', 'ch_2'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2'] });
   });
+
+  it('pages past the first 100 charges so older invoices are still listed (KAN-917)', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `ch_${i}`,
+      status: 'succeeded',
+      amount: 1000,
+      currency: 'usd',
+      created: 1_700_000_000 - i,
+      refunded: false,
+      amount_refunded: 0,
+      description: null,
+      receipt_url: null,
+      invoice: null,
+    }));
+    mockStripe.charges.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? {
+            data: [
+              {
+                id: 'ch_old',
+                status: 'succeeded',
+                amount: 2900,
+                currency: 'usd',
+                created: 1_600_000_000,
+                refunded: false,
+                amount_refunded: 0,
+                description: 'old charge',
+                receipt_url: null,
+                invoice: 'in_old',
+              },
+            ],
+            has_more: false,
+          }
+        : { data: firstPage, has_more: true },
+    );
+    mockStripe.invoices.retrieve.mockResolvedValue({ invoice_pdf: 'pdf-old' });
+
+    const charges = await adapter.listCharges('cus_1');
+
+    expect(charges).toHaveLength(101);
+    expect(charges).toContainEqual(
+      expect.objectContaining({ id: 'ch_old', invoicePdfUrl: 'pdf-old' }),
+    );
+    expect(mockStripe.charges.list).toHaveBeenCalledWith(
+      expect.objectContaining({ customer: 'cus_1', limit: 100 }),
+    );
+    expect(mockStripe.charges.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ starting_after: 'ch_99' }),
+    );
+  });
 });
 
 describe('orchestrator hooks', () => {
