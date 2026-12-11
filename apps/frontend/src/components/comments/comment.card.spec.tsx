@@ -1,14 +1,23 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CommentCard, InboxComment } from './comment.card';
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  toast: vi.fn(),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string) => fallback,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }),
+  useFetch: () => mocks.fetch,
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mocks.toast }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
@@ -50,6 +59,7 @@ describe('CommentCard', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
   });
 
   it('passes distinct post and comment context to the reply composer', () => {
@@ -82,6 +92,42 @@ describe('CommentCard', () => {
     expect(screen.queryByText(/negative/i)).toBeNull();
     expect(screen.queryByText(/high/i)).toBeNull();
     expect(screen.queryByText(/low/i)).toBeNull();
+  });
+
+  it('reverts the like and shows the like_failed toast when the request fails', async () => {
+    mocks.fetch.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
+
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Like' }));
+
+    // Optimistic update flips the button before the request settles.
+    expect(screen.getByRole('button', { name: 'Unlike' })).toBeTruthy();
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't update like — please try again", 'warning')
+    );
+
+    // The failed request reverts the optimistic like.
+    expect(screen.getByRole('button', { name: 'Like' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Unlike' })).toBeNull();
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show the like_failed toast when the like succeeds', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ likeCount: 1 }),
+    });
+
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Like' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole('button', { name: 'Unlike' })).toBeTruthy();
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
 
   it('renders negative/high priority with distinct colors', () => {
