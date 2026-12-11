@@ -240,6 +240,24 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledWith('/billing/check-discount');
   });
+
+  it('shows only the store note for a manual grant on a store-billed deployment', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', capabilities: {
+        periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+      } } },
+    });
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, { provider: 'manual' })}
+      />
+    );
+
+    expect(
+      screen.getByText('Your subscription is managed through the app store on your phone.')
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
 });
 
 describe('MainBillingComponent retention discount', () => {
