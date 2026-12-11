@@ -31,25 +31,47 @@ export const MissingReleaseModal: FC<{
   );
 
   const handleSave = useCallback(async () => {
-    if (!selected) return;
+    if (!selected || saving) return;
     setSaving(true);
+    let res: Response;
     try {
-      await fetch(`/posts/${postId}/release-id`, {
+      res = await fetch(`/posts/${postId}/release-id`, {
         method: 'PUT',
         body: JSON.stringify({ releaseId: selected }),
       });
-      onSuccess();
-      modal.closeAll();
-      onShowStatistics?.(postId);
     } catch {
       toaster.show(
         t('release_id_update_failed', 'Failed to connect post'),
         'warning'
       );
-    } finally {
       setSaving(false);
+      return;
     }
-  }, [selected, postId, fetch, toaster, t, onSuccess, modal]);
+    if (!res.ok) {
+      // The shared fetch resolves on 4xx/5xx — only treat a confirmed save as
+      // success, and surface the server message while keeping the dialog open.
+      toaster.show(
+        (await res.json().catch(() => null))?.message ||
+          t('release_id_update_failed', 'Failed to connect post'),
+        'warning'
+      );
+      setSaving(false);
+      return;
+    }
+    onSuccess();
+    modal.closeAll();
+    onShowStatistics?.(postId);
+  }, [
+    selected,
+    saving,
+    postId,
+    fetch,
+    toaster,
+    t,
+    onSuccess,
+    modal,
+    onShowStatistics,
+  ]);
 
   if (isLoading) {
     return (
