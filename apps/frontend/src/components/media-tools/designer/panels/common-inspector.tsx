@@ -12,6 +12,8 @@ import {
   groupGeometryPatches,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { alignBox, alignmentFrame, distribute } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
+import { selectionGeometryTargets, selectionTargetGeometryPatches, type SelectionGeometryTarget } from '../group-selection';
 
 interface CommonInspectorProps {
   selected: DesignerElement[];
@@ -83,6 +85,11 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   };
 
   const isMulti = selected.length > 1;
+  const geometryTargets = selectionGeometryTargets(activeChildren, ids);
+  const updateGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) => {
+    const patches = selectionTargetGeometryPatches(activeChildren, target, updates);
+    for (const patch of patches) updateElement(patch.id, patch.updates);
+  };
 
   const alignH = (pos: 'left' | 'center' | 'right') => {
     if (isSingleGroup && derivedBounds) {
@@ -96,14 +103,10 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       return;
     }
     if (isMulti) {
-      const minX = Math.min(...selected.map((s) => s.x));
-      const maxX = Math.max(...selected.map((s) => s.x + s.width));
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = minX;
-        else if (pos === 'right') x = maxX - el.width;
-        else x = Math.round(minX + (maxX - minX) / 2 - el.width / 2);
-        updateElement(el.id, { x });
+      const frame = alignmentFrame(geometryTargets, output);
+      geometryTargets.forEach((target) => {
+        const update = alignBox(target, pos, frame);
+        if (update.x !== undefined) updateGeometryTarget(target, { x: Math.round(update.x) });
       });
     } else {
       selected.forEach((el) => {
@@ -129,14 +132,10 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       return;
     }
     if (isMulti) {
-      const minY = Math.min(...selected.map((s) => s.y));
-      const maxY = Math.max(...selected.map((s) => s.y + s.height));
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = minY;
-        else if (pos === 'bottom') y = maxY - el.height;
-        else y = Math.round(minY + (maxY - minY) / 2 - el.height / 2);
-        updateElement(el.id, { y });
+      const frame = alignmentFrame(geometryTargets, output);
+      geometryTargets.forEach((target) => {
+        const update = alignBox(target, pos, frame);
+        if (update.y !== undefined) updateGeometryTarget(target, { y: Math.round(update.y) });
       });
     } else {
       selected.forEach((el) => {
@@ -151,29 +150,19 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   };
 
   const distributeHorizontal = () => {
-    const sorted = [...selected].sort((a, b) => a.x - b.x);
-    const minX = sorted[0].x;
-    const maxX = sorted[sorted.length - 1].x + sorted[sorted.length - 1].width;
-    const totalWidth = sorted.reduce((sum, s) => sum + s.width, 0);
-    const gap = (maxX - minX - totalWidth) / (sorted.length - 1);
-    let x = minX;
-    for (const s of sorted) {
-      updateElement(s.id, { x });
-      x += s.width + gap;
+    const moves = distribute(geometryTargets, 'horizontal-gaps');
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updateGeometryTarget(target, update);
     }
     pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
-    const sorted = [...selected].sort((a, b) => a.y - b.y);
-    const minY = sorted[0].y;
-    const maxY = sorted[sorted.length - 1].y + sorted[sorted.length - 1].height;
-    const totalHeight = sorted.reduce((sum, s) => sum + s.height, 0);
-    const gap = (maxY - minY - totalHeight) / (sorted.length - 1);
-    let y = minY;
-    for (const s of sorted) {
-      updateElement(s.id, { y });
-      y += s.height + gap;
+    const moves = distribute(geometryTargets, 'vertical-gaps');
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updateGeometryTarget(target, update);
     }
     pushHistory('distribute_layers');
   };

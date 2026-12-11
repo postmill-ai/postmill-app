@@ -120,7 +120,7 @@ import {
   nearestSnap,
   movingNodesForSnap,
 } from './canvas-snap';
-import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { isEffectivelyHidden, isEffectivelyLocked, selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
@@ -2029,10 +2029,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return;
         }
         if (selectedIds.length === 0) return;
+        const children = (pageOutput as DesignerOutput | undefined)?.children || [];
         let moved = false;
-        selectedIds.forEach((id) => {
-          const el = ((pageOutput as any)?.children || []).find((c: any) => c.id === id);
-          if (!el || el.locked || el.hidden) return;
+        selectionLeafIds(children, selectedIds).forEach((id) => {
+          const el = children.find((candidate) => candidate.id === id);
+          if (!el || isEffectivelyLocked(children, el) || isEffectivelyHidden(children, el)) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
         if (moved) pushHistory('nudge_layers');
