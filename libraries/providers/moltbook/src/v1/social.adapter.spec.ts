@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import {
+  setSocialFetchPorts,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { MoltbookProvider } from './social.adapter';
 
 const mockResponse = (body: any) =>
@@ -150,5 +154,112 @@ describe('MoltbookProvider (S-01)', () => {
         status: 'completed',
       },
     ]);
+  });
+});
+
+describe('MoltbookProvider multi-write batching', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const installPorts = () => {
+    setSocialFetchPorts({
+      safeFetch: vi.fn() as any,
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(),
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: async () => undefined,
+      sharp: vi.fn(),
+      readOrFetch: async () => Buffer.from(''),
+    } as any);
+  };
+
+  const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+
+  it('does not repost the first item when a later post is rejected', async () => {
+    installPorts();
+    const provider = new MoltbookProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(mockResponse({ success: true, post: { id: 123 } }))
+      .mockResolvedValueOnce(
+        mockResponse({ success: false, error: 'content rejected' })
+      );
+
+    const error = await provider
+      .post(
+        'id',
+        'access-token',
+        [
+          { id: 'post-1', message: 'first', settings: { submolt: 'general' } },
+          { id: 'post-2', message: 'second', settings: { submolt: 'general' } },
+        ] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('does not re-comment the first item when a later comment is rejected', async () => {
+    installPorts();
+    const provider = new MoltbookProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(
+        mockResponse({ success: true, comment: { id: 456 } })
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ success: false, error: 'content rejected' })
+      );
+
+    const error = await provider
+      .comment(
+        'id',
+        'post-123',
+        undefined,
+        'access-token',
+        [
+          { id: 'comment-1', message: 'first' },
+          { id: 'comment-2', message: 'second' },
+        ] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('keeps a rate-limit rejection of the first post retriable', async () => {
+    installPorts();
+    const provider = new MoltbookProvider();
+    vi.spyOn(provider as any, 'fetch').mockResolvedValue(
+      mockResponse({ success: false, error: 'rate limit exceeded' })
+    );
+
+    const error = await provider
+      .post(
+        'id',
+        'access-token',
+        [{ id: 'post-1', message: 'first', settings: { submolt: 'general' } }] as any,
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
   });
 });
