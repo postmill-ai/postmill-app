@@ -9,6 +9,8 @@ import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
@@ -209,6 +211,49 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
     // attempts: 0, 1, 2 → MAX_REFRESH_RETRIES(2)+1 = 3 provider calls, then 502.
     expect(search).toHaveBeenCalledTimes(3);
     expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a registered tool whose provider property is not callable', async () => {
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: 'not-a-function',
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'int-1',
+        providerIdentifier: 'x',
+        token: 'tok',
+        internalId: 'iid',
+      }),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
+    };
+    const refreshIntegrationService = {
+      refresh: vi.fn(),
+    };
+
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      refreshIntegrationService,
+      {}, {}, {}
+    );
+
+    await expect(
+      ctrl.triggerIntegrationTool(org, 'int-1', {
+        methodName: 'search',
+        data: {},
+      })
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
   });
 });
 
@@ -528,4 +573,100 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
       'v2',
     );
   });
+});
+
+describe('PublicIntegrationsController.integration-trigger channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'x',
+    internalId: 'internal-1',
+    token: 'token-1',
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+
+  const build = (vpn: boolean) => {
+    const providerSeen: unknown[] = [];
+    const refreshSeen: unknown[] = [];
+    let shouldRefresh = true;
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: vi.fn(async () => {
+        providerSeen.push(getVpnDispatcher());
+        if (shouldRefresh) {
+          shouldRefresh = false;
+          throw new RefreshToken('x', '{}', '');
+        }
+        return { ok: true };
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({
+        x: [{ methodName: 'search' }],
+      }),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeen.push(getVpnDispatcher());
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(
+          vpn
+            ? {
+                identifier: 'custom-proxy',
+                regionId: 'region-1',
+                vpnVersion: 'v1',
+              }
+            : null
+        ),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const controller = new (PublicIntegrationsController as any)(
+      integrationService,
+      {},
+      {},
+      {},
+      integrationManager,
+      { refresh },
+      {},
+      {},
+      {},
+      egress
+    );
+
+    return { controller, providerSeen, refreshSeen };
+  };
+
+  it.each([true, false])(
+    'runs the public provider tool and token refresh with VPN=%s',
+    async (vpn) => {
+      const { controller, providerSeen, refreshSeen } = build(vpn);
+
+      await expect(
+        controller.triggerIntegrationTool({ id: 'org-1' }, 'int-1', {
+          methodName: 'search',
+          data: { q: 'hello' },
+        })
+      ).resolves.toEqual({ output: { ok: true } });
+
+      const expected = vpn ? dispatcher : undefined;
+      expect(providerSeen).toEqual([expected, expected]);
+      expect(refreshSeen).toEqual([expected]);
+      expect(getVpnDispatcher()).toBeUndefined();
+    }
+  );
 });

@@ -606,3 +606,93 @@ describe('IntegrationService published-post import enqueue', () => {
     await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
   });
 });
+
+describe('IntegrationService.saveProviderPage channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'x',
+    internalId: 'internal-1',
+    token: 'token-1',
+    inBetweenSteps: true,
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+
+  const build = (vpn: boolean) => {
+    let seenDispatcher: unknown;
+    const repository = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      checkForDeletedOnceAndUpdate: vi.fn(),
+      updateIntegration: vi.fn(),
+    };
+    const provider = {
+      fetchPageInformation: vi.fn(async () => {
+        seenDispatcher = getVpnDispatcher();
+        return {
+          id: 'page-1',
+          name: 'Page',
+          username: 'page',
+          picture: null,
+          access_token: 'page-token',
+        };
+      }),
+    };
+    const manager = {
+      getSocialIntegration: vi.fn().mockResolvedValue(provider),
+    };
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(
+          vpn
+            ? {
+                identifier: 'custom-proxy',
+                regionId: 'region-1',
+                vpnVersion: 'v1',
+              }
+            : null
+        ),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const service = new IntegrationService(
+      repository as any,
+      {} as any,
+      manager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      egress
+    );
+
+    return {
+      service,
+      repository,
+      getSeenDispatcher: () => seenDispatcher,
+    };
+  };
+
+  it.each([true, false])(
+    'fetches page information with VPN=%s',
+    async (vpn) => {
+      const { service, repository, getSeenDispatcher } = build(vpn);
+
+      await expect(
+        service.saveProviderPage('org-1', 'int-1', { id: 'page-1' })
+      ).resolves.toEqual({ success: true });
+
+      expect(getSeenDispatcher()).toBe(vpn ? dispatcher : undefined);
+      expect(repository.updateIntegration).toHaveBeenCalledWith(
+        'int-1',
+        expect.objectContaining({ internalId: 'page-1' })
+      );
+      expect(getVpnDispatcher()).toBeUndefined();
+    }
+  );
+});

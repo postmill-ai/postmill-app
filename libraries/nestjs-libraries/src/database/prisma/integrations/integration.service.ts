@@ -535,9 +535,9 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
+    const getIntegrationInformation = await this._runWithChannelEgress(
+      getIntegration,
+      () => provider.fetchPageInformation!(getIntegration.token, data)
     );
 
     await this.checkForDeletedOnceAndUpdate(

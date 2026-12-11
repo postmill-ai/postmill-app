@@ -53,6 +53,7 @@ import {
 
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -64,8 +65,18 @@ export class IntegrationsController {
     private _integrationService: IntegrationService,
     private _postService: PostsService,
     private _campaignsService: CampaignsService,
-    private _subscriptionService: SubscriptionService
+    private _subscriptionService: SubscriptionService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Get('/')
   // The composer's "New Channel" dialog source. Authenticated so the org's own
@@ -148,21 +159,28 @@ export class IntegrationsController {
       throw new Error('Invalid integration');
     }
 
-    const { url } = manager.changeProfilePicture
-      ? await manager.changeProfilePicture(
-          integration.internalId,
-          integration.token,
-          body.picture
-        )
-      : { url: '' };
+    const { url, name } = await this._runWithChannelEgress(
+      integration,
+      async () => {
+        const { url } = manager.changeProfilePicture
+          ? await manager.changeProfilePicture(
+              integration.internalId,
+              integration.token,
+              body.picture
+            )
+          : { url: '' };
 
-    const { name } = manager.changeNickname
-      ? await manager.changeNickname(
-          integration.internalId,
-          integration.token,
-          body.name
-        )
-      : { name: '' };
+        const { name } = manager.changeNickname
+          ? await manager.changeNickname(
+              integration.internalId,
+              integration.token,
+              body.name
+            )
+          : { name: '' };
+
+        return { url, name };
+      }
+    );
 
     const result = await this._integrationService.updateNameAndUrl(
       org.id,
