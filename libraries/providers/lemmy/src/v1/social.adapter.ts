@@ -24,7 +24,7 @@ import { metadata as providerMetadata } from './metadata';
 
 // Lemmy's `custom_thumbnail` takes the URL of the post's cover picture, so an
 // attached image is the only media it can render there.
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif)$/i;
 
 // S-11: validate callback service URL before interpolating it into API calls.
 function validateLemmyService(value: unknown): { ok: true; base: string } | { ok: false; error: string } {

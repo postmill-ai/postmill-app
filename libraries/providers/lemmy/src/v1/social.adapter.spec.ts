@@ -151,6 +151,15 @@ describe('LemmyProvider.checkValidity — cover picture types', () => {
     );
   });
 
+  it.each(['uploads/cover.bmp', 'uploads/cover.tiff'])(
+    'rejects %s, which pict-rs cannot process',
+    async (path) => {
+      await expect(check([path])).resolves.toBe(
+        'You can set only one picture for a cover'
+      );
+    }
+  );
+
   it('rejects a path without an image extension', async () => {
     await expect(check(['uploads/cover'])).resolves.toBe(
       'You can set only one picture for a cover'
