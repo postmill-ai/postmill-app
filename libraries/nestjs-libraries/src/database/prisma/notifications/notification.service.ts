@@ -393,13 +393,20 @@ export class NotificationService {
     postId: string
   ) {
     const title = `Your post has been published on ${integrationName}`;
-    const message = `Your post has been published on ${integrationName} at ${releaseURL}`;
+    // Some providers cannot resolve a permalink after a successful publish
+    // (e.g. Reddit's websocket timeout), so releaseURL may be empty. Never
+    // render a dangling "at " or link to an empty URL.
+    const hasReleaseURL =
+      typeof releaseURL === 'string' && releaseURL.trim().length > 0;
+    const message = hasReleaseURL
+      ? `Your post has been published on ${integrationName} at ${releaseURL}`
+      : `Your post has been published on ${integrationName}`;
     await this.notify({
       orgId,
       category: 'post_published',
       title,
       message,
-      link: releaseURL,
+      link: hasReleaseURL ? releaseURL : undefined,
       metadata: { postId, integrationName, releaseURL },
       channels: { email: true, push: false, inApp: true },
       digest: true,
