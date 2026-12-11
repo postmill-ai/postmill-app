@@ -409,7 +409,7 @@ export class IntegrationsController {
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg),
+        provider.getBotId(query, boundOrg, info ?? undefined),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);

@@ -205,9 +205,10 @@ platform app. Matrix, having no platform app, is always configured this way.
 connect and comment sync poll with `getUpdates`, and Telegram refuses that
 while a webhook is set, so saving a chat bot whose token matches any of the
 org's Telegram channel configs is rejected. Postmill also detaches the stale
-webhook from a bot that was connected before this guard existed, so the
-channel recovers on its next poll. Create a separate bot with @BotFather for
-chat.
+webhook from a bot that was connected before this guard existed, but only when
+that webhook is this org's own comms route — a bot shared with another org or
+deployment keeps its webhook and the conflict surfaces. Create a separate bot
+with @BotFather for chat.
 
 ## Related
 

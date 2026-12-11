@@ -54,8 +54,10 @@ Telegram `from.is_bot`, Matrix own sender) or notify→reply loops occur.
 > share one are flagged (`webhookRegistered: false` + reconnect error) and healed: the service
 > calls `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
 > detaches a stale webhook on the polled bot before retrying `getUpdates` — but only when that
-> webhook points at Postmill's own `/webhooks/comms/` route, so a BYO bot's app webhook is left
-> alone and the conflict is surfaced instead.
+> webhook is **this org's** own comms route (`/webhooks/comms/telegram/<this org's webhookToken>`).
+> A webhook registered by another org — or by another deployment sharing the same bot — is left
+> alone and the 409 surfaces instead, so one org's poll can never silently break another's chat.
+> A BYO bot's app webhook is likewise left alone.
 
 ## Platform apps (env-configured, shared across orgs)
 

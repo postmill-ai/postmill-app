@@ -1208,6 +1208,64 @@ describe('IntegrationManager', () => {
         version: 'v1',
       });
     });
+
+    it("attaches this org's telegram comms webhook token so channel polling can scope its self-heal", async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockResolvedValue({ webhookToken: 'org-a-token' }),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).toHaveBeenCalledWith('org-1', 'telegram');
+      expect(result?.commsWebhookToken).toBe('org-a-token');
+    });
+
+    it('does not look up a comms webhook for non-telegram providers', async () => {
+      stubEnvApp('x');
+      const commsConfigs = { getByIdentifier: vi.fn() };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('x', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).not.toHaveBeenCalled();
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
+
+    it('keeps the credentials when the comms lookup fails (no token, no detach)', async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockRejectedValue(new Error('db down')),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(result?.token).toBe('telegram-id');
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
   });
 
   describe('isProviderEnabled', () => {
