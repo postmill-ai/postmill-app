@@ -367,10 +367,9 @@ test(
       const deleted = evidence.reports.softDeleted.filter((row) =>
         insertedOrgIds.includes(row.organization_id),
       );
-      const patterns = evidence.reports.emailPatterns.filter(
-        (row) =>
-          row.email_pattern.includes('example.com') ||
-          row.email_pattern.includes('postmill.ai'),
+      const fixtureDomains = new Set(['example.com', 'postmill.ai']);
+      const patterns = evidence.reports.emailPatterns.filter((row) =>
+        fixtureDomains.has(row.email_domain),
       );
 
       // Active lifetime AGENCY fixtures: critical x2, high x2, review x1,

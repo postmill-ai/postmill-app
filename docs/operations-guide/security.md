@@ -309,6 +309,19 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt
 ```
 
+Both commands above need a source checkout with `node_modules` installed. A Docker Compose
+install has neither on the host, but the image ships the runner and the Compose service already
+sets `DATABASE_URL`, so run it in the app container instead (substitute your app container name,
+`postmill` for the Compose quick-start, if it differs):
+
+```bash
+(umask 077; docker exec -w /app postmill node tools/db/audit-legacy-agency-orgs.mjs \
+  > legacy-agency-audit-$(date +%F).json)
+```
+
+The JSON goes to stdout and the summary to stderr; `umask 077` keeps the redirected evidence
+file private to the host user.
+
 The SQL opens `BEGIN TRANSACTION READ ONLY`, sets a statement timeout, and ends with
 `ROLLBACK`; the runner additionally refuses to trust results unless
 `transaction_read_only` is `on`.
