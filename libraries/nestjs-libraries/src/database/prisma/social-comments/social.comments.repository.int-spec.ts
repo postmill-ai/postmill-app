@@ -91,3 +91,101 @@ describe('SocialCommentsRepository cursor pagination (integration)', () => {
     }
   });
 });
+
+describe('SocialCommentsRepository unread counts (integration)', () => {
+  it('bases unread on storage time rather than the platform timestamp', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new SocialCommentsRepository(
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'inboxSavedReply'>(prisma as unknown as PrismaService),
+    );
+    const organizationId = randomUUID();
+    const integrationId = randomUUID();
+    const syncedAfterPostId = randomUUID();
+    const storedBeforePostId = randomUUID();
+    const userId = randomUUID();
+    const markedReadAt = new Date('2026-12-01T12:00:00.000Z');
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Unread test org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `unread-${userId}@example.test`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          organizationId,
+          internalId: integrationId,
+          name: 'Unread test channel',
+          providerIdentifier: 'x',
+          type: 'x',
+          token: 'not-a-real-token',
+        },
+      });
+      await prisma.post.createMany({
+        data: [syncedAfterPostId, storedBeforePostId].map((id) => ({
+          id,
+          organizationId,
+          integrationId,
+          group: `unread-${id}`,
+          content: 'Original post',
+          publishDate: markedReadAt,
+        })),
+      });
+      await repository.upsertReadState(userId, syncedAfterPostId, markedReadAt);
+      await repository.upsertReadState(userId, storedBeforePostId, markedReadAt);
+
+      // Posted on the platform before the read mark, but only synced (stored)
+      // afterwards — the unread badge must still surface it.
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: syncedAfterPostId,
+          integrationId,
+          platformCommentId: 'posted-before-synced-after',
+          authorId: 'author-1',
+          authorName: 'Author one',
+          content: 'Synced after mark read',
+          platformCreatedAt: new Date('2026-12-01T11:45:00.000Z'),
+          createdAt: new Date('2026-12-01T12:05:00.000Z'),
+        },
+      });
+
+      // Stored before the user marked the thread read, but with a platform time
+      // that looks newer (platform clock ahead of ours): already read.
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: storedBeforePostId,
+          integrationId,
+          platformCommentId: 'stored-before-newer-platform-time',
+          authorId: 'author-2',
+          authorName: 'Author two',
+          content: 'Stored before mark read',
+          platformCreatedAt: new Date('2026-12-01T12:30:00.000Z'),
+          createdAt: new Date('2026-12-01T11:00:00.000Z'),
+        },
+      });
+
+      expect(
+        await repository.getUnreadCount(userId, syncedAfterPostId, organizationId),
+      ).toBe(1);
+      expect(
+        await repository.getUnreadCount(userId, storedBeforePostId, organizationId),
+      ).toBe(0);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
