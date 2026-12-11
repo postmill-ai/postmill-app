@@ -87,7 +87,7 @@ jobs:
         uses: ./.github/actions/install-apt-packages
         with:
           # ffmpeg drives the real renderer; universe must be enabled, which the
-          # shared action's recreated ubuntu.sources always is.
+          # shared action guarantees for both recreated and existing sources.
           packages: >-
             ffmpeg libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev
             build-essential g++ libpixman-1-dev

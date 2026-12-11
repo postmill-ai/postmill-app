@@ -10,7 +10,9 @@
 #
 # This job reproduces the broken state on a fresh runner and asserts the shared
 # .github/actions/install-apt-packages action recovers from it: the Ubuntu
-# sources are recreated and the packages install.
+# sources are recreated and the packages install. Two more jobs cover the other
+# repair branches: an existing ubuntu.sources without `universe` (the renderer's
+# ffmpeg) and a non-Ubuntu container whose sources must be left alone.
 
 name: APT sources recovery
 
@@ -72,3 +74,73 @@ jobs:
             fi
           done
           echo "Recovered: Ubuntu sources recreated, third-party list disabled, packages installed."
+
+  keeps-universe-when-sources-exist:
+    name: Enable universe in an existing Ubuntu source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Strip universe from the runner's Ubuntu sources
+        run: |
+          set -euo pipefail
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          sudo sed -i -E '/^Components:/{s/[[:space:]]+universe([[:space:]]|$)/ /g;s/[[:space:]]+$//}' "$sources"
+          ! grep -Eq '^Components:.*[[:space:]]universe([[:space:]]|$)' "$sources"
+
+      - name: Install ffmpeg through the shared action
+        uses: ./.github/actions/install-apt-packages
+        with:
+          packages: ffmpeg
+
+      - name: Assert universe was re-enabled and ffmpeg installed
+        run: |
+          set -euo pipefail
+          grep -Eq '^Components:.*[[:space:]]universe([[:space:]]|$)' /etc/apt/sources.list.d/ubuntu.sources
+          status="$(dpkg-query -W -f='${Status}' ffmpeg 2>/dev/null || true)"
+          if [ "$status" != "install ok installed" ]; then
+            echo "::error::ffmpeg is not installed after the universe repair"
+            exit 1
+          fi
+          echo "Recovered: universe re-enabled in the existing sources, ffmpeg installed."
+
+  leaves-non-ubuntu-sources-alone:
+    name: Leave non-Ubuntu sources untouched
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: debian:bookworm
+    # Container jobs default to `sh`; the assertions use bash options.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install checkout prerequisites
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git sudo
+
+      - uses: actions/checkout@v7
+
+      - name: Record the Debian source files
+        run: |
+          set -euo pipefail
+          ls /etc/apt/sources.list.d > /tmp/sources-before.txt
+          test ! -e /etc/apt/sources.list.d/ubuntu.sources
+
+      - name: Install build-essential through the shared action
+        uses: ./.github/actions/install-apt-packages
+        with:
+          packages: build-essential
+
+      - name: Assert the Debian sources were left alone
+        run: |
+          set -euo pipefail
+          test ! -e /etc/apt/sources.list.d/ubuntu.sources
+          ls /etc/apt/sources.list.d > /tmp/sources-after.txt
+          diff /tmp/sources-before.txt /tmp/sources-after.txt
+          status="$(dpkg-query -W -f='${Status}' build-essential 2>/dev/null || true)"
+          if [ "$status" != "install ok installed" ]; then
+            echo "::error::build-essential is not installed after the non-Ubuntu run"
+            exit 1
+          fi
+          echo "Recovered: Debian sources untouched, packages installed."

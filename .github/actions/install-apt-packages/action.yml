@@ -8,11 +8,14 @@
 # retry against. Other images carry unneeded third-party lists such as
 # packages.microsoft.com that answer 403 and fail the whole update.
 #
-# The action repairs the sources before the first `apt-get update`:
+# The action repairs the sources before the first `apt-get update` (Ubuntu
+# runners only; other distros are left untouched):
 #   1. disable third-party apt lists the build does not need (any list whose
 #      URLs are not Ubuntu archive/mirror URLs — e.g. packages.microsoft.com);
 #   2. recreate /etc/apt/sources.list.d/ubuntu.sources (deb822) when it is
-#      missing, using the runner's codename/architecture and the Ubuntu keyring.
+#      missing, using the runner's codename/architecture and the Ubuntu keyring;
+#   3. ensure `universe` is enabled in an existing ubuntu.sources (the video
+#      renderer needs ffmpeg, which lives there).
 # Then it installs the requested packages with the historical bounded timeouts
 # and one archive.ubuntu.com fallback.
 #
@@ -21,8 +24,9 @@
 
 name: Install apt packages
 description: >-
-  Repair missing/third-party-broken Ubuntu package sources, then install the
-  requested apt packages with bounded timeouts and one mirror fallback.
+  Repair missing/third-party-broken Ubuntu package sources (and enable
+  universe), then install the requested apt packages with bounded timeouts and
+  one mirror fallback.
 
 inputs:
   packages:
@@ -41,6 +45,16 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+
+        # The repair below is Ubuntu-specific: it treats every non-Ubuntu URL as
+        # third-party and would replace a Debian source with an Ubuntu one. Leave
+        # other distros untouched (the install step still runs).
+        if [ -r /etc/os-release ]; then . /etc/os-release; fi
+        if [ "${ID:-}" != ubuntu ]; then
+          echo "::notice::not an Ubuntu runner (ID=${ID:-unknown}); leaving apt sources untouched"
+          exit 0
+        fi
+
         sudo mkdir -p /etc/apt/sources.list.d
 
         # 1. Disable third-party apt lists this build does not need. A single
@@ -114,6 +128,16 @@ runs:
             fi
           } | sudo tee "$sources" >/dev/null
         fi
+
+        # 3. Keep `universe` enabled even when the runner supplied its own
+        #    ubuntu.sources. The video renderer needs ffmpeg (KAN-300), and an
+        #    image can ship Components: main restricted. Appending to the
+        #    existing list leaves the rest of the file alone (deb822 and legacy
+        #    one-line forms).
+        sudo sed -i -E \
+          -e '/^Components:/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
+          -e '/^deb[[:space:]]/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
+          "$sources"
 
     - name: Install apt packages
       shell: bash
