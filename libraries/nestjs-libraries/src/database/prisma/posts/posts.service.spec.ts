@@ -865,6 +865,48 @@ function makePostsService(overrides: Record<string, any> = {}) {
   return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
 
+describe('validateAndCreatePost — RESTRICT_UPLOAD_DOMAINS', () => {
+  const savedRestrict = process.env.RESTRICT_UPLOAD_DOMAINS;
+
+  afterEach(() => {
+    if (savedRestrict === undefined) delete process.env.RESTRICT_UPLOAD_DOMAINS;
+    else process.env.RESTRICT_UPLOAD_DOMAINS = savedRestrict;
+  });
+
+  it('accepts media on any comma-separated allowed host for a replaceDraft', async () => {
+    process.env.RESTRICT_UPLOAD_DOMAINS = 'app.example.com,cdn.example.com';
+    const { service } = makePostsService();
+    vi.spyOn(service as any, 'mapTypeToPost').mockResolvedValue({
+      type: 'schedule',
+      posts: [
+        {
+          value: [
+            {
+              image: [
+                {
+                  id: 'file-1',
+                  path: 'https://app.example.com/uploads/a.png',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    vi.spyOn(service as any, 'validatePosts').mockResolvedValue([]);
+    vi.spyOn(service as any, 'createPost').mockResolvedValue([]);
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        { type: 'schedule' } as any,
+        'WEB' as any,
+        true
+      )
+    ).resolves.toEqual([]);
+  });
+});
+
 describe('connected channel provider resolution', () => {
   const provider = () => ({
     checkValidity: vi.fn().mockResolvedValue(true),
