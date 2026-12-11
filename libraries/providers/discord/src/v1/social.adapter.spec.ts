@@ -62,6 +62,7 @@ describe('DiscordProvider.authenticate', () => {
 describe('DiscordProvider.fetchComments', () => {
   const integration = { internalId: 'bot' } as any;
   const client = { token: 'bot-token' } as any;
+  const postId = '1000';
 
   const message = (id: string, extra: Record<string, unknown> = {}) => ({
     id,
@@ -71,35 +72,46 @@ describe('DiscordProvider.fetchComments', () => {
     author: { id: 'user-1', username: 'user' },
     ...extra,
   });
+  const postResponse = (threadId?: string) => ({
+    json: async () => ({
+      id: postId,
+      ...(threadId ? { thread: { id: threadId } } : {}),
+    }),
+  });
+  const isPostUrl = (url: string) =>
+    url.endsWith(`/channels/channel-1/messages/${postId}`);
 
   it('returns only channel messages that reference the post message', async () => {
     const provider = new DiscordProvider();
     const fetched: string[] = [];
     (provider as any).fetch = vi.fn(async (url: string) => {
       fetched.push(url);
-      if (url.endsWith('/channels/channel-1/messages/post-1')) {
-        return { json: async () => ({ id: 'post-1' }) };
-      }
+      if (isPostUrl(url)) return postResponse();
       return {
         json: async () => [
-          message('reply-1', {
+          message('1001', {
             type: 19,
-            message_reference: { message_id: 'post-1' },
+            message_reference: { message_id: postId },
           }),
           // Minimal fixtures may omit `type`; the reference alone is enough.
-          message('reply-no-type', {
+          message('1002', {
             type: undefined,
-            message_reference: { message_id: 'post-1' },
+            message_reference: { message_id: postId },
           }),
-          message('unrelated-chatter'),
-          message('reply-other-post', {
+          message('1003'),
+          message('1004', {
             type: 19,
-            message_reference: { message_id: 'post-2' },
+            message_reference: { message_id: '2000' },
           }),
           // Pin notices reference the pinned message but are not comments.
-          message('pin-notice', {
+          message('1005', {
             type: 6,
-            message_reference: { message_id: 'post-1' },
+            message_reference: { message_id: postId },
+          }),
+          // Forwards carry a reference but are not replies.
+          message('1006', {
+            type: 19,
+            message_reference: { type: 1, message_id: postId },
           }),
         ],
       };
@@ -108,25 +120,25 @@ describe('DiscordProvider.fetchComments', () => {
     const result = await provider.fetchComments(
       'channel-1',
       'token',
-      'post-1',
+      postId,
       undefined,
       integration,
       client
     );
 
     expect(result.comments.map((c) => c.platformCommentId)).toEqual([
-      'reply-1',
-      'reply-no-type',
+      '1001',
+      '1002',
     ]);
-    expect(fetched.some((url) => url.includes('/messages?limit=100'))).toBe(true);
+    expect(fetched).toContain(
+      'https://discord.com/api/channels/channel-1/messages?limit=100&after=1000'
+    );
   });
 
   it('returns messages from a thread started on the post message', async () => {
     const provider = new DiscordProvider();
     (provider as any).fetch = vi.fn(async (url: string) => {
-      if (url.endsWith('/channels/channel-1/messages/post-1')) {
-        return { json: async () => ({ thread: { id: 'thread-1' } }) };
-      }
+      if (isPostUrl(url)) return postResponse('thread-1');
       if (url.includes('/channels/thread-1/messages')) {
         return {
           json: async () => [
@@ -146,7 +158,7 @@ describe('DiscordProvider.fetchComments', () => {
     const result = await provider.fetchComments(
       'channel-1',
       'token',
-      'post-1',
+      postId,
       undefined,
       integration,
       client
@@ -156,18 +168,18 @@ describe('DiscordProvider.fetchComments', () => {
       'thread-comment-1',
       'thread-comment-2',
     ]);
-    expect(result.comments[0].parentPlatformCommentId).toBe('post-1');
+    expect(result.comments[0].parentPlatformCommentId).toBe(postId);
     expect(result.comments[1].parentPlatformCommentId).toBe('thread-comment-1');
   });
 
-  it('continues channel pagination through the cursor', async () => {
+  it('reads past unrelated channel pages until it finds a reply in the same call', async () => {
     const provider = new DiscordProvider();
     const pages = [
-      Array.from({ length: 100 }, (_, i) => message(`chatter-${i}`)),
+      Array.from({ length: 100 }, (_, i) => message(String(1001 + i))),
       [
-        message('reply-old', {
+        message('2000', {
           type: 19,
-          message_reference: { message_id: 'post-1' },
+          message_reference: { message_id: postId },
         }),
       ],
     ];
@@ -175,38 +187,209 @@ describe('DiscordProvider.fetchComments', () => {
     const fetched: string[] = [];
     (provider as any).fetch = vi.fn(async (url: string) => {
       fetched.push(url);
-      if (url.endsWith('/channels/channel-1/messages/post-1')) {
-        return { json: async () => ({ id: 'post-1' }) };
-      }
+      if (isPostUrl(url)) return postResponse();
+      return { json: async () => pages[page++] };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
+    );
+
+    // Never an empty page with a cursor: the reply is returned from this call.
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual(['2000']);
+    expect(result.nextCursor).toBeUndefined();
+    expect(fetched).toContain(
+      'https://discord.com/api/channels/channel-1/messages?limit=100&after=1000'
+    );
+    expect(fetched).toContain(
+      'https://discord.com/api/channels/channel-1/messages?limit=100&after=1100'
+    );
+  });
+
+  it('throws instead of returning an empty page when the channel scan hits its cap', async () => {
+    const provider = new DiscordProvider();
+    let page = 0;
+    const fetched: string[] = [];
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      fetched.push(url);
+      if (isPostUrl(url)) return postResponse();
+      const start = 1001 + page * 100;
+      page++;
+      return {
+        json: async () =>
+          Array.from({ length: 100 }, (_, i) => message(String(start + i))),
+      };
+    });
+
+    await expect(
+      provider.fetchComments('channel-1', 'token', postId, undefined, integration, client)
+    ).rejects.toThrow('without finding a comment');
+    expect(fetched.filter((url) => url.includes('/messages?'))).toHaveLength(5);
+  });
+
+  it('ends the channel scan at a message older than the post', async () => {
+    const provider = new DiscordProvider();
+    const fetched: string[] = [];
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      fetched.push(url);
+      if (isPostUrl(url)) return postResponse();
+      return {
+        json: async () => [
+          message('999', {
+            type: 19,
+            message_reference: { message_id: postId },
+          }),
+          ...Array.from({ length: 99 }, (_, i) => message(String(1001 + i))),
+        ],
+      };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
+    );
+
+    expect(result.comments).toEqual([]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(fetched.filter((url) => url.includes('/messages?'))).toHaveLength(1);
+  });
+
+  it('keeps replies to comments and links them to their parent comment', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (isPostUrl(url)) return postResponse();
+      // Discord returns newest first; the adapter must process oldest first.
+      return {
+        json: async () => [
+          message('1003', {
+            type: 19,
+            message_reference: { message_id: '999' },
+          }),
+          message('1002', {
+            type: 19,
+            message_reference: { message_id: '1001' },
+          }),
+          message('1001', {
+            type: 19,
+            message_reference: { message_id: postId },
+          }),
+        ],
+      };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
+    );
+
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual([
+      '1001',
+      '1002',
+    ]);
+    expect(
+      result.comments.map((c) => c.parentPlatformCommentId)
+    ).toEqual([postId, '1001']);
+  });
+
+  it('keeps comment ids in the cursor so a reply on a later page links to its parent', async () => {
+    const provider = new DiscordProvider();
+    const pages = [
+      [
+        message('1001', {
+          type: 19,
+          message_reference: { message_id: postId },
+        }),
+        ...Array.from({ length: 99 }, (_, i) => message(String(1002 + i))),
+      ],
+      [
+        message('1101', {
+          type: 19,
+          message_reference: { message_id: '1001' },
+        }),
+      ],
+    ];
+    let page = 0;
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (isPostUrl(url)) return postResponse();
       return { json: async () => pages[page++] };
     });
 
     const first = await provider.fetchComments(
       'channel-1',
       'token',
-      'post-1',
+      postId,
       undefined,
       integration,
       client
     );
+    expect(first.comments.map((c) => c.platformCommentId)).toEqual(['1001']);
     expect(first.nextCursor).toBeDefined();
-    expect(first.comments).toEqual([]);
 
     const second = await provider.fetchComments(
       'channel-1',
       'token',
-      'post-1',
+      postId,
       first.nextCursor,
       integration,
       client
     );
-
+    expect(second.comments.map((c) => c.platformCommentId)).toEqual(['1101']);
+    expect(second.comments[0].parentPlatformCommentId).toBe('1001');
     expect(second.nextCursor).toBeUndefined();
-    expect(second.comments.map((c) => c.platformCommentId)).toEqual([
-      'reply-old',
-    ]);
-    expect(fetched).toContain(
-      'https://discord.com/api/channels/channel-1/messages?limit=100&before=chatter-99'
+  });
+
+  it('treats a deleted post message as having no thread', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (isPostUrl(url)) {
+        throw Object.assign(new Error('Unknown Message'), { status: 404 });
+      }
+      return {
+        json: async () => [
+          message('1001', {
+            type: 19,
+            message_reference: { message_id: postId },
+          }),
+        ],
+      };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
     );
+
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual(['1001']);
+  });
+
+  it('propagates a post lookup failure instead of treating it as no thread', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (isPostUrl(url)) {
+        throw Object.assign(new Error('boom'), { status: 500 });
+      }
+      return { json: async () => [] };
+    });
+
+    await expect(
+      provider.fetchComments('channel-1', 'token', postId, undefined, integration, client)
+    ).rejects.toThrow('boom');
   });
 });
