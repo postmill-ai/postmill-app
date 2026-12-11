@@ -81,11 +81,14 @@ describe('PublicController', () => {
   });
 
   describe('streamFile', () => {
-    it('rejects non-mp4 URLs with 400', async () => {
+    it.each([
+      'https://example.com/video.avi',
+      'https://example.com/notmp4',
+    ])('rejects %s with 400', async (url) => {
       const res = makeRes() as Response;
       const req = makeReq() as Request;
 
-      await controller.streamFile({ url: 'https://example.com/video.avi' } as any, res, req);
+      await controller.streamFile({ url } as any, res, req);
 
       expect(mediaStreamService.streamExternalUrl).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
@@ -93,24 +96,17 @@ describe('PublicController', () => {
       expect(res.send).toHaveBeenCalledWith('Invalid video URL');
     });
 
-    it('delegates mp4 URLs to MediaStreamService.streamExternalUrl', async () => {
+    it.each([
+      'https://example.com/video.mp4',
+      'https://example.com/CLIP.MP4',
+      'https://example.com/video.mp4?token=abc',
+      'https://example.com/video.MP4#t=2',
+    ])('delegates %s to MediaStreamService.streamExternalUrl', async (url) => {
       const res = makeRes() as Response;
       const req = makeReq() as Request;
-      const url = 'https://example.com/video.mp4';
 
       await controller.streamFile({ url } as any, res, req);
 
-      expect(mediaStreamService.streamExternalUrl).toHaveBeenCalledWith(url, req, res);
-    });
-
-    it('delegates upper-case .MP4 URLs too', async () => {
-      const res = makeRes() as Response;
-      const req = makeReq() as Request;
-      const url = 'https://example.com/CLIP.MP4';
-
-      await controller.streamFile({ url } as any, res, req);
-
-      expect(res.status).not.toHaveBeenCalled();
       expect(mediaStreamService.streamExternalUrl).toHaveBeenCalledWith(url, req, res);
     });
   });
