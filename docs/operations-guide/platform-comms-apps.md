@@ -139,7 +139,10 @@ TELEGRAM_COMMS_TOKEN: '123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-4rI'
 > `TELEGRAM_TOKEN`. Create the dedicated bot, set `TELEGRAM_COMMS_TOKEN`, then
 > reconnect Telegram in **Settings → Comms**. The stale webhook is removed
 > from the posting bot automatically the next time channel connect or comment
-> sync polls it.
+> sync polls it. Members who were already linked must then open the new chat
+> bot in Telegram and press **Start** (or send it any message, for example a
+> fresh code from **Regenerate code**). A Telegram bot cannot message someone
+> who has never started it, so their notifications pause until they do.
 
 **Org flow:** the org member clicks **Use the Postmill app**, copies their
 one-time connect code from **Settings → Comms**, and sends it to the chat bot
