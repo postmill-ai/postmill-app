@@ -86,6 +86,22 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(mockDeleteDialog).not.toHaveBeenCalled();
   });
 
+  it('shows translated copy, not the English server message, when subscribing fails (KAN-907)', async () => {
+    const serverMessage = 'No payment provider is configured';
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ statusCode: 400, message: serverMessage }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Purchase' })[0]);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to change plan', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    warn.mockRestore();
+  });
+
   it('does not cancel when the feedback prompt is dismissed', async () => {
     mockOpenFeedback.mockResolvedValue(null);
     render(<MainBillingComponent sub={subscription()} />);
