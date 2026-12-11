@@ -108,7 +108,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
-  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
+  Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
 - New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
   v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
