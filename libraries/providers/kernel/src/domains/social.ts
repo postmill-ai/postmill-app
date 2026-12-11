@@ -91,6 +91,14 @@ export interface SocialCommentDTO {
   likeCount?: number;
   replyCount?: number;
   likedByMe?: boolean;
+  /**
+   * Provider-asserted ownership. Set when the provider can prove the comment
+   * was authored by the connected account even though the platform author id
+   * is not `Integration.internalId` (Discord stores the guild id there while
+   * its messages carry the bot's user id). Sync treats this as authoritative:
+   * own comments are never counted as unread, classified, or webhooked.
+   */
+  isOwn?: boolean;
   raw?: any;
 }
 

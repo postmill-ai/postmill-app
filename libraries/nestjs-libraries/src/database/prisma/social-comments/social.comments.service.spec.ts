@@ -546,6 +546,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let webhooksService: any;
     let syncService: SocialCommentsService;
     const post = {
       id: 'post-1',
@@ -583,6 +584,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
+      webhooksService = {
+        dispatchEvent: vi.fn().mockResolvedValue(undefined),
+      };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
@@ -593,7 +597,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationManager,
         { refresh: vi.fn() },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        webhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
@@ -649,6 +653,251 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('marks a fetched comment authored by the connected account as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-comment',
+            author: { id: 'internal-1', name: 'Connected account' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('matches a LinkedIn page actor URN against the bare internal id', async () => {
+      const linkedinPagePost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'linkedin-page',
+          internalId: '123',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-linkedin-comment',
+            author: { id: 'urn:li:organization:123', name: 'Our page' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', linkedinPagePost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-linkedin-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('does not mark an external author as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'external-comment',
+            author: { id: 'someone-else', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'external-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
+
+    it('stores a Discord thread message from the bot as own without firing the webhook', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-bot-follow-up',
+            parentPlatformCommentId: 'post-1',
+            // `internalId` is the guild id, so the author id cannot match it;
+            // the adapter asserts ownership after checking `author.bot` and
+            // the bot's `/users/@me` id.
+            author: { id: 'bot-user', name: 'Postmill' },
+            content: 'Follow-up posted by the bot',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+            raw: {
+              channel_id: 'thread-1',
+              author: { id: 'bot-user', bot: true },
+            },
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-bot-follow-up',
+          authorId: 'bot-user',
+          isOwn: true,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('fires the comment.new webhook for an incoming Discord comment', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-customer-comment',
+            author: { id: 'customer-1', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({
+          commentId: 'discord-customer-comment',
+        }),
+      );
+    });
+
+    it('does not match a WordPress guest who uses the channel name', async () => {
+      const wordpressPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'wordpress',
+          internalId: 'example.com_1',
+          profile: 'admin',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'guest-comment',
+            author: { id: '', name: 'admin', username: 'admin' },
+            content: 'Guest comment',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', wordpressPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'guest-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
+
+    it('matches a Threads comment by handle when the reply has no author id', async () => {
+      const threadsPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'threads',
+          internalId: 'threads-self',
+          profile: '@brand',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'threads-own-comment',
+            author: { id: '', name: 'Brand', username: 'Brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', threadsPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'threads-own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('matches a Reddit fullname against the bare internal id', async () => {
+      const redditPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'reddit',
+          internalId: 'abc12',
+          profile: 'someone-else',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'reddit-own-comment',
+            author: { id: 't2_abc12', name: 'Brand', username: 'brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', redditPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'reddit-own-comment',
+          isOwn: true,
+        }),
+      );
     });
   });
 
