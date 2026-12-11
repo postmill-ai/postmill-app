@@ -68,6 +68,11 @@ import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integra
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { stripLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
+import {
+  isHttpMediaUrl,
+  resolveUploadPath,
+  toPublicUploadUrl,
+} from '@postmill-ai/helpers/utils/media.path';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
@@ -574,37 +579,100 @@ export class PostsService {
     return this._postRepository.setGroupColor(orgId, group, color);
   }
 
+  /**
+   * Resolve a client-supplied media item to an owned File row or an absolute
+   * http(s) URL. A path that does not resolve to the caller's organization is
+   * rejected — never read a filesystem path straight from the request body.
+   */
+  private async _resolveOwnedMedia(orgId: string, item: any) {
+    const rawPath = typeof item?.path === 'string' ? item.path : '';
+    const fileId = typeof item?.id === 'string' ? item.id : '';
+
+    if (fileId) {
+      const file = await this._fileService.getFileById(orgId, fileId);
+      if (file?.path) {
+        return this._mediaFromFile(item, file);
+      }
+    }
+
+    // External media is fetched through safeFetch by readOrFetch; it never
+    // touches this server's disk. When an id was supplied but did not resolve,
+    // a URL on this deployment's own storage is still rejected: otherwise an id
+    // from another organization could reference its upload by public URL.
+    if (isHttpMediaUrl(rawPath)) {
+      if (fileId) {
+        const ownStorageUrl = await this._isOwnStorageMediaUrl(orgId, rawPath);
+        if (ownStorageUrl) {
+          const file = await this._fileService.getFileByPath(orgId, rawPath);
+          if (file?.path) {
+            return this._mediaFromFile(item, file);
+          }
+          throw this._mediaNotOwnedError();
+        }
+      }
+      return { ...item, path: rawPath, url: rawPath };
+    }
+
+    if (rawPath) {
+      const file = await this._fileService.getFileByPath(orgId, rawPath);
+      if (file?.path) {
+        return this._mediaFromFile(item, file);
+      }
+    }
+
+    throw this._mediaNotOwnedError();
+  }
+
+  private async _isOwnStorageMediaUrl(orgId: string, url: string) {
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    if (frontendUrl && url.startsWith(`${frontendUrl}/uploads/`)) {
+      return true;
+    }
+    try {
+      const prefixes =
+        (await this._storageService?.getOrgStoragePublicPrefixes?.(orgId)) || [];
+      return prefixes.some((prefix) => url.startsWith(prefix));
+    } catch {
+      return false;
+    }
+  }
+
+  private _mediaNotOwnedError() {
+    return new BadRequestException(
+      'Media must be an uploaded file in this organization or an absolute http(s) URL'
+    );
+  }
+
+  private _mediaFromFile(item: any, file: any) {
+    return {
+      ...item,
+      id: file.id || item?.id,
+      path: file.path,
+      ...(file.thumbnail && !item?.thumbnail
+        ? { thumbnail: file.thumbnail }
+        : {}),
+      ...(file.alt && !item?.alt ? { alt: file.alt } : {}),
+    };
+  }
+
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false, orgId: string) {
+    // Ownership is proven before the conversion try/catch: a resolution failure
+    // must never fall back to the client-supplied path.
+    const ownedImages = await Promise.all(
+      (imagesList || []).map((item) => this._resolveOwnedMedia(orgId, item))
+    );
+
     try {
       let imageUpdateNeeded = false;
       const getImageList = await Promise.all(
-        (
-          await Promise.all(
-            (imagesList || []).map(async (p: any) => {
-              if (!p.path && p.id) {
-                imageUpdateNeeded = true;
-                return this._fileService.getFileById(orgId, p.id);
-              }
-
-              return p;
-            })
-          )
-        )
+        ownedImages
           .map((m) => {
+            const remote = isHttpMediaUrl(m.path);
             return {
               ...m,
-              url:
-                m.path.indexOf('http') === -1
-                  ? process.env.FRONTEND_URL +
-                    '/' +
-                    process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY +
-                    m.path
-                  : m.path,
+              url: remote ? m.path : toPublicUploadUrl(m.path),
               type: 'image',
-              path:
-                m.path.indexOf('http') === -1
-                  ? process.env.UPLOAD_DIRECTORY + m.path
-                  : m.path,
+              path: remote ? m.path : resolveUploadPath(m.path),
             };
           })
           .map(async (m) => {
@@ -637,21 +705,17 @@ export class PostsService {
                   })
                 : { path: '', originalname: '' };
 
+              if (!path) {
+                return m;
+              }
+
+              const remote = isHttpMediaUrl(path);
               return {
                 ...m,
                 name: originalname,
-                url:
-                  path.indexOf('http') === -1
-                    ? process.env.FRONTEND_URL +
-                      '/' +
-                      process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY +
-                      path
-                    : path,
+                url: remote ? path : toPublicUploadUrl(path),
                 type: 'image',
-                path:
-                  path.indexOf('http') === -1
-                    ? process.env.UPLOAD_DIRECTORY + path
-                    : path,
+                path: remote ? path : resolveUploadPath(path),
               };
             }
 
@@ -669,7 +733,7 @@ export class PostsService {
 
       return getImageList;
     } catch (err: any) {
-      return imagesList;
+      return ownedImages;
     }
   }
 
@@ -1335,6 +1399,23 @@ export class PostsService {
     const postList = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
+
+      // Every media item must resolve to a File row in this organization, or
+      // be an absolute http(s) URL. Persist the stored File path — never the
+      // client-supplied path — so a crafted `../` value can never reach a
+      // filesystem read at publish time.
+      if (post.value) {
+        post.value = await Promise.all(
+          post.value.map(async (value) => ({
+            ...value,
+            image: await Promise.all(
+              (value.image || []).map((item) =>
+                this._resolveOwnedMedia(orgId, item)
+              )
+            ),
+          }))
+        );
+      }
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
