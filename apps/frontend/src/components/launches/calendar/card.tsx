@@ -13,6 +13,10 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import {
+  releaseUrlDestinationLabel,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
@@ -112,10 +116,14 @@ export const CalendarItem: FC<{
   const isMissedDraft =
     state === 'DRAFT' && newDayjs(post.publishDate).isBefore(newDayjs());
   const platform = getPostPlatformName(post.integration?.providerIdentifier);
-  const hasValidReleaseUrl =
-    !!post.releaseURL &&
-    post.releaseURL !== 'missing' &&
-    /^https?:\/\//i.test(post.releaseURL);
+  const releaseUrls = splitReleaseUrls(post.releaseURL);
+  const hasValidReleaseUrl = releaseUrls.length > 0;
+  const releaseLinkLabel = (url: string, index: number) => {
+    const label = t('view_on_platform', 'View on {{platform}}', { platform });
+    if (releaseUrls.length === 1) return label;
+    const destination = releaseUrlDestinationLabel(url);
+    return destination ? `${label} (${destination})` : `${label} (${index + 1})`;
+  };
   const channel = props.integrations.find(
     (item) => item.id === statusPost.integration?.id
   );
@@ -166,13 +174,10 @@ export const CalendarItem: FC<{
       onClick: duplicatePost,
     },
     ...(hasValidReleaseUrl
-      ? [
-          {
-            label: t('view_on_platform', 'View on {{platform}}', { platform }),
-            onClick: () =>
-              window.open(post.releaseURL!, '_blank', 'noopener,noreferrer'),
-          },
-        ]
+      ? releaseUrls.map((url, index) => ({
+          label: releaseLinkLabel(url, index),
+          onClick: () => window.open(url, '_blank', 'noopener,noreferrer'),
+        }))
       : []),
   ];
   const analyticsHidden =
@@ -589,17 +594,18 @@ export const CalendarItem: FC<{
               {t('published_cannot_move', "Already published. It can't be moved.")}
             </span>
             <div className="flex flex-wrap gap-[4px]">
-              {hasValidReleaseUrl && (
+              {releaseUrls.map((url, index) => (
                 <a
-                  href={post.releaseURL!}
+                  key={`${url}-${index}`}
+                  href={url}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(event) => event.stopPropagation()}
                   className="px-[6px] py-[2px] rounded-[4px] border border-newTableBorder text-btnPrimaryAccent hover:underline"
                 >
-                  {t('view_on_platform', 'View on {{platform}}', { platform })}
+                  {releaseLinkLabel(url, index)}
                 </a>
-              )}
+              ))}
               <Button
                 secondary
                 onClick={duplicatePost}

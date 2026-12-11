@@ -513,6 +513,46 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublished', () => {
+    it('links the first of several destinations and lists every URL', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished(
+        'org-1',
+        'Reddit',
+        'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/',
+        'post-1'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'Your post has been published on Reddit at https://www.reddit.com/r/a/comments/1/post/, https://www.reddit.com/r/b/comments/2/post/',
+          link: 'https://www.reddit.com/r/a/comments/1/post/',
+          metadata: expect.objectContaining({
+            releaseURLs: [
+              'https://www.reddit.com/r/a/comments/1/post/',
+              'https://www.reddit.com/r/b/comments/2/post/',
+            ],
+          }),
+        })
+      );
+    });
+
+    it('omits the link and the "at …" text when no valid URL is stored', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+        })
+      );
+    });
+  });
+
   describe('notifySubscriptionCancellation', () => {
     it('targets each active owner separately with localized transactional email', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

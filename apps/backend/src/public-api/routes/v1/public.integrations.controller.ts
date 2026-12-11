@@ -85,6 +85,7 @@ import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/medi
 import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { TriggerIntegrationToolDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/trigger-integration-tool.dto';
 
 @ApiTags('Public API')
@@ -205,7 +206,13 @@ export class PublicIntegrationsController {
     // at the hard max when no paging params are sent.
     const offset = query.cursor ?? 0;
     const limit = query.limit ?? PUBLIC_POSTS_MAX_LIMIT;
-    const posts = all.slice(offset, offset + limit);
+    const posts = all.slice(offset, offset + limit).map((post) => {
+      const releaseURLs = splitReleaseUrls(post.releaseURL);
+      // Multi-destination posts store a comma-joined releaseURL. Keep the
+      // singular field a usable URL and expose the full list additively.
+      if (!releaseURLs.length) return post;
+      return { ...post, releaseURL: releaseURLs[0], releaseURLs };
+    });
 
     const nextOffset = offset + limit;
     const cursor = nextOffset < all.length ? nextOffset : null;

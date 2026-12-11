@@ -5,6 +5,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -749,6 +750,9 @@ export class PostActivity {
 
     const post = await this._postService.getPostByForWebhookId(postId, orgId);
     const root = Array.isArray(post) ? post[0] : post;
+    // Multi-destination posts store a comma-joined releaseURL; keep `url` a
+    // usable single URL and expose every permalink in `urls`.
+    const releaseUrls = splitReleaseUrls(root?.releaseURL);
 
     // D4: stable, documented minimal subset — never ship the raw Prisma row.
     const envelope = {
@@ -760,7 +764,8 @@ export class PostActivity {
         providerIdentifier: root?.integration?.providerIdentifier ?? null,
         integrationName: root?.integration?.name ?? null,
         content: root?.content ?? null,
-        url: root?.releaseURL ?? null,
+        url: releaseUrls[0] ?? null,
+        urls: releaseUrls,
         state: root?.state ?? null,
         publishDate: root?.publishDate
           ? new Date(root.publishDate).toISOString()

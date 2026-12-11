@@ -323,14 +323,17 @@ describe('PostActivity.sendWebhooks event subscription filter', () => {
     ...over,
   });
 
-  const buildForSend = (webhooks: any[]) =>
+  const buildForSend = (
+    webhooks: any[],
+    releaseURL = 'https://x.com/post/1'
+  ) =>
     build({
       _webhookService: { getWebhooks: vi.fn().mockResolvedValue(webhooks) },
       _postService: {
         getPostByForWebhookId: vi.fn().mockResolvedValue({
           id: 'p1',
           content: 'hi',
-          releaseURL: 'https://x.com/post/1',
+          releaseURL,
           state: 'PUBLISHED',
           publishDate: new Date('2026-06-09T00:00:00.000Z'),
           integration: { providerIdentifier: 'x', name: 'My X' },
@@ -377,6 +380,22 @@ describe('PostActivity.sendWebhooks event subscription filter', () => {
 
     expect(safeFetchMock.mock.calls.map((c) => c[0])).toEqual([
       'https://example.com/match',
+    ]);
+  });
+
+  it('sends a single url plus every destination in urls for a comma-joined releaseURL', async () => {
+    const { activity } = buildForSend(
+      [webhook({ events: ['post.published'] })],
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/'
+    );
+
+    await activity.sendWebhooks('p1', 'org-1', 'int-1');
+
+    const body = JSON.parse(safeFetchMock.mock.calls[0][1].body);
+    expect(body.data.url).toBe('https://www.reddit.com/r/a/comments/1/post/');
+    expect(body.data.urls).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
     ]);
   });
 });
