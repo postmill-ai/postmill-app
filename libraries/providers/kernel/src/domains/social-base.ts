@@ -553,7 +553,10 @@ export abstract class SocialAbstract {
    * can publish without the result should catch it and fall back to the id they
    * already have.
    */
-  protected async fetchAfterWrite<T>(lookup: () => Promise<T>): Promise<T> {
+  protected async fetchAfterWrite<T>(
+    lookup: () => Promise<T>,
+    message?: string
+  ): Promise<T> {
     try {
       return await lookup();
     } catch (err) {
@@ -562,11 +565,12 @@ export abstract class SocialAbstract {
       }
       const status =
         err instanceof SocialRateLimitError ? err.status : undefined;
-      const message =
-        err instanceof SocialRateLimitError
+      const failureMessage =
+        message ??
+        (err instanceof SocialRateLimitError
           ? err.message
-          : 'The content was published, but the follow-up lookup failed';
-      throw new _ports!.BadBodyError('', '{}', '{}', message, status);
+          : 'The content was published, but the follow-up lookup failed');
+      throw new _ports!.BadBodyError('', '{}', '{}', failureMessage, status);
     }
   }
 
