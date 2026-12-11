@@ -781,8 +781,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
-                        close();
+                        // Resolve before closing: close() runs the modal's
+                        // onClose synchronously, which resolves to 'cancel'.
                         resolve('update');
+                        close();
                       }}
                     >
                       Just update the post details
@@ -793,8 +795,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
-                        close();
+                        // Resolve before closing — see the update handler.
                         resolve('republish');
+                        close();
                       }}
                     >
                       Republish the post

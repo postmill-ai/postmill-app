@@ -59,8 +59,7 @@ export const SettingsModal: FC<{
         additionalSettings: JSON.stringify(values),
       }),
     });
-    // Only close this settings dialog; the composer that opened it stays open.
-    modal.closeCurrent();
+    modal.closeAll();
     onClose();
   }, [values, integration, fetch, modal, onClose]);
   return (

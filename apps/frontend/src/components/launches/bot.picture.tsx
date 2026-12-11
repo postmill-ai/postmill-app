@@ -38,8 +38,7 @@ export const BotPicture: FC<{
       });
       mutate();
       toast.show(t('updated', 'Updated'), 'success');
-      // Close only this dialog; the composer below it must survive.
-      modal.closeCurrent();
+      modal.closeAll();
     },
     [nick, picture, mutate, integration.id, fetch, modal, t, toast]
   );
@@ -56,7 +55,7 @@ export const BotPicture: FC<{
         className="outline-hidden absolute inset-e-[20px] top-[20px] mantine-UnstyledButton-root mantine-ActionIcon-root hover:bg-tableBorder cursor-pointer mantine-Modal-close mantine-1dcetaa"
         type="button"
         aria-label={t('close', 'Close')}
-        onClick={() => modal.closeCurrent()}
+        onClick={() => modal.closeAll()}
       >
         <svg
           viewBox="0 0 15 15"
