@@ -389,11 +389,16 @@ billing limit was reached (HTTP 429): …"). `kind` is one of `auth`, `quota`, `
 `timeout` and `unavailable` unless the provider SDK says otherwise; `settingsUrl` points at the
 settings page where the org fixes the key or plan (`/settings/ai`, `/settings/content/ai-media`, …).
 The backend logs one `provider upstream error <domain>/<provider> <kind> HTTP <status>` warning per
-occurrence. Sentry receives **only** `unavailable` / `timeout` / `unknown` kinds, as warnings tagged
-`provider` + `kind` (provider outages are worth seeing; a user's expired key or exhausted plan is not
-an application error). A 500 from the API therefore always means a Postmill-side failure — and since
-v1.4.0 every uncaught controller 500 is captured by the Sentry catch-all filter
-(`SentryReportFilter`), so expect such issues to appear in Sentry where they were previously silent.
+occurrence. Sentry receives **no** events for these — a provider outage, a bad key, an exhausted
+plan, or Postmill's own circuit breaker tripping is operational signal, not an application error —
+except an unclassified 4xx (`unknown` with a 4xx `upstreamStatus`), which means the request
+Postmill built was wrong and is reported as a warning per provider and status.
+Watch provider health — `GET /admin/providers/health` for media, storage and the other kernel
+domains, and `GET /admin/ai-settings/health` for AI — and the warning log instead; reporting outages
+as Sentry issues only creates tickets that reopen on every outage. A 500 from the API therefore
+always means a Postmill-side failure — and since v1.4.0 every uncaught controller 500 is captured by
+the Sentry catch-all filter (`SentryReportFilter`), so expect such issues to appear in Sentry where
+they were previously silent.
 
 ## AI Designer chatbot
 

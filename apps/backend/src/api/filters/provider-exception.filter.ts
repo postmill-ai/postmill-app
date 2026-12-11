@@ -29,11 +29,6 @@ const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
   storage: '/settings/storage',
 };
 
-// Kinds the org's own account explains (key, plan, request) — the user's
-// provider said no, so Sentry stays quiet. Outages / unclassified failures are
-// worth a warning-level breadcrumb per provider.
-const SENTRY_WARN_KINDS = new Set(['unavailable', 'timeout', 'unknown']);
-
 @Catch(
   ProviderUpstreamError,
   ProviderVersionRetiredError,
@@ -103,11 +98,18 @@ export class ProviderExceptionFilter implements ExceptionFilter {
         `${upstreamStatus ? ` HTTP ${upstreamStatus}` : ''}` +
         `${ctx.operation ? ` (${ctx.operation})` : ''}: ${exception.detail}`,
     );
-    if (SENTRY_WARN_KINDS.has(kind)) {
+    // Third-party outages and breaker-open states are not application errors:
+    // they are operational signal, tracked by the provider health service and
+    // the warning above. Reporting them creates Sentry issues that reopen on
+    // every outage and need no code change to close. Keep them out of Sentry.
+    // An unclassified 4xx is different: the provider rejected the request
+    // Postmill built (wrong method, retired endpoint, oversized header), so
+    // report it as our bug.
+    if (kind === 'unknown' && upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500) {
       Sentry.captureMessage(message, {
         level: 'warning',
         tags: { provider: ctx.providerId, domain: ctx.domain, kind },
-        fingerprint: ['provider-upstream', ctx.domain, ctx.providerId, kind],
+        fingerprint: ['provider-upstream', ctx.domain, ctx.providerId, kind, String(upstreamStatus)],
       });
     }
     response.status(HttpStatus.BAD_GATEWAY).json({
