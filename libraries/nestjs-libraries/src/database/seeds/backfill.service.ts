@@ -125,8 +125,6 @@ export class BackfillService {
       ['orgVpnConfig', 'credentials', false],
       ['authProviderConfig', 'clientId', false],
       ['authProviderConfig', 'clientSecret', false],
-      // Lifetime-deal codes (CodesService / PaymentsService.lifetimeDeal).
-      ['usedCodes', 'code', false],
     ];
 
     for (const [model, column, plaintextFallback] of targets) {
