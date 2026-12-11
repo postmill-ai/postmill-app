@@ -4473,14 +4473,34 @@ describe('output and clip selection reconciliation', () => {
     expectClipSelectionCleared(store);
   });
 
-  it.each(['undo', 'redo', 'jump'] as const)('clears clip selection during history navigation: %s', (action) => {
+  it('keeps a surviving clip selected through undo, redo, and history jumps', () => {
     const store = videoStore();
     const selection = selectClip(store, 0);
-    if (action === 'redo') store.getState().undo();
-    store.getState().setSelectedClip(selection);
+    const selectedRef = { trackId: selection.trackId, clipId: selection.clipId };
+    const clipHistoryIndex = store.getState().historyIndex;
+    store.getState().updateClip(0, selection.trackId, selection.clipId, { opacity: 0.5 });
 
-    if (action === 'jump') store.getState().jumpToHistory(0);
-    else store.getState()[action]();
+    store.getState().undo();
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+
+    store.getState().redo();
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+
+    store.getState().jumpToHistory(clipHistoryIndex);
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+  });
+
+  it('drops a clip selection when history navigation removes the clip', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+
+    store.getState().undo();
 
     expectClipSelectionCleared(store);
   });

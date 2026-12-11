@@ -644,6 +644,29 @@ const uniqueOutputName = (
   }
 };
 
+/**
+ * Keep only the clip selection that still exists in `doc.outputs[outputIndex]`.
+ * The primary survives while its clip does; otherwise the last surviving ref is
+ * promoted, the same rule `removeClips` uses.
+ */
+const reconcileClipSelection = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  selectedClip: DesignerState['selectedClip'],
+  selectedClips: DesignerState['selectedClips'],
+): Pick<DesignerState, 'selectedClip' | 'selectedClips'> => {
+  const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
+  const exists = (ref: { trackId: string; clipId: string }) =>
+    !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
+  const kept = selectedClips.filter(exists);
+  const primary = selectedClip?.outputIndex === outputIndex && exists(selectedClip)
+    ? selectedClip
+    : kept.length
+      ? { outputIndex, ...kept[kept.length - 1] }
+      : null;
+  return { selectedClip: primary, selectedClips: kept };
+};
+
 export const createDesignerStore = (
   width?: number,
   height?: number,
@@ -812,20 +835,10 @@ export const createDesignerStore = (
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
         const { currentOutput, selectedClip, selectedClips } = get();
-        const vo = nextDoc.outputs[currentOutput] as VideoOutput | undefined;
-        const exists = (ref: { trackId: string; clipId: string }) =>
-          !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
-        const keptClips = selectedClips.filter(exists);
-        const keptPrimary = selectedClip?.outputIndex === currentOutput && exists(selectedClip);
         rawSet({
           doc: nextDoc,
           isDirty: true,
-          selectedClips: keptClips,
-          selectedClip: keptPrimary
-            ? selectedClip
-            : keptClips.length
-              ? { outputIndex: currentOutput, ...keptClips[keptClips.length - 1] }
-              : null,
+          ...reconcileClipSelection(nextDoc, currentOutput, selectedClip, selectedClips),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
@@ -2366,7 +2379,10 @@ export const createDesignerStore = (
       },
 
       jumpToHistory: (index) => {
-        const { history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
         get().clearElementPreview();
         const nextDoc = history[index];
@@ -2375,8 +2391,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: index,
           selectedIds: [],
-          selectedClip: null,
-          selectedClips: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2388,7 +2403,10 @@ export const createDesignerStore = (
       },
 
       undo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex <= 0) return;
         get().clearElementPreview();
         const newIndex = historyIndex - 1;
@@ -2398,8 +2416,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
-          selectedClip: null,
-          selectedClips: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2408,7 +2425,10 @@ export const createDesignerStore = (
       },
 
       redo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex >= history.length - 1) return;
         get().clearElementPreview();
         const newIndex = historyIndex + 1;
@@ -2418,8 +2438,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
-          selectedClip: null,
-          selectedClips: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
