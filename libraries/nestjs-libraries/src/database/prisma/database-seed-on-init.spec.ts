@@ -21,6 +21,7 @@ const makeDependencies = (overrides: {
   backfill?: { backfill: () => Promise<void> };
   featured?: { seed: () => Promise<void> };
   designTemplates?: { seed: () => Promise<void> };
+  demo?: { seed: () => Promise<void> };
   onError?: (step: string, error: unknown) => void;
 } = {}) => ({
   rbac: { seed: vi.fn(async () => {}) },
@@ -103,6 +104,59 @@ describe('database seed on init', () => {
     expect(onError).toHaveBeenCalledWith('backfill', backfillError);
     expect(onError).toHaveBeenCalledWith('featured providers', featuredError);
     expect(onError).not.toHaveBeenCalledWith('design templates', expect.anything());
+  });
+
+  it('runs demo fixtures after RBAC seeding, without waiting on the backfill', async () => {
+    const rbacGate = deferred();
+    const backfillGate = deferred();
+    const events: string[] = [];
+    const demo = vi.fn(async () => {
+      events.push('demo');
+    });
+
+    const run = runDatabaseSeedOnInit(makeDependencies({
+      rbac: {
+        seed: vi.fn(async () => {
+          await rbacGate.promise;
+          events.push('rbac:end');
+        }),
+      },
+      backfill: {
+        backfill: vi.fn(async () => {
+          await backfillGate.promise;
+          events.push('backfill');
+        }),
+      },
+      demo: { seed: demo },
+    }));
+
+    await flush();
+    expect(demo).not.toHaveBeenCalled();
+
+    rbacGate.resolve();
+    await flush();
+    expect(demo).toHaveBeenCalledTimes(1);
+    // Demo starts only after RBAC, and the backfill is still in flight: demo
+    // must not queue behind the slow step.
+    expect(events).toEqual(['rbac:end', 'demo']);
+
+    backfillGate.resolve();
+    await run;
+  });
+
+  it('isolates a demo fixture failure and reports it', async () => {
+    const demoError = new Error('demo down');
+    const designTemplates = vi.fn(async () => {});
+    const onError = vi.fn();
+
+    await runDatabaseSeedOnInit(makeDependencies({
+      demo: { seed: vi.fn().mockRejectedValue(demoError) },
+      designTemplates: { seed: designTemplates },
+      onError,
+    }));
+
+    expect(designTemplates).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith('demo fixtures', demoError);
   });
 
   it('still runs the independent seeders when RBAC seeding fails', async () => {
