@@ -26,6 +26,8 @@ export interface InboxComment {
   isOwn: boolean;
   likeCount?: number;
   likedByMe?: boolean;
+  /** Provider supports liking comments (`commentsCapabilities.like`). */
+  canLike?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
@@ -322,7 +324,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && postId && (
+          {enableLike && comment.canLike !== false && postId && (
             <button
               type="button"
               onClick={toggleLike}
