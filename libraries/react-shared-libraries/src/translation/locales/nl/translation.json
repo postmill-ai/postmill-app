@@ -688,6 +688,7 @@
   "billing_hosted_description": "Je wordt doorgestuurd naar {{provider}} om het abonnement goed te keuren en daarna teruggebracht naar deze pagina.",
   "billing_continue_with_provider": "Doorgaan met {{provider}}",
   "billing_native_only": "Abonnementen voor deze installatie worden beheerd via de app store op je mobiel.",
+  "billing_managed_by_admin": "Beheerd door je beheerder",
   "billing_managed_by_store": "Je abonnement wordt beheerd via de app store op je telefoon.",
   "billing_manage_in_store": "Abonnement beheren",
   "billing_resubscribe_after_end": "Je kunt je opnieuw abonneren zodra de huidige periode afloopt.",

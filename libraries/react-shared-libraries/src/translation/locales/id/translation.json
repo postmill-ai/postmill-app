@@ -688,6 +688,7 @@
   "billing_hosted_description": "Anda akan diarahkan ke {{provider}} untuk menyetujui langganan, lalu dibawa kembali ke sini.",
   "billing_continue_with_provider": "Lanjutkan dengan {{provider}}",
   "billing_native_only": "Langganan untuk deployment ini dikelola melalui toko aplikasi seluler.",
+  "billing_managed_by_admin": "Dikelola oleh administrator Anda",
   "billing_managed_by_store": "Langganan Anda dikelola melalui toko aplikasi di ponsel Anda.",
   "billing_manage_in_store": "Kelola langganan",
   "billing_resubscribe_after_end": "Anda dapat berlangganan lagi setelah periode saat ini berakhir.",
