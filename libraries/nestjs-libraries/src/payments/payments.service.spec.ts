@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 // ---------------------------------------------------------------------------
 // PaymentsService — the DB-transition half of the former StripeService and the
@@ -1021,5 +1022,75 @@ describe('checkSubscription + native verify', () => {
 
     capability.verifyPurchase.mockRejectedValue(new PaymentsWebhookVerificationError('bad receipt'));
     await expect(service.verifyNativePurchase(org as any, 'apple', { jws: 'x' })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('lifetimeDeal', () => {
+  const plainCode = 'lifetime-race-code';
+  const encryptedCode = () => AuthService.fixedEncryption(plainCode);
+
+  it('grants AGENCY and records the decrypted code', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.createOrUpdateSubscription.mockResolvedValue(undefined);
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: true,
+    });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      expect.any(String),
+      'org-1',
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      plainCode,
+      'org-1',
+      'manual'
+    );
+  });
+
+  it('rejects a code the pre-check finds already used', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getCode.mockResolvedValue({ id: 'used', code: plainCode });
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: false,
+    });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+  });
+
+  it('reports failure when a concurrent request won the unique insert', async () => {
+    const { service, subscriptionService } = build();
+    // Both requests pass the pre-check — the race window. The repository's
+    // unique-code insert loses and resolves false after rolling back.
+    subscriptionService.getCode.mockResolvedValue(null);
+    subscriptionService.createOrUpdateSubscription.mockResolvedValue(false);
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: false,
+    });
+  });
+
+  it('rejects a code that cannot be decrypted', async () => {
+    const { service, subscriptionService } = build();
+
+    await expect(service.lifetimeDeal('org-1', 'not-a-code')).resolves.toEqual({
+      success: false,
+    });
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
+  });
+
+  it('refuses to replace an existing non-lifetime subscription', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'TEAM',
+      isLifetime: false,
+    });
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).rejects.toThrow(
+      'You already have a non lifetime subscription'
+    );
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
   });
 });

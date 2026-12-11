@@ -155,4 +155,42 @@ describe('DeletionService', () => {
       expect(calls.filter((c) => c.op.startsWith('designVersion.'))).toEqual([]);
     });
   });
+
+  it('deletes the org receipt but never the permanent lifetime-code tombstone', async () => {
+    const calls: Array<{ op: string; args: any }> = [];
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, model: string) =>
+          new Proxy(
+            {},
+            {
+              get: (_m, method: string) =>
+                vi.fn(async (args: any) => {
+                  calls.push({ op: `${model}.${method}`, args });
+                  return { count: 0 };
+                }),
+            }
+          ),
+      }
+    );
+    const prisma = {
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+    await service.deleteOrganization('org-1');
+
+    expect(calls).toContainEqual({
+      op: 'usedCodes.deleteMany',
+      args: { where: { orgId: 'org-1' } },
+    });
+    expect(calls.filter((c) => c.op.startsWith('redeemedLifetimeCode.'))).toEqual(
+      [],
+    );
+    expect(calls).toContainEqual({
+      op: 'organization.delete',
+      args: { where: { id: 'org-1' } },
+    });
+  });
 });

@@ -203,6 +203,8 @@ export class DeletionService {
     await tx.webhooks.deleteMany({ where: org });
     await tx.autoPost.deleteMany({ where: org });
     await tx.sets.deleteMany({ where: org });
+    // The per-org receipt can go; `RedeemedLifetimeCode` (no org link) is the
+    // permanent tombstone that keeps the code from being redeemed again.
     await tx.usedCodes.deleteMany({ where: { orgId } });
     await tx.credits.deleteMany({ where: org });
 

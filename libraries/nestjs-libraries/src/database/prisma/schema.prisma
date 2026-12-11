@@ -188,7 +188,14 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
+}
+
+/// Every lifetime code ever redeemed. It has no organization link, so it
+/// outlives the redeeming organization and the code can never be redeemed again.
+model RedeemedLifetimeCode {
+  code      String   @id
+  createdAt DateTime @default(now())
 }
 
 model UserOrganization {
