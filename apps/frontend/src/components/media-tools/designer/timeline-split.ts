@@ -1,4 +1,8 @@
-import type { VideoOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
+import type {
+  VideoClip,
+  VideoOutput,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
 export const MIN_SPLIT_SIDE_MS = 100;
 
@@ -15,4 +19,58 @@ export const canSplitClipAt = (
     Number.isFinite(atMs) &&
     atMs >= clip.startMs + MIN_SPLIT_SIDE_MS &&
     atMs <= clip.endMs - MIN_SPLIT_SIDE_MS;
+};
+
+/** Clip-relative animation state that has to be divided at the cut. */
+export type SplitClipAnimation = Pick<
+  VideoClip,
+  | 'fadeInMs'
+  | 'fadeOutMs'
+  | 'keyframes'
+  | 'transitionIn'
+  | 'transitionOut'
+>;
+
+/**
+ * Divide a clip's fades, transitions and keyframes at a cut `cutOffsetMs`
+ * into its own timeline.
+ *
+ * Fades and transitions are edges of the clip, not of the timeline: the first
+ * half keeps the original fade-in/transition-in and the second half the
+ * original fade-out/transition-out. Copying the pair onto both halves makes
+ * every cut dip out and back in (and creates a new transition window at the
+ * cut).
+ *
+ * Keyframes are clip-relative, so each half keeps the frames inside its own
+ * window and the second half rebases them to its new start. A frame exactly on
+ * the cut stays on both halves: it is the first half's outgoing frame and the
+ * second half's incoming one. See `splitKeyframes` for the per-group boundary
+ * frames (base-relative values, exact eased sub-segments, one-side rules and
+ * the loop phase rotation) that keep a straddled segment's shape. Entrance
+ * presets that finish before the cut stay on the first half only (where they
+ * would otherwise replay).
+ */
+export const splitClipAnimation = (
+  clip: VideoClip,
+  cutOffsetMs: number
+): { first: SplitClipAnimation; second: SplitClipAnimation } => {
+  const first: SplitClipAnimation = {};
+  const second: SplitClipAnimation = {};
+
+  if (clip.fadeInMs != null) first.fadeInMs = clip.fadeInMs;
+  if (clip.fadeOutMs != null) second.fadeOutMs = clip.fadeOutMs;
+  if (clip.transitionIn != null) first.transitionIn = clip.transitionIn;
+  if (clip.transitionOut != null) second.transitionOut = clip.transitionOut;
+
+  // Keep the clip's shape: when the original carried a `keyframes` array (even
+  // an empty one) both halves keep an array, as they did before the split.
+  // Dropping it would change the stored document the renderers and the editor
+  // round-trip.
+  const keyframes = splitKeyframes(clip, cutOffsetMs);
+  if (Array.isArray(clip.keyframes)) {
+    first.keyframes = keyframes.first as NonNullable<VideoClip['keyframes']>;
+    second.keyframes = keyframes.second as NonNullable<VideoClip['keyframes']>;
+  }
+
+  return { first, second };
 };
