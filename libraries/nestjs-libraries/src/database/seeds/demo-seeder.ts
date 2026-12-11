@@ -60,7 +60,7 @@ const CHANNELS: ChannelSpec[] = [
 // Channels the inbox can realistically show comments for (subset of the seeded
 // set that has comments capability in PROVIDER_CAPABILITIES).
 const COMMENT_CHANNELS = new Set([
-  'x', 'linkedin', 'instagram', 'facebook', 'threads', 'youtube', 'tiktok',
+  'x', 'linkedin', 'instagram', 'facebook', 'threads', 'youtube',
   'mastodon', 'discord', 'telegram', 'bluesky',
 ]);
 
