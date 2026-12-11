@@ -330,7 +330,7 @@ export class CommsConfigService {
     if (
       identifier === 'telegram' &&
       suppliedBotToken &&
-      (await this._telegramBotConflicts.isTelegramChannelBotTokenUsedByComms(
+      (await this._telegramBotConflicts.isTokenUsedByAnyTelegramChannel(
         suppliedBotToken,
       ))
     ) {
@@ -513,7 +513,7 @@ export class CommsConfigService {
     if (
       identifier === 'telegram' &&
       credentials.botToken &&
-      (await this._telegramBotConflicts.isTelegramChannelBotTokenUsedByComms(
+      (await this._telegramBotConflicts.isTokenUsedByAnyTelegramChannel(
         credentials.botToken,
       ))
     ) {

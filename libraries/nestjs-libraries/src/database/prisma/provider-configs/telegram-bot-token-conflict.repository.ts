@@ -20,23 +20,11 @@ export class TelegramBotTokenConflictRepository {
     private _encryption: EncryptionService,
   ) {}
 
+  // Reads channel (`orgProviderConfiguration`) rows only: true when the token
+  // is already a posting-channel bot for any org.
   // cross-org by design (KAN-911): token-conflict check only; returns no org
   // data to the caller.
-  async isTelegramChannelBotTokenUsedByComms(token: string): Promise<boolean> {
-    const normalized = this.#normalize(token);
-    if (!normalized) return false;
-    const rows = await this._prisma.commsProviderConfig.findMany({
-      where: { identifier: 'telegram' },
-      select: { credentials: true },
-    });
-    return rows.some(
-      (row) => this.#decryptCommsBotToken(row.credentials) === normalized,
-    );
-  }
-
-  // cross-org by design (KAN-911): token-conflict check only; returns no org
-  // data to the caller.
-  async isTelegramCommsBotTokenUsedByChannel(token: string): Promise<boolean> {
+  async isTokenUsedByAnyTelegramChannel(token: string): Promise<boolean> {
     const normalized = this.#normalize(token);
     if (!normalized) return false;
     const rows = await this._prisma.orgProviderConfiguration.findMany({
@@ -45,6 +33,22 @@ export class TelegramBotTokenConflictRepository {
     });
     return rows.some(
       (row) => this.#decryptChannelBotToken(row.clientId) === normalized,
+    );
+  }
+
+  // Reads comms (`commsProviderConfig`) rows only: true when the token is
+  // already a chat bot for any org.
+  // cross-org by design (KAN-911): token-conflict check only; returns no org
+  // data to the caller.
+  async isTokenUsedByAnyTelegramComms(token: string): Promise<boolean> {
+    const normalized = this.#normalize(token);
+    if (!normalized) return false;
+    const rows = await this._prisma.commsProviderConfig.findMany({
+      where: { identifier: 'telegram' },
+      select: { credentials: true },
+    });
+    return rows.some(
+      (row) => this.#decryptCommsBotToken(row.credentials) === normalized,
     );
   }
 

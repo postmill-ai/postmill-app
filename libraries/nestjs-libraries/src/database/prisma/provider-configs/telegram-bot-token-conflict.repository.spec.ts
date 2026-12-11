@@ -24,38 +24,45 @@ describe('TelegramBotTokenConflictRepository', () => {
     );
   });
 
-  it('decrypts comms credentials and matches a channel bot token used by another org', async () => {
+  it('decrypts channel rows and matches a token used as a channel bot by any org', async () => {
+    prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+      { clientId: 'enc:other-bot' },
+      { clientId: 'enc:shared-bot' },
+    ]);
+
+    await expect(
+      repository.isTokenUsedByAnyTelegramChannel('shared-bot'),
+    ).resolves.toBe(true);
+    expect(prisma.orgProviderConfiguration.findMany).toHaveBeenCalledWith({
+      where: { identifier: 'telegram' },
+      select: { clientId: true },
+    });
+    expect(encryption.decrypt).toHaveBeenCalledTimes(2);
+  });
+
+  it('decrypts comms credentials and matches a token used for chat by any org', async () => {
     prisma.commsProviderConfig.findMany.mockResolvedValue([
       { credentials: `enc:${JSON.stringify({ botToken: 'other-bot' })}` },
       { credentials: `enc:${JSON.stringify({ botToken: 'shared-bot' })}` },
     ]);
 
     await expect(
-      repository.isTelegramChannelBotTokenUsedByComms('shared-bot'),
+      repository.isTokenUsedByAnyTelegramComms('shared-bot'),
     ).resolves.toBe(true);
     expect(encryption.decrypt).toHaveBeenCalledTimes(2);
   });
 
   it('never filters on the ciphertext (only identifier is queried)', async () => {
-    await repository.isTelegramChannelBotTokenUsedByComms('shared-bot');
+    await repository.isTokenUsedByAnyTelegramChannel('shared-bot');
+    await repository.isTokenUsedByAnyTelegramComms('shared-bot');
 
-    const query = prisma.commsProviderConfig.findMany.mock.calls[0][0];
-    expect(query.where).toEqual({ identifier: 'telegram' });
-    expect(JSON.stringify(query)).not.toContain('shared-bot');
-  });
-
-  it('matches a comms bot token used as a channel bot by another org', async () => {
-    prisma.orgProviderConfiguration.findMany.mockResolvedValue([
-      { clientId: 'enc:chat-bot' },
-    ]);
-
-    await expect(
-      repository.isTelegramCommsBotTokenUsedByChannel('chat-bot'),
-    ).resolves.toBe(true);
-    expect(prisma.orgProviderConfiguration.findMany).toHaveBeenCalledWith({
-      where: { identifier: 'telegram' },
-      select: { clientId: true },
-    });
+    for (const query of [
+      prisma.orgProviderConfiguration.findMany.mock.calls[0][0],
+      prisma.commsProviderConfig.findMany.mock.calls[0][0],
+    ]) {
+      expect(query.where).toEqual({ identifier: 'telegram' });
+      expect(JSON.stringify(query)).not.toContain('shared-bot');
+    }
   });
 
   it('returns false for empty input and for rows it cannot decrypt', async () => {
@@ -67,10 +74,13 @@ describe('TelegramBotTokenConflictRepository', () => {
     });
 
     await expect(
-      repository.isTelegramCommsBotTokenUsedByChannel('chat-bot'),
+      repository.isTokenUsedByAnyTelegramChannel('chat-bot'),
     ).resolves.toBe(false);
     await expect(
-      repository.isTelegramCommsBotTokenUsedByChannel('   '),
+      repository.isTokenUsedByAnyTelegramChannel('   '),
+    ).resolves.toBe(false);
+    await expect(
+      repository.isTokenUsedByAnyTelegramComms('   '),
     ).resolves.toBe(false);
   });
 });
