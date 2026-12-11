@@ -64,7 +64,7 @@ Note the two domain spellings: `manifest.domain` is `'contentpack'` (kernel iden
 
 ## Persistence: `ContentPackConfig`
 
-Per-org BYOK config lives in the `ContentPackConfig` Prisma model (`libraries/nestjs-libraries/src/database/prisma/schema.prisma:1450`):
+Per-org BYOK config lives in the `ContentPackConfig` Prisma model (`libraries/nestjs-libraries/src/database/prisma/schema.prisma`):
 
 | Column | Notes |
 |---|---|

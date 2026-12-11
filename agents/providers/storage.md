@@ -125,7 +125,7 @@ Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql
 
 ## DB: `StorageProviderConfig`
 
-`schema.prisma:832` — one row per org per configured instance:
+`model StorageProviderConfig` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — one row per org per configured instance:
 
 | Column | Role |
 |---|---|

@@ -30,7 +30,7 @@ Scaffold a `libraries/providers/<id>` package implementing `VpnCapability` so or
    - Run `pnpm install`.
 7. Add specs under `src/v1/__tests__/`: conformance via `runDomainConformance('vpn', mod, { requiredMethods: ['validateConfig', 'resolveProxyAuth', 'healthCheck'], capabilityKeys: [...] })` (mirror `nordvpn/src/v1/__tests__/conformance.spec.ts`) plus a behavioral spec for `validateConfig` edge cases / `healthCheck` (mirror `custom-proxy/src/v1/vpn.adapter.spec.ts`).
 8. Optionally seed a featured row in `libraries/nestjs-libraries/src/database/seeds/featured-provider.seeder.ts` (`{ domain: 'vpn', providerId: '<id>', sortOrder: n }`). Update `libraries/providers/PROVIDERS_INVENTORY.md` (row + header counts).
-9. No other code: persistence is `OrgVpnConfig` (`schema.prisma:1431`, encrypted creds + enabled region ids, no schema change needed); channel opt-in is `OrgProviderConfiguration.vpnSelection` (`schema.prisma:875`); the frontend settings UI renders from the catalog via `apps/frontend/src/components/settings/shared/kit/descriptors/vpn.descriptor.ts` — `credentialFields` drive the form, `capabilities` render as chips, static catalogs get a region checklist, dynamic providers skip it. Do not touch the descriptor.
+9. No other code: persistence is `OrgVpnConfig` (in `schema.prisma`, encrypted creds + enabled region ids, no schema change needed); channel opt-in is `OrgProviderConfiguration.vpnSelection` (same schema); the frontend settings UI renders from the catalog via `apps/frontend/src/components/settings/shared/kit/descriptors/vpn.descriptor.ts` — `credentialFields` drive the form, `capabilities` render as chips, static catalogs get a region checklist, dynamic providers skip it. Do not touch the descriptor.
 
 ## Verify
 
