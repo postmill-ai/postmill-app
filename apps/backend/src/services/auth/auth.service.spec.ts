@@ -34,17 +34,45 @@ vi.mock('@postmill-ai/nestjs-libraries/newsletter/newsletter.service', () => ({
   },
 }));
 
-const authCheckerMock = {
-  signJWT: vi.fn((payload: { id: string }) => `jwt:${payload.id}`),
-  verifyJWT: vi.fn(),
-  comparePassword: vi.fn(),
-};
+const { JWT_PURPOSE, authCheckerMock } = vi.hoisted(() => {
+  const JWT_PURPOSE = {
+    session: 'session',
+    passwordReset: 'password-reset',
+    activation: 'activation',
+    invite: 'invite',
+    webhook: 'webhook',
+    extension: 'extension',
+    credentials: 'credentials',
+    billing: 'billing',
+  } as const;
+
+  const authCheckerMock = {
+    signJWT: vi.fn(
+      (payload: { id: string }, _purpose?: string) => `jwt:${payload.id}`
+    ),
+    verifyJWT: vi.fn(),
+    comparePassword: vi.fn(),
+    passwordFingerprint: vi.fn((hash: string) => `fp:${hash}`),
+    verifyPasswordFingerprint: vi.fn(
+      (hash: string, fingerprint: string) => fingerprint === `fp:${hash}`
+    ),
+  };
+
+  return { JWT_PURPOSE, authCheckerMock };
+});
+
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
+  JWT_PURPOSE,
   AuthService: {
-    signJWT: (payload: { id: string }) => authCheckerMock.signJWT(payload),
+    signJWT: (payload: { id: string }, purpose?: string) =>
+      authCheckerMock.signJWT(payload, purpose),
     verifyJWT: (token: string) => authCheckerMock.verifyJWT(token),
     comparePassword: (password: string, hash: string) =>
       authCheckerMock.comparePassword(password, hash),
+    passwordFingerprint: (hash: string) =>
+      authCheckerMock.passwordFingerprint(hash),
+    verifyPasswordFingerprint: (hash: string, fingerprint: string) =>
+      authCheckerMock.verifyPasswordFingerprint(hash, fingerprint),
   },
 }));
 
@@ -459,6 +487,11 @@ describe('AuthService (backend)', () => {
         'Activate your account',
         expect.stringContaining('jwt:user-1')
       );
+      // The emailed activation code is its own purpose, not a session token.
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        { id: 'user-1', email: 'new@example.com', activated: false },
+        'activation'
+      );
       expect(result.addedOrg).toBe(false);
       expect(result.jwt).toBe('jwt:user-1');
       expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
@@ -621,7 +654,8 @@ describe('AuthService (backend)', () => {
       expect(result.addedOrg).toBe(false);
       expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
-        expect.not.objectContaining({ password: expect.anything() })
+        expect.not.objectContaining({ password: expect.anything() }),
+        'session'
       );
     });
   });
@@ -964,17 +998,30 @@ describe('AuthService (backend)', () => {
       expect(await service.forgot('x@example.com')).toBe(false);
     });
 
-    it('emails a reset link for a LOCAL account', async () => {
+    it('returns false for a LOCAL account with no password hash', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'x@example.com',
         providerName: Provider.LOCAL,
       });
 
+      expect(await service.forgot('x@example.com')).toBe(false);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('emails a purpose-scoped, password-bound reset link for a LOCAL account', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        providerName: Provider.LOCAL,
+        password: 'hash-1',
+      });
+
       await service.forgot('x@example.com');
 
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'user-1' })
+        { id: 'user-1', fingerprint: 'fp:hash-1' },
+        'password-reset'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
@@ -985,7 +1032,13 @@ describe('AuthService (backend)', () => {
   });
 
   describe('forgotReturn', () => {
-    it('returns false for an expired reset token', () => {
+    const resetToken = {
+      id: 'user-1',
+      purpose: 'password-reset',
+      fingerprint: 'fp:hash-1',
+    };
+
+    it('returns false for a legacy (purpose-less) or expired reset token', () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         expires: dayjs().subtract(1, 'minute').format('YYYY-MM-DD HH:mm:ss'),
@@ -997,21 +1050,56 @@ describe('AuthService (backend)', () => {
           password: 'newpass123',
           repeatPassword: 'newpass123',
         })
+      ).resolves.toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('returns false for a non-reset token (e.g. a login session)', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        purpose: 'session',
+        activated: true,
+      });
+
+      expect(
+        await service.forgotReturn({
+          token: 't',
+          password: 'newpass123',
+          repeatPassword: 'newpass123',
+        })
       ).toBe(false);
       expect(usersService.updatePassword).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the token is valid', () => {
-      authCheckerMock.verifyJWT.mockReturnValue({
+    it('returns false when the password changed since the link was issued (single-use)', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(resetToken);
+      usersService.getUserById.mockResolvedValue({
         id: 'user-1',
-        expires: dayjs().add(10, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
+        password: 'hash-2',
       });
 
-      service.forgotReturn({
+      expect(
+        await service.forgotReturn({
           token: 't',
           password: 'newpass123',
           repeatPassword: 'newpass123',
-        });
+        })
+      ).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('updates the password while the token is valid', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(resetToken);
+      usersService.getUserById.mockResolvedValue({
+        id: 'user-1',
+        password: 'hash-1',
+      });
+
+      await service.forgotReturn({
+        token: 't',
+        password: 'newpass123',
+        repeatPassword: 'newpass123',
+      });
 
       expect(usersService.updatePassword).toHaveBeenCalledWith(
         'user-1',
@@ -1026,6 +1114,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
 
@@ -1037,6 +1126,8 @@ describe('AuthService (backend)', () => {
       // verified activation payload, whose exp claim makes sign({expiresIn})
       // throw (live-probed 500 on prod before this fix).
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      // The cookie issued by activation is a real session token.
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[1]).toBe('session');
     });
 
     it('returns false when the account was already activated meanwhile', async () => {
@@ -1044,6 +1135,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserByEmail.mockResolvedValue({ activated: true });
 
@@ -1066,6 +1158,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
 
@@ -1089,6 +1182,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
 
@@ -1106,6 +1200,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: true,
         email: 'x@example.com',
+        purpose: 'activation',
       });
 
       await service.activate('code', 'visitor-1');
@@ -1118,6 +1213,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
+        purpose: 'activation',
       });
       usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
       notificationService.sendEmail.mockRejectedValue(new Error('smtp down'));
@@ -1152,6 +1248,10 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        { id: 'user-1', email: 'x@example.com', activated: false },
+        'activation'
+      );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
         'Activate your account',

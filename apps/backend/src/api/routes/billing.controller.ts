@@ -21,7 +21,7 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { BillingCancellationService } from '@postmill-ai/nestjs-libraries/payments/billing-cancellation.service';
 import { CancellationFeedbackDto } from '@postmill-ai/nestjs-libraries/dtos/billing/cancellation-feedback.dto';
 import { Request } from 'express';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthService, JWT_PURPOSE } from '@postmill-ai/helpers/auth/auth.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
@@ -59,7 +59,7 @@ export class BillingController {
     return {
       offerCoupon: !(await this._payments.checkDiscount(org))
         ? false
-        : AuthService.signJWT({ discount: true }),
+        : AuthService.signJWT({ discount: true }, JWT_PURPOSE.billing),
     };
   }
 

@@ -63,13 +63,64 @@ describe('AuthContextResolver', () => {
   beforeEach(() => {
     vi.spyOn(AuthService, 'verifyJWT').mockImplementation((token: string) => {
       if (token === 'valid-token') {
-        return { id: 'user-1', exp: 1_000_000_000_000 } as any;
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          purpose: 'session',
+          activated: true,
+        } as any;
+      }
+      if (token === 'valid-legacy-session') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          activated: true,
+        } as any;
+      }
+      if (token === 'legacy-reset-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          expires: '2099-01-01 00:00:00',
+        } as any;
+      }
+      if (token === 'reset-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          purpose: 'password-reset',
+          fingerprint: 'abc',
+        } as any;
+      }
+      if (token === 'activation-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          purpose: 'activation',
+          activated: false,
+        } as any;
+      }
+      if (token === 'legacy-activation-token') {
+        return {
+          id: 'user-1',
+          exp: 1_000_000_000_000,
+          activated: false,
+          email: 'user@example.com',
+        } as any;
+      }
+      if (token === 'invite-token') {
+        return {
+          id: 'invite-1',
+          exp: 1_000_000_000_000,
+          purpose: 'invite',
+          orgId: 'org-1',
+        } as any;
       }
       if (token === 'valid-no-exp') {
-        return { id: 'user-1' } as any;
+        return { id: 'user-1', purpose: 'session' } as any;
       }
       if (token === 'no-id-token') {
-        return {} as any;
+        return { purpose: 'session' } as any;
       }
       throw new Error('invalid jwt');
     });
@@ -284,5 +335,66 @@ describe('AuthContextResolver', () => {
 
     expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
     expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  // KAN-863: password-reset and activation JWTs are not login sessions.
+  it('rejects a password-reset token', async () => {
+    const { resolver, users } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+
+    const result = await resolver.resolve({ jwt: 'reset-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects a legacy purpose-less reset token (carries expires)', async () => {
+    const { resolver, users } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+
+    const result = await resolver.resolve({ jwt: 'legacy-reset-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects an activation token', async () => {
+    const { resolver, users } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+
+    const result = await resolver.resolve({ jwt: 'activation-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects a legacy purpose-less activation token (activated:false)', async () => {
+    const { resolver, users } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+
+    const result = await resolver.resolve({ jwt: 'legacy-activation-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invite token', async () => {
+    const { resolver, users } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+
+    const result = await resolver.resolve({ jwt: 'invite-token' });
+
+    expect(result).toEqual({ ok: false, reason: 'invalid_jwt' });
+    expect(users.getUserById).not.toHaveBeenCalled();
+  });
+
+  it('accepts a purpose-less legacy session token during the migration window', async () => {
+    const { resolver, users, orgs } = makeServices();
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const result = await resolver.resolve({ jwt: 'valid-legacy-session' });
+
+    expect(result.ok).toBe(true);
   });
 });

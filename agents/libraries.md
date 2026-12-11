@@ -98,7 +98,7 @@ Framework-agnostic utilities used by **both** frontend and backend. Key files un
 | `utils/custom.fetch.func.ts` | Non-hook fetch helper used by `useFetch`. |
 | `utils/internal.fetch.ts` | `internalFetch` — server-internal fetch helper. |
 | `utils/csrf.header.ts` | `csrfHeader()` — attaches the `x-csrf-token` header; required on cookie-authenticated mutations. |
-| `auth/auth.service.ts` | Static `AuthService`: `signJWT`/`verifyJWT` (HS256, 30-day `exp`), `fixedEncryption`/`fixedDecryption` (AES-256-GCM, `v2:` prefix — the global encryption route, same key as `EncryptionService`; GCM-only since v1.0.0, legacy CBC helpers removed). |
+| `auth/auth.service.ts` | Static `AuthService`: `signJWT(value, purpose)`/`verifyJWT` (HS256, purpose claim + purpose-specific `exp`, `isSessionPayload` session gate), `fixedEncryption`/`fixedDecryption` (AES-256-GCM, `v2:` prefix — the global encryption route, same key as `EncryptionService`; GCM-only since v1.0.0, legacy CBC helpers removed). |
 | `decorators/plug.decorator.ts` + `decorators/post.plug.ts` | `@Plug` / `@PostPlug` — decorate provider methods that run before/after posting. |
 | `configuration/configuration.checker.ts` | `ConfigurationChecker` — fail-fast env validation at boot. |
 | `swagger/load.swagger.ts` | `loadSwagger(app)` mounts Swagger UI at `/docs`; `buildSwaggerDocument(app, opts)` returns the document and is what `tools/codegen/generate-openapi.mjs` uses, so `openapi.yml` and `/docs` can never disagree. |

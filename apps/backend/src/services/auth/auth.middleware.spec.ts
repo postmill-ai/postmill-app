@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
 
 vi.mock('@postmill-ai/helpers/subdomain/subdomain.management', () => ({
   getCookieUrlFromDomain: () => 'localhost',
@@ -239,6 +240,14 @@ describe('AuthMiddleware', () => {
       expect.any(String),
       expect.objectContaining({ secure: true, sameSite: 'none' })
     );
+
+    // The renewed token is an explicit session token, never a reset/activation one.
+    const authCall = res.cookie.mock.calls.find((call) => call[0] === 'auth');
+    const decoded = jwt.verify(
+      authCall![1] as string,
+      process.env.JWT_SECRET as string
+    ) as Record<string, unknown>;
+    expect(decoded.purpose).toBe('session');
   });
 
   it('skips re-issue entirely for impersonated contexts', async () => {

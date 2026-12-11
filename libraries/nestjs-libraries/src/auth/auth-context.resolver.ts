@@ -72,9 +72,9 @@ export class AuthContextResolver {
       return { ok: false, reason: 'missing_auth' };
     }
 
-    let payload: (User & { exp?: number }) | null;
+    let payload: (User & { exp?: number; purpose?: string }) | null;
     try {
-      payload = AuthService.verifyJWT(input.jwt) as (User & { exp?: number }) | null;
+      payload = AuthService.verifyJWT(input.jwt) as (User & { exp?: number; purpose?: string }) | null;
     } catch {
       return { ok: false, reason: 'invalid_jwt' };
     }
@@ -83,7 +83,18 @@ export class AuthContextResolver {
     // session JWTs are no longer accepted — the sliding-renewal middleware
     // re-issues tokens well before expiry, so a missing exp means a pre-v1
     // or foreign token.
-    if (!payload?.id || typeof payload.exp !== 'number') {
+    //
+    // They must also be session-purpose tokens. `AuthService.isSessionPayload`
+    // accepts pre-purpose legacy logins (activated:true, no reset marker) but
+    // rejects password-reset tokens (`expires`), activation codes
+    // (`activated:false`), invite/webhook/extension tokens, and any token whose
+    // explicit purpose is not 'session'. That closes reset/activation code
+    // replay as a 30-day login.
+    if (
+      !payload?.id ||
+      typeof payload.exp !== 'number' ||
+      !AuthService.isSessionPayload(payload)
+    ) {
       return { ok: false, reason: 'invalid_jwt' };
     }
 

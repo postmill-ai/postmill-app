@@ -108,12 +108,34 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
-  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
-  collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
-  are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
-  only tokens they minted via `signJWT`, which always embeds `exp`.
+  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:104`.
+- **Every minted token declares a `purpose` claim** and a purpose-specific `exp`
+  (`AuthService.signJWT(value, purpose)`, `libraries/helpers/src/auth/auth.service.ts:95`):
+  `session` (30d), `password-reset` (20m), `activation` (24h), `invite` (1h),
+  `webhook`, `extension`, `credentials`, `billing`. Never reuse a non-session token
+  as a login.
+- **Only `purpose: 'session'` authenticates.** `AuthContextResolver`
+  (`libraries/nestjs-libraries/src/auth/auth-context.resolver.ts`) and the collaboration
+  socket in `apps/backend/src/main.ts` both gate on `AuthService.isSessionPayload`;
+  the sliding-renewal path (`apps/backend/src/services/auth/auth.middleware.ts`)
+  re-issues `purpose: 'session'` only after the resolver accepted a session. Reset,
+  activation, invite, webhook and extension tokens are rejected as auth cookies.
+- **Migration story (pre-purpose tokens, v1.7.0 and earlier).** Until a user's token
+  renews, a purpose-less token is accepted as a session only when it cannot be a reset
+  or activation token: a legacy login carries `activated: true` and no `expires`
+  marker, while legacy reset links carry `expires` and legacy activation codes carry
+  `activated: false`. The first sliding renewal upgrades the token to an explicit
+  `purpose: 'session'`; afterwards purpose is mandatory.
+- **Password-reset links are single-use and short-lived.** They carry
+  `purpose: 'password-reset'`, expire in 20 minutes, and bind to an HMAC
+  fingerprint of the current bcrypt hash (`AuthService.passwordFingerprint`); once the
+  password changes the fingerprint no longer matches and the link is dead — so a reset
+  token cannot be replayed after the password is changed, nor used as a session.
+  Activation codes are their own `purpose: 'activation'` token (24h), never a session
+  JWT.
+- New tokens carry `exp`, and session-auth verify sites **require** `exp`
+  (`auth-context.resolver.ts`, the collaboration socket in `apps/backend/src/main.ts`) —
+  legacy exp-less session tokens are rejected.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
@@ -420,6 +442,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] No `BRPOP`/`BLPOP`/`BRPOPLPUSH` on shared `ioRedis` — used `ioRedis.duplicate()`.
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
+- [ ] New tokens are minted with an explicit `purpose` via `signJWT(value, purpose)` and verified against the purpose they are consumed as — never accepted as a session unless `purpose: 'session'`.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.

@@ -1,6 +1,6 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthService, JWT_PURPOSE } from '@postmill-ai/helpers/auth/auth.service';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
@@ -84,7 +84,7 @@ export class AuthMiddleware implements NestMiddleware {
     // Only the HTTP middleware re-issues; sockets do not.
     const expMs = result.context.expiresAt;
     if (expMs && expMs * 1000 - Date.now() < 7 * 24 * 60 * 60 * 1000) {
-      const newJwt = AuthService.signJWT(user);
+      const newJwt = AuthService.signJWT(user, JWT_PURPOSE.session);
       res.cookie('auth', newJwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         // Dev-only NOT_SECURED relaxation, same as removeAuth above.

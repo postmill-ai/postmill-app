@@ -14,7 +14,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { AddTeamMemberDto } from '@postmill-ai/nestjs-libraries/dtos/settings/add.team.member.dto';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthService, JWT_PURPOSE } from '@postmill-ai/helpers/auth/auth.service';
 import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
@@ -144,7 +144,7 @@ export class OrganizationService {
     const id = makeId(5);
     const url =
       process.env.FRONTEND_URL +
-      `/?org=${AuthService.signJWT({ ...body, orgId, timeLimit, id })}`;
+      `/?org=${AuthService.signJWT({ ...body, orgId, timeLimit, id }, JWT_PURPOSE.invite)}`;
     if (body.sendEmail) {
       await this._notificationsService.sendEmail(
         body.email,

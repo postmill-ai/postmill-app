@@ -19,7 +19,7 @@ import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prism
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { ApiTags } from '@nestjs/swagger';
 import { NotEnoughScopesFilter } from '@postmill-ai/nestjs-libraries/integrations/integration.missing.scopes';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthService, JWT_PURPOSE } from '@postmill-ai/helpers/auth/auth.service';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { NotEnoughScopes } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import {
@@ -381,9 +381,10 @@ export class NoAuthIntegrationsController {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            params: AuthService.signJWT({
-              apiKey: org.id,
-            }),
+            params: AuthService.signJWT(
+              { apiKey: org.id },
+              JWT_PURPOSE.webhook
+            ),
           }),
         });
       } catch (err) {}
@@ -400,12 +401,15 @@ export class NoAuthIntegrationsController {
     }
 
     const extensionToken = integrationProvider.isChromeExtension
-      ? AuthService.signJWT({
-          integrationId: createUpdate.id,
-          organizationId: org.id,
-          internalId: String(id),
-          provider: integration,
-        })
+      ? AuthService.signJWT(
+          {
+            integrationId: createUpdate.id,
+            organizationId: org.id,
+            internalId: String(id),
+            provider: integration,
+          },
+          JWT_PURPOSE.extension
+        )
       : undefined;
 
     // Never leak stored credentials (signed/encrypted secrets) back to the
@@ -457,6 +461,12 @@ export class NoAuthIntegrationsController {
     }
 
     const { integrationId, organizationId, internalId, provider } = payload;
+    // Extension refresh tokens are purpose-scoped. Purpose-less tokens are
+    // pre-purpose extension tokens (30-day lifetime); any other purpose —
+    // notably a login session — is rejected.
+    if (payload.purpose !== undefined && payload.purpose !== JWT_PURPOSE.extension) {
+      throw new HttpException('Invalid token purpose', 401);
+    }
     if (!integrationId || !organizationId || !internalId || !provider) {
       throw new HttpException('Invalid token payload', 400);
     }
@@ -514,7 +524,8 @@ export class NoAuthIntegrationsController {
       undefined,
       undefined,
       AuthService.signJWT(
-        JSON.parse(Buffer.from(body.cookies, 'base64').toString())
+        JSON.parse(Buffer.from(body.cookies, 'base64').toString()),
+        JWT_PURPOSE.credentials
       )
     );
 

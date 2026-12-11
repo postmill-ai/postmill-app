@@ -4,7 +4,7 @@ import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import { AuthService as AuthChecker, JWT_PURPOSE } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -175,12 +175,13 @@ export class AuthService {
         await this.handleProviderPicture(user.id, user.email, null);
 
         const jwt = await this.jwt(user);
+        const activationJwt = this.activationToken(user);
         const refreshToken = await this.createSession(user.id, ip, userAgent);
 
         await this._notificationService.sendEmail(
           body.email,
           'Activate your account',
-          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${activationJwt}">here</a> to activate your account`
         );
         return { addedOrg, jwt, refreshToken };
       }
@@ -387,14 +388,19 @@ export class AuthService {
 
   async forgot(email: string) {
     const user = await this._userService.getUserByEmail(email);
-    if (!user || user.providerName !== Provider.LOCAL) {
+    if (!user || user.providerName !== Provider.LOCAL || !user.password) {
       return false;
     }
 
-    const resetValues = AuthChecker.signJWT({
-      id: user.id,
-      expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
-    });
+    // The fingerprint binds the link to the current password hash: once the
+    // reset completes (or the password is otherwise changed) the link dies.
+    const resetValues = AuthChecker.signJWT(
+      {
+        id: user.id,
+        fingerprint: AuthChecker.passwordFingerprint(user.password),
+      },
+      JWT_PURPOSE.passwordReset
+    );
 
     await this._notificationService.sendEmail(
       user.email,
@@ -403,12 +409,32 @@ export class AuthService {
     );
   }
 
-  forgotReturn(body: ForgotReturnPasswordDto) {
-    const user = AuthChecker.verifyJWT(body.token) as {
-      id: string;
-      expires: string;
-    };
-    if (dayjs(user.expires).isBefore(dayjs())) {
+  async forgotReturn(body: ForgotReturnPasswordDto) {
+    let payload: { id?: string; purpose?: string; fingerprint?: string };
+    try {
+      payload = AuthChecker.verifyJWT(body.token) as typeof payload;
+    } catch {
+      return false;
+    }
+
+    // A reset token is only ever a reset token — never a login session — and
+    // legacy purpose-less links are refused (they expire in 20 minutes).
+    if (
+      !payload?.id ||
+      payload.purpose !== JWT_PURPOSE.passwordReset ||
+      !payload.fingerprint
+    ) {
+      return false;
+    }
+
+    const user = await this._userService.getUserById(payload.id);
+    if (
+      !user?.password ||
+      !AuthChecker.verifyPasswordFingerprint(
+        user.password,
+        payload.fingerprint
+      )
+    ) {
       return false;
     }
 
@@ -464,7 +490,7 @@ export class AuthService {
       throw new Error('Account is already activated');
     }
 
-    const jwt = await this.jwt(user);
+    const jwt = this.activationToken(user);
 
     await this._notificationService.sendEmail(
       user.email,
@@ -608,6 +634,13 @@ export class AuthService {
     if (user.password) {
       delete user.password;
     }
-    return AuthChecker.signJWT(user);
+    return AuthChecker.signJWT(user, JWT_PURPOSE.session);
+  }
+
+  private activationToken(user: Pick<User, 'id' | 'email'>) {
+    return AuthChecker.signJWT(
+      { id: user.id, email: user.email, activated: false },
+      JWT_PURPOSE.activation
+    );
   }
 }
