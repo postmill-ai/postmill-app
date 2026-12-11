@@ -545,6 +545,51 @@ describe('TelegramProvider.replyToComment', () => {
     expect(result.platformCommentId).toBe('900');
   });
 
+  it('stores the sent message so a reply to Postmill’s own reply stays in the group', async () => {
+    // Telegram never delivers the bot's own messages through getUpdates, so a
+    // reply to Postmill's reply only knows its chat from the stored raw payload.
+    // Without it the follow-up falls back to the channel, where message 900
+    // does not exist.
+    const sent = { message_id: 900, chat: { id: -1009999, type: 'supergroup' } };
+    const sendMessage = vi.fn(async () => sent);
+    const provider = makeProvider(sendMessage);
+
+    const result = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    expect(result.raw).toEqual(sent);
+
+    const followUp = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '900',
+      'Thanks again!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      { parentCommentRaw: JSON.stringify(result.raw) },
+    );
+
+    expect(sendMessage).toHaveBeenLastCalledWith(-1009999, 'Thanks again!', {
+      reply_to_message_id: 900,
+      parse_mode: 'HTML',
+    });
+    expect(followUp.platformCommentId).toBe('900');
+  });
+
   it('falls back to the connected chat when the stored raw payload is missing', async () => {
     const sendMessage = vi.fn(async () => ({ message_id: 901 }));
     const provider = makeProvider(sendMessage);

@@ -638,6 +638,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         },
         content: message,
         createdAt: new Date().toISOString(),
+        // Keep the sent message (with its `chat.id`): the bot never receives
+        // its own messages through getUpdates, so this is the only record of
+        // the chat a reply to this reply belongs in.
+        raw: response,
       };
     } catch (err) {
       return {
