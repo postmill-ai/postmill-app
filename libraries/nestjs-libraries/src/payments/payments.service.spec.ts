@@ -1023,3 +1023,13 @@ describe('checkSubscription + native verify', () => {
     await expect(service.verifyNativePurchase(org as any, 'apple', { jws: 'x' })).rejects.toMatchObject({ status: 400 });
   });
 });
+
+describe('lifetimeDeal', () => {
+  it('answers 400, not 500, when the org already has a non-lifetime subscription', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({ isLifetime: false });
+    await expect(service.lifetimeDeal('org-1', 'code')).rejects.toMatchObject({ status: 400 });
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+  });
+});
