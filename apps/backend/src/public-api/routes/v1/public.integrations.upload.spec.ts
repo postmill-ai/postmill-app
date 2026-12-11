@@ -8,6 +8,7 @@ const {
   readResponseCapped,
   checkUploadLimit,
   uploadFile,
+  removeFile,
   saveFile,
 } = vi.hoisted(() => ({
   safeFetch: vi.fn(),
@@ -15,6 +16,7 @@ const {
   readResponseCapped: vi.fn(),
   checkUploadLimit: vi.fn(),
   uploadFile: vi.fn(),
+  removeFile: vi.fn(),
   saveFile: vi.fn(),
 }));
 
@@ -46,8 +48,10 @@ const makeResponse = (contentLength?: string) => ({
 });
 
 const makeController = () => {
+  const adapter = { uploadFile, removeFile };
   const storageService = {
-    getLocalAdapterForOrg: vi.fn().mockResolvedValue({ uploadFile }),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
   };
   const fileService = { saveFile };
   const controller = new (PublicIntegrationsController as any)(
@@ -61,8 +65,17 @@ const makeController = () => {
     {},
     {},
   );
-  return { controller, storageService };
+  return { controller, storageService, adapter };
 };
+
+const multipartFile = (size: number = bytes.length) => ({
+  buffer: bytes,
+  size,
+  mimetype: 'image/png',
+  originalname: 'photo.png',
+  fieldname: 'file',
+  encoding: '7bit',
+});
 
 describe('PublicIntegrationsController upload limits', () => {
   beforeEach(() => {
@@ -71,6 +84,7 @@ describe('PublicIntegrationsController upload limits', () => {
     readResponseCapped.mockResolvedValue(bytes);
     checkUploadLimit.mockReturnValue({ ok: true });
     uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    removeFile.mockResolvedValue(undefined);
     saveFile.mockResolvedValue({ id: 'file-1' });
   });
 
@@ -141,6 +155,117 @@ describe('PublicIntegrationsController upload limits', () => {
     expect(readResponseCapped).toHaveBeenCalled();
     expect(checkUploadLimit).toHaveBeenCalledWith({ size: bytes.length, mimetype: 'image/png' });
     expect(uploadFile).toHaveBeenCalledWith(expect.objectContaining({ buffer: bytes }));
-    expect(saveFile).toHaveBeenCalledWith('org-1', 'upload.png', '/uploads/upload.png');
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      bytes.length,
+    );
+  });
+});
+
+describe('PublicIntegrationsController upload quota', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fromBuffer.mockResolvedValue({ mime: 'image/png', ext: 'png' });
+    readResponseCapped.mockResolvedValue(bytes);
+    checkUploadLimit.mockReturnValue({ ok: true });
+    uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    removeFile.mockResolvedValue(undefined);
+    saveFile.mockResolvedValue({ id: 'file-1' });
+  });
+
+  it('rejects an over-quota multipart upload before storing it', async () => {
+    const { controller, storageService } = makeController();
+    storageService.assertWithinQuota.mockRejectedValue(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+    );
+
+    await expect(
+      controller.uploadSimple(org, multipartFile(2048) as any),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 2048);
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('meters the uploaded multipart bytes on the saved row', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+
+    await controller.uploadSimple(org, multipartFile(2048) as any);
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 2048);
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      2048,
+    );
+  });
+
+  it('rejects an over-quota URL import before storing it', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+    storageService.assertWithinQuota.mockRejectedValue(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+    );
+
+    await expect(
+      controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' }),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('meters the fetched URL bytes on the saved row', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, storageService } = makeController();
+
+    await controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      bytes.length,
+    );
+  });
+
+  it('removes the stored multipart object when saveFile fails after the write', async () => {
+    const { controller, adapter } = makeController();
+    const error = Object.assign(new Error('Hosted storage limit reached'), { status: 402 });
+    saveFile.mockRejectedValue(error);
+
+    await expect(
+      controller.uploadSimple(org, multipartFile(2048) as any),
+    ).rejects.toBe(error);
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/upload.png');
+  });
+
+  it('removes the stored URL object when saveFile fails after the write', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, adapter } = makeController();
+    const error = Object.assign(new Error('Hosted storage limit reached'), { status: 402 });
+    saveFile.mockRejectedValue(error);
+
+    await expect(
+      controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' }),
+    ).rejects.toBe(error);
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/upload.png');
   });
 });
