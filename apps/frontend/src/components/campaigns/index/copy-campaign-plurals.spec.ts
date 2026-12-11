@@ -126,7 +126,7 @@ describe('campaign copy count plurals', () => {
       counts: [1, 2, 5],
       expected: [
         'Nie udało się skopiować 1 szkicu',
-        'Nie udało się skopiować 2 szkice',
+        'Nie udało się skopiować 2 szkiców',
         'Nie udało się skopiować 5 szkiców',
       ],
     },
