@@ -1,5 +1,6 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
@@ -403,6 +404,11 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     const body = new FormData();
     body.append('message', commentPost.message);
     body.append('post_id', postId);
+    // A thread follow-up replies to the previous comment; VK uses
+    // reply_to_comment for that. Without it the comment lands on the wall post.
+    if (lastCommentId) {
+      body.append('reply_to_comment', lastCommentId);
+    }
 
     if (mediaList.length) {
       body.append(
@@ -411,7 +417,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    const { response } = await (
+    const { response, error } = await (
       await this.fetch(
         `https://api.vk.com/method/wall.createComment?v=5.251&access_token=${accessToken}&client_id=${clientId}`,
         {
@@ -420,6 +426,20 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    // VK reports API errors in a 200 body. Without a comment id nothing was
+    // posted, and storing "undefined" would make the next follow-up reply to it.
+    if (response?.comment_id == null) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(error ?? {}),
+        '{}',
+        error?.error_msg
+          ? `VK rejected the comment: ${error.error_msg}`
+          : 'VK did not return a comment id',
+        200
+      );
+    }
 
     return [
       {
