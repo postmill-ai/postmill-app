@@ -57,7 +57,8 @@ export type PostDetails<T = any> = {
   id: string;                    // DB internal id — echo it back in PostResponse.id
   message: string;
   settings: T;                   // the provider's settings DTO (section 5)
-  media?: MediaContent[];        // { type: 'image'|'video', path, alt?, thumbnail?, thumbnailTimestamp? }
+  media?: MediaContent[];        // { type: 'image'|'video', path, url?, alt?, thumbnail?, thumbnailTimestamp? }
+                                 // url is the public media URL for platforms that fetch it; path may be a local file
   poll?: PollDetails;            // { options: string[], duration: number /* hours */ }
   firstComment?: string;
 };
@@ -246,7 +247,7 @@ The narrow exception to the publishing-credential rule is a provider `NotEnoughS
 - **A 2xx does not always mean success.** Some platforms return HTTP 200 with an error payload (Reddit `json.errors`, Discourse holding a post for moderator approval without a `topic_id`). Map it to an explicit outcome instead of letting a `TypeError` escape: a rate-limit rejection stays `SocialRateLimitError` while nothing is live, and every other rejection is `BadBodyError` with the platform's message.
 - Build query strings that carry user-influenced values (`image_url`/`video_url`, message text, JSON settings such as collaborators) with `URLSearchParams` or `encodeURIComponent`; never interpolate them raw. Signed media URLs contain `?`/`&`, so an unencoded `image_url` becomes several parameters, and a `#` turns everything after it — including `access_token` — into a fragment that never reaches the platform.
 - An SDK that owns its own transport (`twitter-api-v2` in the X adapter, Gaxios in Google) must be shimmed onto `this.fetch()` whenever `this.getVpnDispatcher()` returns a dispatcher — otherwise every SDK call bypasses the channel VPN. See `XProvider.twitterApi()` (`libraries/providers/x/src/v1/social.adapter.ts`) for the pre-request-plugin pattern.
-- Downloading user/stored media URLs uses `safeFetch` from `@postmill-ai/provider-kernel` (port-bound to the real SSRF-safe implementation): `await safeFetch(m.path).then((r) => r.blob())`.
+- Downloading user/stored media URLs uses `safeFetch` from `@postmill-ai/provider-kernel` (port-bound to the real SSRF-safe implementation): `await safeFetch(m.path).then((r) => r.blob())`. When the platform fetches the media itself (a thumbnail or preview URL), send `m.url` — the public URL — not `m.path`, which may be a server-local file path.
 - Override `handleErrors(body: string, status: number)` to map platform error payloads; return `undefined` to fall through to defaults:
   - `{ type: 'refresh-token', value }` → throws `RefreshTokenError` → the publish pipeline refreshes the token and re-runs the post (401 with no handler also becomes `RefreshTokenError`). The error is non-retriable, so Inngest never wastes retries on the dead token; if the refresh fails, the channel is flagged for reconnect and the post fails instead of retrying.
   - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`). When the same rejection surfaces over HTTP (comments reply/like), `ProviderExceptionFilter` answers **422** with that sanitized `value` and keeps it out of Sentry — never echo `BadBodyError.json`/`body`.
