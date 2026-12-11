@@ -12,7 +12,12 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null, provider: 'stripe' as string, addons: false },
+  mockState: {
+    cancelAt: null as Date | null,
+    provider: 'stripe' as string,
+    addons: false,
+    isLifetime: false,
+  },
   mockTranslations: {} as Record<string, string>,
 }));
 
@@ -36,7 +41,7 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
   useSubscription: () => ({
     data: {
       id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
-      totalChannels: 10, isLifetime: false, cancelAt: mockState.cancelAt,
+      totalChannels: 10, isLifetime: mockState.isLifetime, cancelAt: mockState.cancelAt,
       provider: mockState.provider,
     },
     isLoading: false,
@@ -65,6 +70,7 @@ beforeEach(() => {
   mockState.cancelAt = null;
   mockState.provider = 'stripe';
   mockState.addons = false;
+  mockState.isLifetime = false;
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
@@ -172,6 +178,23 @@ describe('SubscriptionPanel cancellation actions', () => {
       )
     );
     warn.mockRestore();
+  });
+
+  it('hides cancel for a manual (admin-granted) subscription and explains who manages it', () => {
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('hides cancel and resume for a lifetime subscription', () => {
+    mockState.isLifetime = true;
+    mockState.cancelAt = new Date('2031-01-01');
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume subscription' })).toBeNull();
   });
 
   it('opens feedback-only mode from the email link and never cancels again', async () => {
