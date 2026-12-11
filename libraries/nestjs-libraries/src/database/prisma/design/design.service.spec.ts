@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -2060,7 +2060,7 @@ describe('DesignService', () => {
           },
         });
 
-      const v2Bundle = (opts: { withFont?: boolean; doc?: any } = {}) => {
+      const v2Bundle = (opts: { withFont?: boolean; doc?: any; assetSize?: number } = {}) => {
         const manifest = buildPostmillManifest(
           opts.doc ?? docWithMedia(),
           'Bundled Design',
@@ -2069,7 +2069,7 @@ describe('DesignService', () => {
               path: 'assets/old-file-1.png',
               mime: 'image/png',
               originalName: 'hero.png',
-              size: PNG_BYTES.length,
+              size: opts.assetSize ?? PNG_BYTES.length,
             },
           },
           opts.withFont
@@ -2090,6 +2090,7 @@ describe('DesignService', () => {
       const mockLocalAdapter = () => {
         const adapter = {
           writeBuffer: vi.fn().mockResolvedValue('https://host.test/uploads/org-1/newpath.png'),
+          removeFile: vi.fn().mockResolvedValue(undefined),
           uploadFile: vi.fn().mockResolvedValue({
             filename: 'newfont.ttf',
             originalname: 'newfont.ttf',
@@ -2121,6 +2122,46 @@ describe('DesignService', () => {
         // ids re-minted, content intact
         expect(el.id).toMatch(/^el-/);
         expect(created.name).toBe('Bundled Design');
+      });
+
+      it('meters the real unpacked bytes, not the manifest self-reported size', async () => {
+        mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        await service.importDesign('org-1', 'user-1', {
+          // A crafted `size: 0` must not make the hosted quota see zero bytes.
+          buffer: Buffer.from(v2Bundle({ assetSize: 0 })),
+          originalname: 'zero-size.pdesign',
+        });
+
+        expect(fileService.saveFile).toHaveBeenCalledWith(
+          'org-1',
+          'hero.png',
+          'https://host.test/uploads/org-1/newpath.png',
+          'hero.png',
+          undefined,
+          PNG_BYTES.length
+        );
+      });
+
+      it('removes the stored object when the quota check fails the save (402)', async () => {
+        const adapter = mockLocalAdapter();
+        const quotaError = new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        );
+        fileService.saveFile.mockRejectedValue(quotaError);
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'over-quota.pdesign',
+          })
+        ).rejects.toBe(quotaError);
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
       });
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {
