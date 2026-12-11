@@ -1,17 +1,18 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockTranslations } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
+  mockTranslations: {} as Record<string, string>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (key: string, fallback: string) => mockTranslations[key] ?? fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/helpers/utils/use.fire.events', () => ({ useFireEvents: () => mockEvents }));
@@ -56,6 +57,7 @@ const subscription = (cancelAt?: Date) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
 });
@@ -94,5 +96,25 @@ describe('MainBillingComponent cancellation actions', () => {
 
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('shows translated copy, not the English server message, when subscribe fails', async () => {
+    mockTranslations.change_plan_failed = 'Échec du changement d’offre';
+    const serverMessage = 'No payment provider is configured';
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ statusCode: 400, message: serverMessage }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Purchase' })[0]);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('Échec du changement d’offre', 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
+    warn.mockRestore();
   });
 });

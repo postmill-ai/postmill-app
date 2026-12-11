@@ -487,10 +487,10 @@ export const MainBillingComponent: FC<{
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setLoading(false);
-        toast.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
-          'warning'
-        );
+        if (typeof body?.message === 'string' && body.message) {
+          console.warn(`[billing] subscribe failed: ${body.message}`);
+        }
+        toast.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
         return;
       }
       const { url, portal } = body;
