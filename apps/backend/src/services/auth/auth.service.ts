@@ -18,8 +18,8 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 import crypto from 'crypto';
 
-// Activation links are purpose-scoped and short-lived: they must never work as
-// 30-day login tokens (see agents/security.md) or as password-reset tokens.
+// Activation links are purpose-scoped and expire after 7 days; `activate`
+// rejects reset and session tokens.
 const ACTIVATION_TTL = '7d';
 
 // Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
@@ -57,12 +57,24 @@ export class AuthService {
     );
   }
 
+  private async activationSessionId(
+    userId: string,
+    ip: string,
+    userAgent: string
+  ): Promise<string> {
+    const sessions = (await this._userService.getUserSessions(userId)) ?? [];
+    return (
+      sessions[0]?.id ??
+      (await this.createSession(userId, ip, userAgent)).sessionId
+    );
+  }
+
   private async createActivationLink(
     user: Pick<User, 'id' | 'email'>,
     ip: string,
     userAgent: string
   ): Promise<string> {
-    const { sessionId } = await this.createSession(user.id, ip, userAgent);
+    const sessionId = await this.activationSessionId(user.id, ip, userAgent);
     return `<a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(
       user,
       sessionId
@@ -591,10 +603,7 @@ export class AuthService {
       return true;
     }
 
-    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
-    const sessionId =
-      sessions[0]?.id ??
-      (await this.createSession(user.id, '', '')).sessionId;
+    const sessionId = await this.activationSessionId(user.id, '', '');
     const token = this.activationToken(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so

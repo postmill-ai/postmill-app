@@ -601,6 +601,33 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
     });
 
+    it('reuses the newest active session for repeat pending-account notices', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        activated: false,
+      });
+      usersService.getUserSessions.mockResolvedValue([
+        { id: 'session-reg' },
+      ] as never);
+
+      for (let i = 0; i < 3; i++) {
+        await service.routeAuth(
+          Provider.LOCAL,
+          makeRegisterBody(),
+          'ip',
+          'ua'
+        );
+      }
+
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenLastCalledWith(
+        'activation',
+        expect.objectContaining({ id: 'user-1', sid: 'session-reg' }),
+        '7d'
+      );
+    });
+
     it('keeps the explicit error for an existing email without an email provider', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',

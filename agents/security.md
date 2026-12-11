@@ -124,8 +124,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   account-exists email notice instead of an error, never receive auth cookies, and
   burn equivalent cost-12 password work. When the existing account is still pending
   activation, the notice carries a fresh purpose-scoped activation link
-  (`purpose: 'activation'`, 7-day `exp`) bound to a freshly created session so
-  activation can issue a session-bound JWT; an activated account's notice has no
+  (`purpose: 'activation'`, 7-day `exp`) bound to the account's newest active
+  session (a new one only when none is active) so activation can issue a
+  session-bound JWT; an activated account's notice has no
   activation link. The notice also links sign-in
   (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
   password reset. An invite is read-only pre-checked with
@@ -145,7 +146,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'` by default) with sliding renewal.
   v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify

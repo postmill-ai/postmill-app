@@ -200,6 +200,7 @@ describe('AuthController — F1 behavioural tests', () => {
         ),
         updateUserAvatar: vi.fn().mockResolvedValue(undefined),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+        getUserSessions: vi.fn().mockResolvedValue([]),
       };
       const organizationService = {
         getCount: vi.fn().mockResolvedValue(1),
