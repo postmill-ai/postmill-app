@@ -212,6 +212,49 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
     expect(search).toHaveBeenCalledTimes(3);
     expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects a registered tool whose provider property is not callable', async () => {
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: 'not-a-function',
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'int-1',
+        providerIdentifier: 'x',
+        token: 'tok',
+        internalId: 'iid',
+      }),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
+    };
+    const refreshIntegrationService = {
+      refresh: vi.fn(),
+    };
+
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      refreshIntegrationService,
+      {}, {}, {}
+    );
+
+    await expect(
+      ctrl.triggerIntegrationTool(org, 'int-1', {
+        methodName: 'search',
+        data: {},
+      })
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+  });
 });
 
 describe('PublicIntegrationsController.generate-video — media-job-native public contract', () => {

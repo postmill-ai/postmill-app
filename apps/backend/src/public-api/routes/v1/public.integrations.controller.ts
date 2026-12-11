@@ -705,10 +705,18 @@ export class PublicIntegrationsController {
       // @ts-ignore
       !tools[integrationProvider.identifier]?.some(
         (p: any) => p.methodName === body.methodName
-      ) ||
-      // @ts-ignore
-      !integrationProvider[body.methodName]
+      )
     ) {
+      throw new HttpException({ msg: 'Tool not found' }, 400);
+    }
+
+    // Resolve the method before entering the egress closure: the dynamic lookup
+    // must stay next to the validated tool list so it is not an unvalidated
+    // dynamic dispatch inside the callback.
+    const method = (integrationProvider as unknown as Record<string, unknown>)[
+      body.methodName
+    ];
+    if (typeof method !== 'function') {
       throw new HttpException({ msg: 'Tool not found' }, 400);
     }
 
@@ -719,8 +727,8 @@ export class PublicIntegrationsController {
     for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
       try {
         const result = await this._runWithChannelEgress(getIntegration, () =>
-          // @ts-ignore
-          integrationProvider[body.methodName](
+          method.call(
+            integrationProvider,
             getIntegration.token,
             body.data || {},
             getIntegration.internalId,
