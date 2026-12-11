@@ -337,27 +337,23 @@ describe('TiktokProvider', () => {
     });
   });
 
-  describe('fetchComments', () => {
-    it('throws for an HTTP-200 API error payload', async () => {
+  describe('comments capabilities', () => {
+    it('declares every comment capability as unsupported', () => {
       const provider = new TiktokProvider();
-      vi.spyOn(provider as any, 'fetch').mockResolvedValue({
-        json: async () => ({ error: { code: 'invalid_token' } }),
-      } as any);
 
-      await expect(
-        provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
-      ).rejects.toThrow('TikTok comment fetch failed');
+      expect(provider.commentsCapabilities).toEqual({
+        read: false,
+        reply: false,
+        like: false,
+      });
     });
 
-    it('returns an empty result for a successful response with no comments', async () => {
+    it('does not expose comment methods for unsupported capabilities', () => {
       const provider = new TiktokProvider();
-      vi.spyOn(provider as any, 'fetch').mockResolvedValue({
-        json: async () => ({ data: { comments: [] } }),
-      } as any);
 
-      await expect(
-        provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
-      ).resolves.toEqual({ comments: [], nextCursor: undefined });
+      expect((provider as any).fetchComments).toBeUndefined();
+      expect((provider as any).replyToComment).toBeUndefined();
+      expect((provider as any).likeComment).toBeUndefined();
     });
   });
 });

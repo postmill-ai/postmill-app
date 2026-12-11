@@ -41,7 +41,7 @@ be cross-checked against the live app.
 | Threads | true | true | true | false | true | true | false | 10 | false | true | false |
 | YouTube | true | true | false | false | true | false | false | 1 | false | true | true |
 | Google My Business | true | false | false | false | false | false | false | 1 | false | true | false |
-| TikTok | true | true | false | false | true | false | false | 1 | false | true | true |
+| TikTok | true | false | false | false | true | false | false | 1 | false | true | true |
 | Pinterest | true | false | false | false | true | false | false | 5 | false | true | false |
 | Dribbble | true | false | false | false | false | false | false | 1 | false | true | false |
 | Discord | true | true | true | false | false | false | false | 10 | false | true | false |
@@ -91,7 +91,7 @@ be cross-checked against the live app.
 
 **linkPreview** — Only X supports link preview / link-card rendering.
 
-**comments** — 25 providers support fetching and replying to platform comments.
+**comments** — 24 providers support fetching and replying to platform comments.
 
 **firstComment** — 30 providers support auto-posting a first comment after publish.
 

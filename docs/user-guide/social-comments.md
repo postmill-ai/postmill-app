@@ -115,12 +115,12 @@ When viewing a post detail modal (from the schedule), the comments section is **
 - **Unread count** is available per post.
 
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
-Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
+Standalone, Facebook Page, Threads, YouTube, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Discourse, Medium, Dev.to, Hashnode, WordPress.
 
-Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
-Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
-Matrix, Odysee.
+Providers **without** comments: Google My Business, TikTok, Pinterest, Dribbble, Kick, Twitch,
+Lemmy, Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube,
+LINE, Matrix, Odysee.
 
 ## First-Comment Auto-Post
 
