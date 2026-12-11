@@ -14,6 +14,7 @@ import {
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import { DribbbleDto } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import mime from 'mime-types';
 import { Tool } from '@postmill-ai/provider-kernel';
 
@@ -64,9 +65,7 @@ export class DribbbleProvider extends SocialAbstract implements SocialProvider {
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     if (firstItem?.length !== 1) {
       return 'Requires one item';
     }

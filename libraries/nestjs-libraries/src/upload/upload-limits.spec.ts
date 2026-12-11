@@ -3,6 +3,7 @@ import type { ValidationArguments } from 'class-validator';
 import { checkUploadLimit, UPLOAD_ALLOWED_MIME_TYPES } from './upload-limits';
 import {
   POSTABLE_MEDIA_EXTENSIONS,
+  POSTABLE_MEDIA_MIME_TYPES,
   UPLOAD_MIME_EXTENSIONS,
   hasPostableMediaExtension,
   uploadMaxBytesFor,
@@ -130,31 +131,33 @@ describe('shared upload/post media allowlist', () => {
     );
   });
 
-  it('only accepts image/video extensions that uploads also allow', () => {
+  it('only accepts postable extensions that uploads also allow', () => {
+    for (const mimetype of POSTABLE_MEDIA_MIME_TYPES) {
+      expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+
     const uploadedPostable = new Set(
-      Object.entries(UPLOAD_MIME_EXTENSIONS)
-        .filter(
-          ([mime]) => mime.startsWith('image/') || mime.startsWith('video/'),
-        )
-        .flatMap(([, extensions]) => extensions),
+      [...POSTABLE_MEDIA_MIME_TYPES].flatMap(
+        (mime) => UPLOAD_MIME_EXTENSIONS[mime],
+      ),
     );
 
     expect(new Set(POSTABLE_MEDIA_EXTENSIONS)).toEqual(uploadedPostable);
 
-    for (const extension of uploadedPostable) {
+    for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
       expect(
         validatePostMediaPath(`https://example.com/file.${extension}`),
         extension,
       ).toBe(true);
     }
 
-    // Every extension the post validator accepts must be postable media from
-    // the upload table — documents and audio stay upload-only.
-    for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
+    // Formats the providers cannot classify (AVIF/BMP/TIFF are image-only
+    // paths, WebM/MOV never match the `.mp4` video check) stay upload-only.
+    for (const extension of ['avif', 'bmp', 'tif', 'tiff', 'webm', 'mov']) {
       expect(
         hasPostableMediaExtension(`https://example.com/file.${extension}`),
         extension,
-      ).toBe(true);
+      ).toBe(false);
     }
 
     expect(validatePostMediaPath('https://example.com/file.exe')).toBe(false);

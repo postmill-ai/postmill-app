@@ -151,12 +151,12 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
     if (
       (firstItems?.length ?? 0) > 1 &&
-      firstItems?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)
+      firstItems?.some((p) => hasExtension(p?.path, 'mp4'))
     ) {
       return 'Only pictures are supported when selecting multiple items';
     } else if (
       firstItems?.length !== 1 &&
-      (firstItems?.[0]?.path?.indexOf?.('mp4') ?? -1) > -1
+      hasExtension(firstItems?.[0]?.path, 'mp4')
     ) {
       return 'You need one media';
     }

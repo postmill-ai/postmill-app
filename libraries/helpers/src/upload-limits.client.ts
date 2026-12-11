@@ -72,20 +72,25 @@ export const UPLOAD_ALLOWED_MIME_TYPES = new Set(
 );
 
 /**
- * Image/video MIME types that can be attached to a post. Documents and audio
- * stay upload-only: posts embed media, they do not attach files. Per-provider
- * limits (e.g. Lemmy's pict-rs cover processing) are enforced by the provider's
- * `checkValidity`, not here.
+ * Image/video MIME types that can be attached to a post. This is an explicit
+ * subset of the upload allowlist, not every image/video MIME: providers detect
+ * video by a `.mp4` extension and send everything else down their image path,
+ * so AVIF/BMP/TIFF and WebM/MOV stay upload-only (media library, Designer).
+ * Documents and audio are upload-only too: posts embed media, they do not
+ * attach files. Per-provider limits (e.g. Lemmy's pict-rs cover processing) are
+ * enforced by the provider's `checkValidity`, not here.
  */
-export const POSTABLE_MEDIA_MIME_TYPES = new Set(
-  Object.keys(UPLOAD_MIME_EXTENSIONS).filter(
-    (mime) => mime.startsWith('image/') || mime.startsWith('video/'),
-  ),
-);
+export const POSTABLE_MEDIA_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'video/mp4',
+]);
 
 /**
  * Filename extensions accepted for post media, derived from the same table as
- * the upload allowlist. Case-insensitive; the path may carry a query/hash.
+ * the upload allowlist. Case-insensitive; the path may carry a query string.
  */
 export const POSTABLE_MEDIA_EXTENSIONS: readonly string[] = [
   ...new Set(
@@ -103,7 +108,7 @@ export function hasPostableMediaExtension(
   if (!path) {
     return false;
   }
-  const filename = path.toLowerCase().split(/[?#]/, 1)[0];
+  const filename = path.toLowerCase().split('?', 1)[0];
   for (const extension of POSTABLE_MEDIA_EXTENSION_SET) {
     if (filename.endsWith(`.${extension}`)) {
       return true;

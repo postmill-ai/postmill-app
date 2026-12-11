@@ -103,7 +103,7 @@ Framework-agnostic utilities used by **both** frontend and backend. Key files un
 | `configuration/configuration.checker.ts` | `ConfigurationChecker` — fail-fast env validation at boot. |
 | `swagger/load.swagger.ts` | `loadSwagger(app)` mounts Swagger UI at `/docs`; `buildSwaggerDocument(app, opts)` returns the document and is what `tools/codegen/generate-openapi.mjs` uses, so `openapi.yml` and `/docs` can never disagree. |
 | `subdomain/` | `subdomain.management.ts`, `all.two.level.subdomain.ts` — subdomain helpers. |
-| `upload-limits.client.ts` | Client-safe upload limits plus the shared `UPLOAD_MIME_EXTENSIONS` allowlist. Post attachment extensions are the image/video subset derived from it (`hasPostableMediaExtension`), so upload and post validation cannot drift. |
+| `upload-limits.client.ts` | Client-safe upload limits plus the shared `UPLOAD_MIME_EXTENSIONS` allowlist. Post attachment extensions are an explicit subset of that table, derived through it (`hasPostableMediaExtension`), so upload and post validation cannot drift. |
 | `utils/` (rest) | `is.dev.ts`, `timer.ts`, `strip.html.validation.ts`, `sanitize.post.content.ts`, `count.length.ts`, `utm.saver.tsx`, `valid.images.ts`, `valid.url.path.ts`, `strip.tags.ts`, `strip.links.ts`, `remove.markdown.ts`, `html.to.text.ts`, `read.or.fetch.ts`, `posts.list.minify.ts`, `use.fire.events.ts`, `use.wait.for.class.tsx`, `linkedin.company.prevent.remove.ts`, `has.extension.ts`, `is.general.server.side.ts` |
 
 Rule of thumb: if a helper is needed by both frontend and backend (or is framework-free), it goes

@@ -92,7 +92,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
 
     if (
       posts?.some((p) =>
-        p?.some((a) => !a?.thumbnail && (a?.path?.indexOf?.('mp4') ?? -1) > -1)
+        p?.some((a) => !a?.thumbnail && hasExtension(a?.path, 'mp4'))
       )
     ) {
       return 'You must attach a thumbnail to your video post.';

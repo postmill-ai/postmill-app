@@ -4,6 +4,7 @@ import {
 import { SocialAbstract, ValidityMedia } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
@@ -116,7 +117,7 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<string | true> {
     if (!firstPost?.length) return 'PeerTube requires a video file';
     if (firstPost.length > 1) return 'PeerTube accepts one video per post';
-    if (!firstPost[0].path.endsWith('.mp4')) return 'PeerTube requires an .mp4 video';
+    if (!hasExtension(firstPost[0].path, 'mp4')) return 'PeerTube requires an .mp4 video';
     return true;
   }
 
