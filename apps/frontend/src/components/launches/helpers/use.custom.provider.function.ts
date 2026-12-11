@@ -13,6 +13,8 @@ export interface IntegrationFunctionErrorOptions {
   retryable?: boolean;
   reconnect?: boolean;
   status?: number;
+  /** Server-supplied cause from the provider, when it exposed one. */
+  detail?: string;
 }
 
 /**
@@ -25,6 +27,7 @@ export class IntegrationFunctionError extends Error {
   readonly retryable: boolean;
   readonly reconnect: boolean;
   readonly status?: number;
+  readonly detail?: string;
 
   constructor(message: string, options: IntegrationFunctionErrorOptions = {}) {
     super(message);
@@ -33,6 +36,7 @@ export class IntegrationFunctionError extends Error {
     this.retryable = options.retryable !== false;
     this.reconnect = options.reconnect === true || this.reason === 'auth';
     this.status = options.status;
+    this.detail = options.detail;
   }
 }
 
@@ -53,15 +57,16 @@ export const useCustomProviderFunction = () => {
       });
       if (load.status > 299 || load.status < 200) {
         const body = await load.json().catch(() => ({}));
-        throw new IntegrationFunctionError(
-          body?.message || 'Failed to fetch',
-          {
-            reason: body?.reason,
-            retryable: body?.retryable,
-            reconnect: body?.reconnect,
-            status: load.status,
-          }
-        );
+        // Keep the release's stable message so routine provider failures stay
+        // filtered out of Sentry; carry the server cause separately for UI use.
+        throw new IntegrationFunctionError('Failed to fetch', {
+          reason: body?.reason,
+          retryable: body?.retryable,
+          reconnect: body?.reconnect,
+          status: load.status,
+          detail:
+            typeof body?.message === 'string' ? body.message : undefined,
+        });
       }
       return load.json();
     },

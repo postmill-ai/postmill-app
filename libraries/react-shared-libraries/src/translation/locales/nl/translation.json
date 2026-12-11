@@ -4844,6 +4844,7 @@
   "select_type": "Selecteer type",
   "select_channel": "Selecteer kanaal",
   "select_template": "Selecteer sjabloon",
+  "slack_channels_load_failed": "Kan Slack-kanalen niet laden. Probeer het opnieuw.",
   "select_list": "Selecteer lijst",
   "select_board": "Selecteer bord",
   "provider_function_load_failed": "Kan de opties niet laden. Probeer het opnieuw.",

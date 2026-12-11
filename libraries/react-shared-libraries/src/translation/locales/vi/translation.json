@@ -4844,6 +4844,7 @@
   "select_type": "Chọn loại",
   "select_channel": "Chọn kênh",
   "select_template": "Chọn mẫu",
+  "slack_channels_load_failed": "Không thể tải các kênh Slack. Vui lòng thử lại.",
   "select_list": "Chọn danh sách",
   "select_board": "Chọn bảng",
   "provider_function_load_failed": "Không thể tải các tùy chọn. Vui lòng thử lại.",

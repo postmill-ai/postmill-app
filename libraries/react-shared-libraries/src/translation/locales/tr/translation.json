@@ -4844,6 +4844,7 @@
   "select_type": "Tür seçin",
   "select_channel": "Kanal seçin",
   "select_template": "Şablon seçin",
+  "slack_channels_load_failed": "Slack kanalları yüklenemedi. Lütfen tekrar deneyin.",
   "select_list": "Liste seçin",
   "select_board": "Pano seçin",
   "provider_function_load_failed": "Seçenekler yüklenemedi. Lütfen tekrar deneyin.",
