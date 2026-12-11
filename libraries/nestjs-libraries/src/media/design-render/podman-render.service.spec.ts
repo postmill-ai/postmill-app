@@ -43,6 +43,7 @@ vi.mock('child_process', () => ({
 }));
 
 import { PodmanRenderService } from './podman-render.service';
+import { RenderMisconfiguredError } from './render-misconfigured.error';
 import { DesignRenderJobSpec } from './render-job-spec';
 
 function makeWorkDir(): string {
@@ -82,16 +83,17 @@ describe('PodmanRenderService', () => {
   });
 
   it('creates the pool with the aggregate cpu/memory cap, then runs the job in that pod', async () => {
-    // pod exists -> code 1 (absent); pod create -> 0; run -> 0
-    shared.codes.push(1, 0, 0);
+    // image exists -> 0; pod exists -> 1 (absent); pod create -> 0; run -> 0
+    shared.codes.push(0, 1, 0, 0);
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 
     await svc.run(workDir, designSpec);
 
     const argv = shared.calls.map((c) => c.args);
-    expect(argv[0]).toEqual(['pod', 'exists', 'postmill-render']);
-    expect(argv[1]).toEqual([
+    expect(argv[0]).toEqual(['image', 'exists', 'localhost/postmill-render:latest']);
+    expect(argv[1]).toEqual(['pod', 'exists', 'postmill-render']);
+    expect(argv[2]).toEqual([
       'pod',
       'create',
       '--name',
@@ -108,9 +110,12 @@ describe('PodmanRenderService', () => {
       'bridge',
     ]);
 
-    const runArgs = argv[2];
+    const runArgs = argv[3];
     expect(runArgs[0]).toBe('run');
     expect(runArgs).toContain('--rm');
+    // Never fall back to a registry pull: a missing localhost image must fail
+    // fast ("image not known"), never become a TLS request to localhost.
+    expect(runArgs).toContain('--pull=never');
     expect(runArgs).toContain('--name');
     expect(runArgs[runArgs.indexOf('--name') + 1]).toMatch(/^postmill-render-/);
     expect(runArgs).toContain('--pod');
@@ -132,9 +137,52 @@ describe('PodmanRenderService', () => {
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
+  it('fails fast with a typed misconfiguration before running when the image is missing', async () => {
+    // image exists -> 1: absent. Nothing may be created or run.
+    shared.codes.push(1);
+    shared.stderr.push('Error: no such image');
+    const workDir = makeWorkDir();
+    const svc = new PodmanRenderService();
+
+    const error = await svc.run(workDir, designSpec).catch((err) => err);
+
+    expect(error).toBeInstanceOf(RenderMisconfiguredError);
+    expect(error.image).toBe('localhost/postmill-render:latest');
+    expect(error.message).toContain('localhost/postmill-render:latest');
+    expect(error.message).toContain(os.userInfo().username);
+    expect(error.message).toContain(
+      'podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .',
+    );
+    // Only the preflight ran — no pod create and, crucially, no `podman run`.
+    expect(shared.calls).toHaveLength(1);
+    expect(shared.calls[0].args).toEqual([
+      'image',
+      'exists',
+      'localhost/postmill-render:latest',
+    ]);
+    expect(shared.calls.some((call) => call.args[0] === 'run')).toBe(false);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('preflights the image only once per process', async () => {
+    // image exists -> 0; pod exists -> 1; pod create -> 0; run -> 0; run -> 0
+    shared.codes.push(0, 1, 0, 0, 0);
+    const workDir = makeWorkDir();
+    const svc = new PodmanRenderService();
+
+    await svc.run(workDir, designSpec);
+    await svc.run(workDir, designSpec);
+
+    expect(
+      shared.calls.filter((call) => call.args[0] === 'image' && call.args[1] === 'exists'),
+    ).toHaveLength(1);
+    expect(shared.calls.filter((call) => call.args[0] === 'run')).toHaveLength(2);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
   it('degrades to per-container even-split caps when the pod cannot be created', async () => {
-    // pod exists -> 1 (absent); pod create -> 125 (fails); run -> 0
-    shared.codes.push(1, 125, 0);
+    // image exists -> 0; pod exists -> 1 (absent); pod create -> 125 (fails); run -> 0
+    shared.codes.push(0, 1, 125, 0);
     process.env.VIDEO_RENDER_CONCURRENCY = '4';
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
@@ -156,7 +204,7 @@ describe('PodmanRenderService', () => {
   });
 
   it('throws on a non-zero container exit', async () => {
-    shared.codes.push(0, 1); // pod exists -> ok; run -> 1
+    shared.codes.push(0, 0, 1); // image exists -> ok; pod exists -> ok; run -> 1
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 
@@ -171,8 +219,8 @@ describe('PodmanRenderService', () => {
       'capture progress: frame 12/300\n' +
       'Error: seekVideo: video element still wedged after 3 consecutive seeks and a reload\n' +
       `    at seekVideo (/app/node_modules/puppeteer-core/lib/puppeteer/api/Page.js:832:20)\n${'x'.repeat(2000)}`;
-    shared.codes.push(0, 1); // pod exists -> ok; run -> 1
-    shared.stderr.push('', stderr);
+    shared.codes.push(0, 0, 1); // image exists -> ok; pod exists -> ok; run -> 1
+    shared.stderr.push('', '', stderr);
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 
@@ -184,8 +232,8 @@ describe('PodmanRenderService', () => {
 
   it('falls back to the stderr tail when no Error line exists', async () => {
     const tail = `podman said no: ${'y'.repeat(1000)}`;
-    shared.codes.push(0, 1); // pod exists -> ok; run -> 1
-    shared.stderr.push('', tail);
+    shared.codes.push(0, 0, 1); // image exists -> ok; pod exists -> ok; run -> 1
+    shared.stderr.push('', '', tail);
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 
@@ -196,8 +244,8 @@ describe('PodmanRenderService', () => {
   });
 
   it('caps an over-long error line at 800 chars', async () => {
-    shared.codes.push(0, 1); // pod exists -> ok; run -> 1
-    shared.stderr.push('', `Error: ${'z'.repeat(2000)}`);
+    shared.codes.push(0, 0, 1); // image exists -> ok; pod exists -> ok; run -> 1
+    shared.stderr.push('', '', `Error: ${'z'.repeat(2000)}`);
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 
@@ -208,7 +256,7 @@ describe('PodmanRenderService', () => {
   });
 
   it('kills the named container when the run times out, then throws', async () => {
-    shared.codes.push(0, -1); // pod exists -> ok; run -> hangs until SIGKILLed
+    shared.codes.push(0, 0, -1); // image exists -> ok; pod exists -> ok; run -> hangs until SIGKILLed
     const workDir = makeWorkDir();
     const svc = new PodmanRenderService();
 

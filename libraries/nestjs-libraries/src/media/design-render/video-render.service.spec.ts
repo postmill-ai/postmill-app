@@ -12,9 +12,14 @@ import {
   TEMPLATE_PREVIEW_SCALE,
 } from './video-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import {
+  RENDER_UNAVAILABLE_MESSAGE,
+  RenderMisconfiguredError,
+} from './render-misconfigured.error';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
+  captureMessage: vi.fn(),
 }));
 
 const inngestClient = vi.hoisted(() => ({ enabled: false, send: vi.fn() }));
@@ -121,6 +126,7 @@ describe('VideoRenderService', () => {
   });
 
   afterEach(() => {
+    delete process.env.VIDEO_RENDER_PODMAN_ENABLED;
     vi.clearAllMocks();
   });
 
@@ -486,6 +492,55 @@ describe('VideoRenderService', () => {
       expect.objectContaining({
         status: 'failed',
         error: expect.stringContaining('Render media download failed (503)'),
+      }),
+    );
+  });
+
+  it('does not capture a missing render image per job and stores a generic error', async () => {
+    process.env.VIDEO_RENDER_PODMAN_ENABLED = 'true';
+    const podman = {
+      run: vi.fn().mockRejectedValue(
+        new RenderMisconfiguredError('localhost/postmill-render:latest', 'render-user'),
+      ),
+    };
+    const svc = new VideoRenderService(
+      lifecycle,
+      aiSettings,
+      encoder,
+      podman as any,
+      fileService as any,
+      designService as any,
+    );
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValue(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+
+    await svc.processVideoRender('job-1');
+    await svc.processVideoRender('job-1');
+
+    expect(podman.run).toHaveBeenCalledTimes(2);
+    // The user sees a generic, actionable message — never the raw podman error.
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(orgId, 'job-1', {
+      status: 'failed',
+      error: RENDER_UNAVAILABLE_MESSAGE,
+    });
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({
+        error: expect.stringContaining('localhost/postmill-render:latest'),
+      }),
+    );
+    // One misconfiguration is one Sentry message with a fixed fingerprint,
+    // not one exception per failed job.
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+    expect(vi.mocked(Sentry.captureMessage)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(Sentry.captureMessage)).toHaveBeenCalledWith(
+      expect.stringContaining('localhost/postmill-render:latest'),
+      expect.objectContaining({
+        level: 'error',
+        fingerprint: ['video-render-misconfigured'],
       }),
     );
   });
