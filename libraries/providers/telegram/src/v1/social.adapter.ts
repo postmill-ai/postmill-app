@@ -6,6 +6,7 @@ import {
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialCommentReplyContext,
   SocialCommentUpdatesResult,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -475,10 +476,13 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
    * message is in the same chat, but a Telegram channel post with a linked
    * discussion group is automatically copied into that group and comments there
    * reply to the group copy. The copy has its own chat/message id and carries
-   * the original channel post in `forward_from_chat` /
-   * `forward_from_message_id` (`is_automatic_forward` marks it). Resolve back to
-   * the channel post: otherwise those comments never match a Postmill post, or
-   * match an unrelated post whose release id equals the group copy's message id.
+   * the original channel post in `forward_origin` (Bot API 7.0+) or the legacy
+   * `forward_from_chat` / `forward_from_message_id`.
+   *
+   * Only Telegram's own automatic copy (`is_automatic_forward`) is trusted: a
+   * user-made forward carries the same origin fields, so treating it as the
+   * channel would let anyone redirect a reply into another org's inbox. A
+   * manual forward keeps its own chat and message id.
    */
   private resolveCommentTarget(
     msg: TelegramBot.Message | undefined
@@ -488,17 +492,20 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       return undefined;
     }
 
-    const isChannelPost =
-      replyTo.is_automatic_forward ||
-      (replyTo.forward_from_chat && replyTo.forward_from_message_id != null);
-    if (
-      isChannelPost &&
-      replyTo.forward_from_chat &&
-      replyTo.forward_from_message_id != null
-    ) {
+    if (replyTo.is_automatic_forward === true) {
+      const origin = (replyTo as any).forward_origin;
+      const channelId =
+        origin?.type === 'channel' ? origin.chat?.id : replyTo.forward_from_chat?.id;
+      const channelMessageId =
+        origin?.type === 'channel'
+          ? origin.message_id
+          : replyTo.forward_from_message_id;
+      if (channelId == null || channelMessageId == null) {
+        return undefined;
+      }
       return {
-        chatPlatformId: String(replyTo.forward_from_chat.id),
-        postPlatformId: String(replyTo.forward_from_message_id),
+        chatPlatformId: String(channelId),
+        postPlatformId: String(channelMessageId),
       };
     }
 
@@ -578,6 +585,30 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { updates: result, nextCursor };
   }
 
+  /**
+   * Telegram stores a channel's discussion-group comments in the group chat, so
+   * a reply must go to the chat the comment came from (the group), not to the
+   * channel where that message id does not exist. The stored comment's raw
+   * payload carries its `chat.id`; fall back to the connected chat for legacy
+   * rows that have no raw payload.
+   */
+  private resolveReplyChatId(
+    accessToken: string,
+    replyContext?: SocialCommentReplyContext
+  ): string | number {
+    if (replyContext?.parentCommentRaw) {
+      try {
+        const chatId = JSON.parse(replyContext.parentCommentRaw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return chatId;
+        }
+      } catch {
+        // Legacy/non-JSON raw payload: keep the connected chat.
+      }
+    }
+    return accessToken;
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,
@@ -585,11 +616,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));
     try {
-      const chatId = accessToken;
+      const chatId = this.resolveReplyChatId(accessToken, replyContext);
       const response = await bot.sendMessage(chatId, message, {
         reply_to_message_id: parseInt(parentCommentId, 10),
         parse_mode: 'HTML',

@@ -1,6 +1,7 @@
 import { Integration } from '@prisma/client';
 import {
   SocialCommentDTO,
+  SocialCommentReplyContext,
   SocialCommentUpdatesResult,
   SocialPublishedPost,
 } from './social';
@@ -237,7 +238,8 @@ export interface ISocialMediaComments {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO>;
 
   likeComment?(

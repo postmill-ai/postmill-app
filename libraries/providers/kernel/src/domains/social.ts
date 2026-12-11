@@ -100,6 +100,16 @@ export interface SocialCommentsResult {
 }
 
 /**
+ * Context for threading a reply under an existing comment. Some platforms keep
+ * comments in a different chat from the post (Telegram channel posts with a
+ * linked discussion group), so the parent comment's stored raw payload is
+ * forwarded for the provider to resolve the chat that owns the comment.
+ */
+export interface SocialCommentReplyContext {
+  parentCommentRaw?: string;
+}
+
+/**
  * One item drained from a bot-wide update queue (Telegram Bot API `getUpdates`).
  * `chatPlatformId` scopes the item to the chat it came from: platform message
  * ids are only unique within a chat (Telegram message ids restart at 1 in every
@@ -195,7 +205,7 @@ export interface SocialCommentsIntegration extends SocialCommentsQueueIntegratio
     reconcileDeletions?: boolean;
   };
   fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentsResult>;
-  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
+  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation, replyContext?: SocialCommentReplyContext): Promise<SocialCommentDTO>;
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;
 }
 

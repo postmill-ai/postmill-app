@@ -419,6 +419,70 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('replyToComment', () => {
+    it('forwards the stored parent comment raw payload to the provider', async () => {
+      const raw = JSON.stringify({
+        message_id: 501,
+        chat: { id: -1009999, type: 'supergroup' },
+      });
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'int-1',
+        platformCommentId: '501',
+        raw,
+      });
+      repository.upsertComment = vi.fn();
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        releaseId: '42',
+        integration: {
+          internalId: 'chan-1',
+          token: 'token',
+          organizationId: 'org-1',
+          providerIdentifier: 'telegram',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          tokenExpiration: null,
+        },
+      });
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'reply-1',
+          parentPlatformCommentId: '501',
+          author: { id: 'bot', name: 'Bot' },
+          content: 'Thanks!',
+          createdAt: new Date().toISOString(),
+        }),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi
+        .fn()
+        .mockResolvedValue({ client_id: 'bot-token' });
+
+      await service.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'Thanks!'
+      );
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'chan-1',
+        'token',
+        '42',
+        '501',
+        'Thanks!',
+        expect.anything(),
+        { client_id: 'bot-token' },
+        { parentCommentRaw: raw }
+      );
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;

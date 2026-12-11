@@ -363,6 +363,90 @@ describe('TelegramProvider queue-backed comments', () => {
     expect(result.nextCursor).toBeUndefined();
   });
 
+  it('keeps a manual forward in its own chat instead of the forwarded channel', async () => {
+    // A user can forward any channel post by hand; that message carries
+    // `forward_from_chat` / `forward_from_message_id` too, but without
+    // `is_automatic_forward`. Treating it as the linked-group copy would let
+    // anyone drive replies into another org's post.
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 22,
+        message: {
+          message_id: 503,
+          text: 'reply to a manually forwarded post',
+          date: 1700000300,
+          chat: { id: -1007777, type: 'supergroup' },
+          from: { id: 9, first_name: 'Mallory' },
+          reply_to_message: {
+            message_id: 888,
+            date: 1700000000,
+            chat: { id: -1007777, type: 'supergroup' },
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1007777',
+      postPlatformId: '888',
+      comment: { platformCommentId: '503' },
+    });
+  });
+
+  it('reads an automatic forward from forward_origin when the legacy fields are absent', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 23,
+        message: {
+          message_id: 504,
+          text: 'comment under the channel post',
+          date: 1700000400,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 10, first_name: 'Barbara' },
+          reply_to_message: {
+            message_id: 889,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_origin: {
+              type: 'channel',
+              chat: { id: -1001234567890, type: 'channel' },
+              message_id: 42,
+            },
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001234567890',
+      postPlatformId: '42',
+      comment: { platformCommentId: '504' },
+    });
+  });
+
   it('passes the persisted cursor as the acknowledgement offset', async () => {
     const getUpdates = vi.fn(async () => []);
     const provider = makeProvider(getUpdates);
@@ -422,6 +506,63 @@ describe('TelegramProvider queue-backed comments', () => {
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0].platformCommentId).toBe('101');
     expect(result.nextCursor).toBeUndefined();
+  });
+});
+
+describe('TelegramProvider.replyToComment', () => {
+  const makeProvider = (sendMessage: ReturnType<typeof vi.fn>) => {
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMessage }));
+    return provider;
+  };
+
+  it('replies in the discussion group the comment came from, not the channel', async () => {
+    const sendMessage = vi.fn(async () => ({ message_id: 900 }));
+    const provider = makeProvider(sendMessage);
+
+    const result = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    // The comment id (501) only exists in the group, so sending it to the
+    // channel would either fail or reply to an unrelated channel message.
+    expect(sendMessage).toHaveBeenCalledWith(-1009999, 'Thanks!', {
+      reply_to_message_id: 501,
+      parse_mode: 'HTML',
+    });
+    expect(result.platformCommentId).toBe('900');
+  });
+
+  it('falls back to the connected chat when the stored raw payload is missing', async () => {
+    const sendMessage = vi.fn(async () => ({ message_id: 901 }));
+    const provider = makeProvider(sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '43',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith('-1001234567890', 'Thanks!', {
+      reply_to_message_id: 43,
+      parse_mode: 'HTML',
+    });
   });
 });
 

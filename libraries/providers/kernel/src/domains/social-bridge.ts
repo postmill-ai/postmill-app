@@ -220,7 +220,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         parentCommentId,
         message,
         integration,
-        clientInformation
+        clientInformation,
+        replyContext
       ) =>
         _provider.replyToComment!(
           id,
@@ -229,7 +230,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           parentCommentId,
           message,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          replyContext
         );
     }
     if (_provider.likeComment) {
