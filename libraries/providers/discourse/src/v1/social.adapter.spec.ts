@@ -13,7 +13,18 @@ const safeFetchMock = vi.fn();
 const undiciFetchMock = vi.fn();
 
 class RefreshTokenError extends Error {}
-class BadBodyError extends Error {}
+class BadBodyError extends Error {
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 setSocialFetchPorts({
   safeFetch: safeFetchMock,
@@ -265,6 +276,27 @@ describe('DiscourseProvider', () => {
 
     expect(undiciFetchMock).toHaveBeenCalledTimes(1);
     expect(undiciFetchMock.mock.calls[0][0]).toBe('https://forum.example.com/posts/60.json');
+  });
+
+  it('fails non-retriably when Discourse holds a reply for approval', async () => {
+    undiciFetchMock.mockResolvedValue(
+      jsonResponse({ action: 'enqueued', pending_post: { id: 62 } })
+    );
+
+    const error = await provider
+      .comment(
+        '1',
+        '42',
+        undefined,
+        '',
+        [{ id: 'comment-2', message: 'held reply', settings: {} }],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadBodyError);
+    expect(error.message).toContain('moderator approval');
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('maps a 403 response to a refresh-token (reconnect) error', async () => {
