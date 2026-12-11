@@ -240,7 +240,16 @@ describe('ThreadsProvider.listPublishedPosts', () => {
     const provider = new ThreadsProvider();
     const loggerWarn = vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => {});
     const fetchMock = vi.fn()
-      .mockRejectedValueOnce(Object.assign(new Error('Invalid parameter'), { status: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid parameter'), {
+        status: 400,
+        json: JSON.stringify({
+          error: {
+            message: '(#100) Tried accessing nonexisting field (children)',
+            type: 'OAuthException',
+            code: 100,
+          },
+        }),
+      }))
       .mockResolvedValueOnce({
         json: async () => ({
           data: [
@@ -278,6 +287,32 @@ describe('ThreadsProvider.listPublishedPosts', () => {
     );
     expect(result.map((post) => post.id)).toEqual(['carousel-1', 'text-1']);
     expect(result[0].media).toEqual([]);
+  });
+
+  it('does not retry on a 400 that is not a field rejection', async () => {
+    const provider = new ThreadsProvider();
+    const error = Object.assign(new Error('Application request limit reached'), {
+      status: 400,
+      json: JSON.stringify({
+        error: {
+          message: '(#4) Application request limit reached',
+          type: 'OAuthException',
+          code: 4,
+        },
+      }),
+    });
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ json: async () => ({ data: [] }) });
+    (provider as any).fetch = fetchMock;
+
+    await expect(provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    )).rejects.toBe(error);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry when the published-post query fails for another reason', async () => {

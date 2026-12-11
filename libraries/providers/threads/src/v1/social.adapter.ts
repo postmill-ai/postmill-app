@@ -702,8 +702,17 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     } catch (error) {
       // Keep the account import alive if the API rejects nested field
       // expansion: retry without `children` so carousels import without
-      // media instead of the whole channel importing nothing.
-      if ((error as { status?: number })?.status !== 400) throw error;
+      // media instead of the whole channel importing nothing. Only a Graph
+      // invalid-parameter error (code 100) is a field rejection; other 400s
+      // (throttling, permissions, malformed tokens) must still surface.
+      const { status, json } = error as { status?: number; json?: string };
+      let code: unknown;
+      try {
+        code = JSON.parse(json || '{}')?.error?.code;
+      } catch {
+        code = undefined;
+      }
+      if (status !== 400 || code !== 100) throw error;
       this.logger.warn(
         `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
       );
