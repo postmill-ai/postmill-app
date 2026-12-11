@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { SkoolProvider } from './social.adapter';
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -139,5 +140,42 @@ describe('SkoolProvider (S-02)', () => {
     const result = await provider.groups('access-token', {}, 'user-1', integration);
 
     expect(result).toEqual([]);
+  });
+});
+
+describe('SkoolProvider.uploadMediaToSkool', () => {
+  it('strips the query string from the upload filename', async () => {
+    setSocialFetchPorts({
+      safeFetch: vi.fn(async () => ({
+        arrayBuffer: async () => new ArrayBuffer(8),
+        headers: { get: () => 'image/png' },
+      })),
+    } as any);
+
+    const provider = new SkoolProvider();
+    let createBody: any;
+    (provider as any).fetch = vi.fn(async (url: string, init: any) => {
+      if (url === 'https://api2.skool.com/files') {
+        createBody = JSON.parse(init.body);
+        return {
+          json: async () => ({
+            write_url: 'https://upload.skool.test/file',
+            content_type: 'image/png',
+            acl: 'public',
+            file: { id: 'file-1' },
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const ids = await (provider as any).uploadMediaToSkool(
+      [{ path: 'https://host/pic.png?x=1' }],
+      'user-1',
+      { client_id: 'cid-1', auth_token: 'tok-1' }
+    );
+
+    expect(ids).toBe('file-1');
+    expect(createBody.file_name).toBe('pic.png');
   });
 });

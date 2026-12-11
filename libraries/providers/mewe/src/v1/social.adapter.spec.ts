@@ -281,3 +281,25 @@ describe('MeweProvider._resolveBaseUrl (A5.1–A5.2)', () => {
     expect(elapsed).toBeLessThan(100);
   });
 });
+
+describe('MeweProvider.uploadPhoto', () => {
+  it('strips the query string from the upload filename', async () => {
+    const provider = new MeweProvider();
+    let form: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, init: any) => {
+      form = init.body;
+      return { ok: true, json: async () => ({ id: 'photo-1' }) } as any;
+    });
+
+    const id = await (provider as any).uploadPhoto(
+      'token',
+      'https://host/pic.png?x=1',
+      'app-id',
+      'api-key',
+      'https://mewe.example'
+    );
+
+    expect(id).toBe('photo-1');
+    expect((form!.get('file') as File).name).toBe('pic.png');
+  });
+});

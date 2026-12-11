@@ -14,6 +14,7 @@ import { Tool } from '@postmill-ai/provider-kernel';
 import { SkoolDto } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { safeFetch } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 export class SkoolProvider extends SocialAbstract implements SocialProvider {
@@ -222,7 +223,7 @@ export class SkoolProvider extends SocialAbstract implements SocialProvider {
       const fileBuffer = await fileResponse.arrayBuffer();
       const contentType =
         fileResponse.headers.get('content-type') || 'application/octet-stream';
-      const fileName = item.path.split('/').pop() || 'file';
+      const fileName = stripUrlQuery(item.path).split('/').pop() || 'file';
 
       const createFileResponse = await (
         await this.fetch('https://api2.skool.com/files', {

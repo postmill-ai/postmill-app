@@ -123,3 +123,56 @@ describe('WordpressProvider.authenticate (S-10)', () => {
     expect(result).toBe('Invalid credentials');
   });
 });
+
+describe('WordpressProvider.post (media filename)', () => {
+  it('strips the query string from the Content-Disposition filename', async () => {
+    const provider = new WordpressProvider();
+    const calls: Array<{ url: string; init: any }> = [];
+    (provider as any).fetch = vi.fn(async (url: string, init: any = {}) => {
+      calls.push({ url, init });
+      if (url === 'https://example.com/wp-json/wp/v2/media') {
+        return { json: async () => ({ id: 12 }) } as any;
+      }
+      if (url === 'https://example.com/wp-json/wp/v2/posts') {
+        return {
+          json: async () => ({
+            id: 34,
+            link: 'https://example.com/post-34',
+          }),
+        } as any;
+      }
+      return {
+        blob: async () => new Blob(['bytes'], { type: 'image/png' }),
+      } as any;
+    });
+
+    const result = await provider.post(
+      'p1',
+      encodeCallback({
+        domain: 'https://example.com',
+        username: 'admin',
+        password: 'secret',
+      }),
+      [
+        {
+          id: 'p1',
+          message: 'hello',
+          settings: {
+            type: 'posts',
+            title: 'Hello',
+            main_image: { path: 'https://host/pic.png?x=1' },
+          },
+        },
+      ] as any,
+      {} as any
+    );
+
+    const upload = calls.find(
+      (call) => call.url === 'https://example.com/wp-json/wp/v2/media'
+    );
+    expect(upload!.init.headers['Content-Disposition']).toBe(
+      'attachment; filename="pic.png"'
+    );
+    expect(result[0].postId).toBe('34');
+  });
+});

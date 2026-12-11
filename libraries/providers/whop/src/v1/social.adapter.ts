@@ -15,6 +15,7 @@ import { WhopDto } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 export class WhopProvider extends SocialAbstract implements SocialProvider {
@@ -261,7 +262,7 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
     for (const item of media) {
       const fileResponse = await safeFetch(item.path);
       const fileBuffer = await fileResponse.arrayBuffer();
-      const fileName = item.path.split('/').pop() || 'file';
+      const fileName = stripUrlQuery(item.path).split('/').pop() || 'file';
 
       const createFileResponse = await (
         await this.fetch(

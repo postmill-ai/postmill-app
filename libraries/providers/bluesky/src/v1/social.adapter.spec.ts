@@ -507,6 +507,56 @@ describe('BlueskyProvider remediation', () => {
     expect(h.getJobStatusMock).toHaveBeenLastCalledWith({ jobId: 'job-1' });
   });
 
+  it('strips the query string from the video upload name', async () => {
+    const videoUrl = 'https://cdn.example.com/video.mp4?x=1';
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url.includes('app.bsky.video.uploadVideo')) {
+          return new Response(JSON.stringify({ jobId: 'job-1' }), {
+            status: 200,
+          });
+        }
+        return new Response('media-bytes', { status: 200 });
+      });
+
+    h.getJobStatusMock.mockResolvedValue({
+      data: {
+        jobStatus: {
+          state: 'JOB_STATE_COMPLETED',
+          blob: { $link: 'vid-blob' },
+        },
+      },
+    });
+
+    await provider.post(
+      'me.bsky.social',
+      'unused-access-token',
+      [
+        {
+          id: 'p1',
+          message: 'video post',
+          media: [{ path: videoUrl }],
+          settings: {},
+        } as any,
+      ],
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    const uploadCall = transport.mock.calls.find(([url]) =>
+      String(url).includes('app.bsky.video.uploadVideo')
+    );
+    expect(new URL(String(uploadCall![0])).searchParams.get('name')).toBe(
+      'video.mp4'
+    );
+    expect(transport).toHaveBeenCalledWith(
+      videoUrl,
+      { validateRedirects: true },
+      'bluesky'
+    );
+  });
+
   it('resolves the service-auth audience from the account PDS DID doc', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
     const provider = new BlueskyProvider();

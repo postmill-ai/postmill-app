@@ -89,3 +89,31 @@ describe('WhopProvider.uploadMediaToWhop (POSTS-06 — status polling is capped)
     expect(statusCalls).toBe(120);
   });
 });
+
+describe('WhopProvider.uploadMediaToWhop (filename)', () => {
+  it('strips the query string from the upload filename', async () => {
+    const provider = new WhopProvider();
+    let createBody: any;
+
+    (provider as any).fetch = vi.fn(async (url: string, init: any) => {
+      if (url.endsWith('/api/v1/files')) {
+        createBody = JSON.parse(init.body);
+        return {
+          json: async () => ({
+            id: 'file_1',
+            upload_url: 'https://uploads.whopcdn.com/put/abc',
+          }),
+        } as any;
+      }
+      return { json: async () => ({ upload_status: 'ready' }) } as any;
+    });
+
+    const attachments = await (provider as any).uploadMediaToWhop(
+      [{ path: 'https://host/pic.png?x=1' }],
+      'access-token'
+    );
+
+    expect(attachments).toEqual([{ id: 'file_1' }]);
+    expect(createBody.filename).toBe('pic.png');
+  });
+});
