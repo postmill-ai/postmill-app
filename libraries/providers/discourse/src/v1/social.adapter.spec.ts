@@ -247,6 +247,26 @@ describe('DiscourseProvider', () => {
     });
   });
 
+  it('does not create the reply when the previous post lookup fails', async () => {
+    undiciFetchMock.mockResolvedValueOnce(
+      jsonResponse({ errors: ['The requested URL or resource could not be found.'] }, 404)
+    );
+
+    await expect(
+      provider.comment(
+        '1',
+        '42',
+        '60',
+        '',
+        [{ id: 'comment-2', message: 'nested reply', settings: {} }],
+        integration
+      )
+    ).rejects.toBeInstanceOf(BadBodyError);
+
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    expect(undiciFetchMock.mock.calls[0][0]).toBe('https://forum.example.com/posts/60.json');
+  });
+
   it('maps a 403 response to a refresh-token (reconnect) error', async () => {
     undiciFetchMock.mockResolvedValue(
       jsonResponse({ errors: ['You are not permitted to view the requested resource.'] }, 403)
