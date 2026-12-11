@@ -340,6 +340,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const rafIdRef = useRef<number | null>(null);
   const snapFeedbackRef = useRef<SnapFeedback | null>(null);
   const transformOriginalsRef = useRef(new Map<string, DesignerElement>());
+  // The nodes bound to the Transformer when the gesture began. Konva's
+  // Transformer.destroy() detaches its nodes (and nulls out the ref) before it
+  // fires `transformend` with `target: undefined`, so by the time the handler
+  // runs the live transformer no longer knows what was being resized. Capturing
+  // them here lets an unmount mid-drag still commit the in-flight geometry.
+  const transformNodesRef = useRef<Konva.Node[]>([]);
   const pinchRef = useRef<{
     startDistance: number;
     startScale: number;
@@ -1555,7 +1561,18 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const bakeTransform = useCallback(
     (e: Konva.KonvaEventObject<Event>) => {
       const trNodes = transformerRef.current?.nodes() || [];
-      const nodes = trNodes.length > 0 ? trNodes : [e.target];
+      const target = e.target as Konva.Node | undefined;
+      // Prefer the live transformer, fall back to the nodes captured at
+      // transformstart (the transformer destroys itself before emitting the
+      // final `transformend`), then to the event target, and finally to
+      // nothing: a missing target must not reach `node.id()`.
+      const nodes = trNodes.length > 0
+        ? trNodes
+        : transformNodesRef.current.length > 0
+          ? transformNodesRef.current
+          : target
+            ? [target]
+            : [];
       const anchor = transformerRef.current?.getActiveAnchor();
       const children =
         (store.getState().doc.outputs[store.getState().currentOutput] as
@@ -1648,9 +1665,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           rafIdRef.current = null;
         }
         const patches = bakeTransform(e);
-        if (!patches.length) return;
         const originals = new Map(transformOriginalsRef.current);
+        // The gesture is over either way: do not let a later transformend (or a
+        // second one from a destroyed Transformer) reuse this gesture's nodes.
+        transformNodesRef.current = [];
         transformOriginalsRef.current.clear();
+        if (!patches.length) return;
         const history = store.getState().history;
         patches.forEach(({ id, patch }) => updateElement(id, patch));
 
@@ -2886,6 +2906,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               rotateAnchorOffset={coarsePointer ? 40 : 24}
               onTransformStart={() => {
                 if (isVideo) return;
+                const transformer = transformerRef.current;
+                transformNodesRef.current = transformer ? transformer.nodes().slice() : [];
+                transformOriginalsRef.current.clear();
                 noteGestureStart();
                 store.getState().beginGesture();
               }}

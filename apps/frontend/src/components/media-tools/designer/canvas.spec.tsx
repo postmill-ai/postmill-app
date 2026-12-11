@@ -183,6 +183,21 @@ const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onIns
   return Konva.stages[Konva.stages.length - 1];
 };
 
+/**
+ * Konva ignores the promise returned by an event handler, so a throw inside the
+ * async transform commit surfaces only as an unhandled rejection (which is what
+ * Sentry captured). Collect them so a spec can assert there were none.
+ */
+const captureUnhandledRejections = () => {
+  const rejections: unknown[] = [];
+  const listener = (reason: unknown) => rejections.push(reason);
+  process.on('unhandledRejection', listener);
+  return {
+    rejections,
+    stop: () => process.off('unhandledRejection', listener),
+  };
+};
+
 const imageCropStore = () => {
   const store = createDesignerStore(500, 400);
   store.getState().addElement({
@@ -456,6 +471,90 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(node.scaleY()).toBe(1);
     expect(store.getState().history).toHaveLength(historyDepth + 1);
     expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('ends a transformend with no target or transformer nodes without throwing', async () => {
+    const store = shapeStore();
+    const stage = await renderCanvas(store);
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+
+    await act(async () => {
+      // Begin the gesture directly so onTransformStart never captures nodes.
+      // This test exercises the empty-target/empty-nodes guard; the captured
+      // node fallback is covered by the unmount spec below.
+      store.getState().beginGesture();
+    });
+    // Spy after beginGesture: beginGesture replaces the store state object.
+    const endGesture = vi.spyOn(store.getState(), 'endGesture');
+    const doc = store.getState().doc;
+    const historyDepth = store.getState().history.length;
+    const unhandled = captureUnhandledRejections();
+
+    try {
+      await act(async () => {
+        // Konva's Transformer.destroy() detaches its nodes before emitting the
+        // final transformend, so the event reaches us with target: undefined.
+        // `fire()` would replace a falsy target with the Transformer itself,
+        // hence `_fire`, exactly as `_removeEvents` dispatches it.
+        transformer.nodes([]);
+        (transformer as unknown as {
+          _fire: (type: string, evt: Record<string, unknown>) => void;
+        })._fire('transformend', { target: undefined });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      unhandled.stop();
+    }
+
+    expect(unhandled.rejections).toEqual([]);
+    expect(endGesture).toHaveBeenCalledTimes(1);
+    expect(store.getState().doc).toBe(doc);
+    expect(store.getState().history).toHaveLength(historyDepth);
+    expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('commits in-flight geometry when the Transformer unmounts mid-drag', async () => {
+    const store = shapeStore();
+    const stage = await renderCanvas(store);
+    const node = stage.findOne('#moving')!;
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    const historyDepth = store.getState().history.length;
+    const unhandled = captureUnhandledRejections();
+
+    try {
+      await act(async () => {
+        transformer.fire('transformstart');
+        node.scale({ x: 2, y: 1.5 });
+        transformer.fire('transform');
+        // Flush the throttled ephemeral write, as a live drag frame would.
+        const callbacks = [...frames.values()];
+        frames.clear();
+        callbacks.forEach((callback) => callback(0));
+        // An anchor drag sets this private flag; destroy() only emits its final
+        // transformend while the Transformer believes a gesture is in progress.
+        (transformer as unknown as { _transforming: boolean })._transforming = true;
+        // Clearing the selection unmounts the Transformer while the gesture is
+        // still active. Its destroy() fires transformend with no live nodes and
+        // no target; the nodes captured at transformstart must still commit.
+        store.getState().setSelectedIds([]);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      unhandled.stop();
+    }
+
+    expect(unhandled.rejections).toEqual([]);
+    const element = store.getState().doc.outputs[0].children[0];
+    expect(element).toMatchObject({ width: 200, height: 120 });
+    expect(node.scaleX()).toBe(1);
+    expect(node.scaleY()).toBe(1);
+    expect(store.getState().history).toHaveLength(historyDepth + 1);
+    expect(store.getState().gestureDepth).toBe(0);
+    expect(stage.findOne('Transformer')).toBeUndefined();
   });
 
   it('binds a selected group to its leaf Transformer nodes', async () => {
