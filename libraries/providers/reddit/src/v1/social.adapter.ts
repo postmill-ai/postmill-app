@@ -477,13 +477,26 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         200
       );
     }
+    // Follow-ups reply to the previous comment, as other providers do. A
+    // multi-subreddit thread stores both lists in the same order, so pair them
+    // by index; if they don't line up, fall back to the root post.
+    const lastCommentIds = lastCommentId ? splitReleaseIds(lastCommentId) : [];
+    const pairLastComments = lastCommentIds.length === postIds.length;
     const valueArray: PostResponse[] = [];
 
-    for (const singlePostId of postIds) {
-      // Reddit uses thing_id format like t3_xxx for posts
-      const thingId = singlePostId.startsWith('t3_')
-        ? singlePostId
-        : `t3_${singlePostId}`;
+    for (const [index, singlePostId] of postIds.entries()) {
+      // Reddit uses thing_id format like t3_xxx for posts / t1_xxx for comments.
+      const previousCommentId = pairLastComments
+        ? lastCommentIds[index]
+        : undefined;
+      const thingId = previousCommentId
+        ? previousCommentId.startsWith('t1_') ||
+          previousCommentId.startsWith('t3_')
+          ? previousCommentId
+          : `t1_${previousCommentId}`
+        : singlePostId.startsWith('t3_')
+          ? singlePostId
+          : `t3_${singlePostId}`;
 
       const createComment = async () => {
         const response = await (

@@ -116,6 +116,8 @@ Register the package in `apps/backend/src/providers.generated.ts` (committed, al
 
 Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/domains/social-capabilities.ts` (`ProviderCapability`, line 1). This feeds the module manifest `capabilities` and the composer UI. If the adapter implements `SocialMediaIntegration.comment` for scheduled thread comments, also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in that file; the `comments` flag covers the separate comment-reading/reply surface and must not be used for scheduled-comment support.
 
+Reddit's `comment()` replies to `lastCommentId`, the previous thread item's returned `postId` (undefined for the first follow-up and for First Comment, which go to the root post). It pairs its comma-joined comment ids with its comma-joined post ids by index and falls back to the root posts when the counts differ.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `analytics` | `boolean` | Provider feeds the analytics surface (channel `analytics()` and/or post-level `postAnalytics()` — the flag cannot distinguish; see the `reddit` entry's comment). |

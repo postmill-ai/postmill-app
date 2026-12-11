@@ -421,3 +421,99 @@ describe('RedditProvider.comment — multi-subreddit post ids', () => {
     expect(error.message).toContain('later one failed');
   });
 });
+
+describe('RedditProvider.comment — thread replies', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const comment = (
+    provider: RedditProvider,
+    postId: string,
+    lastCommentId?: string
+  ) =>
+    provider.comment(
+      'int',
+      postId,
+      lastCommentId,
+      'token',
+      details,
+      undefined as any
+    );
+
+  const successBody = (n: number) => ({
+    json: {
+      data: {
+        things: [
+          {
+            data: {
+              id: `c${n}`,
+              permalink: `/r/test/comments/${n}/a_title/c${n}/`,
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  const captureThingIds = (bodies?: unknown[]) => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(bodies?.[thingIds.length - 1] ?? successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+    return thingIds;
+  };
+
+  it('replies to the previous comment', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 't3_abc123', 'c1');
+
+    expect(thingIds).toEqual(['t1_c1']);
+  });
+
+  it('pairs each subreddit with its previous comment', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 'aaa,bbb', 'c1,c2');
+
+    expect(thingIds).toEqual(['t1_c1', 't1_c2']);
+  });
+
+  it('falls back to each root post when the ids do not line up', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 'aaa,bbb', 'c1');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+  });
+
+  it('fences a later reply when the first subreddit reply lands', async () => {
+    const thingIds = captureThingIds([
+      successBody(1),
+      {
+        json: {
+          errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+        },
+      },
+    ]);
+
+    const error = await comment(
+      new RedditProvider(),
+      'aaa,bbb',
+      'c1,c2'
+    ).catch((err) => err);
+
+    expect(thingIds).toEqual(['t1_c1', 't1_c2']);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
