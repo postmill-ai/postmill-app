@@ -1,0 +1,150 @@
+---
+# Shared system-package installer for every workflow that runs `apt-get`.
+#
+# Why this exists (KAN-903): some GitHub runner images (e.g.
+# ubuntu26/20261207.23) start with NO Ubuntu package sources at all. `apt-get
+# update` then fails with "Unable to locate package build-essential", and
+# retrying a different mirror cannot help because there is no Ubuntu source to
+# retry against. Other images carry unneeded third-party lists such as
+# packages.microsoft.com that answer 403 and fail the whole update.
+#
+# The action repairs the sources before the first `apt-get update`:
+#   1. disable third-party apt lists the build does not need (any list whose
+#      URLs are not Ubuntu archive/mirror URLs — e.g. packages.microsoft.com);
+#   2. recreate /etc/apt/sources.list.d/ubuntu.sources (deb822) when it is
+#      missing, using the runner's codename/architecture and the Ubuntu keyring.
+# Then it installs the requested packages with the historical bounded timeouts
+# and one archive.ubuntu.com fallback.
+#
+# Do not add a hand-written apt-get block to a workflow — use this action so the
+# repair runs first. Regression test: .github/workflows/apt-sources-recovery.yml
+
+name: Install apt packages
+description: >-
+  Repair missing/third-party-broken Ubuntu package sources, then install the
+  requested apt packages with bounded timeouts and one mirror fallback.
+
+inputs:
+  packages:
+    description: Space-separated apt packages to install.
+    required: false
+    # node-canvas build dependencies, the list every job installed before this
+    # action existed. Jobs that also need ffmpeg/Chromium deps pass their own.
+    default: >-
+      libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++
+      libpixman-1-dev
+
+runs:
+  using: composite
+  steps:
+    - name: Repair Ubuntu package sources
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo mkdir -p /etc/apt/sources.list.d
+
+        # 1. Disable third-party apt lists this build does not need. A single
+        #    broken third-party source (packages.microsoft.com answering 403)
+        #    fails the entire `apt-get update`, so drop every list whose URLs are
+        #    not Ubuntu archive/mirror URLs. Packages already installed from them
+        #    stay installed; only the source is taken out of future updates.
+        shopt -s nullglob
+        for file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+          # Never disable the Ubuntu source file we are about to guarantee.
+          if [ "$file" = /etc/apt/sources.list.d/ubuntu.sources ]; then
+            continue
+          fi
+          third_party=0
+          while IFS= read -r url; do
+            case "$url" in
+              http://ubuntu.com* | https://ubuntu.com* | \
+              http://*.ubuntu.com* | https://*.ubuntu.com*) ;;
+              *) third_party=1 ;;
+            esac
+          done < <(grep -Eo 'https?://[^/[:space:]]+' "$file" 2>/dev/null || true)
+          if [ "$third_party" = 1 ]; then
+            echo "::warning::disabling third-party apt source $(basename "$file")"
+            sudo mv "$file" "$file.disabled"
+          fi
+        done
+
+        # 2. Guarantee an Ubuntu source exists. Some images ship no
+        #    ubuntu.sources at all, so a mirror switch in the retry loop would
+        #    still have nothing to update from.
+        sources=/etc/apt/sources.list.d/ubuntu.sources
+        if [ -s "$sources" ] && grep -Eq '^(URIs|deb)[: ]' "$sources"; then
+          echo "Ubuntu package sources present: $sources"
+        else
+          # shellcheck disable=SC1091
+          . /etc/os-release
+          codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+          if [ -z "$codename" ]; then
+            echo "::error::cannot determine the Ubuntu codename from /etc/os-release"
+            exit 1
+          fi
+          arch="$(dpkg --print-architecture)"
+          keyring=""
+          for candidate in \
+            /usr/share/keyrings/ubuntu-archive-keyring.gpg \
+            /usr/share/keyrings/ubuntu-keyring-2018-archive.gpg \
+            /etc/apt/trusted.gpg.d/ubuntu-keyring-2018-archive.gpg; do
+            if [ -f "$candidate" ]; then
+              keyring="$candidate"
+              break
+            fi
+          done
+          echo "::warning::no usable Ubuntu source found; recreating $sources for $codename/$arch"
+          {
+            echo 'Types: deb'
+            echo 'URIs: http://archive.ubuntu.com/ubuntu/'
+            echo "Suites: $codename $codename-updates"
+            echo 'Components: main restricted universe multiverse'
+            echo "Architectures: $arch"
+            if [ -n "$keyring" ]; then
+              echo "Signed-By: $keyring"
+            fi
+            echo
+            echo 'Types: deb'
+            echo 'URIs: http://archive.ubuntu.com/ubuntu/'
+            echo "Suites: $codename-security"
+            echo 'Components: main restricted universe multiverse'
+            echo "Architectures: $arch"
+            if [ -n "$keyring" ]; then
+              echo "Signed-By: $keyring"
+            fi
+          } | sudo tee "$sources" >/dev/null
+        fi
+
+    - name: Install apt packages
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        # Bounded timeouts (kept from the per-workflow blocks this replaced):
+        # apt's 25s socket timeouts catch dead connections; the outer `timeout`
+        # bounds a crawling-but-alive mirror. One retry switches the mirror list
+        # to archive.ubuntu.com.
+        ok=0
+        for i in 1 2; do
+          if [ "$i" = "2" ]; then
+            echo "::warning::default mirror failed; switching apt sources to archive.ubuntu.com"
+            # GitHub runners route Ubuntu packages through a mirror list
+            # (mirror+file:/etc/apt/apt-mirrors.txt) that can resolve to the
+            # stalling azure.archive.ubuntu.com. Rewrite the LIST FILE — that
+            # covers every mirror+file: source regardless of format — plus any
+            # direct URLs.
+            echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+            sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
+              /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          fi
+          if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
+            && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y $APT_PACKAGES; then
+            ok=1
+            break
+          fi
+          echo "::warning::apt attempt $i failed or stalled"
+        done
+        if [ "$ok" != 1 ]; then
+          echo "::error::apt-get failed on both mirrors"
+          exit 1
+        fi

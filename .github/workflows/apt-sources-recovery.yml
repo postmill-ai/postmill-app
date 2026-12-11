@@ -1,0 +1,74 @@
+---
+# Regression test for KAN-903.
+#
+# Some GitHub runner images (e.g. ubuntu26/20261207.23) start with no Ubuntu
+# package sources at all, and third-party lists such as packages.microsoft.com
+# answer 403. `apt-get update` then fails with "Unable to locate package
+# build-essential", and retrying a different mirror cannot help because there is
+# no Ubuntu source to retry against. That flaked ~20 approved PRs in the v1.7.0
+# CI triage, every one of which passed on re-run.
+#
+# This job reproduces the broken state on a fresh runner and asserts the shared
+# .github/actions/install-apt-packages action recovers from it: the Ubuntu
+# sources are recreated and the packages install.
+
+name: APT sources recovery
+
+on:
+  push:
+    paths:
+      - '.github/actions/install-apt-packages/**'
+      - '.github/workflows/apt-sources-recovery.yml'
+  pull_request:
+    paths:
+      - '.github/actions/install-apt-packages/**'
+      - '.github/workflows/apt-sources-recovery.yml'
+  merge_group:
+  # Runner images change without a repo commit; re-check weekly.
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovers-without-sources:
+    name: Install packages after stripping the Ubuntu sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Simulate a runner image with no Ubuntu sources
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/ubuntu.sources
+          # A broken third-party list must not block the install either. In the
+          # wild this was packages.microsoft.com answering 403; a closed local
+          # port makes the failure deterministic instead of network-dependent.
+          printf '%s\n' \
+            'Types: deb' \
+            'URIs: http://127.0.0.1:9/microsoft/' \
+            'Suites: stable' \
+            'Components: main' \
+            | sudo tee /etc/apt/sources.list.d/microsoft-prod.sources >/dev/null
+          test ! -e /etc/apt/sources.list.d/ubuntu.sources
+
+      - name: Install packages through the shared action
+        uses: ./.github/actions/install-apt-packages
+
+      - name: Assert sources were recreated and packages installed
+        run: |
+          set -euo pipefail
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          grep -Eq '^URIs: http://archive\.ubuntu\.com/ubuntu/' /etc/apt/sources.list.d/ubuntu.sources
+          test ! -e /etc/apt/sources.list.d/microsoft-prod.sources
+          for pkg in libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++ libpixman-1-dev; do
+            status="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
+            if [ "$status" != "install ok installed" ]; then
+              echo "::error::$pkg is not installed after the recovery action"
+              exit 1
+            fi
+          done
+          echo "Recovered: Ubuntu sources recreated, third-party list disabled, packages installed."
