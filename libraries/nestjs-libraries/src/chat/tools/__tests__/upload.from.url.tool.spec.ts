@@ -1,7 +1,41 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { Readable } from 'stream';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { UploadFromUrlTool } from '../upload.from.url.tool';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
+
+// Run the real capped reader, but at a tiny byte cap so the over-cap case does
+// not stream half a gigabyte of fixtures through the shared test worker. The
+// tool must still pass its production 512 MB cap — asserted below.
+const capOverride = vi.hoisted(() => ({
+  bytes: undefined as number | undefined,
+}));
+
+vi.mock(
+  '@postmill-ai/nestjs-libraries/utils/capped-stream',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@postmill-ai/nestjs-libraries/utils/capped-stream')
+      >();
+    return {
+      ...actual,
+      readResponseCapped: vi.fn(
+        (
+          res: Parameters<typeof actual.readResponseCapped>[0],
+          maxBytes: number,
+          reason?: string,
+        ) =>
+          actual.readResponseCapped(
+            res,
+            capOverride.bytes ?? maxBytes,
+            reason,
+          ),
+      ),
+    };
+  },
+);
 
 describe('UploadFromUrlTool', () => {
   const org = makeOrganization();
@@ -9,6 +43,8 @@ describe('UploadFromUrlTool', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
+    capOverride.bytes = undefined;
   });
 
   it('rejects an oversized declared content-length without buffering the body', async () => {
@@ -36,6 +72,56 @@ describe('UploadFromUrlTool', () => {
 
     expect(result).toEqual({ error: 'File exceeds the 512 MB upload limit' });
     // Rejected before reading the body or touching storage.
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+  });
+
+  it('aborts an over-cap chunked response before buffering the whole body', async () => {
+    // The mocked reader keeps its real byte accounting but trips at 250 bytes,
+    // so this case cannot buffer anything close to the real 512 MB cap.
+    capOverride.bytes = 250;
+    const CHUNK = Buffer.alloc(100, 7);
+    let produced = 0;
+    async function* source() {
+      for (let i = 0; i < 40; i++) {
+        // 40 × 100 B with no content-length to pre-check.
+        produced += CHUNK.length;
+        yield CHUNK;
+      }
+    }
+    const arrayBuffer = vi.fn();
+    const response = {
+      ok: true,
+      headers: new Headers(), // chunked: no content-length
+      // hwm 1 keeps the fixture from eagerly buffering the whole generator.
+      body: Readable.from(source(), { highWaterMark: 1 }),
+      arrayBuffer,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const storageService = { getLocalAdapterForOrg: vi.fn() };
+    const fileService = { saveFile: vi.fn() };
+    const tool = new UploadFromUrlTool(fileService as any, storageService as any);
+
+    const result = await executeTool(tool, {
+      inputData: { url: 'https://example.com/huge.mp4' },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result).toEqual({ error: 'File exceeds the 512 MB upload limit' });
+    // The tool asks the shared reader for its real 512 MB cap.
+    expect(readResponseCapped).toHaveBeenCalledWith(
+      response,
+      512 * 1024 * 1024,
+      'File exceeds the 512 MB upload limit',
+    );
+    // The reader aborts within a chunk or two of the cap, never pulling the
+    // whole body.
+    expect(produced).toBeLessThanOrEqual(250 + 3 * CHUNK.length);
+    expect(produced).toBeLessThan(40 * CHUNK.length);
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
     expect(fileService.saveFile).not.toHaveBeenCalled();
