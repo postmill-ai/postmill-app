@@ -12,6 +12,7 @@ import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscript
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 type StorageConfigRow = {
   id: string;
@@ -106,7 +107,7 @@ export class StorageService {
       ? (JSON.parse(this._encryptionService.decrypt(config.credentials)) as Record<string, string>)
       : {};
     return this._resolution.resolveStorage(
-      this.#storageTypeToKernelId(config.type),
+      storageProviderTypeToKernelId(config.type),
       {
         version: config.version ?? 'v1',
         credentials: decrypted,
@@ -119,12 +120,6 @@ export class StorageService {
         },
       }
     );
-  }
-
-  #storageTypeToKernelId(type: StorageProviderType): string {
-    // Preserve underscores so the kernel providerId matches the manifest
-    // (e.g. `cloudflare_r2`, `backblaze_b2`, `s3_compatible`).
-    return type.toLowerCase();
   }
 
   async getProviderConfigs(orgId: string) {
@@ -190,7 +185,7 @@ export class StorageService {
     // version resolves to latest-active.
     const version = this._resolution.resolveWriteVersion(
       'storage',
-      this.#storageTypeToKernelId(data.type),
+      storageProviderTypeToKernelId(data.type),
       data.version
     );
 
@@ -344,7 +339,7 @@ export class StorageService {
       // that would newly pin a deprecated/retired/preview version is rejected).
       updateData.version = this._resolution.resolveWriteVersion(
         'storage',
-        this.#storageTypeToKernelId(config.type),
+        storageProviderTypeToKernelId(config.type),
         data.version,
         config.version ? { currentVersion: config.version } : undefined
       );
