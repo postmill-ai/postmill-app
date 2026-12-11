@@ -407,7 +407,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         status,
         limit: 100,
         ...(startingAfter ? { starting_after: startingAfter } : {}),
-        ...(expand.length ? { expand } : []),
+        ...(expand.length ? { expand } : {}),
       });
       subscriptions.push(...page.data);
       // `has_more` is absent on legacy mocks/old SDK versions; an empty page or
@@ -851,9 +851,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async cancelAddons(customerRef: string): Promise<void> {
-    const addons = (await this._listSubscriptions(customerRef)).filter(
-      (s) => !!s.metadata?.addon && this._isCancelable(s),
-    );
+    const addons = await this._getAddonSubscriptionsForCancellation(customerRef);
     await Promise.all(addons.map((s) => this.stripe.subscriptions.cancel(s.id)));
   }
 
