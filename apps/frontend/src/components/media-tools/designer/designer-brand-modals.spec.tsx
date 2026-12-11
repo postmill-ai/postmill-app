@@ -81,6 +81,12 @@ vi.mock('../use-media-picker', () => ({
   useMediaPicker: () => ({ open: vi.fn(), openWith: vi.fn(), element: null }),
 }));
 vi.mock('./canvas', () => ({ DesignerCanvas: () => null }));
+// Autosave previews are a separate pipeline (covered by autosave specs); keep
+// this spec's debounce timing deterministic instead of rendering a canvas.
+vi.mock('./output-thumbnail', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./output-thumbnail')>()),
+  renderDesignLibraryPreview: vi.fn(async () => undefined),
+}));
 vi.mock('./video-timeline', () => ({ VideoTimeline: () => null }));
 vi.mock('./selection-toolbar', () => ({ SelectionToolbar: () => null }));
 vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: () => null }));
@@ -174,6 +180,64 @@ describe('Designer app-root modals', () => {
     mocks.store = null;
     mocks.closeAll = null;
     mocks.kebabItems = [];
+  });
+
+  it('keeps a pending autosave across an unrelated re-render', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderDesigner();
+      const store = mocks.store!;
+      act(() => {
+        store.getState().loadDesign(
+          store.getState().doc,
+          'design-autosave',
+          'Pending save',
+          null,
+          null,
+          { updatedAt: '2026-12-10T12:00:00.000Z' }
+        );
+        store.getState().addElement({
+          id: '',
+          type: 'text',
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 30,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          hidden: false,
+          text: 'Pending edit',
+        });
+      });
+
+      // A state-only re-render replaces the `useModals()` object. The autosave
+      // instance and its debounce subscription must survive it.
+      view.rerender(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ModalManager>
+            <ModalControls />
+            <Designer width={1080} height={1080} />
+          </ModalManager>
+        </SWRConfig>
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        // The preview task is queued as a 0 ms timer once the debounce fires.
+        await vi.advanceTimersByTimeAsync(10);
+      });
+
+      const puts = mocks.fetch.mock.calls.filter(
+        ([url, init]) =>
+          url === '/media/designs/design-autosave' &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      );
+      expect(puts).toHaveLength(1);
+      expect(store.getState().isDirty).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders ExportDialog through the real modal manager with brand context', async () => {
