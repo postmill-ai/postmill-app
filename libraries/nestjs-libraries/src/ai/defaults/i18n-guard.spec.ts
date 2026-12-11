@@ -130,6 +130,35 @@ describe('i18n guard', () => {
     ).toEqual([]);
   });
 
+  // KAN-994: AiErrorDisplay picked its key from a map indexed by the error
+  // type, so the extractor saw no literal and these three keys were absent
+  // from every catalog without CI noticing. The component now calls t() with
+  // each literal; keep the extractor covering them.
+  it('collects the AI error display keys', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining([
+        'ai_budget_exceeded_message',
+        'ai_guardrail_violation_message',
+        'ai_capability_not_available_message',
+      ])
+    );
+  });
+
+  it('translates the AI error display messages in every UI locale', () => {
+    const en = load('en');
+    for (const locale of UI_LOCALES) {
+      const o = load(locale);
+      for (const key of [
+        'ai_budget_exceeded_message',
+        'ai_guardrail_violation_message',
+        'ai_capability_not_available_message',
+      ]) {
+        expect(o[key], `${locale} ${key}`).toBeTruthy();
+        expect(o[key], `${locale} ${key} must not fall back to English`).not.toBe(en[key]);
+      }
+    }
+  });
+
   it('every UI locale preserves the en placeholders of used keys', () => {
     const en = load('en');
     for (const locale of UI_LOCALES) {
