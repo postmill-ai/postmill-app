@@ -69,8 +69,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - **Never store secrets plaintext.** Encrypt via `EncryptionService`
   (`libraries/nestjs-libraries/src/encryption/encryption.service.ts`) — a thin wrapper
-  over `AuthService.fixedEncryption`/`fixedDecryption`
-  (`libraries/helpers/src/auth/auth.service.ts:100-113`).
+  over `AuthService.fixedEncryption`/`fixedDecryption` in
+  `libraries/helpers/src/auth/auth.service.ts`.
 - Algorithm: AES-256-GCM, random 12-byte IV, stored value prefixed `v2:`
   (`V2_PREFIX`, `auth.service.ts:5-8`). `fixedDecryption` is **GCM-only** (v1.0.0):
   it throws on any non-`v2:` value — the legacy AES-256-CBC read path and the
@@ -109,7 +109,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
+- New tokens carry `exp` with sliding renewal: `AuthService.signJWT` in
+  `libraries/helpers/src/auth/auth.service.ts` sets `expiresIn: '30d'`.
   v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
