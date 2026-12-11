@@ -1035,7 +1035,7 @@ describe('AiMediaService', () => {
         getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
       };
       (service as any)._fileService = { saveFile };
-      return { writeBuffer, saveFile, assertWithinQuota };
+      return { writeBuffer, saveFile, assertWithinQuota, removeFile };
     };
 
     it('meters the synthesized bytes on the saved row', async () => {
@@ -1071,6 +1071,21 @@ describe('AiMediaService', () => {
 
       expect(writeBuffer).not.toHaveBeenCalled();
       expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the stored object when the post-write save fails', async () => {
+      const service = bareService();
+      const { saveFile, removeFile } = configureStorage(service);
+      saveFile.mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+      );
+      vi.spyOn(service, 'textToSpeech').mockResolvedValue(Buffer.from('audio-bytes'));
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org/voiceover.mp3');
     });
   });
 

@@ -40,7 +40,7 @@ const makeTool = () => {
     storageService as any,
     { saveFile } as any,
   );
-  return { tool, storageService, saveFile, writeBuffer, assertWithinQuota, designRenderService };
+  return { tool, storageService, saveFile, writeBuffer, assertWithinQuota, removeFile, designService, designRenderService };
 };
 
 describe('DesignerDesignTool preview quota', () => {
@@ -78,5 +78,24 @@ describe('DesignerDesignTool preview quota', () => {
 
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('removes the stored preview when the post-write save fails', async () => {
+    const { tool, saveFile, removeFile, designService } = makeTool();
+    saveFile.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached', 402),
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { name: 'Test design' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      }),
+    ).resolves.toMatchObject({ error: 'Hosted storage limit reached', code: 402 });
+
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/preview.png');
+    expect(designService.createDesign).not.toHaveBeenCalled();
   });
 });

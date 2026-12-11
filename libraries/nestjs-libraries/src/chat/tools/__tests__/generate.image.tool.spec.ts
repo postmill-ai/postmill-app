@@ -87,4 +87,23 @@ describe('GenerateImageTool storage quota', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(saveFile).not.toHaveBeenCalled();
   });
+
+  it('removes the stored object when the post-write save fails', async () => {
+    stubImage();
+    const { tool, saveFile, removeFile } = makeTool();
+    saveFile.mockRejectedValueOnce(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a cat' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      }),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.png');
+  });
 });

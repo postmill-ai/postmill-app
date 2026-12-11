@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 
 const mockLangchainModel = {
   withStructuredOutput: vi.fn().mockReturnValue({}),
@@ -361,22 +362,35 @@ describe('AgentGraphService', () => {
       expect(result.content[0].image).toBe('uploaded-file-id-123');
     });
 
-    it('removes the stored object when the upload is over quota', async () => {
+    it('removes the stored object and rethrows when the upload is over quota', async () => {
       const state = {
         orgId: 'org-1',
         content: [{ image: 'https://cdn.example.com/img.png' }],
       } as any;
-      mockStorageService.assertWithinQuota.mockRejectedValueOnce(
-        Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
-      );
+      const quotaError = new HttpException('Hosted storage limit reached', 402);
+      mockStorageService.assertWithinQuota.mockRejectedValueOnce(quotaError);
 
-      const result = await service.uploadPictures(state);
+      await expect(service.uploadPictures(state)).rejects.toBe(quotaError);
 
       expect(fileService.saveFile).not.toHaveBeenCalled();
       expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
         'https://storage.example.com/uploaded.png',
       );
-      expect(result.content[0].image).toBe('https://cdn.example.com/img.png');
+    });
+
+    it('removes the stored object and rethrows when the save fails with 402', async () => {
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+      const quotaError = new HttpException('Hosted storage limit reached', 402);
+      fileService.saveFile.mockRejectedValueOnce(quotaError);
+
+      await expect(service.uploadPictures(state)).rejects.toBe(quotaError);
+
+      expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
     });
 
     it('skips entries without an image', async () => {

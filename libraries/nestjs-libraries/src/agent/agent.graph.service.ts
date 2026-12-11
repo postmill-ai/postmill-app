@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   BaseMessage,
   HumanMessage,
@@ -394,6 +394,11 @@ export class AgentGraphService {
         } catch (err) {
           if (upload && adapter) {
             await adapter.removeFile(upload).catch(() => undefined);
+          }
+          // A storage-quota rejection must fail the run so the caller surfaces
+          // 402 instead of silently dropping the picture.
+          if (err instanceof HttpException && err.getStatus() === 402) {
+            throw err;
           }
           this._logger.error(
             `Failed to upload picture: ${(err as Error)?.message}`
