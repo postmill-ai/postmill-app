@@ -485,49 +485,124 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: true };
   }
 
-  // Cursor over two Discord sources: the channel's replies to the post message
-  // and the post's thread (where `comment()` posts). `null` marks an exhausted
-  // source; a legacy plain message id is treated as `channelBefore`.
+  // Cap per-call source pages. The comments service makes at most five calls
+  // per sync; a call that cannot find a comment inside this cap throws so the
+  // service skips reconciliation instead of deleting rows it never read.
+  private static readonly MAX_PAGES_PER_CALL = 5;
+
+  // Discord snowflakes encode creation time, so compare them numerically:
+  // string comparison is wrong once ids differ in length. Non-snowflake
+  // fixtures have no order and return `null`.
+  private compareSnowflakes(a: unknown, b: unknown): number | null {
+    try {
+      const left = BigInt(String(a));
+      const right = BigInt(String(b));
+      return left < right ? -1 : left > right ? 1 : 0;
+    } catch {
+      return null;
+    }
+  }
+
+  // User-authored messages only: DEFAULT (0) and REPLY (19). Pin notices,
+  // thread-created/starter system messages and other system types are not
+  // comments. Forwards are excluded by their `message_reference.type` (1).
+  private isUserMessage(msg: any): boolean {
+    return msg?.type == null || msg.type === 0 || msg.type === 19;
+  }
+
+  private toComment(msg: any, postId: string): SocialCommentDTO {
+    return {
+      platformCommentId: msg.id,
+      // Thread messages need not reference the post directly; their root is
+      // the post message (same convention as Telegram).
+      parentPlatformCommentId:
+        msg.message_reference?.message_id || String(postId),
+      author: {
+        id: msg.author?.id || '',
+        name: msg.author?.global_name || msg.author?.username || '',
+        username: msg.author?.username,
+        picture: msg.author?.avatar
+          ? `https://cdn.discordapp.com/avatars/${msg.author.id}/${msg.author.avatar}.png`
+          : undefined,
+      },
+      content: msg.content || '',
+      createdAt: msg.timestamp,
+      likeCount:
+        msg.reactions?.reduce((sum: number, r: any) => sum + (r.count || 0), 0) || 0,
+      raw: msg,
+    };
+  }
+
+  // A deleted post (Unknown Message / 404) has no replies, but any other
+  // failure means the sweep is incomplete and must reach the sync service.
+  private isUnknownMessageError(err: any): boolean {
+    if (err?.status === 404) return true;
+    const body = typeof err?.json === 'string' ? err.json : '';
+    return body.includes('10008') || body.includes('Unknown Message');
+  }
+
+  // Cursor over two Discord sources: the channel replies that follow the post
+  // message and the post's thread (where `comment()` posts). `null` marks an
+  // exhausted source; `keptCommentIds` lets a reply to an earlier comment be
+  // linked on a later page. A legacy plain message id is a channel cursor.
   private parseCommentsCursor(cursor?: string): {
-    channelBefore?: string | null;
-    threadId?: string;
+    channelAfter?: string | null;
+    keptCommentIds?: string[];
+    threadId?: string | null;
     threadBefore?: string | null;
   } {
     if (!cursor) return {};
-    if (!cursor.startsWith('{')) return { channelBefore: cursor };
+    if (!cursor.startsWith('{')) return { channelAfter: cursor };
     try {
       const parsed = JSON.parse(cursor);
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      if (!parsed || typeof parsed !== 'object') return { channelAfter: cursor };
+      const result: {
+        channelAfter?: string | null;
+        keptCommentIds?: string[];
+        threadId?: string | null;
+        threadBefore?: string | null;
+      } = {};
+      if (parsed.channelAfter === null || typeof parsed.channelAfter === 'string') {
+        result.channelAfter = parsed.channelAfter;
+      }
+      if (Array.isArray(parsed.keptCommentIds)) {
+        result.keptCommentIds = parsed.keptCommentIds.filter(
+          (id: unknown): id is string => typeof id === 'string'
+        );
+      }
+      if (parsed.threadId === null || typeof parsed.threadId === 'string') {
+        result.threadId = parsed.threadId;
+      }
+      if (parsed.threadBefore === null || typeof parsed.threadBefore === 'string') {
+        result.threadBefore = parsed.threadBefore;
+      }
+      return result;
     } catch {
-      return { channelBefore: cursor };
+      return { channelAfter: cursor };
     }
   }
 
   // Discord stores the guild id as `Integration.internalId`, but messages the
   // bot posts carry the bot's *user* id as author. Ask `/users/@me` with the bot
   // token so sync can tell our own messages apart from customers' (and from
-  // other bots in the thread). A lookup failure must not fail comment sync;
-  // those messages simply stay unflagged for this sweep.
+  // other bots in the thread). A failed lookup throws: returning the page
+  // unflagged would import the bot's own replies as incoming comments, fire
+  // `comment.new` and AI-classify them before a later sweep could correct it.
   private async getBotUserId(
     botToken: string,
     clientInformation?: ClientInformation
-  ): Promise<string | undefined> {
-    if (!botToken || !clientInformation) return undefined;
-    const cached = this.botUserIds.get(clientInformation);
+  ): Promise<string> {
+    const cached = clientInformation && this.botUserIds.get(clientInformation);
     if (cached) return cached;
-    try {
-      const me = (await (
-        await this.fetch('https://discord.com/api/users/@me', {
-          headers: { Authorization: `Bot ${botToken}` },
-        })
-      ).json()) as any;
-      const id = me?.id ? String(me.id) : '';
-      if (!id) return undefined;
-      this.botUserIds.set(clientInformation, id);
-      return id;
-    } catch {
-      return undefined;
-    }
+    const me = (await (
+      await this.fetch('https://discord.com/api/users/@me', {
+        headers: { Authorization: `Bot ${botToken}` },
+      })
+    ).json()) as any;
+    const id = me?.id ? String(me.id) : '';
+    if (!id) throw new Error('Discord returned no bot user id');
+    if (clientInformation) this.botUserIds.set(clientInformation, id);
+    return id;
   }
 
   async fetchComments(
@@ -543,23 +618,19 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       const headers = { Authorization: `Bot ${botToken}` };
       const limit = 100;
       const pageCursor = this.parseCommentsCursor(cursor);
+      const isFirstPage = !cursor;
 
       // A post's comments can live in two places: replies in the channel that
       // reference the post message, and messages in a thread started from it.
       // Never read the whole channel — unrelated chatter is not a comment.
-      let channelMessages: any[] = [];
-      if (pageCursor.channelBefore !== null) {
-        let url = `https://discord.com/api/channels/${id}/messages?limit=${limit}`;
-        if (pageCursor.channelBefore) {
-          url += `&before=${pageCursor.channelBefore}`;
-        }
-        channelMessages = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
-      }
+      const keptCommentIds = new Set<string>(pageCursor.keptCommentIds ?? []);
+      const comments: SocialCommentDTO[] = [];
 
+      // The post message carries a `thread` stub when a thread was started
+      // from it (discord.js reads it the same way). Look it up once.
       let threadId = pageCursor.threadId;
-      if (!cursor) {
-        // The message object carries a `thread` stub when a thread was started
-        // from it (discord.js does this too). A deleted post has no replies.
+      if (isFirstPage) {
+        threadId = null;
         try {
           const postMessage = (await (
             await this.fetch(
@@ -567,91 +638,143 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
               { headers }
             )
           ).json()) as any;
-          threadId = postMessage?.thread?.id;
-        } catch {
-          threadId = undefined;
+          threadId = postMessage?.thread?.id ?? null;
+        } catch (err) {
+          // A deleted post has no replies; any other failure means the sweep
+          // is incomplete and must be surfaced instead of reconciled.
+          if (!this.isUnknownMessageError(err)) throw err;
         }
       }
 
-      let threadMessages: any[] = [];
-      if (threadId && pageCursor.threadBefore !== null) {
+      let threadBefore = isFirstPage ? undefined : pageCursor.threadBefore;
+      let threadExhausted = !threadId || threadBefore === null;
+
+      let channelAfter = pageCursor.channelAfter;
+      if (isFirstPage || channelAfter === undefined) channelAfter = postId;
+      let channelExhausted = channelAfter === null;
+
+      // Thread messages are all user-authored messages in the post's thread.
+      // Paginate newest first. Keep reading until a page yields a comment or
+      // the source is exhausted, so an empty page never leaves a cursor.
+      let threadPages = 0;
+      while (threadId && !threadExhausted && !comments.length) {
+        threadPages++;
         let url = `https://discord.com/api/channels/${threadId}/messages?limit=${limit}`;
-        if (pageCursor.threadBefore) {
-          url += `&before=${pageCursor.threadBefore}`;
+        if (threadBefore) url += `&before=${threadBefore}`;
+        const page: unknown = await (await this.fetch(url, { headers })).json();
+        // A non-list 200 is a malformed response, not an empty page: treating
+        // it as exhaustion would let a complete sweep soft-delete comments.
+        if (!Array.isArray(page)) {
+          throw new Error('Discord returned a malformed thread messages page');
         }
-        threadMessages = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
+        const messages = page as any[];
+        if (!messages.length) {
+          threadExhausted = true;
+          threadBefore = null;
+          break;
+        }
+        for (const msg of messages) {
+          if (msg?.id && this.isUserMessage(msg)) {
+            comments.push(this.toComment(msg, postId));
+          }
+        }
+        threadBefore = messages[messages.length - 1]?.id ?? null;
+        if (messages.length < limit || !threadBefore) {
+          threadExhausted = true;
+          threadBefore = null;
+        }
+        if (!threadExhausted && !comments.length && threadPages >= DiscordProvider.MAX_PAGES_PER_CALL) {
+          // Surface an incomplete sweep instead of returning an empty page.
+          throw new Error(
+            `Discord comment sync stopped after ${threadPages} thread pages without finding a comment`
+          );
+        }
       }
 
-      // Only replies count as comments. Pin notices and thread-created system
-      // messages also carry a message_reference but are not replies; forwards
-      // (`message_reference.type === 1`) are not replies either.
-      const isUserMessage = (msg: any) =>
-        msg?.type == null || msg.type === 0 || msg.type === 19;
-      const replies = channelMessages.filter(
-        (msg: any) =>
-          isUserMessage(msg) &&
-          msg.message_reference?.type !== 1 &&
-          msg.message_reference?.message_id === String(postId)
-      );
-      const threadComments = threadMessages.filter(isUserMessage);
+      // Channel replies: read forward from the post, oldest first, so a
+      // comment is kept before any reply to it. A message can only reply to
+      // the post or to an already-kept comment; everything older cannot.
+      let channelPages = 0;
+      while (!channelExhausted && !comments.length) {
+        const after = channelAfter || postId;
+        const url = `https://discord.com/api/channels/${id}/messages?limit=${limit}&after=${after}`;
+        channelPages++;
+        const page: unknown = await (await this.fetch(url, { headers })).json();
+        // A non-list 200 is a malformed response, not an empty page: treating
+        // it as exhaustion would let a complete sweep soft-delete comments.
+        if (!Array.isArray(page)) {
+          throw new Error('Discord returned a malformed channel messages page');
+        }
+        const messages = [...page] as any[];
+        messages.sort((a: any, b: any) => this.compareSnowflakes(a?.id, b?.id) ?? 0);
 
-      // Only look up the bot identity when a candidate message was authored by
-      // a bot at all: human-only syncs (the common case) make no extra request.
-      const hasBotMessage = [...replies, ...threadComments].some(
-        (msg: any) => msg.author?.bot === true
-      );
-      const botUserId = hasBotMessage
-        ? await this.getBotUserId(botToken, clientInformation)
-        : undefined;
+        let reachedPost = false;
+        for (const msg of messages) {
+          const order = this.compareSnowflakes(msg?.id, postId);
+          if (order !== null && order <= 0) {
+            // A message at or before the post cannot reply to it.
+            reachedPost = true;
+            continue;
+          }
+          const reference = msg?.message_reference;
+          const parentId = reference?.message_id;
+          const isReply =
+            this.isUserMessage(msg) &&
+            reference?.type !== 1 &&
+            (parentId === String(postId) || keptCommentIds.has(parentId));
+          if (!isReply) continue;
+          keptCommentIds.add(String(msg.id));
+          comments.push(this.toComment(msg, postId));
+        }
 
-      const toComment = (msg: any): SocialCommentDTO => ({
-        platformCommentId: msg.id,
-        // Thread messages need not reference the post directly; their root is
-        // the post message (same convention as Telegram).
-        parentPlatformCommentId:
-          msg.message_reference?.message_id || String(postId),
-        author: {
-          id: msg.author?.id || '',
-          name: msg.author?.global_name || msg.author?.username || '',
-          username: msg.author?.username,
-          picture: msg.author?.avatar
-            ? `https://cdn.discordapp.com/avatars/${msg.author.id}/${msg.author.avatar}.png`
-            : undefined,
-        },
-        content: msg.content || '',
-        createdAt: msg.timestamp,
-        likeCount: msg.reactions?.reduce((sum: number, r: any) => sum + (r.count || 0), 0) || 0,
-        // Both `author.bot` and the id from `/users/@me` must agree: another
-        // bot's message in the thread is still an incoming comment.
-        isOwn:
-          botUserId && msg.author?.bot === true && String(msg.author?.id) === botUserId
-            ? true
-            : undefined,
-        raw: msg,
-      });
-
-      const byId = new Map<string, SocialCommentDTO>();
-      for (const msg of [...replies, ...threadComments]) {
-        if (msg?.id) byId.set(msg.id, toComment(msg));
+        channelAfter = messages[messages.length - 1]?.id ?? null;
+        if (reachedPost || messages.length < limit || !channelAfter) {
+          channelExhausted = true;
+          channelAfter = null;
+        }
+        if (comments.length) break;
+        if (!channelExhausted && channelPages >= DiscordProvider.MAX_PAGES_PER_CALL) {
+          // Fail loudly: the service then skips reconciliation and keeps its
+          // stored comments instead of treating this as a complete sweep.
+          throw new Error(
+            `Discord comment sync stopped after ${channelPages} channel pages without finding a comment`
+          );
+        }
       }
-      const comments = [...byId.values()];
 
-      const channelExhausted = channelMessages.length < limit;
-      const threadExhausted = !threadId || threadMessages.length < limit;
+      // Discord addresses the guild by `internalId` while our messages carry
+      // the bot's user id, so the author-id matcher in comment sync can never
+      // match them. Look the bot identity up only when a page actually holds a
+      // bot-authored message, then flag exactly our own messages. Another
+      // bot's message stays incoming.
+      if (comments.some((comment) => comment.raw?.author?.bot === true)) {
+        const botUserId = await this.getBotUserId(botToken, clientInformation);
+        for (const comment of comments) {
+          if (
+            comment.raw?.author?.bot === true &&
+            String(comment.raw?.author?.id) === botUserId
+          ) {
+            comment.isOwn = true;
+          }
+        }
+      }
+
+      const threadDone = !threadId || threadExhausted;
       const nextCursor =
-        channelExhausted && threadExhausted
+        channelExhausted && threadDone
           ? undefined
           : JSON.stringify({
-              channelBefore: channelExhausted
-                ? null
-                : channelMessages[channelMessages.length - 1]?.id ?? null,
-              threadId,
-              threadBefore: threadExhausted
-                ? null
-                : threadMessages[threadMessages.length - 1]?.id ?? null,
+              channelAfter: channelExhausted ? null : channelAfter ?? postId,
+              keptCommentIds: [...keptCommentIds],
+              threadId: threadId ?? null,
+              threadBefore: threadDone ? null : threadBefore ?? null,
             });
 
-      return { comments, nextCursor };
+      const byId = new Map<string, SocialCommentDTO>();
+      for (const comment of comments) {
+        if (comment?.platformCommentId) byId.set(comment.platformCommentId, comment);
+      }
+      return { comments: [...byId.values()], nextCursor };
     } catch (err) {
       throw err;
     }
