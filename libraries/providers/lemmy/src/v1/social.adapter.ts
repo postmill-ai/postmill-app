@@ -294,8 +294,15 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
           ? body.message
           : '';
     const message = detail ? `${action}: ${detail}` : action;
-    if (status === 429 || status >= 500) {
-      return new SocialRateLimitError(this.identifier, status, message);
+    // Lemmy's own rate limiter answers with HTTP 400 and
+    // `{ error: 'rate_limit_error' }`; treat it as a throttle so a rejection
+    // before the first write stays retriable.
+    if (status === 429 || status >= 500 || body?.error === 'rate_limit_error') {
+      return new SocialRateLimitError(
+        this.identifier,
+        status === 400 ? 429 : status,
+        message
+      );
     }
     return new BadBody(
       this.identifier,

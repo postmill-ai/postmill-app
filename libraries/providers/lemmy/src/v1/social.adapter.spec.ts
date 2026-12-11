@@ -268,4 +268,36 @@ describe('LemmyProvider multi-community writes', () => {
 
     expect(error).not.toBeInstanceOf(NonRetriableBadBodyError);
   });
+
+  it('keeps a Lemmy 400 rate_limit_error on the first community retriable', async () => {
+    let posts = 0;
+    const safeFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/v3/user/login')) {
+        return respond({ jwt: 'jwt' });
+      }
+      posts += 1;
+      return respond({ error: 'rate_limit_error' }, 400);
+    });
+    installPorts(safeFetch);
+
+    const error = await new LemmyProvider()
+      .post(
+        'p1',
+        '',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            settings: {
+              subreddit: [{ value: { id: '1', title: 'one' } }],
+            },
+          } as any,
+        ],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(posts).toBe(1);
+    expect(error.name).toBe('SocialRateLimitError');
+  });
 });

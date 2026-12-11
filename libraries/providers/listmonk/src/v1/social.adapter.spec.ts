@@ -231,4 +231,32 @@ describe('ListmonkProvider.post — campaign start after create', () => {
     expect(starts).toBe(1);
     expect(error).toBeInstanceOf(NonRetriableBadBodyError);
   });
+
+  it('tells the user to start the campaign from Listmonk when the start call returns a 4xx', async () => {
+    let campaigns = 0;
+    let starts = 0;
+    installPorts(
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/api/campaigns')) {
+          campaigns += 1;
+          return campaignCreated;
+        }
+        starts += 1;
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ message: 'invalid status' }),
+        };
+      })
+    );
+
+    const error = await new ListmonkProvider()
+      .post('p1', '', details, integration)
+      .catch((err) => err);
+
+    expect(campaigns).toBe(1);
+    expect(starts).toBe(1);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('created but could not be started');
+  });
 });
