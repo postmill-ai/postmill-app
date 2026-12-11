@@ -150,7 +150,7 @@ export class SubscriptionService {
    * accept the app-wide `JWT_SECRET`: any other signing site that signs
    * caller-controlled JSON with that secret would otherwise become a free
    * tier-upgrade primitive. It uses the dedicated enterprise provisioning
-   * credential instead (same rules as the enterprise routes): separate
+   * credential instead (same rules as `POST /enterprise/create-user`): separate
    * `ENTERPRISE_PROVISIONING_SECRET`, `purpose: 'enterprise-provision'`,
    * `iat`/`exp`, and a lifetime of at most five minutes. Non-fatal: returns
    * { success: false } on any validation or processing error.
