@@ -197,12 +197,15 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 
 ## 8. Outbound HTTP and error semantics
 
-- **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts:189`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and 429/5xx retry (max 2 retries, 5s backoff). **Never bare `fetch()`.**
+- **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
+- **Meta Graph throttling is detected by body, not status.** Graph reports it as an HTTP 400 with a numeric `error.code`; `this.fetch()` treats codes `4`, `17`, `32`, `613`, `80001` (Pages BUC) and `80002` (Instagram BUC), subcodes `1996`/`2446079`, and any case-insensitive `rate limit`/`rate_limit` text as throttling, retrying exactly like a 429.
+- **Persistent throttling is retriable for Inngest.** After the in-transport retries, `this.fetch()` throws `SocialRateLimitError` (a retriable `Error` carrying `status`) instead of `BadBodyError`, so the job is retried with Inngest's backoff rather than failed permanently. Remote deletion maps it to its `rate_limited` code.
+- **Never let a retriable error escape after a successful write.** If `post()`/`comment()` performs any HTTP work after the platform accepted the post/comment (typically the permalink GET that follows `*_publish`/`/comments`, but also a media upload or a publish-status poll), wrap it in `this.fetchAfterWrite(...)`. It converts any failure into the non-retriable `BadBodyError`, so Inngest cannot re-run the step and publish a duplicate. If the adapter can return a usable result without the work (e.g. the release id or a fallback URL), catch that error and fall back instead of failing the post.
 - Downloading user/stored media URLs uses `safeFetch` from `@postmill-ai/provider-kernel` (port-bound to the real SSRF-safe implementation): `await safeFetch(m.path).then((r) => r.blob())`.
 - Override `handleErrors(body: string, status: number)` to map platform error payloads; return `undefined` to fall through to defaults:
   - `{ type: 'refresh-token', value }` → throws `RefreshTokenError` → the publish pipeline refreshes the token and retries (401 with no handler also becomes `RefreshTokenError`).
   - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`).
-  - `{ type: 'retry', value }` → 5s sleep then retry (≤2).
+  - `{ type: 'retry', value }` → 5s sleep then retry (up to three retries); if it still fails, the response is raised as `BadBodyError` unless it was detected as throttling (then `SocialRateLimitError`).
 - Throw `RefreshTokenError`/`BadBodyError` via the deprecated kernel aliases `RefreshToken`/`BadBody` (Proxy constructors in `social-base.ts`) only in legacy-style code; new code should let `handleErrors` + `this.fetch()` raise them.
 - `runInConcurrent(fn)` wraps a call with the same `handleErrors` mapping for code paths that bypass `this.fetch()`.
 

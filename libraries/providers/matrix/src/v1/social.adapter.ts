@@ -269,32 +269,40 @@ export class MatrixProvider extends SocialAbstract implements SocialProvider {
 
     // Media: upload bytes first (POST /_matrix/media/v3/upload → mxc:// URI),
     // then reference the content_uri in an m.image/m.video message event.
+    //
+    // The text event (if any) is already public. A persistent throttle during
+    // the download/upload/send of a later media item would otherwise be
+    // retriable and Inngest would re-run post(), duplicating the text message
+    // and every media event already sent. fetchAfterWrite keeps it
+    // non-retriable.
     for (const media of first.media || []) {
-      const blob = await safeFetch(media.path).then((r) => r.blob());
-      const bytes = Buffer.from(await blob.arrayBuffer());
-      const mimetype = guessMime(media.type, media.path);
-      const filename = media.path.split('?')[0].split('/').pop() || 'file';
+      const eventId = await this.fetchAfterWrite(async () => {
+        const blob = await safeFetch(media.path).then((r) => r.blob());
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        const mimetype = guessMime(media.type, media.path);
+        const filename = media.path.split('?')[0].split('/').pop() || 'file';
 
-      const upload = await (
-        await this.fetch(
-          `${base}/_matrix/media/v3/upload?filename=${encodeURIComponent(filename)}`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': mimetype,
+        const upload = await (
+          await this.fetch(
+            `${base}/_matrix/media/v3/upload?filename=${encodeURIComponent(filename)}`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': mimetype,
+              },
+              body: bytes,
             },
-            body: bytes,
-          },
-          this.identifier
-        )
-      ).json();
+            this.identifier
+          )
+        ).json();
 
-      const eventId = await this.sendMessageEvent(base, token, roomId, {
-        msgtype: media.type === 'video' ? 'm.video' : 'm.image',
-        body: media.alt || filename,
-        url: upload.content_uri,
-        info: { mimetype, size: bytes.length },
+        return this.sendMessageEvent(base, token, roomId, {
+          msgtype: media.type === 'video' ? 'm.video' : 'm.image',
+          body: media.alt || filename,
+          url: upload.content_uri,
+          info: { mimetype, size: bytes.length },
+        });
       });
       firstEventId = firstEventId || eventId;
     }

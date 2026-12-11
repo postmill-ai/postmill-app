@@ -443,11 +443,16 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    const { permalink } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
-      )
-    ).json();
+    // The thread is already public. A failure of this lookup must not become a
+    // retriable error, or Inngest would re-run threads_publish and duplicate it.
+    const permalink = await this.fetchAfterWrite(async () => {
+      const { permalink } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+        )
+      ).json();
+      return permalink;
+    });
 
     return { threadId, permalink };
   }

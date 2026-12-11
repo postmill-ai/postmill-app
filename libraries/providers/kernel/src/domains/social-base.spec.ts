@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SocialAbstract, setSocialFetchPorts } from './social-base';
+import {
+  SocialAbstract,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from './social-base';
 
 class TestProvider extends SocialAbstract {
   identifier = 'test';
@@ -78,8 +82,28 @@ describe('SocialAbstract.fetch', () => {
       { error: { code: 80004, error_subcode: 2446079 } },
     ],
     [
-      'mixed-case rate limit text on an unrecognised code',
-      { error: { code: 80001, message: 'RATE LIMIT exceeded' } },
+      'Graph code 80001 (Pages BUC limit) without rate-limit text',
+      {
+        error: {
+          code: 80001,
+          message:
+            'There have been too many calls to this Page account. Wait a bit and try again.',
+        },
+      },
+    ],
+    [
+      'Graph code 80002 (Instagram BUC limit) without rate-limit text',
+      {
+        error: {
+          code: 80002,
+          message:
+            'There have been too many calls to this Instagram account. Wait a bit and try again.',
+        },
+      },
+    ],
+    [
+      'mixed-case rate limit text on a non-throttle code',
+      { error: { code: 80004, message: 'RATE LIMIT exceeded' } },
     ],
   ])('retries a 400 reporting %s', async (_label, body) => {
     const undiciFetch = vi
@@ -114,8 +138,10 @@ describe('SocialAbstract.fetch', () => {
       .fetch('https://graph.facebook.com/v20.0/me/feed')
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(SocialRateLimitError);
     expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as SocialRateLimitError).status).toBe(400);
+    expect((error as SocialRateLimitError).retryable).toBe(true);
     expect(error.message).toContain('rate-limiting');
     expect(error.message.toLowerCase()).toContain('rate limit');
     // The initial attempt plus three in-transport retries.

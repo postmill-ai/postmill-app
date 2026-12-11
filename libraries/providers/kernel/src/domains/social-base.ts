@@ -225,13 +225,15 @@ function safeStringify(obj: any) {
 // Meta Graph reports throttling as an HTTP 400 with a numeric error code, not a
 // 429, so the generic status check misses it. Confirmed against Meta's current
 // rate-limit reference (https://developers.facebook.com/docs/graph-api/overview/rate-limiting):
-//   4   - Application request limit reached
-//   17  - User request limit reached (older Ads API uses subcode 2446079)
-//   32  - Page request limit reached
-//   613 - Custom rate limit reached (subcode 1996 means inconsistent volume)
+//   4     - Application request limit reached
+//   17    - User request limit reached (older Ads API uses subcode 2446079)
+//   32    - Page request limit reached
+//   613   - Custom rate limit reached (subcode 1996 means inconsistent volume)
+//   80001 - Business Use Case (Pages API) limit: too many calls to this Page
+//   80002 - Business Use Case (Instagram) limit: too many calls to this account
 // Threads, Instagram and Facebook all extend this class, so the detection lives
 // here rather than in each provider's handleErrors.
-const GRAPH_THROTTLE_ERROR_CODES = new Set([4, 17, 32, 613]);
+const GRAPH_THROTTLE_ERROR_CODES = new Set([4, 17, 32, 613, 80001, 80002]);
 const GRAPH_THROTTLE_ERROR_SUBCODES = new Set([1996, 2446079]);
 
 function numericCode(value: unknown): number | undefined {
@@ -272,6 +274,25 @@ function isRateLimited(status: number, body: string): boolean {
     /rate[_ -]?limit/i.test(body) ||
     isGraphThrottle(body)
   );
+}
+
+/**
+ * Thrown when a provider keeps throttling after the in-transport retries are
+ * exhausted. Unlike `BadBodyError` this is retriable, so Inngest backs off and
+ * runs the step again. `status` keeps the HTTP classification available to
+ * callers such as remote deletion, which maps it to its `rate_limited` code.
+ */
+export class SocialRateLimitError extends Error {
+  readonly retryable = true;
+
+  constructor(
+    public readonly identifier: string,
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialRateLimitError';
+  }
 }
 
 export abstract class SocialAbstract {
@@ -520,6 +541,35 @@ export abstract class SocialAbstract {
     return request;
   }
 
+  /**
+   * Run work that follows a successful platform write: a permalink/metadata
+   * lookup, a media upload for an already-created post, or a publish-status
+   * poll.
+   *
+   * The write has already happened, so a failure here must NEVER escape as a
+   * retriable error — Inngest would re-run the whole step and the post/comment
+   * would be duplicated. Convert every failure to the non-retriable
+   * `BadBodyError` that release already raised for these lookups. Callers that
+   * can publish without the result should catch it and fall back to the id they
+   * already have.
+   */
+  protected async fetchAfterWrite<T>(lookup: () => Promise<T>): Promise<T> {
+    try {
+      return await lookup();
+    } catch (err) {
+      if (err instanceof _ports!.BadBodyError) {
+        throw err;
+      }
+      const status =
+        err instanceof SocialRateLimitError ? err.status : undefined;
+      const message =
+        err instanceof SocialRateLimitError
+          ? err.message
+          : 'The content was published, but the follow-up lookup failed';
+      throw new _ports!.BadBodyError('', '{}', '{}', message, status);
+    }
+  }
+
   async fetch(
     url: string,
     options: RequestInit = {},
@@ -557,7 +607,9 @@ export abstract class SocialAbstract {
         // instead so Inngest's own backoff can publish it later.
         if (rateLimited) {
           const detail = handleError?.value || message;
-          throw new Error(
+          throw new SocialRateLimitError(
+            identifier,
+            request.status,
             `${identifier || 'Provider'} is rate-limiting requests after ${totalRetries} retries (HTTP ${request.status}): ${
               detail && detail !== 'Unknown Error'
                 ? detail

@@ -11,8 +11,16 @@ import {
   INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH,
   instagramOAuthErrorDetail,
 } from './instagram-base';
-import { setSocialFetchPorts, SocialFetchPorts } from '../social-base';
+import {
+  SocialFetchPorts,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '../social-base';
 import { Integration } from '@prisma/client';
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -32,7 +40,7 @@ function setupPorts(
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: fetchMock as any,
     RefreshTokenError: class extends Error {},
-    BadBodyError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
     timer: vi.fn(async () => {}),
     sharp: undefined as any,
     readOrFetch: vi.fn(async () => Buffer.from('')),
@@ -80,6 +88,52 @@ describe('InstagramProvider', () => {
         (url as string).includes('fields=status_code')
       );
       expect(statusPolls.length).toBe(INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS);
+    });
+  });
+
+  describe('KAN-886 — throttled lookup after media_publish', () => {
+    it('does not retry a single-media post when the permalink lookup is throttled', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media_publish')) {
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse(
+            {
+              error: {
+                code: 4,
+                message: 'Application request limit reached',
+              },
+            },
+            400
+          );
+        }
+        return jsonResponse({ id: 'MEDIA_1' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const postDetails = [
+        {
+          id: 'post1',
+          message: 'hello',
+          settings: {},
+          media: [{ path: 'https://cdn.example.com/image.jpg' }],
+        },
+      ] as any;
+
+      const error = await provider
+        .post('igId', 'access___user', postDetails, {} as Integration)
+        .catch((err) => err);
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      expect(publishCalls).toHaveLength(1);
+      expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
     });
   });
 

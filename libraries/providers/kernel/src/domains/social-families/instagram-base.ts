@@ -785,14 +785,18 @@ export class InstagramProvider
         ).json();
         lastMediaId = mediaId;
 
-        const { permalink } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-              userToken || accessToken
-            }`
-          )
-        ).json();
-        lastPermalink = permalink;
+        // The story is already published. Any lookup failure here must stay
+        // non-retriable so Inngest cannot replay media_publish.
+        lastPermalink = await this.fetchAfterWrite(async () => {
+          const { permalink } = await (
+            await this.fetch(
+              `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+                userToken || accessToken
+              }`
+            )
+          ).json();
+          return permalink;
+        });
       }
 
       return [
@@ -813,13 +817,16 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchAfterWrite(async () => {
+        const { permalink } = await (
+          await this.fetch(
+            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+              userToken || accessToken
+            }`
+          )
+        ).json();
+        return permalink;
+      });
 
       return [
         {
@@ -881,13 +888,16 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchAfterWrite(async () => {
+        const { permalink } = await (
+          await this.fetch(
+            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+              userToken || accessToken
+            }`
+          )
+        ).json();
+        return permalink;
+      });
 
       return [
         {
@@ -924,14 +934,18 @@ export class InstagramProvider
       )
     ).json();
 
-    // Get the permalink from the parent post
-    const { permalink } = await (
-      await this.fetch(
-        `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
-          userToken || accessToken
-        }`
-      )
-    ).json();
+    // Get the permalink from the parent post. The comment is already public, so
+    // a lookup failure must stay non-retriable to avoid duplicating it.
+    const permalink = await this.fetchAfterWrite(async () => {
+      const { permalink } = await (
+        await this.fetch(
+          `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
+            userToken || accessToken
+          }`
+        )
+      ).json();
+      return permalink;
+    });
 
     return [
       {
