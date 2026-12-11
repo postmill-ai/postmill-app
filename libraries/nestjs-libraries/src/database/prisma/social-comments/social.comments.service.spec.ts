@@ -642,6 +642,30 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('keeps paging when a page is empty but returns a next cursor', async () => {
+      provider.fetchComments
+        .mockResolvedValueOnce({ comments: [], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({
+          comments: [
+            {
+              platformCommentId: 'platform-new',
+              author: { id: 'author-1', name: 'Author' },
+              content: 'from the second page',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(provider.fetchComments).toHaveBeenCalledTimes(2);
+      expect(provider.fetchComments.mock.calls[1][3]).toBe('page-2');
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+      );
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 

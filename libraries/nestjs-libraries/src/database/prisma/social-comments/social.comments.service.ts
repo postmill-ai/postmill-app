@@ -589,9 +589,13 @@ export class SocialCommentsService {
         );
 
         const comments = result.comments ?? [];
+        cursor = result.nextCursor;
 
         if (!comments.length) {
-          hasMore = false;
+          // An empty page is only authoritative when the provider has no next
+          // page; otherwise keep paging instead of ending the listing early
+          // (which would let reconciliation soft-delete unfetched comments).
+          if (!cursor) hasMore = false;
           continue;
         }
 
@@ -628,7 +632,6 @@ export class SocialCommentsService {
           }
         }
 
-        cursor = result.nextCursor;
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
