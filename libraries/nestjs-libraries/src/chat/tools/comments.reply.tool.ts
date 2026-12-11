@@ -59,6 +59,13 @@ export class CommentReplyTool implements AgentToolInterface {
             message: z.string(),
           }),
         }),
+        // The channel can't accept replies. This is a normal result the model
+        // relays to the user, not an error and not a draft to approve.
+        z.object({
+          canReply: z.literal(false),
+          channel: z.string(),
+          message: z.string(),
+        }),
       ]),
       mcp: {
         annotations: {
@@ -75,6 +82,21 @@ export class CommentReplyTool implements AgentToolInterface {
         requireWrite(ctx);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
+
+        // A channel without comment-reply capability must never produce a reply
+        // draft: approving it would hit the REST route and fail with a raw server
+        // error. Tell the model up front so it can explain this to the user.
+        const capability = await this._socialCommentsService.getCommentReplyCapability(
+          org.id,
+          inputData.postId
+        );
+        if (!capability.canReply) {
+          return {
+            canReply: false as const,
+            channel: capability.channelName,
+            message: `Replies aren't supported on ${capability.channelName}. Reply directly on the platform instead.`,
+          };
+        }
 
         const guardedMessage = await guardOutbound(
           this._guardrailService,

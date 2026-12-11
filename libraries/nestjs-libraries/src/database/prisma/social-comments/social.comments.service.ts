@@ -45,6 +45,11 @@ const CommentStatus = {
 type CommentStatus = (typeof CommentStatus)[keyof typeof CommentStatus];
 export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentStatus);
 
+// Stable machine-readable code for "this channel can't reply to comments".
+// The approval cards in the agent UI map it to a translated message instead of
+// surfacing the server's English text (KAN-925).
+export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
+
 export interface InboxFilterOptions {
   status?: string;
   assigneeId?: string;
@@ -322,6 +327,47 @@ export class SocialCommentsService {
     return { comments: items, nextCursor, nextCursorId, unreadCount };
   }
 
+  // Capability check shared by the agent tool (before it drafts) and the two
+  // dispatch paths (before they call the provider). A channel can expose a
+  // replyToComment method yet still advertise `commentsCapabilities.reply: false`
+  // (e.g. Dev.to, whose Forem API has no public write route) — both signals must
+  // agree before a reply is possible.
+  async getCommentReplyCapability(
+    orgId: string,
+    postId: string
+  ): Promise<{ canReply: boolean; channelName: string }> {
+    const post = await this._postsService.getPostById(postId, orgId);
+    if (!post) throw new BadRequestException('Post not found');
+
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      post.integration.providerIdentifier,
+      post.integration.providerVersion ?? undefined
+    );
+
+    return {
+      canReply: this._canReplyWithProvider(provider),
+      channelName: this._integrationManager.getSocialProviderName(
+        post.integration.providerIdentifier,
+        { provider, fallback: post.integration.name ?? undefined }
+      ),
+    };
+  }
+
+  private _canReplyWithProvider(provider?: SocialProvider): boolean {
+    return (
+      !!provider?.replyToComment &&
+      provider.commentsCapabilities?.reply !== false
+    );
+  }
+
+  private _assertReplySupported(provider?: SocialProvider): void {
+    if (this._canReplyWithProvider(provider)) return;
+    throw new BadRequestException({
+      message: 'Replying to comments is not supported for this channel',
+      code: COMMENT_REPLY_UNSUPPORTED_CODE,
+    });
+  }
+
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
     const comment = await this._socialCommentsRepository.getCommentById(commentId, orgId);
     if (!comment || comment.postId !== postId) {
@@ -337,9 +383,7 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider);
 
@@ -1024,9 +1068,7 @@ Return valid JSON matching the requested schema.`,
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider);
 
