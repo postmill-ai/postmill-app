@@ -443,18 +443,25 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    // The thread is already public. A failure of this lookup must not become a
-    // retriable error, or Inngest would re-run threads_publish and duplicate it.
-    const permalink = await this.fetchAfterWrite(async () => {
-      const { permalink } = await (
+    // The thread is already public. Never let a failed permalink read escape —
+    // Inngest would re-run threads_publish and duplicate it. Fall back to the
+    // id we already have (with no URL) instead.
+    let permalink = '';
+    try {
+      ({ permalink } = await (
         await this.fetch(
           `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
         )
-      ).json();
-      return permalink;
-    });
+      ).json());
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL,
+      // and the URL carries the access token.
+      this.logger.warn(
+        `Threads published ${threadId} but its permalink could not be read`
+      );
+    }
 
-    return { threadId, permalink };
+    return { threadId, permalink: permalink || '' };
   }
 
   private async createThreadContent(

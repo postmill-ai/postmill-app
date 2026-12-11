@@ -1,9 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  SocialRateLimitError,
-  setSocialFetchPorts,
-} from '@postmill-ai/provider-kernel';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { ThreadsProvider, threadsSocialModule } from './social.adapter';
 
 class NonRetriableBadBodyError extends Error {
@@ -117,7 +114,7 @@ describe('ThreadsProvider.post — follow-up lookup after publish', () => {
     } as any);
   });
 
-  it('does not let a persistently throttled permalink lookup duplicate threads_publish', async () => {
+  it('returns the published thread id when the permalink lookup times out', async () => {
     const provider = new ThreadsProvider();
     (provider as any).checkLoaded = vi.fn(async () => true);
 
@@ -128,15 +125,9 @@ describe('ThreadsProvider.post — follow-up lookup after publish', () => {
         });
       }
       if (url.includes('fields=id,permalink')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              code: 4,
-              message: 'Application request limit reached',
-            },
-          }),
-          { status: 400 }
-        );
+        throw Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+        });
       }
       return new Response(JSON.stringify({ id: 'creation-1' }), {
         status: 200,
@@ -155,18 +146,20 @@ describe('ThreadsProvider.post — follow-up lookup after publish', () => {
       safeFetch: vi.fn() as any,
     } as any);
 
-    const error = await provider
-      .post('user-1', 'token', [
-        { id: 'post-1', message: 'hello', settings: {}, media: [] },
-      ] as any)
-      .catch((err) => err);
+    const responses = await provider.post('user-1', 'token', [
+      { id: 'post-1', message: 'hello', settings: {}, media: [] },
+    ] as any);
 
     const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
       String(url).includes('/threads_publish')
     );
     expect(publishCalls).toHaveLength(1);
-    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
-    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(responses[0]).toMatchObject({
+      id: 'post-1',
+      postId: 'thread-1',
+      releaseURL: '',
+      status: 'success',
+    });
   });
 });
 
