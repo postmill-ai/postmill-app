@@ -27,8 +27,8 @@ Compatibility rules:
 - Enum values can be added (`ALTER TYPE ... ADD VALUE`), never removed without destructive type recreation.
 
 Provider enum additions (detail: `agents/database.md` § Enum additions):
-- Storage providers: extend `enum StorageProviderType` (schema.prisma:815). Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
-- Login providers: extend `enum Provider` (schema.prisma:1621); follow the medialocker pattern. See `agents/providers/auth.md`.
+- Storage providers: extend `enum StorageProviderType` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values. Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
+- Login providers: extend `enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` and `migrations/20260915120000_add_apple_auth_provider/migration.sql` — one `ALTER TYPE "Provider" ADD VALUE '<VALUE>';` line per new value. See `agents/providers/auth.md`.
 - AI/media/shortlink/VPN/content-pack/email key config rows on string ids — no enum change.
 
 New repository domain (detail: `agents/backend.md` § 4 Recipe: add a repository / domain):
