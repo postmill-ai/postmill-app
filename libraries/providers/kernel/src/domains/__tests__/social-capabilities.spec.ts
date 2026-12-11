@@ -13,4 +13,11 @@ describe('PROVIDER_CAPABILITIES', () => {
       (PROVIDER_CAPABILITIES as Record<string, unknown>)['mastodon-custom']
     ).toBeUndefined();
   });
+
+  it('does not advertise Medium comments — the adapter has no comment action', () => {
+    // medium's adapter reports `commentsCapabilities.read === false` (no comment
+    // sync, replies refused), so advertising `comments: true` put a Replies
+    // badge and a comments entry in the public catalog that never worked.
+    expect(PROVIDER_CAPABILITIES['medium'].comments).toBe(false);
+  });
 });
