@@ -465,6 +465,18 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`). Comment
     // under every post, not a single invalid `t3_aaa,bbb` target.
     const postIds = splitReleaseIds(postId);
+    if (!postIds.length) {
+      // The submit websocket can fall back without an id. Splitting that empty
+      // string yields no target, so reporting the comment as published without
+      // calling Reddit would hide a follow-up that never went out.
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Reddit did not return the post id, so the comment has nowhere to go',
+        200
+      );
+    }
     const valueArray: PostResponse[] = [];
 
     for (const singlePostId of postIds) {

@@ -378,6 +378,22 @@ describe('RedditProvider.comment — multi-subreddit post ids', () => {
     expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
   });
 
+  it('rejects an empty post id instead of reporting an unwritten comment as published', async () => {
+    let commentCalls = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        commentCalls += 1;
+      }
+      return jsonResponse(successBody(1));
+    });
+
+    const error = await comment(new RedditProvider(), '').catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('did not return the post id');
+    expect(commentCalls).toBe(0);
+  });
+
   it('does not repeat the first comment when a later subreddit is ratelimited', async () => {
     const thingIds: string[] = [];
     setupPorts(async (url, init) => {
