@@ -43,8 +43,8 @@ export class UsersService {
     return this._usersRepository.getUserByProvider(providerId, provider);
   }
 
-  activateUser(id: string) {
-    return this._usersRepository.activateUser(id);
+  activateUserWithPassword(id: string, password: string) {
+    return this._usersRepository.activateUserWithPassword(id, password);
   }
 
   updatePassword(id: string, password: string) {
