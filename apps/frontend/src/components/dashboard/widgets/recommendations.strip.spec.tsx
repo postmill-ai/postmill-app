@@ -14,13 +14,21 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars
+        ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key]))
+        : fallback,
 }));
 
 const mockUseRecommendations = vi.fn();
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
   useRecommendations: () => mockUseRecommendations(),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title }: { title: string }) => <div data-testid="empty-state">{title}</div>,
 }));
 
 describe('RecommendationsStrip', () => {
@@ -89,26 +97,24 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText('channel gap')).toBeTruthy();
   });
 
-  it('returns null when there are no recommendations', () => {
+  it('renders an empty state when there are no recommendations', () => {
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [] },
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
-  it('returns null when data is undefined', () => {
+  it('renders an empty state when data is undefined', () => {
     mockUseRecommendations.mockReturnValue({
       data: undefined,
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
   it('navigates to the recommendation link when the action button is clicked', () => {
@@ -126,7 +132,68 @@ describe('RecommendationsStrip', () => {
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=channels');
   });
 
-  it('limits the rendered cards to the first four recommendations', () => {
+  it('renders the shared structured best-time answer', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Server copy',
+            action: 'Schedule a post',
+            link: '/posts',
+            priority: 2,
+            bestTime: {
+              day: 1,
+              hour: 4,
+              tz: 'Asia/Shanghai',
+              sampleSize: 4,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
+    expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
+  });
+
+  it('does not name a thin-data best-time slot on Home', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Publish more posts.',
+            action: 'View analytics',
+            link: '/analytics/v2?tab=insights',
+            priority: 2,
+            bestTime: {
+              day: null,
+              hour: null,
+              tz: 'Asia/Manila',
+              sampleSize: 22,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+
+    render(<RecommendationsStrip />);
+
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText(/Monday/)).toBeNull();
+    expect(screen.getByText(/Based on 22 posts/)).toBeTruthy();
+  });
+
+  it('limits the rendered cards to the first four recommendations without duplicate keys', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [...recommendations, ...recommendations] },
       isLoading: false,
@@ -136,5 +203,9 @@ describe('RecommendationsStrip', () => {
 
     expect(screen.getAllByText(/Post on Tuesday mornings|Connect LinkedIn|Engagement is down/).length).toBeGreaterThanOrEqual(4);
     expect(screen.getAllByRole('button').length).toBe(4);
+    expect(
+      error.mock.calls.flat().some((value) => String(value).includes('same key'))
+    ).toBe(false);
+    error.mockRestore();
   });
 });

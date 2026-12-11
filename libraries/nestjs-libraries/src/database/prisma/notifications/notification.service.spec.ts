@@ -78,6 +78,8 @@ vi.mock(
 );
 
 import { NotificationService } from './notification.service';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -248,7 +250,7 @@ describe('NotificationService', () => {
         digest: true,
         // R4.5: the deep link carries the URI-encoded metric KEY, not the label
         // ("Unique Impressions" would be an invalid, un-matchable query string).
-        link: '/analytics?tab=insights&integrations=int-1&metric=unique_impressions',
+        link: '/analytics?tab=insights&section=alerts&integrations=int-1&metric=unique_impressions',
         channels: { email: true, push: false, inApp: true },
         metadata: {
           integrationId: 'int-1',
@@ -262,7 +264,131 @@ describe('NotificationService', () => {
     const payload = notifySpy.mock.calls[0][0];
     expect(payload.title).toContain('Spike');
     expect(payload.title).toContain('Unique Impressions');
+    expect(payload.message).toContain('vs a 28-day average of 1,200');
     expect(payload.message).toContain('Best post ever');
+  });
+
+  it.each([
+    {
+      comparator: 'gte',
+      direction: 'up',
+      anomalyDirection: 'spike' as const,
+      expected: 'Your alert rule fired: Followers on Instagram is at or above 1,000. Actual value: 1,200.',
+    },
+    {
+      comparator: 'lte',
+      direction: 'down',
+      anomalyDirection: 'drop' as const,
+      expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 800.',
+    },
+  ])('describes a fired $comparator rule with its threshold and actual value', async (fixture) => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    await service.notifyAnalyticsAnomaly({
+      orgId: 'org-1',
+      integrationName: 'Instagram',
+      metric: 'Followers',
+      metricKey: 'followers',
+      direction: fixture.anomalyDirection,
+      value: 0,
+      baseline: 0,
+      deviation: 0,
+      integrationId: 'int-1',
+      rule: {
+        comparator: fixture.comparator,
+        threshold: 1000,
+        direction: fixture.direction,
+        value: fixture.comparator === 'gte' ? 1200 : 800,
+        baseline: 1000,
+        deviation: 0,
+      },
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    expect(payload.title).toBe('Alert rule: Followers on Instagram');
+    expect(payload.message).toBe(fixture.expected);
+    expect(payload.message).not.toContain('28-day average');
+  });
+
+  it.each([
+    {
+      comparator: 'gte',
+      anomalyDirection: 'spike' as const,
+      value: 1000,
+      expected: 'Your alert rule fired: Followers on Instagram is at or above 1,000. Actual value: 1,000.',
+    },
+    {
+      comparator: 'lte',
+      anomalyDirection: 'drop' as const,
+      value: 1000,
+      expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 1,000.',
+    },
+  ])('describes a fired $comparator rule when the value equals the threshold', async (fixture) => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    await service.notifyAnalyticsAnomaly({
+      orgId: 'org-1',
+      integrationName: 'Instagram',
+      metric: 'Followers',
+      metricKey: 'followers',
+      direction: fixture.anomalyDirection,
+      value: 0,
+      baseline: 0,
+      deviation: 0,
+      integrationId: 'int-1',
+      rule: {
+        comparator: fixture.comparator,
+        threshold: 1000,
+        direction: 'up',
+        value: fixture.value,
+        baseline: 1000,
+        deviation: 0,
+      },
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    expect(payload.title).toBe('Alert rule: Followers on Instagram');
+    expect(payload.message).toBe(fixture.expected);
+  });
+
+  it.each([
+    {
+      direction: 'up',
+      anomalyDirection: 'spike' as const,
+      deviation: 0.25,
+      value: 1250,
+      expected: 'Your alert rule fired: Likes on Instagram goes up by 20%. Actual change: +25% week-over-week (latest 7 days: 1,250, prior 7 days: 1,000).',
+    },
+    {
+      direction: 'down',
+      anomalyDirection: 'drop' as const,
+      deviation: -0.3,
+      value: 700,
+      expected: 'Your alert rule fired: Likes on Instagram goes down by 20%. Actual change: -30% week-over-week (latest 7 days: 700, prior 7 days: 1,000).',
+    },
+  ])('describes a fired change_pct $direction rule with its actual change', async (fixture) => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    await service.notifyAnalyticsAnomaly({
+      orgId: 'org-1',
+      integrationName: 'Instagram',
+      metric: 'Likes',
+      metricKey: 'likes',
+      direction: fixture.anomalyDirection,
+      value: 0,
+      baseline: 0,
+      deviation: 0,
+      integrationId: 'int-1',
+      rule: {
+        comparator: 'change_pct',
+        threshold: 20,
+        direction: fixture.direction,
+        value: fixture.value,
+        baseline: 1000,
+        deviation: fixture.deviation,
+      },
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    expect(payload.message).toBe(fixture.expected);
+    expect(payload.message).not.toContain('28-day average');
   });
 
   it('notifyWeeklyAnalyticsSummary fires an analytics-category, non-digest notification deep-linking to /analytics', async () => {
@@ -442,6 +568,57 @@ describe('NotificationService', () => {
     });
 
     expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  describe('notifySubscriptionCancellation', () => {
+    it('targets each active owner separately with localized transactional email', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      process.env.FRONTEND_URL = 'https://app.test';
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner' } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
+          { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
+        ],
+      });
+
+      await service.notifySubscriptionCancellation('org-1', 'TEAM', new Date('2031-01-15T12:00:00Z'));
+
+      expect(notifySpy).toHaveBeenCalledTimes(2);
+      const english = notifySpy.mock.calls.find(([options]) => options.targetUserIds?.[0] === 'owner-en')?.[0];
+      const german = notifySpy.mock.calls.find(([options]) => options.targetUserIds?.[0] === 'owner-de')?.[0];
+      expect(english).toEqual(expect.objectContaining({
+        category: 'budget', override: true,
+        channels: { email: true, push: false, inApp: false, comms: false },
+      }));
+      expect(english?.title).toContain('TEAM');
+      expect(english?.message).toContain('January 15, 2031');
+      expect(english?.message).toContain('cancellationFeedback=1');
+      expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain('gekündigt');
+      expect(german?.title).toContain('gekündigt');
+      expect(german?.message).toContain('15. Januar 2031');
+    });
+  });
+
+  describe('getTranslationCatalog', () => {
+    it('loads a non-empty catalog for every supported language', async () => {
+      await Promise.all(
+        SUPPORTED_LANGUAGES.map(async (language) => {
+          const catalog = await getTranslationCatalog(language);
+          expect(catalog.cancellation_email_subject.length).toBeGreaterThan(0);
+        })
+      );
+    });
+
+    it('keeps the cancellation email strings localized', async () => {
+      expect((await getTranslationCatalog('en')).cancellation_email_subject).toContain(
+        'cancelled'
+      );
+      expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain(
+        'gekündigt'
+      );
+    });
   });
 
   describe('notifyMediaProviderQuota', () => {

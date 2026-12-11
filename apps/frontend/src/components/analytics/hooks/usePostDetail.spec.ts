@@ -117,19 +117,50 @@ describe('usePostDetail', () => {
     expect(result.current.isLoading).toBe(false);
   });
 
-  it('fetcher calls fetch with path and returns json on ok', async () => {
+  it('fetcher calls fetch with path and normalizes the metric-series payload', async () => {
     stubSwr({ isLoading: true });
 
     renderHook(() => usePostDetail('post-456'));
 
     const fetcher = mockUseSWR.mock.calls[0][1] as (path: string) => Promise<any>;
-    const mockData = { postId: 'post-456', content: 'Hello' };
+    const mockData = {
+      postId: 'post-456',
+      content: 'Hello',
+      integration: { id: 'i1', name: 'X', identifier: 'x', picture: '' },
+      publishedAt: '2026-01-01T00:00:00.000Z',
+      metrics: {
+        impressions: [
+          { date: '2026-01-01', value: 100 },
+          { date: '2026-01-02', value: 250 },
+        ],
+        likes: [{ date: '2026-01-02', value: 12 }],
+      },
+    };
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => mockData });
 
     const result = await fetcher('/public/v1/analytics/post/post-456');
 
     expect(mockFetchFn).toHaveBeenCalledWith('/public/v1/analytics/post/post-456');
-    expect(result).toBe(mockData);
+    expect(result.metrics).toEqual({ impressions: 250, likes: 12 });
+    expect(result.series.impressions).toHaveLength(2);
+    expect(result.content).toBe('Hello');
+  });
+
+  it('fetcher tolerates a post with no metrics or series', async () => {
+    stubSwr({ isLoading: true });
+
+    renderHook(() => usePostDetail('post-456'));
+
+    const fetcher = mockUseSWR.mock.calls[0][1] as (path: string) => Promise<any>;
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ postId: 'post-456', content: 'Hello', metrics: {} }),
+    });
+
+    const result = await fetcher('/public/v1/analytics/post/post-456');
+
+    expect(result.metrics).toEqual({});
+    expect(result.series).toEqual({});
   });
 
   it('fetcher throws on non-ok response', async () => {

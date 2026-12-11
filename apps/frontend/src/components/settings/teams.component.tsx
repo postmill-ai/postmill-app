@@ -55,7 +55,7 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
 
   return (
     <FormProvider {...form}>
-      <form onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-[10px] p-[16px] pt-0">
+      <form method="post" onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-[10px] p-[16px] pt-0">
         <Input label={t('email', 'Email')} name="email" placeholder={t('enter_email', 'Enter email')} />
         <Input label={t('password', 'Password')} name="password" type="password" placeholder={t('enter_password', 'Enter password')} />
         <Select label={t('role', 'Role')} name="roleId">
@@ -317,7 +317,7 @@ export const TeamsComponent = () => {
 
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
-            <div className="text-textColor/50 text-[14px]">{t('no_team_members', 'No team members yet')}</div>
+            <div className="text-newTableText text-[14px]">{t('no_team_members', 'No team members yet')}</div>
             <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>
           </div>
         )}

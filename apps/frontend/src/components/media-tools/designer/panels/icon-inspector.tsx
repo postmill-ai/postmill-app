@@ -39,7 +39,7 @@ export const IconInspector: FC<IconInspectorProps> = ({
       />
 
       <div className="space-y-2">
-        <div className="text-[11px] text-textColor/50">{t('designer_label_stroke', 'Stroke')}</div>
+        <div className="text-[11px] text-newTableText">{t('designer_label_stroke', 'Stroke')}</div>
         <ColorSwatch
           label={t('color', 'Color')}
           value={element.stroke || '#000000'}

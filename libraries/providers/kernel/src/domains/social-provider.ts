@@ -1,5 +1,5 @@
 import { Integration } from '@prisma/client';
-import { SocialCommentDTO } from './social';
+import { SocialCommentDTO, SocialPublishedPost } from './social';
 
 /**
  * Legacy-named social provider types, relocated into the kernel (step 7.5.2) so
@@ -69,6 +69,14 @@ export interface IAuthenticator {
     id: string,
     accessToken: string
   ): Promise<{ id: string; url: string }[]>;
+  listPublishedPosts?(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]>;
 }
 
 export interface AnalyticsData {
@@ -109,6 +117,18 @@ export type AuthTokenDetails = {
   }[];
 };
 
+export type DeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type DeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
+
 export interface ISocialMediaIntegration {
   post(
     id: string,
@@ -117,6 +137,14 @@ export interface ISocialMediaIntegration {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<PostResponse[]>; // Schedules a new post
+
+  deletePost?(
+    id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<DeletePostResult>;
 
   comment?(
     id: string,

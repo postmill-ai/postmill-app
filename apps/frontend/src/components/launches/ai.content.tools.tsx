@@ -9,10 +9,15 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-display';
-import { AiHashtags } from './ai.hashtags';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import type { ContentToolsInsertMode } from '@postmill-ai/frontend/components/composer/content-tools-insert';
 
-const tabs = ['Repurpose', 'Translate', 'A/B Variants', 'Hashtags'] as const;
+type InsertContentToolsResult = (
+  content: string,
+  mode: ContentToolsInsertMode
+) => boolean;
+
+const tabs = ['Repurpose', 'Translate', 'A/B Variants'] as const;
 type Tab = (typeof tabs)[number];
 
 // The labels were hardcoded English; in an overflow menu that is conspicuous.
@@ -20,11 +25,10 @@ const TAB_LABEL_KEYS: Record<Tab, string> = {
   Repurpose: 'ai_tool_repurpose',
   Translate: 'ai_tool_translate',
   'A/B Variants': 'ai_tool_ab_variants',
-  Hashtags: 'ai_tool_hashtags',
 };
 
 const platforms = [
-  'Twitter/X',
+  'X',
   'LinkedIn',
   'Instagram',
   'Facebook',
@@ -48,14 +52,18 @@ const locales = [
   { key: 'nl', label: 'Dutch' },
 ] as const;
 
-const ContentToolsModal: FC<{ close: () => void }> = (props) => {
-  const { close } = props;
+const ContentToolsModal: FC<{
+  close: () => void;
+  value: string;
+  onInsert?: InsertContentToolsResult;
+}> = (props) => {
+  const { close, value, onInsert } = props;
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
   const [activeTab, setActiveTab] = useState<Tab>('Repurpose');
 
-  const [content, setContent] = useState('');
+  const [content, setContent] = useState(value);
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
   const [selectedLocales, setSelectedLocales] = useState<string[]>([]);
   const [variantCount, setVariantCount] = useState(3);
@@ -84,6 +92,41 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
     );
   };
 
+  const insertResult = (text: string, mode: ContentToolsInsertMode) => {
+    if (onInsert?.(text, mode)) {
+      close();
+    }
+  };
+
+  const resultActions = (text: string) => (
+    <div className="flex flex-wrap justify-end gap-[6px]">
+      <Button
+        secondary
+        onClick={() => copyToClipboard(text)}
+        className="h-[30px] px-[10px] text-[11px]"
+      >
+        {t('copy', 'Copy')}
+      </Button>
+      {onInsert && (
+        <>
+          <Button
+            onClick={() => insertResult(text, 'append')}
+            className="h-[30px] px-[10px] text-[11px]"
+          >
+            {t('add_to_post', 'Add to post')}
+          </Button>
+          <Button
+            secondary
+            onClick={() => insertResult(text, 'replace')}
+            className="h-[30px] px-[10px] text-[11px]"
+          >
+            {t('replace_post_text', 'Replace post text')}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+
   const runAction = useCallback(async () => {
     if (!content.trim()) {
       toaster.show(
@@ -110,7 +153,7 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
           return;
         }
         const keys = selectedPlatforms.map((p) =>
-          p === 'Twitter/X' ? 'twitter' : p.toLowerCase()
+          p === 'X' ? 'twitter' : p.toLowerCase()
         );
         res = await fetch('/ai/repurpose', {
           method: 'POST',
@@ -201,9 +244,9 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={p}
                 onClick={() => togglePlatform(p)}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                   selectedPlatforms.includes(p)
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -224,9 +267,9 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={l.key}
                 onClick={() => toggleLocale(l.key)}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                   selectedLocales.includes(l.key)
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -249,9 +292,9 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={n}
                 onClick={() => setVariantCount(n)}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] w-[36px] h-[30px] flex items-center justify-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] w-[36px] h-[30px] flex items-center justify-center text-[12px] border',
                   variantCount === n
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -260,10 +303,6 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
             ))}
           </div>
         </div>
-      )}
-
-      {activeTab === 'Hashtags' && (
-        <AiHashtags />
       )}
 
       <div className="flex">
@@ -298,16 +337,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={p.platform}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] capitalize">
                     {p.platform}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(p.content)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(p.content)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {p.content}
@@ -327,16 +361,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={tr.locale}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] uppercase">
                     {tr.locale}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(tr.text)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(tr.text)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {tr.text}
@@ -351,16 +380,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={`${v.tone}-${(v.content || '').slice(0, 40)}`}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] capitalize">
                     {v.tone}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(v.content)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(v.content)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {v.content}
@@ -373,16 +397,21 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
   );
 };
 
-export const AiContentTools: FC = () => {
+export const AiContentTools: FC<{
+  value: string;
+  onInsert?: InsertContentToolsResult;
+}> = ({ value, onInsert }) => {
   const t = useT();
   const modals = useModals();
 
   const openModal = useCallback(() => {
     modals.openModal({
       title: t('ai_content_tools', 'AI Content Tools'),
-      children: (close) => <ContentToolsModal close={close} />,
+      children: (close) => (
+        <ContentToolsModal close={close} value={value} onInsert={onInsert} />
+      ),
     });
-  }, [modals, t]);
+  }, [modals, t, value, onInsert]);
 
   return (
     <div className="relative">

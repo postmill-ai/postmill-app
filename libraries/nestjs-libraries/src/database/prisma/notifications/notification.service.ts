@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SubscriptionTier } from '@prisma/client';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
+import { renderSubscriptionCancellationEmail } from '@postmill-ai/nestjs-libraries/emails/subscription-cancellation';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 // layering: sanctioned leaf-read — OrganizationService depends on NotificationService
@@ -465,6 +469,56 @@ export class NotificationService {
     });
   }
 
+  async notifySubscriptionCancellation(
+    orgId: string,
+    plan: SubscriptionTier,
+    cancelAt: Date
+  ) {
+    const team = await this._organizationRepository.getTeam(orgId);
+    const owners = (team?.users ?? []).filter(
+      (member) =>
+        member.roleRef?.key === 'owner' &&
+        !member.disabled &&
+        member.user.activated !== false
+    );
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+
+    await Promise.all(
+      owners.map(async (owner) => {
+        const language =
+          normalizeSupportedLanguage(owner.user.profile?.preferredLanguage) || 'en';
+        const catalog = await getTranslationCatalog(language);
+        const translate: Parameters<typeof renderSubscriptionCancellationEmail>[0]['t'] = (
+          key,
+          fallback,
+          options = {}
+        ) => Object.entries(options).reduce(
+          (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+          catalog[key] || fallback
+        );
+        const email = renderSubscriptionCancellationEmail({
+          t: translate,
+          language,
+          plan,
+          cancelAt,
+          timezone: owner.user.profile?.timezone,
+          manageUrl: `${frontendUrl}/settings/subscription`,
+          feedbackUrl: `${frontendUrl}/settings/subscription?cancellationFeedback=1`,
+        });
+        await this.notify({
+          orgId,
+          category: 'budget',
+          title: email.subject,
+          message: email.html,
+          link: `${frontendUrl}/settings/subscription`,
+          targetUserIds: [owner.user.id],
+          channels: { email: true, push: false, inApp: false, comms: false },
+          override: true,
+        });
+      })
+    );
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])
@@ -516,6 +570,14 @@ export class NotificationService {
     deviation: number;
     integrationId: string;
     topPostTitle?: string;
+    rule?: {
+      comparator: string;
+      threshold: number;
+      direction: string;
+      value: number;
+      baseline: number;
+      deviation: number;
+    };
   }) {
     const {
       orgId,
@@ -528,19 +590,34 @@ export class NotificationService {
       deviation,
       integrationId,
       topPostTitle,
+      rule,
     } = params;
 
-    const verb = direction === 'spike' ? 'Spike' : 'Drop';
-    const title = `${verb} in ${integrationName} ${metric}`;
+    const title = rule
+      ? `Alert rule: ${metric} on ${integrationName}`
+      : `${direction === 'spike' ? 'Spike' : 'Drop'} in ${integrationName} ${metric}`;
 
     let message = `${metric} ${
       direction === 'spike' ? 'jumped to' : 'fell to'
     } ${value.toLocaleString()} vs a 28-day average of ${baseline.toLocaleString()}.`;
+    if (rule?.comparator === 'gte' || rule?.comparator === 'lte') {
+      const condition =
+        rule.comparator === 'gte' ? 'is at or above' : 'is at or below';
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}. Actual value: ${rule.value.toLocaleString()}.`;
+    } else if (rule?.comparator === 'change_pct') {
+      const condition = rule.direction === 'down' ? 'goes down by' : 'goes up by';
+      const actualChange = rule.deviation * 100;
+      const formattedChange = `${actualChange >= 0 ? '+' : ''}${actualChange.toLocaleString(
+        undefined,
+        { maximumFractionDigits: 2 }
+      )}%`;
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}%. Actual change: ${formattedChange} week-over-week (latest 7 days: ${rule.value.toLocaleString()}, prior 7 days: ${rule.baseline.toLocaleString()}).`;
+    }
     if (topPostTitle) {
       message += ` — likely driven by "${topPostTitle}"`;
     }
 
-    const link = `/analytics?tab=insights&integrations=${integrationId}&metric=${encodeURIComponent(
+    const link = `/analytics?tab=insights&section=alerts&integrations=${integrationId}&metric=${encodeURIComponent(
       metricKey
     )}`;
 
