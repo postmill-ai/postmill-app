@@ -1,5 +1,5 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -10,26 +10,21 @@ import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guid
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
-// Generator handoffs pass already-saved pictures as `image` JSON. Keep the
-// composer usable when the param is absent or malformed instead of crashing the
-// new-post page.
-function parseHandoffMedia(value: string | null): Array<{ id: string; path: string }> {
+type HandoffMedia = { id: string; path: string };
+
+// Generator handoffs pass already-saved file ids as a comma-separated `image`
+// param. The path is resolved server-side from the org's media library, so a
+// crafted link cannot preload an arbitrary remote or local path.
+function parseHandoffMediaIds(value: string | null): string[] {
   if (!value) {
     return [];
   }
 
-  try {
-    const parsed = JSON.parse(value);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter(
-      (media): media is { id: string; path: string } =>
-        typeof media?.id === 'string' && typeof media?.path === 'string'
-    );
-  } catch {
-    return [];
-  }
+  const ids = value
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return [...new Set(ids)].slice(0, 100);
 }
 
 export default function CreatePostPage() {
@@ -71,15 +66,50 @@ export default function CreatePostPage() {
   const contentParam = searchParams.get('content');
   const imageParam = searchParams.get('image');
 
+  const mediaIds = useMemo(() => parseHandoffMediaIds(imageParam), [imageParam]);
+  const mediaKey = mediaIds.join(',');
+
+  const loadHandoffMedia = useCallback(async (): Promise<HandoffMedia[]> => {
+    try {
+      const response = await fetch(
+        `/files/by-ids?ids=${encodeURIComponent(mediaKey)}`
+      );
+      if (!response.ok) {
+        return [];
+      }
+      const body = (await response.json()) as { results?: HandoffMedia[] };
+      const files = Array.isArray(body.results) ? body.results : [];
+      const byId = new Map(files.map((file) => [file.id, file]));
+      return mediaIds
+        .map((id) => byId.get(id))
+        .filter((file): file is HandoffMedia => !!file)
+        .map((file) => ({ id: file.id, path: file.path }));
+    } catch {
+      return [];
+    }
+  }, [fetch, mediaIds, mediaKey]);
+
+  const { data: media, isLoading: isMediaLoading } = useSWR<HandoffMedia[]>(
+    mediaKey ? ['composer-handoff-media', mediaKey] : null,
+    loadHandoffMedia,
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+      revalidateOnMount: true,
+      refreshWhenHidden: false,
+      refreshWhenOffline: false,
+    }
+  );
+
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
-  const media = parseHandoffMedia(imageParam);
   const onlyValues = contentParam
     ? [
         {
           content: decodeURIComponent(contentParam),
           id: 'new',
-          ...(media.length ? { image: media } : {}),
+          ...(media?.length ? { image: media } : {}),
         },
       ]
     : undefined;
@@ -91,7 +121,7 @@ export default function CreatePostPage() {
     [router]
   );
 
-  if (isLoading) {
+  if (isLoading || isMediaLoading) {
     return <LoadingComponent />;
   }
 

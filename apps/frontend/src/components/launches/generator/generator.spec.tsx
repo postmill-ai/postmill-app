@@ -121,8 +121,6 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     expect(url.searchParams.get('content')).toBe(
       encodeURIComponent('H\nhello')
     );
-    expect(JSON.parse(url.searchParams.get('image')!)).toEqual([
-      { id: 'file-1', path: '/uploads/gen.png' },
-    ]);
+    expect(url.searchParams.get('image')).toBe('file-1');
   });
 });
