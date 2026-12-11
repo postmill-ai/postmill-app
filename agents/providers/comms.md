@@ -48,6 +48,15 @@ Telegram `from.is_bot`, Matrix own sender) or notify→reply loops occur.
 > per bot/app. **Platform apps** (shared, env-configured) solve this with the platform route
 > below — one app/bot serves all orgs, inbound routed per org.
 
+> **Telegram comms never shares a posting-channel bot.** `setWebhook` and `getUpdates` are
+> mutually exclusive per bot, so `CommsConfigService` rejects a chat token that matches any of
+> the org's `OrgProviderConfiguration` Telegram `clientId` values (400). Legacy rows that already
+> share one are flagged (`webhookRegistered: false` + reconnect error) and healed: the service
+> calls `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
+> detaches a stale webhook on the polled bot before retrying `getUpdates` — but only when that
+> webhook points at Postmill's own `/webhooks/comms/` route, so a BYO bot's app webhook is left
+> alone and the conflict is surfaced instead.
+
 ## Platform apps (env-configured, shared across orgs)
 
 Mirrors the channels env-fallback idea but comms-scoped
