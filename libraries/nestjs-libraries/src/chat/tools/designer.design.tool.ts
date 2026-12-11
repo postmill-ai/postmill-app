@@ -103,12 +103,25 @@ Prefer the generateImageTool first if you only need a single image; use this too
           let previewUrl: string | null = null;
           if (doc.mode === 'image') {
             const buffer = await this._designRenderService.renderPage(doc, 0, { orgId: org.id });
+            await this._storageService.assertWithinQuota(org.id, buffer.length);
             const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
             const path = await adapter.writeBuffer(buffer, 'image/png');
             const fileName = `design-preview-${Date.now()}.png`;
-            const file = await this._fileService.saveFile(org.id, fileName, path, fileName);
-            previewFileId = file.id;
-            previewUrl = file.path;
+            try {
+              const file = await this._fileService.saveFile(
+                org.id,
+                fileName,
+                path,
+                fileName,
+                undefined,
+                buffer.length,
+              );
+              previewFileId = file.id;
+              previewUrl = file.path;
+            } catch (err) {
+              await adapter.removeFile(path).catch(() => undefined);
+              throw err;
+            }
           }
 
           // 5. Persist

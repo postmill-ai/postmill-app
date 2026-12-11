@@ -370,20 +370,31 @@ export class AgentGraphService {
     > | null = null;
     for (const p of items) {
       if (p.image) {
+        let upload: string | undefined;
         try {
           if (!adapter) {
             adapter = await this._storageService.getLocalAdapterForOrg(state.orgId, true);
           }
-          const upload = await adapter.uploadSimple(p.image);
+          upload = await adapter.uploadSimple(p.image);
+          // `uploadSimple` writes the downloaded bytes, so read them back to meter
+          // the row. Object-storage URLs cannot be stat()'d by FileService.
+          const bytes = await adapter.readFile(upload);
+          await this._storageService.assertWithinQuota(state.orgId, bytes.length);
           const name = upload.split('/').pop()!;
           const uploadWithId = await this._fileService.saveFile(
             state.orgId,
             name,
-            upload
+            upload,
+            undefined,
+            undefined,
+            bytes.length
           );
 
           all.push({ ...p, image: uploadWithId });
         } catch (err) {
+          if (upload && adapter) {
+            await adapter.removeFile(upload).catch(() => undefined);
+          }
           this._logger.error(
             `Failed to upload picture: ${(err as Error)?.message}`
           );

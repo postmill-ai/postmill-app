@@ -43,15 +43,21 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
   },
 }));
 
-const { mockUploadAdapter } = vi.hoisted(() => ({
+const { mockUploadAdapter, mockStorageService } = vi.hoisted(() => ({
   mockUploadAdapter: {
     uploadSimple: vi.fn().mockResolvedValue('https://storage.example.com/uploaded.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('stored-image')),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  },
+  mockStorageService: {
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service', () => ({
   StorageService: class {
     getLocalAdapterForOrg = vi.fn().mockResolvedValue(mockUploadAdapter);
+    assertWithinQuota = mockStorageService.assertWithinQuota;
   },
 }));
 
@@ -340,12 +346,37 @@ describe('AgentGraphService', () => {
       const result = await service.uploadPictures(state);
 
       expect(mockUploadAdapter.uploadSimple).toHaveBeenCalledWith('https://cdn.example.com/img.png');
+      expect(mockUploadAdapter.readFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
+      expect(mockStorageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 12);
       expect(fileService.saveFile).toHaveBeenCalledWith(
         'org-1',
         'uploaded.png',
         'https://storage.example.com/uploaded.png',
+        undefined,
+        undefined,
+        12,
       );
       expect(result.content[0].image).toBe('uploaded-file-id-123');
+    });
+
+    it('removes the stored object when the upload is over quota', async () => {
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+      mockStorageService.assertWithinQuota.mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 }),
+      );
+
+      const result = await service.uploadPictures(state);
+
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
+      expect(result.content[0].image).toBe('https://cdn.example.com/img.png');
     });
 
     it('skips entries without an image', async () => {
