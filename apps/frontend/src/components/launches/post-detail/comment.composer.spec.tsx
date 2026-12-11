@@ -69,6 +69,40 @@ describe('CommentComposer', () => {
     });
   });
 
+  it.each([
+    [
+      422,
+      {
+        message:
+          'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+      },
+      'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+    ],
+    [
+      429,
+      { error: 'BudgetExceeded', message: 'org_budget_exceeded' },
+      'AI budget exceeded — contact your admin to increase limits.',
+    ],
+  ])(
+    'renders the deliberate %i AI draft error',
+    async (status, body, expected) => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        status,
+        json: async () => body,
+      });
+      render(<CommentComposer {...defaultProps} />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('✨ Draft with AI'));
+      });
+
+      await vi.waitFor(() => {
+        expect(screen.getByText(expected)).toBeTruthy();
+      });
+    }
+  );
+
   it('shows "Replying as {integrationName}" text', () => {
     render(<CommentComposer {...defaultProps} integrationName="Twitter" />);
     expect(screen.getByText('Replying as Twitter')).toBeTruthy();

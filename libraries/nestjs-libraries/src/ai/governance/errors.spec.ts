@@ -1,5 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import { BudgetExceeded, GuardrailViolation, CapabilityNotAvailable } from './errors';
+import {
+  AI_NOT_CONFIGURED_MESSAGE,
+  AiNotConfiguredError,
+  BudgetExceeded,
+  GuardrailViolation,
+  CapabilityNotAvailable,
+} from './errors';
+
+describe('AiNotConfiguredError', () => {
+  it('defaults to the Settings → AI message', () => {
+    const err = new AiNotConfiguredError();
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('AiNotConfiguredError');
+    expect(err.message).toBe(AI_NOT_CONFIGURED_MESSAGE);
+  });
+
+  it('accepts a more specific missing-credentials message', () => {
+    const err = new AiNotConfiguredError('AI provider "openai" is missing credentials');
+    expect(err.message).toBe('AI provider "openai" is missing credentials');
+  });
+});
 
 describe('BudgetExceeded', () => {
   it('creates an error with the correct name, message, scope and orgId', () => {
