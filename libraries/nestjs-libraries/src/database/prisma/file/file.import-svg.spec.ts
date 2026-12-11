@@ -108,7 +108,8 @@ describe('FileService.importFromUrl — SVG licensed downloads', () => {
     expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/licensed.png');
   });
 
-  it('renames the stored file to match the converted PNG', async () => {    mockSafeFetch.mockResolvedValue(svgResponse('image/svg+xml'));
+  it('renames the stored file to match the converted PNG', async () => {
+    mockSafeFetch.mockResolvedValue(svgResponse('image/svg+xml'));
     const { service, saveGeneratedMedia, assertQuota } = makeService();
 
     await service.importFromUrl('org-1', {

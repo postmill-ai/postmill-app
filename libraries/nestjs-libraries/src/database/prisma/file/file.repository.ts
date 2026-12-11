@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma } from '@prisma/client';
@@ -101,7 +104,8 @@ export class FileRepository {
 
   constructor(
     private _file: PrismaRepository<'file'>,
-    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>
+    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   /**
@@ -120,7 +124,7 @@ export class FileRepository {
     org: string,
     fn: (tx: Prisma.TransactionClient) => Promise<T>
   ): Promise<T> {
-    return this._file.$transaction(
+    return this._transaction.model.$transaction(
       async (tx) => {
         // Two-key form keeps quota locks in their own namespace. hashtext gives
         // each org a stable int4 key with no lock-table rows to manage.

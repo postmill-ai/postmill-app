@@ -3,6 +3,7 @@ import { HttpException } from '@nestjs/common';
 import {
   PrismaRepository,
   PrismaService,
+  PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { FileRepository } from './file.repository';
@@ -23,7 +24,8 @@ describe('Storage quota — concurrent saves (integration)', () => {
 
     const fileRepository = new FileRepository(
       new PrismaRepository<'file'>(asService),
-      new PrismaRepository<'fileFolder' | 'design'>(asService)
+      new PrismaRepository<'fileFolder' | 'design'>(asService),
+      new PrismaTransaction(asService)
     );
     const storageRepository = new StorageRepository(
       new PrismaRepository<'storageProviderConfig'>(asService),
