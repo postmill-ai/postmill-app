@@ -5951,6 +5951,7 @@
   "draft_best_time": "Mejor momento",
   "best_time_unavailable": "Las sugerencias del mejor momento no están disponibles",
   "no_best_time_yet": "Aún no hay sugerencias del mejor momento",
+  "no_boards_found_create_first": "No se encontraron tableros, primero debes crear un tablero",
   "suggested_times": "Horarios sugeridos",
   "approve_before_schedule": "Aprueba este borrador antes de programarlo.",
   "draft_approved": "Borrador aprobado",

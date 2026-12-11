@@ -6008,6 +6008,7 @@
   "draft_best_time": "Лучшее время",
   "best_time_unavailable": "Предложения лучшего времени недоступны",
   "no_best_time_yet": "Пока нет предложений лучшего времени",
+  "no_boards_found_create_first": "Досок не найдено, сначала создайте доску",
   "suggested_times": "Предложенное время",
   "approve_before_schedule": "Одобрите этот черновик перед планированием.",
   "draft_approved": "Черновик одобрен",

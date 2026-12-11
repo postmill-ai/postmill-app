@@ -5951,6 +5951,7 @@
   "draft_best_time": "Orario migliore",
   "best_time_unavailable": "I suggerimenti sull'orario migliore non sono disponibili",
   "no_best_time_yet": "Nessun suggerimento sull'orario migliore",
+  "no_boards_found_create_first": "Nessuna bacheca trovata, devi prima creare una bacheca",
   "suggested_times": "Orari suggeriti",
   "approve_before_schedule": "Approva questa bozza prima di programmarla.",
   "draft_approved": "Bozza approvata",

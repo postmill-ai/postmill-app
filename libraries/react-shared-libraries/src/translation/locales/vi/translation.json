@@ -5946,6 +5946,7 @@
   "draft_best_time": "Thời gian tốt nhất",
   "best_time_unavailable": "Gợi ý thời gian tốt nhất không khả dụng",
   "no_best_time_yet": "Chưa có gợi ý thời gian tốt nhất",
+  "no_boards_found_create_first": "Không tìm thấy bảng nào, bạn phải tạo một bảng trước",
   "suggested_times": "Thời gian đề xuất",
   "approve_before_schedule": "Phê duyệt bản nháp này trước khi lên lịch.",
   "draft_approved": "Đã phê duyệt bản nháp",

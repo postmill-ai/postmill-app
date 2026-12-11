@@ -5946,6 +5946,7 @@
   "draft_best_time": "ベストタイム",
   "best_time_unavailable": "ベストタイムの提案は現在利用できません",
   "no_best_time_yet": "ベストタイムの提案はまだありません",
+  "no_boards_found_create_first": "ボードが見つかりません。先にボードを作成してください",
   "suggested_times": "提案された時間",
   "approve_before_schedule": "スケジュールする前にこの下書きを承認してください。",
   "draft_approved": "下書きを承認しました",

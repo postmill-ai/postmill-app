@@ -39,7 +39,10 @@ export const PinterestBoard: FC<{
     return null;
   }
   if (!orgs.length) {
-    return 'No boards found, you have to create a board first';
+    return t(
+      'no_boards_found_create_first',
+      'No boards found, you have to create a board first'
+    );
   }
   return (
     <Select

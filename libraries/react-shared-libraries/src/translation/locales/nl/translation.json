@@ -5946,6 +5946,7 @@
   "draft_best_time": "Beste tijd",
   "best_time_unavailable": "Suggesties voor de beste tijd zijn niet beschikbaar",
   "no_best_time_yet": "Nog geen suggesties voor de beste tijd",
+  "no_boards_found_create_first": "Geen borden gevonden, je moet eerst een bord aanmaken",
   "suggested_times": "Voorgestelde tijden",
   "approve_before_schedule": "Keur dit concept goed voordat je het inplant.",
   "draft_approved": "Concept goedgekeurd",

@@ -5946,6 +5946,7 @@
   "draft_best_time": "最佳时间",
   "best_time_unavailable": "最佳时间建议不可用",
   "no_best_time_yet": "暂无最佳时间建议",
+  "no_boards_found_create_first": "未找到看板，请先创建一个看板",
   "suggested_times": "建议时间",
   "approve_before_schedule": "在安排之前批准此草稿。",
   "draft_approved": "草稿已批准",
