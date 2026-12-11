@@ -916,6 +916,38 @@ describe('SocialCommentsRepository', () => {
         'x-thread',
       ]);
     });
+
+    it('keeps Facebook comment children in comment sync so replies are polled', async () => {
+      const posts = [
+        { id: 'facebook-root', parentPostId: null, integration: { providerIdentifier: 'facebook' } },
+        { id: 'facebook-comment', parentPostId: 'facebook-root', integration: { providerIdentifier: 'facebook' } },
+        { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+        { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+      ];
+      mockPost.findMany.mockImplementation(async ({ where }: any) =>
+        posts.filter((post) => {
+          if (!where.OR) return true;
+          return where.OR.some((clause: any) => {
+            if (clause.parentPostId === null) return post.parentPostId === null;
+            const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+            return post.parentPostId !== null && notIn &&
+              !notIn.includes(post.integration.providerIdentifier);
+          });
+        })
+      );
+
+      const result = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01')
+      );
+
+      expect(result.map((post) => post.id)).toEqual([
+        'facebook-root',
+        'facebook-comment',
+        'x-root',
+        'x-thread',
+      ]);
+    });
   describe('soft-deleted post isolation', () => {
   it('filters the inbox by Post.deletedAt even without a campaign filter', async () => {
     await repository.getInbox('org1', 'u1', { limit: 1 } as any);

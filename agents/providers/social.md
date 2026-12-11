@@ -121,6 +121,7 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 | `analytics` | `boolean` | Provider feeds the analytics surface (channel `analytics()` and/or post-level `postAnalytics()` — the flag cannot distinguish; see the `reddit` entry's comment). |
 | `comments` | `boolean` | Channel supports the comments surface (implies `ISocialMediaComments` implementation). |
 | `threadChildrenAreComments?` | `boolean` | Set when a scheduled child's stored id can't be polled as a post by comment sync or `postAnalytics`; its IDs are then excluded from both polling jobs. Leave unset for children that stay pollable (for example X and Threads, and Facebook — `GET /{comment-id}/comments` returns replies to the scheduled comment). |
+| `threadChildrenAreAnalyticsComments?` | `boolean` | Analytics-only exclusion: scheduled children are comment objects for `postAnalytics`, but comment sync must keep polling them because the stored comment id exposes replies. Set for `facebook` — `GET /{comment-id}/comments` returns replies to the scheduled comment. |
 | `firstComment` | `boolean` | Composer offers "first comment" (`PostDetails.firstComment`). |
 | `poll` | `boolean` | Supports `PostDetails.poll`. |
 | `video` | `boolean` | Accepts `MediaContent.type === 'video'`. |
@@ -254,7 +255,7 @@ Per `agents/providers/overview.md`, the full add-a-provider sequence is: create 
 1. [ ] Create `libraries/providers/<id>` workspace package (`@postmill-ai/provider-<id>`, depends only on `@postmill-ai/provider-kernel`) with `src/index.ts`, `src/v1/{index.ts,metadata.ts,social.adapter.ts}`.
 2. [ ] Implement the adapter: `extends SocialAbstract implements SocialProvider` (or a family base for Mastodon/Instagram/LinkedIn APIs) with all required members; `makeOauthState()` for OAuth state; `this.fetch()`/`safeFetch` only for HTTP; `handleErrors` override for platform error mapping.
 3. [ ] Export `<id>SocialModule` via `ProviderModule` + `SocialProviderKernelAdapter`, and default-export `[<id>SocialModule]` from `src/index.ts`.
-4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`. Set `threadChildrenAreComments` when a scheduled child's stored id can't be polled as a post.
+4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`. Set `threadChildrenAreComments` when a scheduled child's stored id can't be polled as a post by comment sync or post analytics; use `threadChildrenAreAnalyticsComments` when only post analytics must skip it (comment sync still needs the id for replies).
 5. [ ] If the provider has per-post settings: add the DTO in `kernel/src/domains/social-dtos/<id>.dto.ts`, the re-export shim in `nestjs-libraries/src/dtos/posts/providers-settings/<id>.dto.ts`, set `dto` on the adapter, and register in **both** the `AllProvidersSettings` union and `allProviders()` array; otherwise use `None` + `setEmpty` entries.
 6. [ ] Optionally add the `CHANNEL_ENV_MAPPINGS` row in `channel-env-credentials.ts` for env-based click-connect.
 7. [ ] Optionally implement `ISocialMediaComments` + `commentsCapabilities` for the comments surface.

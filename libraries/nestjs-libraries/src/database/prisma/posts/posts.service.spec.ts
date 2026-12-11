@@ -2634,3 +2634,60 @@ describe('PostsService.preflightCheck structured findings', () => {
     expect(response.blocking).toHaveLength(0);
   });
 });
+
+describe('PostsService.checkPostAnalytics — thread children', () => {
+  const buildService = (post: Record<string, any>) => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue(post),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn(),
+    };
+    const service = new PostsService(
+      postRepository as any,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    return { service, integrationManager };
+  };
+
+  it('skips the provider call for a Facebook comment child', async () => {
+    const { service, integrationManager } = buildService({
+      id: 'child',
+      releaseId: 'comment-id',
+      parentPostId: 'root',
+      integration: { providerIdentifier: 'facebook' },
+    });
+
+    await expect(
+      service.checkPostAnalytics('org-1', 'child', 30)
+    ).resolves.toEqual([]);
+    expect(
+      integrationManager.getSocialIntegrationUnchecked
+    ).not.toHaveBeenCalled();
+  });
+
+  it('still polls analytics for a Facebook root post', async () => {
+    const { service, integrationManager } = buildService({
+      id: 'root',
+      releaseId: 'post-id',
+      parentPostId: null,
+      integration: { providerIdentifier: 'facebook' },
+    });
+
+    await service.checkPostAnalytics('org-1', 'root', 30);
+    expect(
+      integrationManager.getSocialIntegrationUnchecked
+    ).toHaveBeenCalledWith('facebook', undefined);
+  });
+});
