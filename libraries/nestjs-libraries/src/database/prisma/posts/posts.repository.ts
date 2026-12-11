@@ -242,14 +242,10 @@ export class PostsRepository {
       },
       // The public API paginates after expansion and therefore needs the full
       // window; retain the internal calendar's bounded base query.
-      ...(options.complete
-        ? {
-            orderBy: [
-              { publishDate: 'asc' as const },
-              { id: 'asc' as const },
-            ],
-          }
-        : { take: 1000 }),
+      orderBy: options.complete
+        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
+        : undefined,
+      take: options.complete ? undefined : 1000,
       select: {
         id: true,
         content: true,
