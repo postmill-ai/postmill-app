@@ -7,7 +7,10 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
-  mockConfig: { checkoutMode: 'embedded' } as { checkoutMode: string },
+  mockConfig: { checkoutMode: 'embedded', manageUrl: null } as {
+    checkoutMode: string;
+    manageUrl: string | null;
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -22,7 +25,7 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
-    data: { org: { checkoutMode: mockConfig.checkoutMode, capabilities: {
+    data: { org: { checkoutMode: mockConfig.checkoutMode, manageUrl: mockConfig.manageUrl, capabilities: {
       periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
     } } },
   }),
@@ -59,6 +62,7 @@ const subscription = (cancelAt?: Date, overrides: Record<string, unknown> = {}) 
 beforeEach(() => {
   vi.clearAllMocks();
   mockConfig.checkoutMode = 'embedded';
+  mockConfig.manageUrl = null;
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
 });
@@ -124,17 +128,31 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(screen.queryByText('Managed by your administrator')).toBeNull();
   });
 
-  it('shows only the store note for a manual grant on a store-billed deployment', () => {
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
     mockConfig.checkoutMode = 'native';
+    mockConfig.manageUrl = 'https://apps.apple.com/account/subscriptions';
     render(
       <MainBillingComponent
         sub={subscription(undefined, { provider: 'manual' })}
       />
     );
 
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
     expect(
-      screen.getByText('Your subscription is managed through the app store on your phone.')
-    ).toBeTruthy();
-    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockConfig.checkoutMode = 'native';
+    mockConfig.manageUrl = 'https://apps.apple.com/account/subscriptions';
+    render(<MainBillingComponent sub={subscription(undefined, { isLifetime: true })} />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
   });
 });

@@ -12,7 +12,13 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null, provider: 'stripe', isLifetime: false },
+  mockState: {
+    cancelAt: null as Date | null,
+    provider: 'stripe',
+    isLifetime: false,
+    checkoutMode: 'embedded',
+    manageUrl: null as string | null,
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -48,7 +54,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
+    data: { org: { checkoutMode: mockState.checkoutMode, manageUrl: mockState.manageUrl, capabilities: {
       periodEndCancel: true, planChange: false, addons: false,
     } } },
   }),
@@ -64,6 +70,8 @@ beforeEach(() => {
   mockState.cancelAt = null;
   mockState.provider = 'stripe';
   mockState.isLifetime = false;
+  mockState.checkoutMode = 'embedded';
+  mockState.manageUrl = null;
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
@@ -122,6 +130,32 @@ describe('SubscriptionPanel cancellation actions', () => {
 
     expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resume subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
+    mockState.provider = 'manual';
+    mockState.checkoutMode = 'native';
+    mockState.manageUrl = 'https://apps.apple.com/account/subscriptions';
+    render(<SubscriptionPanel />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockState.isLifetime = true;
+    mockState.checkoutMode = 'native';
+    mockState.manageUrl = 'https://apps.apple.com/account/subscriptions';
+    render(<SubscriptionPanel />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
   });
 
   it('opens feedback-only mode from the email link and never cancels again', async () => {
