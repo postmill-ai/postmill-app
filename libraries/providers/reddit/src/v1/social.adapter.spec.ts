@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { RedditProvider } from './social.adapter';
 
 const makeProvider = (children: any[], capture?: (url: string) => void) => {
@@ -56,5 +57,48 @@ describe('RedditProvider.postAnalytics', () => {
     const provider = makeProvider([]);
     const result = await provider.postAnalytics('int', 'token', 't3_none', 0);
     expect(result).toEqual([]);
+  });
+});
+
+describe('RedditProvider.uploadFileToReddit', () => {
+  it('sends the real MIME type and filename for a media URL with a query string', async () => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: class extends Error {},
+      timer: async () => undefined,
+      sharp: (() => ({})) as any,
+      readOrFetch: async () => Buffer.from('x'),
+      safeFetch: (async (url: string) =>
+        url.startsWith('https://host/')
+          ? new Response(Buffer.from('png-bytes'))
+          : new Response('<Location>https://reddit.test/asset</Location>')) as any,
+    });
+
+    const provider = new RedditProvider();
+    let form: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, init: any) => {
+      form = init.body;
+      return {
+        json: async () => ({
+          args: {
+            action: '//reddit-uploaded-media.test/upload',
+            fields: [{ name: 'key', value: 'abc' }],
+          },
+        }),
+      } as any;
+    });
+
+    const location = await (provider as any).uploadFileToReddit(
+      'token',
+      'https://host/pic.png?x=1'
+    );
+
+    expect(form?.get('mimetype')).toBe('image/png');
+    expect(form?.get('filepath')).toBe('pic.png');
+    expect(location).toBe('https://reddit.test/asset');
   });
 });

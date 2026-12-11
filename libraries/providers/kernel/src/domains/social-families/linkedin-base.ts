@@ -12,7 +12,10 @@ import { makeId, makeOauthState } from '../social-make-id';
 import sharp from 'sharp';
 import { lookup } from 'mime-types';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import {
   BadBody,
@@ -623,7 +626,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
 
   private async prepareMediaBuffer(mediaUrl: string): Promise<Buffer> {
     const isVideo = hasExtension(mediaUrl, 'mp4');
-    const isGif = lookup(mediaUrl) === 'image/gif';
+    // mime-types looks at the extension of the whole string, so a query string
+    // would hide it; strip it the same way hasExtension does.
+    const isGif = lookup(stripUrlQuery(mediaUrl)) === 'image/gif';
 
     if (isVideo || isGif) {
       return Buffer.from(await readOrFetch(mediaUrl));
