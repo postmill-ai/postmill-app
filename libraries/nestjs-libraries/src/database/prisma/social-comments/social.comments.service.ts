@@ -693,7 +693,9 @@ export class SocialCommentsService {
   /**
    * Durable cursor for a bot-wide comment queue. Keyed by the bot credential
    * (not the channel/integration) so every channel sharing one bot uses the same
-   * offset; hashed so the secret never lands in Redis/logs.
+   * offset; hashed so the secret never lands in Redis/logs. Under the platform
+   * app every org shares one bot (and therefore one cursor), which is why a
+   * drain dispatches comments across organizations — see `_syncQueuedComments`.
    */
   private _commentUpdateCursorKey(
     post: Post & { integration: Integration },
@@ -755,47 +757,59 @@ export class SocialCommentsService {
     }
 
     const updates = result.updates ?? [];
+    // Message ids are only unique within a chat, and one bot can be shared by
+    // many channels — including channels in other organizations. Resolve every
+    // (chat, replied-to message) pair among *Telegram* integrations only, then
+    // write each comment to its own post's organization.
+    const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
     const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
-    const targetPosts = releaseIds.length
-      ? await this._socialCommentsRepository.getPostsByReleaseIds(orgId, releaseIds)
-      : [];
+    const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
+      post.integration.providerIdentifier,
+      chatIds,
+      releaseIds
+    );
 
-    const byReleaseId = new Map<
+    const targetKey = (chatId: string, releaseId: string) =>
+      `${chatId}\u0000${releaseId}`;
+    const targets = new Map<
       string,
-      { id: string; integrationId: string | null }
+      {
+        id: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
     >();
     for (const target of targetPosts) {
-      if (target.releaseId) {
-        byReleaseId.set(target.releaseId, {
+      if (target.releaseId && target.integration?.token) {
+        targets.set(targetKey(target.integration.token, target.releaseId), {
           id: target.id,
+          organizationId: target.organizationId,
           integrationId: target.integrationId ?? null,
         });
       }
     }
-    // The post we were invoked for is always a valid target, even if the
-    // repository query did not return it (defensive: the caller already owns it).
-    if (post.releaseId) {
-      byReleaseId.set(post.releaseId, {
-        id: post.id,
-        integrationId: post.integrationId,
-      });
-    }
 
-    const affectedPostIds = new Set<string>();
+    const affectedPosts = new Map<
+      string,
+      { postId: string; organizationId: string }
+    >();
     for (const update of updates) {
-      const target = byReleaseId.get(update.postPlatformId);
+      const target = targets.get(
+        targetKey(update.chatPlatformId, update.postPlatformId)
+      );
       if (!target) {
-        // Not a Postmill post (or not in this organization) — don't fabricate a
-        // comment row, but the update has still been consumed.
+        // Not a Postmill post in that chat (or a reply to a non-post message) —
+        // don't fabricate a comment row. The update carries no Postmill data.
         continue;
       }
 
       const comment = update.comment;
+      const integrationId =
+        target.integrationId ?? post.integrationId ?? post.integration.id;
       await this._socialCommentsRepository.upsertComment({
-        organizationId: orgId,
+        organizationId: target.organizationId,
         postId: target.id,
-        integrationId:
-          target.integrationId ?? post.integrationId ?? post.integration.id,
+        integrationId,
         platformCommentId: comment.platformCommentId,
         parentPlatformCommentId: comment.parentPlatformCommentId,
         authorId: comment.author.id,
@@ -811,17 +825,23 @@ export class SocialCommentsService {
           : new Date(),
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
       });
-      affectedPostIds.add(target.id);
+      affectedPosts.set(target.id, {
+        postId: target.id,
+        organizationId: target.organizationId,
+      });
 
       try {
-        await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-          postId: target.id,
-          commentId: comment.platformCommentId,
-          content: comment.content,
-          authorName: comment.author.name,
-          integrationId:
-            target.integrationId ?? post.integrationId ?? post.integration.id,
-        });
+        await this._webhooksService.dispatchEvent(
+          target.organizationId,
+          'comment.new',
+          {
+            postId: target.id,
+            commentId: comment.platformCommentId,
+            content: comment.content,
+            authorName: comment.author.name,
+            integrationId,
+          }
+        );
       } catch {
         // best-effort webhook dispatch
       }
@@ -837,9 +857,16 @@ export class SocialCommentsService {
       }
     }
 
-    for (const postId of affectedPostIds) {
-      const count = await this._socialCommentsRepository.countComments(postId, orgId);
-      await this._postsService.updateCommentCount(postId, count, orgId);
+    for (const affected of affectedPosts.values()) {
+      const count = await this._socialCommentsRepository.countComments(
+        affected.postId,
+        affected.organizationId
+      );
+      await this._postsService.updateCommentCount(
+        affected.postId,
+        count,
+        affected.organizationId
+      );
     }
   }
 

@@ -460,8 +460,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     );
 
     return {
+      // Message ids repeat across chats, so a presence probe for this post must
+      // also match the chat the channel posts to (`accessToken` is `chat.id`).
       comments: updates
-        .filter((u) => u.postPlatformId === postId)
+        .filter(
+          (u) => u.chatPlatformId === accessToken && u.postPlatformId === postId
+        )
         .map((u) => u.comment),
     };
   }
@@ -496,12 +500,22 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     const result = updates.flatMap((u) => {
       const msg = u.message || u.channel_post;
       const replyTo = msg?.reply_to_message?.message_id;
-      if (!msg || replyTo === undefined || replyTo === null) {
+      const chatId = msg?.chat?.id;
+      if (
+        !msg ||
+        chatId === undefined ||
+        chatId === null ||
+        replyTo === undefined ||
+        replyTo === null
+      ) {
         return [];
       }
 
       return [
         {
+          // Message ids are per chat: dispatch must match (chat, message id),
+          // otherwise a reply to message 42 in another chat lands here too.
+          chatPlatformId: String(chatId),
           postPlatformId: String(replyTo),
           comment: {
             platformCommentId: String(msg.message_id),

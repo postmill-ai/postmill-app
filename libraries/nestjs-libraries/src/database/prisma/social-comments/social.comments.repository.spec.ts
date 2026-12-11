@@ -683,35 +683,66 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
-  describe('getPostsByReleaseIds', () => {
-    it('resolves org posts by platform release id for queue dispatch', async () => {
+  describe('getPostsByCommentQueueTargets', () => {
+    it('resolves posts by chat + platform release id across organizations', async () => {
       mockPost.findMany.mockResolvedValue([
-        { id: 'p1', releaseId: 'release-1', integrationId: 'i1' },
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
       ]);
 
-      const result = await repository.getPostsByReleaseIds('org1', [
-        'release-1',
-        'release-2',
-      ]);
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001', '-2002'],
+        ['42', '77'],
+      );
 
+      // Scoped to Telegram integrations for the drained chats — the same
+      // message id in another chat (or on another provider) is a different post.
       expect(mockPost.findMany).toHaveBeenCalledWith({
         where: {
-          organizationId: 'org1',
-          releaseId: { in: ['release-1', 'release-2'] },
+          releaseId: { in: ['42', '77'] },
           deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier: 'telegram',
+              token: { in: ['-1001', '-2002'] },
+              deletedAt: null,
+            },
+          },
         },
-        select: { id: true, releaseId: true, integrationId: true },
+        select: {
+          id: true,
+          releaseId: true,
+          integrationId: true,
+          organizationId: true,
+          integration: { select: { token: true } },
+        },
       });
       expect(result).toEqual([
-        { id: 'p1', releaseId: 'release-1', integrationId: 'i1' },
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
       ]);
     });
 
-    it('no-ops on an empty release id list', async () => {
-      const result = await repository.getPostsByReleaseIds('org1', []);
+    it('no-ops on an empty chat or release id list', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', [], ['42']),
+      ).toEqual([]);
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
 
       expect(mockPost.findMany).not.toHaveBeenCalled();
-      expect(result).toEqual([]);
     });
   });
 

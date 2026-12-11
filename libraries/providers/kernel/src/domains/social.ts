@@ -101,11 +101,15 @@ export interface SocialCommentsResult {
 
 /**
  * One item drained from a bot-wide update queue (Telegram Bot API `getUpdates`).
+ * `chatPlatformId` scopes the item to the chat it came from: platform message
+ * ids are only unique within a chat (Telegram message ids restart at 1 in every
+ * chat), so a bare `postPlatformId` cannot identify a post on its own.
  * `postPlatformId` is the platform id of the post message the update replies to
  * — the post's `releaseId` — so the sync service can dispatch the comment to the
  * right post instead of the one it happened to be syncing.
  */
 export interface SocialCommentUpdate {
+  chatPlatformId: string;
   postPlatformId: string;
   comment: SocialCommentDTO;
 }

@@ -277,20 +277,42 @@ export class SocialCommentsRepository {
     });
   }
 
-  // Resolve the posts a bot-wide comment queue refers to (by platform release
-  // id) so one drain can dispatch replies to every post, not just the one being
-  // synced. Scoped to the org; deleted posts are excluded.
-  getPostsByReleaseIds(orgId: string, releaseIds: string[]) {
-    if (!releaseIds.length) {
+  // Resolve the posts a bot-wide comment queue refers to. The caller drains one
+  // bot shared by every channel/org that uses it, so targets are matched by the
+  // chat the update came from plus the replied-to message id. Message ids are
+  // per chat (`postPlatformId` alone would collide across chats and across
+  // providers), and a shared bot can carry another organization's replies, so
+  // this is deliberately not scoped to one org: each comment is written with
+  // its target post's own `organizationId`.
+  getPostsByCommentQueueTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    releaseIds: string[]
+  ) {
+    if (!chatIds.length || !releaseIds.length) {
       return Promise.resolve([]);
     }
     return this._post.model.post.findMany({
       where: {
-        organizationId: orgId,
         releaseId: { in: releaseIds },
         deletedAt: null,
+        integration: {
+          is: {
+            providerIdentifier,
+            // Telegram stores `String(chat.id)` in `token` at authenticate();
+            // it is the channel the post was published to.
+            token: { in: chatIds },
+            deletedAt: null,
+          },
+        },
       },
-      select: { id: true, releaseId: true, integrationId: true },
+      select: {
+        id: true,
+        releaseId: true,
+        integrationId: true,
+        organizationId: true,
+        integration: { select: { token: true } },
+      },
     });
   }
 

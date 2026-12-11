@@ -197,10 +197,11 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 
 **Queue-backed sources** (Telegram Bot API `getUpdates`) are not per-post lists; an empty page means "no new updates", not "every stored comment was deleted". Implement `fetchCommentUpdates(id, accessToken, integration, cursor, clientInformation?)` instead of relying on per-post pagination, and set `commentsCapabilities.reconcileDeletions: false`:
 
-- Return `{ updates: { postPlatformId, comment }[], nextCursor? }` — `postPlatformId` is the post message id (the post's `releaseId`), so one drain can dispatch replies to multiple posts.
+- Return `{ updates: { chatPlatformId, postPlatformId, comment }[], nextCursor? }` — `chatPlatformId` is the chat the update came from and `postPlatformId` is the post message id (the post's `releaseId`), so one drain can dispatch replies to multiple posts. Message ids are only unique within a chat, so both are required; the service resolves a target only among the provider's integrations whose `token` is that chat (Telegram stores `String(chat.id)` at `authenticate()`).
 - The service reads the bot-wide cursor from Redis (`comments:update-cursor:<provider>:<bot hash>`), calls `fetchCommentUpdates`, persists every returned comment, and only then stores `nextCursor`. The cursor must never be returned/stored before the comments are committed: `getUpdates` deletes everything below the offset permanently.
 - The cursor is hashed from the bot credential, so channels sharing a bot share one offset. A missing cursor simply replays Telegram's pending updates; upserts are idempotent.
-- Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue.
+- A shared bot (the platform `TELEGRAM_TOKEN` app, or two orgs pasting one BYO token) also shares that cursor across organizations. Target resolution therefore crosses organizations and each comment is written with its own post's `organizationId` (webhook and comment count use it too); otherwise one org's sync would acknowledge and drop another org's replies.
+- Do not advance the cursor from a per-post sync. `fetchComments` (kept for presence-probing consumers) must not acknowledge the queue, and must match both the chat and the post message id.
 
 ## 8. Outbound HTTP and error semantics
 
