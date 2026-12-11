@@ -371,7 +371,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({
               {posting ? t('saving_ellipsis', 'Saving…') : t('save_and_post', 'Save & Post')}
             </button>
           )}
-          {type !== 'sticker' && (
+          {type !== 'sticker' && canImport && (
             <button
               onClick={handleOpenInDesigner}
               className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 transition-all flex items-center gap-[6px]"

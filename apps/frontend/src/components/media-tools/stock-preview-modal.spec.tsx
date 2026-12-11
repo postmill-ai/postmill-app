@@ -85,6 +85,7 @@ describe('StockPreviewModal — import permissions', () => {
   it('hides Save to Files and Save & Post for roles without media:create', () => {
     render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" canImport={false} />);
     expect(screen.queryByText('Save to Files')).toBeNull();
+    expect(screen.queryByText('Open in Designer')).toBeNull();
 
     cleanup();
     render(<StockPreviewModal item={iconItem('giphy') as any} type="sticker" canImport={false} />);
@@ -95,6 +96,7 @@ describe('StockPreviewModal — import permissions', () => {
   it('keeps import actions when media:create is allowed', () => {
     render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" />);
     expect(screen.getByText('Save to Files')).toBeTruthy();
+    expect(screen.getByText('Open in Designer')).toBeTruthy();
   });
 });
 
