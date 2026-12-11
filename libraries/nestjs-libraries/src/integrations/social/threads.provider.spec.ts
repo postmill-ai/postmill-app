@@ -76,6 +76,14 @@ describe('Threads - comment capabilities', () => {
       expect(result.comments[0].replyCount).toBe(1);
     });
 
+    it('never uses the reply id as the author id', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        data: [{ id: 'reply-1', text: 'Great post!', username: 'follower' }],
+      }));
+      const result = await provider.fetchComments('user-1', 'tok', 'thread-1', undefined, mockIntegration);
+      expect(result.comments[0].author.id).toBe('');
+    });
+
     it('includes cursor in URL when provided', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue(resp({ data: [], paging: {} }));
       await provider.fetchComments('user-1', 'tok', 'thread-1', 'cursor-123', mockIntegration);

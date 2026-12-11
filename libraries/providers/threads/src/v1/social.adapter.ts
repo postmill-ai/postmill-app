@@ -815,7 +815,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       const comments: SocialCommentDTO[] = (data || []).map((reply: any) => ({
         platformCommentId: reply.id,
         author: {
-          id: reply.id,
+          // Threads replies expose only the handle, never an author id; sync
+          // falls back to matching the channel profile for Threads.
+          id: '',
           name: reply.username || '',
           username: reply.username,
         },
