@@ -199,7 +199,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   },
   'tiktok': {
     analytics: true,
-    comments: true,
+    comments: false,
     firstComment: false,
     poll: false,
     video: true,
