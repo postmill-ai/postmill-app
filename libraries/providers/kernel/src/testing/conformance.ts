@@ -11,7 +11,8 @@ export interface DomainConformanceFixtures {
 }
 
 export interface DomainConformanceCheck {
-  requiredMethods?: string[];
+  /** Method names the created capability must expose (readonly so domain-owned lists pass directly). */
+  requiredMethods?: readonly string[];
   capabilityKeys?: string[];
 }
 

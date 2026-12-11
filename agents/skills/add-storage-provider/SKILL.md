@@ -63,9 +63,11 @@ settings UI lists.
 7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes
    (`ALLOWED_MIME_TYPES`, `storage-helpers.ts:84`); `writeBuffer` uses
    `STORED_ARTIFACT_ALLOWED_MIME` (line 108). Bespoke adapters must preserve equivalent gating.
-8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` calling
-   `runDomainConformance('storage', mod, { requiredMethods: [...all 10...] })` — copy
-   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`. The repo-wide
+8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` modeled on
+   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts` and call
+   `runDomainConformance('storage', mod, { requiredMethods: STORAGE_REQUIRED_METHODS })`,
+   importing the list from `@postmill-ai/provider-kernel` — never inline a copy; the kernel's
+   `src/domains/storage.ts` owns the twelve-method contract. The repo-wide
    `kernel/src/__tests__/all-providers.conformance.spec.ts` covers it once registered.
 9. **Inventory.** Update `libraries/providers/PROVIDERS_INVENTORY.md` by hand (no generator script
    exists): add the module row and bump the `storage=` count.
