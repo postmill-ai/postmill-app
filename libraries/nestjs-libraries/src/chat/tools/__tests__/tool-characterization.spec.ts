@@ -274,6 +274,7 @@ describe('agent tool characterization', () => {
     vi.mocked(fromBuffer).mockResolvedValue({ ext: 'png', mime: 'image/png' });
 
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         uploadFile: vi.fn().mockResolvedValue({
           originalname: 'upload.png',
