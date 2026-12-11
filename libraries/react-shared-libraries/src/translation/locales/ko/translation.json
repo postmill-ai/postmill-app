@@ -886,6 +886,8 @@
   "weekly": "매주",
   "never": "안 함",
   "save_failed": "저장 실패",
+  "failed_to_update_channel": "채널 업데이트 실패",
+  "failed_to_update_settings": "설정 업데이트 실패",
   "failed_to_load": "불러오기 실패",
   "try_again": "다시 시도",
   "view": "보기",

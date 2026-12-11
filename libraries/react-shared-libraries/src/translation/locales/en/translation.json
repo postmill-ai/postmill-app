@@ -896,6 +896,8 @@
   "weekly": "Weekly",
   "never": "Never",
   "save_failed": "Failed to save",
+  "failed_to_update_channel": "Failed to update channel",
+  "failed_to_update_settings": "Failed to update settings",
   "failed_to_load": "Failed to load",
   "try_again": "Try again",
   "view": "View",

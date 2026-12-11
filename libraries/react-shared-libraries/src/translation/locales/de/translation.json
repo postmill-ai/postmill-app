@@ -886,6 +886,8 @@
   "weekly": "Wöchentlich",
   "never": "Nie",
   "save_failed": "Speichern fehlgeschlagen",
+  "failed_to_update_channel": "Kanal konnte nicht aktualisiert werden",
+  "failed_to_update_settings": "Einstellungen konnten nicht aktualisiert werden",
   "failed_to_load": "Laden fehlgeschlagen",
   "try_again": "Erneut versuchen",
   "view": "Ansehen",

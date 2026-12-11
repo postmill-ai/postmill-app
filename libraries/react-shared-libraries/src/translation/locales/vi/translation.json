@@ -886,6 +886,8 @@
   "weekly": "Hằng tuần",
   "never": "Không bao giờ",
   "save_failed": "Lưu thất bại",
+  "failed_to_update_channel": "Không thể cập nhật kênh",
+  "failed_to_update_settings": "Không thể cập nhật cài đặt",
   "failed_to_load": "Tải thất bại",
   "try_again": "Thử lại",
   "view": "Xem",

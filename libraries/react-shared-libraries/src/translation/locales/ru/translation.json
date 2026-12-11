@@ -892,6 +892,8 @@
   "weekly": "Еженедельно",
   "never": "Никогда",
   "save_failed": "Не удалось сохранить",
+  "failed_to_update_channel": "Не удалось обновить канал",
+  "failed_to_update_settings": "Не удалось обновить настройки",
   "failed_to_load": "Не удалось загрузить",
   "try_again": "Повторить попытку",
   "view": "Просмотр",

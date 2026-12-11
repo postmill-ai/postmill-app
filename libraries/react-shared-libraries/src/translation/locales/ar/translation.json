@@ -898,6 +898,8 @@
   "weekly": "أسبوعي",
   "never": "أبدًا",
   "save_failed": "فشل الحفظ",
+  "failed_to_update_channel": "فشل تحديث القناة",
+  "failed_to_update_settings": "فشل تحديث الإعدادات",
   "failed_to_load": "فشل التحميل",
   "try_again": "حاول مرة أخرى",
   "view": "عرض",

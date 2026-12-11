@@ -889,6 +889,8 @@
   "weekly": "Semanal",
   "never": "Nunca",
   "save_failed": "Error al guardar",
+  "failed_to_update_channel": "Error al actualizar el canal",
+  "failed_to_update_settings": "Error al actualizar la configuración",
   "failed_to_load": "Error al cargar",
   "try_again": "Intentar de nuevo",
   "view": "Ver",

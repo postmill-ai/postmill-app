@@ -886,6 +886,8 @@
   "weekly": "Wekelijks",
   "never": "Nooit",
   "save_failed": "Opslaan mislukt",
+  "failed_to_update_channel": "Kanaal bijwerken mislukt",
+  "failed_to_update_settings": "Instellingen bijwerken mislukt",
   "failed_to_load": "Laden mislukt",
   "try_again": "Opnieuw proberen",
   "view": "Bekijken",

@@ -25,22 +25,48 @@ export const BotPicture: FC<{
   const toast = useToaster();
   const [nick, setNickname] = useState(integration.name);
   const [picture, setPicture] = useState(integration.picture || '/no-picture.jpg');
+  const [saving, setSaving] = useState(false);
   const fetch = useFetch();
   const submitForm: FormEventHandler<HTMLFormElement> = useCallback(
     async (e) => {
       e.preventDefault();
-      await fetch(`/integrations/${integration.id}/nickname`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: nick,
-          picture,
-        }),
-      });
+      if (saving) {
+        return;
+      }
+      setSaving(true);
+      let res: Response;
+      try {
+        res = await fetch(`/integrations/${integration.id}/nickname`, {
+          method: 'POST',
+          body: JSON.stringify({
+            name: nick,
+            picture,
+          }),
+        });
+      } catch {
+        toast.show(
+          t('failed_to_update_channel', 'Failed to update channel'),
+          'warning'
+        );
+        setSaving(false);
+        return;
+      }
+      if (!res.ok) {
+        // The shared fetch resolves on 4xx/5xx — report the failure, keep the
+        // dialog and the user's edits, and don't refetch stale server data.
+        toast.show(
+          (await res.json().catch(() => null))?.message ||
+            t('failed_to_update_channel', 'Failed to update channel'),
+          'warning'
+        );
+        setSaving(false);
+        return;
+      }
       mutate();
       toast.show(t('updated', 'Updated'), 'success');
       modal.closeAll();
     },
-    [nick, picture, mutate, integration.id, fetch, modal, t, toast]
+    [saving, nick, picture, mutate, integration.id, fetch, modal, t, toast]
   );
   const picturePicker = useMediaPicker({
     title: t('profile_picture', 'Profile picture'),
@@ -101,7 +127,9 @@ export const BotPicture: FC<{
           )}
 
           <div className="mt-[50px]">
-            <Button type="submit">{t('save', 'Save')}</Button>
+            <Button type="submit" loading={saving} disabled={saving}>
+              {t('save', 'Save')}
+            </Button>
           </div>
         </form>
       </div>

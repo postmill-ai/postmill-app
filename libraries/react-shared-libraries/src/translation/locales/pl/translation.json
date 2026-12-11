@@ -894,6 +894,8 @@
   "weekly": "Co tydzień",
   "never": "Nigdy",
   "save_failed": "Nie udało się zapisać",
+  "failed_to_update_channel": "Nie udało się zaktualizować kanału",
+  "failed_to_update_settings": "Nie udało się zaktualizować ustawień",
   "failed_to_load": "Nie udało się wczytać",
   "try_again": "Spróbuj ponownie",
   "view": "Wyświetl",
