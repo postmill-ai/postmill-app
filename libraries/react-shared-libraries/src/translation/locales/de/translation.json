@@ -687,6 +687,7 @@
   "billing_hosted_description": "Du wirst zu {{provider}} weitergeleitet, um das Abonnement zu bestätigen, und danach hierher zurückgebracht.",
   "billing_continue_with_provider": "Weiter mit {{provider}}",
   "billing_native_only": "Abonnements für diese Installation werden über den App Store verwaltet.",
+  "billing_managed_by_admin": "Wird von deinem Administrator verwaltet",
   "billing_managed_by_store": "Dein Abonnement wird über den App Store auf deinem Telefon verwaltet.",
   "billing_manage_in_store": "Abonnement verwalten",
   "billing_resubscribe_after_end": "Du kannst erneut abonnieren, sobald der aktuelle Zeitraum endet.",

@@ -690,6 +690,7 @@
   "billing_hosted_description": "Te llevaremos a {{provider}} para aprobar la suscripción y luego volverás aquí.",
   "billing_continue_with_provider": "Continuar con {{provider}}",
   "billing_native_only": "Las suscripciones de esta instalación se gestionan desde la tienda de aplicaciones móvil.",
+  "billing_managed_by_admin": "Gestionado por tu administrador",
   "billing_managed_by_store": "Tu suscripción se gestiona desde la tienda de aplicaciones de tu teléfono.",
   "billing_manage_in_store": "Gestionar suscripción",
   "billing_resubscribe_after_end": "Podrás suscribirte de nuevo cuando termine el periodo actual.",

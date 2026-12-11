@@ -693,6 +693,7 @@
   "billing_hosted_description": "Вы перейдёте на {{provider}}, чтобы подтвердить подписку, а затем вернётесь сюда.",
   "billing_continue_with_provider": "Продолжить с {{provider}}",
   "billing_native_only": "Подписки в этой установке управляются через магазин мобильных приложений.",
+  "billing_managed_by_admin": "Управляется вашим администратором",
   "billing_managed_by_store": "Ваша подписка управляется через магазин приложений на телефоне.",
   "billing_manage_in_store": "Управлять подпиской",
   "billing_resubscribe_after_end": "Вы сможете оформить подписку снова после окончания текущего периода.",
