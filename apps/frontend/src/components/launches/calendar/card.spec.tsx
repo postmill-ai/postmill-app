@@ -535,6 +535,35 @@ describe('CalendarItem card layout (C2)', () => {
       ]);
     });
 
+    it('numbers per-destination links for a multi-channel Farcaster post', () => {
+      const releaseURL =
+        'https://warpcast.com/alice/0xaaa,https://warpcast.com/alice/0xbbb';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'wrapcast',
+              picture: '/wrapcast.jpg',
+              name: 'Farcaster',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Wrapcast/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://warpcast.com/alice/0xaaa',
+        'https://warpcast.com/alice/0xbbb',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Wrapcast (1)',
+        'View on Wrapcast (2)',
+      ]);
+    });
+
     it('offers duplicate and Postmill-only removal instead of full editing', () => {
       render(<CalendarItem {...baseProps()} />);
       fireEvent.click(screen.getByLabelText('Post actions'));

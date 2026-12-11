@@ -27,11 +27,6 @@ export const releaseUrlDestinationLabel = (url: string): string | null => {
       const subreddit = pathname.match(/^\/r\/([^/]+)/i)?.[1];
       if (subreddit) return `r/${decodeURIComponent(subreddit)}`;
     }
-
-    if (host === 'warpcast.com' || host.endsWith('.warpcast.com')) {
-      const username = pathname.match(/^\/([^/]+)\/[^/]+/)?.[1];
-      if (username) return `@${decodeURIComponent(username)}`;
-    }
   } catch {
     // Not a valid absolute URL.
   }
