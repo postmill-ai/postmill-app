@@ -49,11 +49,12 @@ Telegram `from.is_bot`, Matrix own sender) or notify→reply loops occur.
 > below — one app/bot serves all orgs, inbound routed per org.
 
 > **Telegram comms never shares a posting-channel bot.** `setWebhook` and `getUpdates` are
-> mutually exclusive per bot, so `CommsConfigService` rejects a chat token that matches a
-> Telegram channel bot token used by **any** org (400 `telegram_bot_in_use_by_channel`), and
+> mutually exclusive per bot, so `CommsConfigService` rejects a chat token that any org uses
+> as a Telegram channel bot (400 `telegram_bot_in_use_by_channel`), and
 > `OrgProviderConfigService` rejects a channel bot token that any org's comms config uses
 > (400 `telegram_bot_in_use_by_comms`). Both saves are refused with a translated message in
-> their settings dialog. Legacy rows that already share one are flagged
+> their settings dialog. Two posting channels may share a bot; only channel-vs-comms reuse is
+> refused. Legacy rows that already share one are flagged
 > (`webhookRegistered: false` + reconnect error) and healed: the service calls
 > `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
 > detaches a stale webhook on the polled bot before retrying `getUpdates` — but only when that

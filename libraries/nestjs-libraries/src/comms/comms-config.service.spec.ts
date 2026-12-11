@@ -105,8 +105,8 @@ describe('CommsConfigService', () => {
       getDecryptedConfigs: vi.fn().mockResolvedValue([]),
     };
     telegramBotConflicts = {
-      isTelegramChannelBotTokenUsedByComms: vi.fn().mockResolvedValue(false),
-      isTelegramCommsBotTokenUsedByChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramComms: vi.fn().mockResolvedValue(false),
     };
     const encryption = {
       encrypt: vi.fn((value: string) => `enc:${value}`),
@@ -264,7 +264,7 @@ describe('CommsConfigService', () => {
     });
 
     it("rejects a chat token that another org uses as a channel bot", async () => {
-      telegramBotConflicts.isTelegramChannelBotTokenUsedByComms.mockResolvedValue(true);
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
 
       const error = await service
         .upsert(ORG, 'telegram', { credentials: { botToken: 'other-org-bot' } })
@@ -284,7 +284,7 @@ describe('CommsConfigService', () => {
       });
 
       expect(
-        telegramBotConflicts.isTelegramChannelBotTokenUsedByComms,
+        telegramBotConflicts.isTokenUsedByAnyTelegramChannel,
       ).toHaveBeenCalledWith('fresh-chat-bot');
       expect(repository.upsert).toHaveBeenCalled();
     });
@@ -620,7 +620,7 @@ describe('CommsConfigService', () => {
 
     it('refuses the platform bot token when any org uses it for a channel', async () => {
       process.env.TELEGRAM_TOKEN = 'tg-1';
-      telegramBotConflicts.isTelegramChannelBotTokenUsedByComms.mockResolvedValue(true);
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
 
       const error = await service
         .platformConnect(ORG, 'telegram')

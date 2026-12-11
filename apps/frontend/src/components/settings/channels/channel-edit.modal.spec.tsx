@@ -472,7 +472,7 @@ describe('ChannelConfigForm token connect', () => {
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
-        'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.',
+        'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.',
         'warning'
       )
     );

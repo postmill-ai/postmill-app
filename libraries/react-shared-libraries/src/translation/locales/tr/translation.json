@@ -8460,5 +8460,5 @@
   "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
   "telegram_bot_webhook_conflict": "Bu bot zaten başka bir çalışma alanında veya dağıtımda sohbet mesajları alıyor. Telegram bir botun ya sohbet güncellemelerini almasına ya da bir kanala gönderi paylaşmasına izin verir, ikisine birden değil. Bu kanal için @BotFather ile ayrı bir bot oluşturun.",
   "telegram_bot_in_use_by_channel": "Bu bot zaten başka bir çalışma alanında veya dağıtımda gönderi kanalı olarak bağlı. Sohbetin kendi botuna ihtiyacı var. Sohbet için @BotFather ile ayrı bir bot oluşturun.",
-  "telegram_bot_in_use_by_comms": "Bu bot zaten başka bir çalışma alanında veya dağıtımda sohbet sunuyor. Bu kanalın kendi botuna ihtiyacı var. Bu kanal için @BotFather ile ayrı bir bot oluşturun."
+  "telegram_bot_in_use_by_comms": "Bu bot zaten bu çalışma alanında veya başka bir çalışma alanında sohbet mesajları alıyor. Bu kanalın kendi botuna ihtiyacı var. Bu kanal için @BotFather ile ayrı bir bot oluşturun."
 }

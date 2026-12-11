@@ -30,8 +30,8 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       invalidate: vi.fn(),
     } as any;
     telegramBotConflicts = {
-      isTelegramChannelBotTokenUsedByComms: vi.fn().mockResolvedValue(false),
-      isTelegramCommsBotTokenUsedByChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramComms: vi.fn().mockResolvedValue(false),
     };
     service = new OrgProviderConfigService(
       repository,
@@ -404,7 +404,7 @@ describe('OrgProviderConfigService audit (F2c)', () => {
   // installation. A new channel bot token must not match any org's chat bot.
   describe('Telegram cross-purpose conflict guard', () => {
     it('rejects a channel bot token that any org uses for chat', async () => {
-      telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel.mockResolvedValue(true);
+      telegramBotConflicts.isTokenUsedByAnyTelegramComms.mockResolvedValue(true);
 
       const error = await service
         .createConfig('o1', {
@@ -426,7 +426,7 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       repository.getById.mockResolvedValue(
         baseRow({ identifier: 'telegram', clientId: 'enc:old-bot' })
       );
-      telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel.mockResolvedValue(true);
+      telegramBotConflicts.isTokenUsedByAnyTelegramComms.mockResolvedValue(true);
 
       const error = await service
         .updateConfig('o1', 'cfg1', { clientId: 'chat-bot' }, 'u1')
@@ -452,7 +452,7 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       });
 
       expect(
-        telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel,
+        telegramBotConflicts.isTokenUsedByAnyTelegramComms,
       ).toHaveBeenCalledWith('fresh-bot');
       expect(repository.create).toHaveBeenCalled();
     });
@@ -468,7 +468,7 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       });
 
       expect(
-        telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel,
+        telegramBotConflicts.isTokenUsedByAnyTelegramComms,
       ).not.toHaveBeenCalled();
     });
   });

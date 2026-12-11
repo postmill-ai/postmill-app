@@ -51,7 +51,7 @@ type WritableConfig = {
 // both. A token used for chat by any org must not become a channel bot here,
 // or that org's chat silently stops. The settings dialog translates the code.
 const TELEGRAM_BOT_IN_USE_BY_COMMS_ERROR =
-  'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.';
+  'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.';
 
 @Injectable()
 export class OrgProviderConfigService {
@@ -197,7 +197,7 @@ export class OrgProviderConfigService {
     const token = clientId?.trim();
     if (identifier !== 'telegram' || !token) return;
     if (
-      await this._telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel(token)
+      await this._telegramBotConflicts.isTokenUsedByAnyTelegramComms(token)
     ) {
       throw new BadRequestException({
         code: 'telegram_bot_in_use_by_comms',

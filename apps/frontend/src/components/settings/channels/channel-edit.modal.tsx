@@ -333,7 +333,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         errBody.code === 'telegram_bot_in_use_by_comms'
           ? t(
               'telegram_bot_in_use_by_comms',
-              'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.'
+              'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.'
             )
           : errBody.message || t('channel_save_failed', 'Failed to save channel'),
         'warning'
