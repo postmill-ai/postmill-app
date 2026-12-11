@@ -25,6 +25,23 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+// KAN-948: a stale PUBLISHING row without a release id may or may not have been
+// accepted by the provider (the run can die between `post-social` and
+// `update-post`). Never re-queue it automatically — surface it to an operator.
+export const STALE_PUBLISHING_REVIEW_MESSAGE =
+  'Publish outcome unknown: the publish run ended after claiming this post. Verify the channel before rescheduling.';
+
+export interface StalePublishingFlag {
+  id: string;
+  organizationId: string;
+  integrationName: string;
+}
+
+export interface StalePublishingRecovery {
+  reset: number;
+  flagged: StalePublishingFlag[];
+}
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -820,7 +837,15 @@ export class PostsRepository {
   // returns the affected row count — the worker aborts the run when count === 0 so a
   // recovery enqueue racing a live run (or a "post now" during sleep) can't double-post.
   // D2: org-scoped so a leaked id cannot claim another tenant's post.
-  async claimForPublish(id: string, orgId: string): Promise<number> {
+  // KAN-948: the claim and its durable marker are one atomic write. A recovery
+  // sweep that later finds this row stale can tell it was at least claimed and
+  // refuses to put it back on the automatic publish path. `publishAttemptedAt`
+  // is cleared so an attempt stamp from an earlier cycle cannot carry over.
+  async claimForPublish(
+    id: string,
+    orgId: string,
+    runId?: string
+  ): Promise<number> {
     const { count } = await this._post.model.post.updateMany({
       where: {
         id,
@@ -832,7 +857,24 @@ export class PostsRepository {
         publishDate: { not: null },
         integrationId: { not: null },
       },
-      data: { state: 'PUBLISHING' },
+      data: {
+        state: 'PUBLISHING',
+        publishClaimedAt: new Date(),
+        publishAttemptedAt: null,
+        ...(runId ? { publishRunId: runId } : {}),
+      },
+    });
+    return count;
+  }
+
+  // KAN-948: stamp the row immediately before the provider call. The stamp has
+  // to happen at the attempt, not at the claim: a run can die during
+  // `get-posts-list`, a pause check or a token refresh without ever reaching the
+  // provider, and that row is safe to re-queue.
+  async markPublishAttempt(id: string, orgId: string): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: { id, organizationId: orgId, state: 'PUBLISHING' },
+      data: { publishAttemptedAt: new Date() },
     });
     return count;
   }
@@ -851,24 +893,90 @@ export class PostsRepository {
   // 0.7 follow-up: recover posts orphaned in PUBLISHING by a terminal Inngest run
   // loss *after* the atomic claim (the claim moves QUEUE -> PUBLISHING, but if the
   // run then dies unrecoverably the row is stuck: the missing-post finder only
-  // matches QUEUE). Reset stale PUBLISHING rows (same >3h grace / 2-day floor as the
-  // finder) back to QUEUE so the finder re-enqueues them; the atomic claim on the
-  // re-run — plus the `post/cancel` the recovery sends first — keeps it
-  // double-publish-safe if the original run were somehow still alive.
-  async resetStalePublishingToQueue(): Promise<number> {
-    const { count } = await this._post.model.post.updateMany({
-      where: {
-        state: 'PUBLISHING',
+  // matches QUEUE).
+  //
+  // KAN-948: neither the atomic claim nor a release id is proof the current run
+  // never published. A run can publish, then lose both `update-post` and
+  // `mark-error` (e.g. a long DB outage), leaving the row PUBLISHING with a stale
+  // release id from an earlier cycle. Re-queueing that row republishes it.
+  //
+  // Staleness is measured from the claim, not `publishDate`: a recovery-enqueued
+  // run already has an old `publishDate`, and using it would flag every live run
+  // at the next hourly sweep. The 2-day `publishDate` floor stays.
+  //
+  // Partition:
+  //   - claimed but never attempted (publishClaimedAt set, publishAttemptedAt
+  //     null) -> reset to QUEUE so the finder retries
+  //   - attempted or unstamped (no claim marker at all, e.g. rows already
+  //     PUBLISHING at deploy) -> outcome unknown; flag ERROR for review
+  // The flagging pass moves the row out of PUBLISHING, so it is idempotent.
+  async recoverStalePublishing(): Promise<StalePublishingRecovery> {
+    const staleWhere = (ids?: string[]) => {
+      const now = dayjs.utc();
+      return {
+        ...(ids ? { id: { in: ids } } : {}),
+        state: 'PUBLISHING' as const,
         deletedAt: null,
         integrationId: { not: null },
-        publishDate: {
-          gte: dayjs.utc().subtract(2, 'day').toDate(),
-          lt: dayjs.utc().subtract(3, 'hour').toDate(),
-        },
+        publishDate: { gte: now.subtract(2, 'day').toDate() },
+        OR: [
+          { publishClaimedAt: null },
+          { publishClaimedAt: { lt: now.subtract(3, 'hour').toDate() } },
+        ],
+      };
+    };
+
+    const stale = await this._post.model.post.findMany({
+      where: staleWhere(),
+      select: {
+        id: true,
+        organizationId: true,
+        publishClaimedAt: true,
+        publishAttemptedAt: true,
+        integration: { select: { name: true } },
       },
-      data: { state: 'QUEUE' },
     });
-    return count;
+
+    const resetIds: string[] = [];
+    const flagRows: StalePublishingFlag[] = [];
+
+    for (const post of stale) {
+      if (post.publishClaimedAt && !post.publishAttemptedAt) {
+        resetIds.push(post.id);
+      } else {
+        flagRows.push({
+          id: post.id,
+          organizationId: post.organizationId,
+          integrationName: post.integration?.name ?? '',
+        });
+      }
+    }
+
+    // Scope every write to the stale state/window again: a live run may have
+    // completed between the read above and these writes.
+    let reset = 0;
+    if (resetIds.length) {
+      ({ count: reset } = await this._post.model.post.updateMany({
+        where: { ...staleWhere(resetIds), publishAttemptedAt: null },
+        data: { state: 'QUEUE' },
+      }));
+    }
+
+    // Flag one row at a time and report only rows this pass actually moved.
+    // A live run can write PUBLISHED between the read and the write; that row
+    // must not be sent `post/cancel` (it would kill the run's publish tail).
+    const flagged: StalePublishingFlag[] = [];
+    for (const row of flagRows) {
+      const { count } = await this._post.model.post.updateMany({
+        where: staleWhere([row.id]),
+        data: { state: 'ERROR', error: STALE_PUBLISHING_REVIEW_MESSAGE },
+      });
+      if (count === 1) {
+        flagged.push(row);
+      }
+    }
+
+    return { reset, flagged };
   }
 
   private _redactSensitive(value: string): string {

@@ -147,9 +147,10 @@ export class PostsService {
     return this._postRepository.searchForMissingThreeHoursPosts();
   }
 
-  // 0.7 follow-up: recover posts orphaned in the PUBLISHING claim (see repository).
-  resetStalePublishingToQueue() {
-    return this._postRepository.resetStalePublishingToQueue();
+  // 0.7 follow-up + KAN-948: recover posts orphaned in the PUBLISHING claim
+  // without re-queueing ones that may already have published (see repository).
+  recoverStalePublishing() {
+    return this._postRepository.recoverStalePublishing();
   }
 
   updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
