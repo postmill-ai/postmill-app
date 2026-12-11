@@ -54,7 +54,7 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 }, new Map<string, number>());
 
 const runPostPublish = (postActivity: PostActivity) =>
-  async ({ step, event }: any) => {
+  async ({ step, event, logger = console }: any) => {
     const {
       postId,
       organizationId,
@@ -226,6 +226,9 @@ const runPostPublish = (postActivity: PostActivity) =>
     postItems: for (let i = 0; i < postsList.length; i++) {
       const before = postsResults.length;
 
+      // Publish only. Once this succeeds the provider has accepted the post, so
+      // a later bookkeeping failure must never be reported as a publish failure
+      // (KAN-938). `update-post` and `notify-published` live outside this try.
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
           if (i === 0) {
@@ -267,26 +270,6 @@ const runPostPublish = (postActivity: PostActivity) =>
               return;
             }
             postsResults.push(...result);
-          }
-
-          await step.run('update-post', () =>
-            postActivity.updatePost(
-              postsList[i].id,
-              postsResults[i].postId,
-              postsResults[i].releaseURL,
-              organizationId
-            )
-          );
-
-          if (i === 0) {
-            await step.run('notify-published', () =>
-              postActivity.notifyPostPublished(
-                post.integration.organizationId,
-                capitalize(post.integration.providerIdentifier),
-                postsResults[0].releaseURL,
-                post.id
-              )
-            );
           }
 
           break;
@@ -367,6 +350,50 @@ const runPostPublish = (postActivity: PostActivity) =>
 
       if (postsResults.length === before) {
         return;
+      }
+
+      // KAN-938 — the provider accepted the post; persist the live state and
+      // release id. This is NOT part of the publish try: if the write fails, the
+      // function must retry (post-social/post-comment are memoized, so nothing is
+      // published twice) instead of flipping the live post to ERROR.
+      try {
+        await step.run('update-post', () =>
+          postActivity.updatePost(
+            postsList[i].id,
+            postsResults[i].postId,
+            postsResults[i].releaseURL,
+            organizationId
+          )
+        );
+      } catch (err) {
+        logger.error?.(
+          `Post ${post.id} was published but its release id could not be recorded; retrying: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        throw err;
+      }
+
+      if (i === 0) {
+        // KAN-938 — a published notification is a side effect, never a publish
+        // outcome. A failure here is logged and swallowed so the live post stays
+        // PUBLISHED and the user never receives a false "post failed".
+        try {
+          await step.run('notify-published', () =>
+            postActivity.notifyPostPublished(
+              post.integration.organizationId,
+              capitalize(post.integration.providerIdentifier),
+              postsResults[0].releaseURL,
+              post.id
+            )
+          );
+        } catch (err) {
+          logger.warn?.(
+            `Post ${post.id} was published but the published notification failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
       }
     }
 

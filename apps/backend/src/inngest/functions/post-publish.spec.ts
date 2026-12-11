@@ -352,6 +352,27 @@ describe('runPostPublish handler', () => {
     expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
   });
 
+  it('KAN-938 — a genuine publish failure still marks the post ERROR and notifies', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error('provider rejected');
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      expect.any(Error),
+      expect.any(Array)
+    );
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
   it('2.4 — send-webhooks receives the internal post id, not the platform release id', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
@@ -363,6 +384,53 @@ describe('runPostPublish handler', () => {
       'org-1',
       'int-1'
     );
+  });
+
+  it('KAN-938 — a notify-published failure after publishing keeps the post PUBLISHED and sends no failure notification', async () => {
+    let state = 'QUEUE';
+    const activity = makeActivity({
+      updatePost: vi.fn(async () => {
+        state = 'PUBLISHED';
+      }),
+      notifyPostPublished: vi.fn(async () => {
+        throw new Error('event api unavailable');
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    // post-social + update-post completed; only the side-effect notification failed
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledTimes(1);
+    expect(state).toBe('PUBLISHED');
+    expect(
+      activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
+    ).toBe(false);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    // the live root still gets its post-loop side effects
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-938 — an update-post failure is retried by the run and never marks the live post ERROR', async () => {
+    const activity = makeActivity({
+      updatePost: vi.fn(async () => {
+        throw new Error('db unavailable');
+      }),
+    });
+    const handler = getHandler(activity);
+
+    // Surfacing the error lets Inngest retry; post-social is memoized so this
+    // cannot publish the post twice.
+    await expect(
+      handler({ step: makeStep(), event: runEvent() })
+    ).rejects.toThrow('db unavailable');
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(
+      activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
+    ).toBe(false);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
   });
 
   it('4.4c — a duplicate event on a PUBLISHED post returns without marking ERROR', async () => {
