@@ -56,17 +56,12 @@ export const SlackChannelSelect: FC<{
       setError(
         err instanceof IntegrationFunctionError
           ? err
-          : new IntegrationFunctionError(
-              t(
-                'slack_channels_load_failed',
-                'Could not load Slack channels. Please try again.'
-              )
-            )
+          : new IntegrationFunctionError('Failed to fetch')
       );
     } finally {
       setLoading(false);
     }
-  }, [get, t]);
+  }, [get]);
 
   useEffect(() => {
     load();
@@ -79,6 +74,8 @@ export const SlackChannelSelect: FC<{
     reconnectChannel({
       id: integration.id,
       providerIdentifier: integration.identifier,
+      providerConfigId: (integration as { providerConfigId?: string | null })
+        .providerConfigId,
     });
   }, [integration, reconnectChannel]);
 
@@ -88,7 +85,14 @@ export const SlackChannelSelect: FC<{
         role="alert"
         className="rounded-[8px] border border-newTableBorder bg-newTableHeader p-[10px]"
       >
-        <p className="text-[12px] text-dangerText">{error.message}</p>
+        <p className="text-[12px] text-dangerText">
+          {error.reason === 'provider' && error.detail
+            ? error.detail
+            : t(
+                'slack_channels_load_failed',
+                'Could not load Slack channels. Please try again.'
+              )}
+        </p>
         <div className="mt-[8px] flex flex-wrap gap-[8px]">
           <Button size="compact" secondary onClick={load} loading={loading}>
             {t('try_again', 'Try again')}

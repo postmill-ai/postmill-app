@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FormProvider, useForm } from 'react-hook-form';
 
@@ -7,7 +7,11 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   reconnectChannel: vi.fn(),
   reconnectingChannelId: null as string | null,
-  integration: { id: 'int-1', identifier: 'slack' },
+  integration: {
+    id: 'int-1',
+    identifier: 'slack',
+    providerConfigId: 'config-1',
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -49,6 +53,7 @@ vi.mock(
   })
 );
 
+import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
 import { SlackChannelSelect } from './slack.channel.select';
 
 const errorResponse = (body: unknown) => ({
@@ -127,7 +132,7 @@ describe('SlackChannelSelect', () => {
     renderPicker();
 
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'The connection to Slack needs to be reconnected.'
+      'Could not load Slack channels. Please try again.'
     );
 
     fireEvent.click(
@@ -137,6 +142,7 @@ describe('SlackChannelSelect', () => {
     expect(mocks.reconnectChannel).toHaveBeenCalledWith({
       id: 'int-1',
       providerIdentifier: 'slack',
+      providerConfigId: 'config-1',
     });
   });
 
@@ -151,5 +157,26 @@ describe('SlackChannelSelect', () => {
     expect(
       screen.getByRole('button', { name: 'Try again' })
     ).toBeTruthy();
+  });
+
+  it('keeps the stable fetch message and carries the server detail', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      status: 502,
+      json: vi.fn().mockResolvedValue({
+        error: 'TOOL_CALL_FAILED',
+        reason: 'unknown',
+        message: 'Could not reach Slack. Try again.',
+        retryable: true,
+      }),
+    });
+
+    const { result } = renderHook(() => useCustomProviderFunction());
+
+    await expect(result.current.get('channels')).rejects.toMatchObject({
+      message: 'Failed to fetch',
+      reason: 'unknown',
+      detail: 'Could not reach Slack. Try again.',
+      status: 502,
+    });
   });
 });

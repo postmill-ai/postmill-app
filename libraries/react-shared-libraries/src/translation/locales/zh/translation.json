@@ -4844,6 +4844,7 @@
   "select_type": "选择类型",
   "select_channel": "选择频道",
   "select_template": "选择模板",
+  "slack_channels_load_failed": "无法加载 Slack 频道。请重试。",
   "select_list": "选择列表",
   "select_board": "选择看板",
   "select_forum": "选择论坛",

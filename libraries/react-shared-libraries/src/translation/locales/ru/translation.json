@@ -4860,6 +4860,7 @@
   "select_type": "Выберите тип",
   "select_channel": "Выберите канал",
   "select_template": "Выберите шаблон",
+  "slack_channels_load_failed": "Не удалось загрузить каналы Slack. Попробуйте еще раз.",
   "select_list": "Выберите список",
   "select_board": "Выберите доску",
   "select_forum": "Выберите форум",
