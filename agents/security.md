@@ -435,10 +435,15 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
   a user clicking Connect copies those credentials into the org's encrypted
   `CommsProviderConfig.credentials` and enables the row
-  (`CommsConfigService.platformConnect`, `comms-config.service.ts:345-454`; Slack OAuth
-  callback `:488-535`). Resolution then reads that persisted per-org row. Without the
-  user action nothing is copied, comms never resolves env credentials per request, and
-  AI, short-link, and other domains still get no env fallback.
+  (`CommsConfigService.platformConnect` and
+  `CommsConfigService.handleSlackOAuthCallback` in
+  `libraries/nestjs-libraries/src/comms/comms-config.service.ts`). Resolution then
+  reads that persisted per-org row. Without the user action nothing is copied.
+  Org-scoped comms resolution (outbound delivery, the per-org token webhook) reads
+  only the persisted row and never falls back to env. The shared platform webhook
+  (`CommsPlatformWebhookService.handle`) uses the env credentials per request only to
+  verify inbound signatures, under `orgId: 'platform'`. AI, short-link, and other
+  domains still get no env fallback.
 - CI guard: `tools/security/check-provider-credentials.mjs` scans the
   `libraries/nestjs-libraries/src/integrations/social` shims, the shared social
   base classes in `libraries/providers/kernel/src/domains/social-families`, and
