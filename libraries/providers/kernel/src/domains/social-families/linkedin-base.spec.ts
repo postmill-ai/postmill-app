@@ -25,17 +25,22 @@ describe('LinkedinProvider.fetchComments', () => {
 });
 
 describe('LinkedinProvider.comment', () => {
-  const postId = 'urn:li:post:abc';
+  const postId = 'urn:li:share:abc';
+  const topLevel = 'urn:li:comment:(urn:li:activity:999,comment-1)';
   const post = [{ id: 'local-1', message: 'follow-up', settings: {} }] as any;
+  const commentResponse = (id: string) =>
+    new Response(JSON.stringify({}), {
+      status: 201,
+      headers: { 'x-restli-id': id },
+    });
+  const commentsUrl = (urn: string) =>
+    `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(urn)}/comments`;
 
   it('creates a top-level comment for the first follow-up', async () => {
     const provider = new LinkedinProvider();
-    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'x-restli-id': 'comment-1' },
-      }),
-    );
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(commentResponse('comment-1'));
 
     const [response] = await provider.comment(
       'person-1',
@@ -46,20 +51,22 @@ describe('LinkedinProvider.comment', () => {
       {} as any,
     );
 
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(commentsUrl(postId));
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.object).toBe(postId);
     expect(body.parentComment).toBeUndefined();
     expect(response.postId).toBe('comment-1');
   });
 
-  it('replies to the previous comment with its composite URN', async () => {
+  it('replies to the URN LinkedIn reports for the previous top-level comment', async () => {
     const provider = new LinkedinProvider();
-    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'x-restli-id': 'comment-2' },
-      }),
-    );
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ commentUrn: topLevel }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(commentResponse('comment-2'));
 
     const [response] = await provider.comment(
       'person-1',
@@ -70,11 +77,66 @@ describe('LinkedinProvider.comment', () => {
       {} as any,
     );
 
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-    expect(body.object).toBe(postId);
-    expect(body.parentComment).toBe(
-      'urn:li:comment:(urn:li:post:abc,comment-1)',
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `${commentsUrl(postId)}/comment-1`,
     );
+    expect(fetchMock.mock.calls[1][0]).toBe(commentsUrl(topLevel));
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+    expect(body.object).toBe(postId);
+    expect(body.parentComment).toBe(topLevel);
+    expect(response.postId).toBe('comment-2');
+  });
+
+  it('replies to the top-level comment when the previous follow-up is a reply', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            commentUrn: 'urn:li:comment:(urn:li:activity:999,comment-2)',
+            parentComment: topLevel,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(commentResponse('comment-3'));
+
+    const [response] = await provider.comment(
+      'person-1',
+      postId,
+      'comment-2',
+      'token',
+      post,
+      {} as any,
+    );
+
+    expect(fetchMock.mock.calls[1][0]).toBe(commentsUrl(topLevel));
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+    expect(body.parentComment).toBe(topLevel);
+    expect(response.postId).toBe('comment-3');
+  });
+
+  it('falls back to a top-level comment when the previous comment cannot be read', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockRejectedValueOnce(new Error('not found'))
+      .mockResolvedValueOnce(commentResponse('comment-2'));
+
+    const [response] = await provider.comment(
+      'person-1',
+      postId,
+      'comment-1',
+      'token',
+      post,
+      {} as any,
+    );
+
+    expect(fetchMock.mock.calls[1][0]).toBe(commentsUrl(postId));
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+    expect(body.object).toBe(postId);
+    expect(body.parentComment).toBeUndefined();
     expect(response.postId).toBe('comment-2');
   });
 });
