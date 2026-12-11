@@ -751,7 +751,11 @@ describe('discounts, add-ons, charges', () => {
 
     await adapter.cancelAddons('cus_1');
 
-    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all' });
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({
+      customer: 'cus_1',
+      status: 'all',
+      limit: 100,
+    });
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_active');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_past_due');
@@ -770,6 +774,79 @@ describe('discounts, add-ons, charges', () => {
 
     await expect(adapter.cancelAddons('cus_1')).resolves.toBeUndefined();
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('pages past the first 10 subscriptions so a live add-on on page 2 is counted and cancelled (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_old_${i}`,
+      status: 'canceled',
+      metadata: { addon: 'storage' },
+      items: { data: [{ quantity: 1 }] },
+    }));
+    const liveAddon = {
+      id: 'sub_live_addon',
+      status: 'active',
+      metadata: { addon: 'channels' },
+      items: { data: [{ quantity: 3 }] },
+    };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) => {
+      if (params.status === 'trialing') {
+        return { data: [], has_more: false };
+      }
+      return params.starting_after
+        ? { data: [liveAddon], has_more: false }
+        : { data: terminalPage, has_more: true };
+    });
+
+    // The only live add-on is on page 2; the first page is full of terminal rows.
+    expect(await adapter.listAddonQuantities('cus_1')).toEqual({ channels: 3 });
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'active', limit: 100 }),
+    );
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'active',
+        limit: 100,
+        starting_after: 'sub_old_9',
+      }),
+    );
+
+    await adapter.cancelAddons('cus_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_live_addon');
+  });
+
+  it('finds a base plan and add-on on the second page when scheduling cancellation (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_canceled_${i}`,
+      status: 'canceled',
+      metadata: {},
+    }));
+    const base = {
+      id: 'sub_base',
+      status: 'active',
+      cancel_at_period_end: false,
+      latest_invoice: null,
+      items: { data: [{ id: 'si' }] },
+      metadata: {},
+    };
+    const addon = { id: 'sub_addon', status: 'past_due', metadata: { addon: 'storage' } };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? { data: [base, addon], has_more: false }
+        : { data: terminalPage, has_more: true },
+    );
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_addon', {
+      cancel_at_period_end: true,
+    });
   });
 
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {
