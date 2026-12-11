@@ -714,18 +714,36 @@ async function selectDesignFormat(page: Page, id: string) {
  * resizes the stage. Screen coordinates for a gesture are only meaningful once
  * that fit has caught up, and every point in one gesture must come from the
  * same stage box — measuring again mid-gesture can mix two coordinate spaces.
- * Wait for the zoom readout to match the fit for the current stage box, then
- * map all document points through the returned helper.
+ *
+ * Collapsing a tool-options panel grows `.designer-canvas-container` at once,
+ * but the stage only resizes later: ResizeObserver → `setStageSize` → resize
+ * refit → `fitToScreen`. Until that chain runs, the old stage box and the old
+ * zoom readout still agree with each other, so a plain "readout matches the
+ * stage box" poll can pass against the pre-collapse layout. Measure the
+ * container the fit actually uses (`offsetWidth`/`offsetHeight`) and require
+ * both the stage box to reach it and the readout to equal the fit for it;
+ * only then map points through the stage box.
  */
 async function fittedCanvas(page: Page) {
   const stage = page.locator('.konva-stage').first();
+  const container = page.locator('.designer-canvas-container').first();
   const zoomReadout = page.locator('[data-testid="canvas-zoom-controls"] span[aria-live="polite"]');
   await expect.poll(async () => {
-    const box = await stage.boundingBox();
-    if (!box) return false;
-    const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
+    const stageBox = await stage.boundingBox();
+    if (!stageBox) return false;
+    const size = await container.evaluate((el) => {
+      const element = el as HTMLElement;
+      return { width: element.offsetWidth, height: element.offsetHeight };
+    });
+    if (!size.width || !size.height) return false;
+    // The stage width/height props are the container's offset size; a stale
+    // `stageSize` leaves the stage box smaller than the container after a
+    // collapse, even though the old readout still matches the old box.
+    if (Math.abs(stageBox.width - size.width) > 1) return false;
+    if (Math.abs(stageBox.height - size.height) > 1) return false;
+    const scale = Math.min(size.width / 400, size.height / 400) * 0.85;
     return (await zoomReadout.innerText()).trim() === `${Math.round(scale * 100)}%`;
-  }).toBe(true);
+  }, { timeout: 15_000 }).toBe(true);
   const box = await stage.boundingBox();
   if (!box) throw new Error('Canvas has no bounding box');
   const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
