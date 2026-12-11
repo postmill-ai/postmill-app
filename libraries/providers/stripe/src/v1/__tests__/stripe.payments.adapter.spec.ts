@@ -56,7 +56,7 @@ const subEvent = (type: string, status = 'active', metadata: Record<string, stri
       id: 'sub_1',
       customer: 'cus_1',
       status,
-      cancel_at: null,
+      cancel_at: null as number | null,
       metadata: { service: 'postmill', billing: 'TEAM', period: 'MONTHLY', uniqueId: 'u1', ...metadata },
     },
   },
