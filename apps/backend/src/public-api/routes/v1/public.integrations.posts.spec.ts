@@ -87,6 +87,19 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     ]);
   });
 
+  it('returns a one-entry releaseURLs for a single destination and none without a URL', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'one', integration: { id: 'int-1' }, releaseURL: 'https://x.com/a/status/1' },
+      { id: 'none', integration: { id: 'int-1' }, releaseURL: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURLs).toEqual(['https://x.com/a/status/1']);
+    expect(res.posts[1]).not.toHaveProperty('releaseURLs');
+    expect(res.posts[1].releaseURL).toBeNull();
+  });
+
   it('omits channel-less drafts from the stable public response', async () => {
     const { ctrl } = makeWithPosts([
       { id: 'post-1', integration: { id: 'int-1' } },
