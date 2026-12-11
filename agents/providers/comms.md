@@ -62,16 +62,20 @@ invariant existed.
 > dedicated comms bot (`TELEGRAM_COMMS_TOKEN`) because its posting bot must stay on `getUpdates`.
 
 > **Telegram comms never shares a posting-channel bot.** The platform comms app uses a dedicated
-> `TELEGRAM_COMMS_TOKEN` bot, and `setWebhook` and `getUpdates` are mutually exclusive per bot, so
-> `CommsConfigService` also rejects a chat token that matches any of the org's
-> `OrgProviderConfiguration` Telegram `clientId` values (400). Legacy rows that already
-> share one are flagged (`webhookRegistered: false` + reconnect error) and healed: the service
-> calls `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
+> `TELEGRAM_COMMS_TOKEN` bot, and `setWebhook` and `getUpdates` are mutually exclusive per bot.
+> `CommsConfigService` rejects a chat token that matches a Telegram channel bot token used by
+> **any** org (400 `telegram_bot_in_use_by_channel`), and `OrgProviderConfigService` rejects a
+> channel bot token that any org's comms config uses (400 `telegram_bot_in_use_by_comms`). Both
+> saves are refused with a translated message in their settings dialog. Two posting channels may
+> share a bot; only channel-vs-comms reuse is refused. Legacy rows that already share one are
+> flagged (`webhookRegistered: false` + reconnect error) and healed: the service calls
+> `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
 > detaches a stale webhook on the polled bot before retrying `getUpdates` — but only when that
 > webhook is **this org's** own comms route (`/webhooks/comms/telegram/<this org's webhookToken>`).
 > A webhook registered by another org — or by another deployment sharing the same bot — is left
-> alone and the 409 surfaces instead, so one org's poll can never silently break another's chat.
-> A BYO bot's app webhook is likewise left alone.
+> alone and the channel connect dialog shows the `telegram_webhook_conflict` error instead of
+> polling silently, so one org's poll can never break another's chat. A BYO bot's app webhook is
+> likewise left alone.
 
 ## Platform apps (env-configured, shared across orgs)
 

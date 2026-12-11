@@ -8,6 +8,7 @@ describe('OrgProviderConfigService audit (F2c)', () => {
   let repository: any;
   let service: OrgProviderConfigService;
   let resolution: any;
+  let telegramBotConflicts: any;
 
   beforeEach(() => {
     record = vi.fn().mockResolvedValue(undefined);
@@ -28,12 +29,17 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       // 1.3a: cache invalidation on create/update/delete.
       invalidate: vi.fn(),
     } as any;
+    telegramBotConflicts = {
+      isTelegramChannelBotTokenUsedByComms: vi.fn().mockResolvedValue(false),
+      isTelegramCommsBotTokenUsedByChannel: vi.fn().mockResolvedValue(false),
+    };
     service = new OrgProviderConfigService(
       repository,
       encryption,
       vpn,
       resolution,
-      { record } as any
+      { record } as any,
+      telegramBotConflicts
     );
   });
 
@@ -391,6 +397,79 @@ describe('OrgProviderConfigService audit (F2c)', () => {
       await expect(
         service.updateConfig('o1', 'cfg1', { name: 'Dup' }, 'u1')
       ).rejects.toThrow('A channel with this name already exists for this provider');
+    });
+  });
+
+  // KAN-911: a Telegram bot token belongs to one purpose across the whole
+  // installation. A new channel bot token must not match any org's chat bot.
+  describe('Telegram cross-purpose conflict guard', () => {
+    it('rejects a channel bot token that any org uses for chat', async () => {
+      telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel.mockResolvedValue(true);
+
+      const error = await service
+        .createConfig('o1', {
+          identifier: 'telegram',
+          name: 'My bot',
+          enabled: true,
+          clientId: 'chat-bot',
+        })
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_comms',
+      });
+      expect(repository.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a rotated channel bot token that any org uses for chat', async () => {
+      repository.getById.mockResolvedValue(
+        baseRow({ identifier: 'telegram', clientId: 'enc:old-bot' })
+      );
+      telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel.mockResolvedValue(true);
+
+      const error = await service
+        .updateConfig('o1', 'cfg1', { clientId: 'chat-bot' }, 'u1')
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_comms',
+      });
+      expect(repository.updateById).not.toHaveBeenCalled();
+    });
+
+    it('saves a channel bot token that no comms config uses', async () => {
+      repository.create.mockResolvedValue(
+        baseRow({ identifier: 'telegram', clientId: 'enc:fresh-bot' })
+      );
+
+      await service.createConfig('o1', {
+        identifier: 'telegram',
+        name: 'My bot',
+        enabled: true,
+        clientId: 'fresh-bot',
+      });
+
+      expect(
+        telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel,
+      ).toHaveBeenCalledWith('fresh-bot');
+      expect(repository.create).toHaveBeenCalled();
+    });
+
+    it('does not run the conflict lookup for non-Telegram providers', async () => {
+      repository.create.mockResolvedValue(baseRow());
+
+      await service.createConfig('o1', {
+        identifier: 'twitter',
+        name: 'X app',
+        enabled: true,
+        clientId: 'x-client',
+      });
+
+      expect(
+        telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel,
+      ).not.toHaveBeenCalled();
     });
   });
 });
