@@ -333,6 +333,45 @@ describe('RedditProvider.post — submit websocket', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('closed'));
   });
 
+  it('rejects with the non-retriable BadBody when Reddit reports a failed post', async () => {
+    mockWebsocketSubmit();
+
+    const promise = new RedditProvider().post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    // PRAW's fixture for this frame is `{"payload": {}, "type": "failed"}`.
+    sockets[0].emit(
+      'message',
+      Buffer.from(JSON.stringify({ payload: {}, type: 'failed' }))
+    );
+    const error = await promise.catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('Reddit failed to process the post');
+    expect(sockets[0].close).toHaveBeenCalled();
+  });
+
+  it('includes the reason when the failure frame carries one', async () => {
+    mockWebsocketSubmit();
+
+    const promise = new RedditProvider().post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    sockets[0].emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          payload: { error: 'media file is corrupt' },
+          type: 'failed',
+        })
+      )
+    );
+    const error = await promise.catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('media file is corrupt');
+  });
+
   it('resolves with the post id when a redirect message arrives', async () => {
     mockWebsocketSubmit();
     const redirect =
