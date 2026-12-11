@@ -66,6 +66,10 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasPostableMediaExtension,
+  POSTABLE_MEDIA_EXTENSIONS,
+} from '@postmill-ai/helpers/upload-limits.client';
 import { stripLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
 import { validate } from 'class-validator';
@@ -2590,11 +2594,18 @@ export class PostsService {
     return { rows: results };
   }
 
+  /** Supported bulk-import media types, shared with the composer and API. */
+  private _unsupportedBulkMediaMessage(): string {
+    return `media_url must point to a supported image or video (${POSTABLE_MEDIA_EXTENSIONS.join(
+      ', ',
+    )})`;
+  }
+
   /**
    * Download a bulk-import `media_url` into the org's media library via the
    * shared `FileService.importFromUrl` path (safeFetch, 512 MB cap, MIME
-   * allow-list, storage quota). Posts take images/video only, so an imported
-   * audio file is removed again and rejected.
+   * allow-list, storage quota). Posts take only the provider-supported
+   * image/video subset, so anything else is removed again and rejected.
    */
   private async _importBulkMedia(
     orgId: string,
@@ -2615,9 +2626,14 @@ export class PostsService {
         `Could not import media_url: ${this._errorText(err)}`,
       );
     }
-    if (file.type !== 'image' && file.type !== 'video') {
+    // The upload pipe rewrites the stored filename to the sniffed extension,
+    // so this also catches a `.png` URL whose bytes are a `.mov`/audio file.
+    if (
+      (file.type !== 'image' && file.type !== 'video') ||
+      !hasPostableMediaExtension(file.path)
+    ) {
       await this._fileService.deleteFile(orgId, file.id).catch(() => undefined);
-      throw new BadRequestException('media_url must point to an image or video');
+      throw new BadRequestException(this._unsupportedBulkMediaMessage());
     }
     return { id: file.id, path: file.path };
   }
