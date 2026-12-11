@@ -15,6 +15,7 @@ const mockStripe = vi.hoisted(() => ({
   checkout: { sessions: { create: vi.fn() } },
   promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
   charges: { list: vi.fn().mockResolvedValue({ data: [] }) },
+  invoicePayments: { list: vi.fn().mockResolvedValue({ data: [] }) },
   invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
   refunds: { create: vi.fn() },
   paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
@@ -32,6 +33,7 @@ vi.mock('stripe', () => ({
     checkout = mockStripe.checkout;
     promotionCodes = mockStripe.promotionCodes;
     charges = mockStripe.charges;
+    invoicePayments = mockStripe.invoicePayments;
     invoices = mockStripe.invoices;
     refunds = mockStripe.refunds;
     paymentMethods = mockStripe.paymentMethods;
@@ -557,19 +559,52 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
   });
 
-  it('listCharges decorates succeeded charges with invoice PDFs', async () => {
+  it('listCharges resolves invoice PDFs through the invoice payment for the charge payment intent (KAN-927)', async () => {
     mockStripe.charges.list.mockResolvedValue({
       data: [
-        { id: 'ch_1', status: 'succeeded', amount: 2900, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: 'x', receipt_url: 'r', invoice: 'in_1' },
-        { id: 'ch_2', status: 'failed' },
+        { id: 'ch_1', status: 'succeeded', payment_intent: 'pi_1', amount: 2900, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: 'x', receipt_url: 'r' },
+        { id: 'ch_2', status: 'failed', payment_intent: 'pi_failed' },
       ],
     });
-    mockStripe.invoices.retrieve.mockResolvedValue({ invoice_pdf: 'pdf' });
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [
+        {
+          id: 'inpay_1',
+          object: 'invoice_payment',
+          payment: { type: 'payment_intent', payment_intent: 'pi_1' },
+          status: 'paid',
+          invoice: { id: 'in_1', object: 'invoice', invoice_pdf: 'https://invoice.stripe.com/in_1.pdf' },
+        },
+      ],
+    });
+
     expect(await adapter.listCharges('cus_1')).toEqual([
-      { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'pdf' },
+      { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'https://invoice.stripe.com/in_1.pdf' },
     ]);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(1);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledWith({
+      payment: { type: 'payment_intent', payment_intent: 'pi_1' },
+      limit: 100,
+      expand: ['data.invoice'],
+    });
+
     mockStripe.refunds.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('x'));
     expect(await adapter.refund('cus_1', ['ch_1', 'ch_2'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2'] });
+  });
+
+  it('listCharges keeps charges when they have no payment intent or the invoice lookup fails', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        { id: 'ch_1', status: 'succeeded', payment_intent: null, amount: 1000, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
+        { id: 'ch_2', status: 'succeeded', payment_intent: 'pi_err', amount: 2000, currency: 'usd', created: 1_700_000_001, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
+      ],
+    });
+    mockStripe.invoicePayments.list.mockRejectedValueOnce(new Error('stripe down'));
+
+    const charges = await adapter.listCharges('cus_1');
+
+    expect(charges.map((charge) => charge.invoicePdfUrl)).toEqual([null, null]);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(1);
   });
 
   it('pages past the first 100 charges so older invoices are still listed (KAN-917)', async () => {
@@ -583,7 +618,7 @@ describe('discounts, add-ons, charges', () => {
       amount_refunded: 0,
       description: null,
       receipt_url: null,
-      invoice: null,
+      payment_intent: null,
     }));
     mockStripe.charges.list.mockImplementation(async (params: any) =>
       params.starting_after
@@ -599,14 +634,16 @@ describe('discounts, add-ons, charges', () => {
                 amount_refunded: 0,
                 description: 'old charge',
                 receipt_url: null,
-                invoice: 'in_old',
+                payment_intent: 'pi_old',
               },
             ],
             has_more: false,
           }
         : { data: firstPage, has_more: true },
     );
-    mockStripe.invoices.retrieve.mockResolvedValue({ invoice_pdf: 'pdf-old' });
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [{ invoice: { id: 'in_old', object: 'invoice', invoice_pdf: 'pdf-old' } }],
+    });
 
     const charges = await adapter.listCharges('cus_1');
 
