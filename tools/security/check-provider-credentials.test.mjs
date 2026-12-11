@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -217,6 +217,65 @@ test('ignores dependency and build directories', () => {
       const result = run(root, 'social');
       assert.equal(result.status, 0, result.stderr);
     }
+  );
+});
+
+test('fails on a previously unlisted channel env read (LINE token)', () => {
+  withFixture(
+    {
+      [SOCIAL_ADAPTER]:
+        'const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;\n',
+    },
+    (root) => {
+      const result = run(root, 'social');
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stderr,
+        /process\.env\.LINE_CHANNEL_ACCESS_TOKEN must not be read/
+      );
+    }
+  );
+});
+
+// KAN-891: the guard used to keep a hand-maintained variable list that drifted
+// from CHANNEL_ENV_MAPPINGS. Keep both sides in lockstep so a new mapping
+// entry cannot silently go unguarded.
+test('covers every env var in CHANNEL_ENV_MAPPINGS', () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const mappingSource = readFileSync(
+    join(
+      repoRoot,
+      'libraries',
+      'nestjs-libraries',
+      'src',
+      'integrations',
+      'channel-env-credentials.ts'
+    ),
+    'utf8'
+  );
+  const mappingVars = new Set(
+    [...mappingSource.matchAll(
+      /(?:clientIdEnv|clientSecretEnv|tokenEnv|configIdEnv):\s*'([A-Z0-9_]+)'/g
+    )].map((match) => match[1])
+  );
+  assert.ok(mappingVars.size > 0, 'no CHANNEL_ENV_MAPPINGS env vars found');
+
+  const guardSource = readFileSync(guard, 'utf8');
+  const list = guardSource.match(/const CHANNEL_ENV_VARS = \[([\s\S]*?)\n\];/);
+  assert.ok(list, 'CHANNEL_ENV_VARS list not found');
+  const guardVars = new Set(
+    [...list[1].matchAll(/'([A-Z0-9_]+)'/g)].map((match) => match[1])
+  );
+
+  const missing = [...mappingVars].filter((variable) => !guardVars.has(variable));
+  assert.deepEqual(
+    missing,
+    [],
+    `CHANNEL_ENV_VARS is missing: ${missing.join(', ')}`
+  );
+  assert.ok(
+    !guardVars.has('DISCORD_BOT_TOKEN_ID'),
+    'stale DISCORD_BOT_TOKEN_ID must not be guarded'
   );
 });
 
