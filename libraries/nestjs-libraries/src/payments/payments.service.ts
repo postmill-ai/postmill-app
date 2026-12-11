@@ -568,7 +568,12 @@ export class PaymentsService {
   async lifetimeDeal(organizationId: string, code: string) {
     const current = await this._subscriptionService.getSubscriptionByOrganizationId(organizationId);
     if (current && !current?.isLifetime) {
-      throw new Error('You already have a non lifetime subscription');
+      // A machine-readable code lets the lifetime page tell "already subscribed"
+      // apart from a claimed/invalid code instead of showing the wrong reason.
+      throw new BadRequestException({
+        error: 'billing_already_subscribed',
+        message: 'You already have a non lifetime subscription',
+      });
     }
     try {
       const testCode = AuthService.fixedDecryption(code);

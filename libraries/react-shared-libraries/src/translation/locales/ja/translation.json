@@ -980,6 +980,7 @@
   "billing_close_dialog": "ダイアログを閉じる",
   "billing_close_window": "ウィンドウを閉じる",
   "billing_code_already_claimed_or_invalid": "コードはすでに使用済みか、無効なコードです",
+  "billing_already_subscribed": "組織にはすでにサブスクリプションがあります — 先にキャンセルするか、サポートにお問い合わせください",
   "billing_could_not_charge_credit_card": "クレジットカードへの請求に失敗しました。お支払い方法を更新してください",
   "billing_current_plan": "現在のプラン",
   "billing_downgrade_on": "{{date}}にダウングレード",

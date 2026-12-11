@@ -980,6 +980,7 @@
   "billing_close_dialog": "İletişim kutusunu kapat",
   "billing_close_window": "Pencereyi kapat",
   "billing_code_already_claimed_or_invalid": "Kod zaten kullanılmış veya geçersiz",
+  "billing_already_subscribed": "Kuruluşunuzun zaten bir aboneliği var — önce iptal edin veya destek ekibiyle iletişime geçin",
   "billing_could_not_charge_credit_card": "Kredi kartınızdan tahsilat yapamadık, lütfen ödeme yönteminizi güncelleyin",
   "billing_current_plan": "Mevcut Plan",
   "billing_downgrade_on": "{{date}} tarihinde düşürülecek",

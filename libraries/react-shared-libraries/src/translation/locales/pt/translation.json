@@ -983,6 +983,7 @@
   "billing_close_dialog": "Fechar caixa de diálogo",
   "billing_close_window": "Fechar janela",
   "billing_code_already_claimed_or_invalid": "Código já resgatado ou inválido",
+  "billing_already_subscribed": "A sua organização já tem uma assinatura — cancele-a primeiro ou contacte o suporte",
   "billing_could_not_charge_credit_card": "Não foi possível cobrar seu cartão de crédito, atualize sua forma de pagamento",
   "billing_current_plan": "Plano atual",
   "billing_downgrade_on": "Downgrade em {{date}}",

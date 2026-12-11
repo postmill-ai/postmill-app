@@ -980,6 +980,7 @@
   "billing_close_dialog": "关闭对话框",
   "billing_close_window": "关闭窗口",
   "billing_code_already_claimed_or_invalid": "该代码已被使用或无效",
+  "billing_already_subscribed": "你的组织已有订阅 — 请先取消该订阅或联系支持团队",
   "billing_could_not_charge_credit_card": "我们无法向您的信用卡扣款，请更新您的付款方式",
   "billing_current_plan": "当前套餐",
   "billing_downgrade_on": "将于 {{date}} 降级",

@@ -980,6 +980,7 @@
   "billing_close_dialog": "Tutup dialog",
   "billing_close_window": "Tutup jendela",
   "billing_code_already_claimed_or_invalid": "Kode sudah diklaim atau tidak valid",
+  "billing_already_subscribed": "Organisasi Anda sudah memiliki langganan — batalkan dulu atau hubungi dukungan",
   "billing_could_not_charge_credit_card": "Kami tidak dapat menagih kartu kredit Anda, harap perbarui metode pembayaran Anda",
   "billing_current_plan": "Paket saat ini",
   "billing_downgrade_on": "Turun paket pada {{date}}",

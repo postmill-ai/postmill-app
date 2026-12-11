@@ -990,6 +990,7 @@
   "billing_close_dialog": "Close dialog",
   "billing_close_window": "Close window",
   "billing_code_already_claimed_or_invalid": "Code already claimed or invalid code",
+  "billing_already_subscribed": "Your organization already has a subscription — cancel it first or contact support",
   "billing_could_not_charge_credit_card": "We could not charge your credit card, please update your payment method",
   "billing_current_plan": "Current Plan",
   "billing_downgrade_on": "Downgrade on {{date}}",

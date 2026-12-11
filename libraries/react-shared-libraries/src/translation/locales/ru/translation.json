@@ -986,6 +986,7 @@
   "billing_close_dialog": "Закрыть диалог",
   "billing_close_window": "Закрыть окно",
   "billing_code_already_claimed_or_invalid": "Код уже использован или недействителен",
+  "billing_already_subscribed": "У вашей организации уже есть подписка — сначала отмените её или обратитесь в поддержку",
   "billing_could_not_charge_credit_card": "Не удалось списать средства с вашей карты, обновите способ оплаты",
   "billing_current_plan": "Текущий план",
   "billing_downgrade_on": "Понижение плана {{date}}",
