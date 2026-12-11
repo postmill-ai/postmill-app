@@ -406,8 +406,18 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
 
 - `libraries/nestjs-libraries/src/media/design-render/podman-render.service.ts`
   (`PodmanRenderService`): writes `<workdir>/job.json`, runs
-  `podman run --rm --name postmill-render-<jobId>-<suffix>` with the workdir
-  mounted and cgroup caps (cpus/memory), in a shared pod for an aggregate cap.
+  `podman run --rm --name postmill-render-<jobId>-<suffix> --pull=never` with the
+  workdir mounted and cgroup caps (cpus/memory), in a shared pod for an aggregate cap.
+  Before the first run it preflights `podman image exists <image>` and caches a present
+  image. Only exit 1 counts as missing: that throws `RenderMisconfiguredError` (image,
+  backend user, documented build command) before any container is created or run, is
+  logged once per process, and is re-probed on the next job — building the image takes
+  effect without a backend restart. A `podman run` that fails with `image not known` (the
+  image was removed after a successful preflight) also clears the cached present image,
+  so the next job probes again. Other probe failures (storage error, spawn failure,
+  timeout) surface as ordinary errors, not as a missing image. The caller stores the
+  generic `RENDER_UNAVAILABLE_MESSAGE` on the job and reports at most one
+  fixed-fingerprint `captureMessage` — never `captureException` per job.
   On wall-clock timeout the podman CLI client is SIGKILLed AND the named
   container is best-effort `podman kill`ed before the error is thrown —
   otherwise the detached container keeps running and the caller's workdir
@@ -519,5 +529,13 @@ pipeline. `NEXT_PUBLIC_BACKEND_URL` / `FRONTEND_URL` feed `baseUrl()`.
   clip URL to stream.
 - `VIDEO_RENDER_NETWORK=host` weakens container network isolation; treat as a security
   decision, not a convenience flag.
+- A missing render image is a server misconfiguration, not a per-job render failure. Keep the
+  `podman image exists` preflight and `--pull=never`: cache only a present image, treat only
+  exit 1 as missing, and re-probe on the next job so building the image takes effect without a
+  restart (log it once per process). A `run` that reports `image not known` clears the cached
+  present image so the next job probes again. A missing `localhost/postmill-render:latest` must fail fast
+  with `RenderMisconfiguredError`, store the generic `RENDER_UNAVAILABLE_MESSAGE` on the job,
+  and produce at most one fixed-fingerprint Sentry `captureMessage` — never a
+  `captureException` (or raw podman stderr) per job.
 - When touching the container contract (`render-job-spec.ts`, worker CLI), rebuild the
   `postmill-render` image; host and worker are versioned together.

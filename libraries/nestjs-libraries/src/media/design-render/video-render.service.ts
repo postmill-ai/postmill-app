@@ -10,6 +10,11 @@ import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
 import {
+  RENDER_MISCONFIGURED_FINGERPRINT,
+  RENDER_UNAVAILABLE_MESSAGE,
+  RenderMisconfiguredError,
+} from './render-misconfigured.error';
+import {
   renderPayloadKey,
   renderProgressKey,
   readRenderProgress,
@@ -182,6 +187,9 @@ function baseUrl(): string {
 @Injectable()
 export class VideoRenderService {
   private readonly logger = new Logger(VideoRenderService.name);
+  // A missing render image is one server misconfiguration, not one incident per
+  // failed job: report it at most once per process.
+  private misconfiguredReported = false;
 
   constructor(
     private _lifecycle: MediaJobLifecycleService,
@@ -191,6 +199,39 @@ export class VideoRenderService {
     private _fileService: FileService,
     private _designService: DesignService,
   ) {}
+
+  /**
+   * Turn a render failure into the job error stored for the user.
+   *
+   * A missing Podman worker image is an operator misconfiguration, not a
+   * per-job render failure: report it at most once per process with a fixed
+   * Sentry fingerprint (never `captureException` per job) and store a generic,
+   * actionable message instead of the raw Podman stderr. Everything else keeps
+   * its specific message and is captured as an individual render failure.
+   */
+  private renderFailure(jobId: string, err: unknown, op?: 'merge'): string {
+    if (err instanceof RenderMisconfiguredError) {
+      if (!this.misconfiguredReported) {
+        this.misconfiguredReported = true;
+        Sentry.captureMessage(err.message, {
+          level: 'error',
+          fingerprint: [RENDER_MISCONFIGURED_FINGERPRINT],
+          tags: { subsystem: 'video-render', ...(op ? { op } : {}) },
+        });
+      }
+      return RENDER_UNAVAILABLE_MESSAGE;
+    }
+
+    this.logger.error(
+      op === 'merge'
+        ? `Merge render failed: ${jobId}: ${(err as Error).message}`
+        : `Video render failed: ${jobId}: ${(err as Error).message}`,
+    );
+    Sentry.captureException(err, {
+      tags: { subsystem: 'video-render', ...(op ? { op } : {}) },
+    });
+    return (err as Error).message.slice(0, 1000);
+  }
 
   async enqueueRender(
     orgId: string,
@@ -628,13 +669,10 @@ export class VideoRenderService {
         await this.linkTemplatePreview(orgId, jobId, input.templateId);
       }
     } catch (err) {
-      this.logger.error(
-        `Video render failed: ${jobId}: ${(err as Error).message}`,
-      );
-      Sentry.captureException(err, { tags: { subsystem: 'video-render' } });
+      const error = this.renderFailure(jobId, err);
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error,
       });
     } finally {
       if (claimed) {
@@ -719,11 +757,10 @@ export class VideoRenderService {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
     } catch (err) {
-      this.logger.error(`Merge render failed: ${jobId}: ${(err as Error).message}`);
-      Sentry.captureException(err, { tags: { subsystem: 'video-render', op: 'merge' } });
+      const error = this.renderFailure(jobId, err, 'merge');
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error,
       });
     } finally {
       this.cleanupWorkDir(workDir);
