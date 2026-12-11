@@ -5,8 +5,9 @@
  *
  * v1.7.0 cancels an organization's add-on subscriptions when its base
  * subscription ends. Orgs whose base ended before that change can still have
- * live add-ons that keep billing. This tool lists live subscriptions with
- * `metadata.addon` whose customer has no live base subscription.
+ * live add-ons that keep billing. This tool lists live Postmill add-on
+ * subscriptions (`metadata.service: postmill` with `metadata.addon`) whose
+ * customer has no live base subscription.
  *
  * Dry run by default. Pass `--cancel` to cancel the listed subscriptions
  * immediately. Refunds are deliberately out of scope.
@@ -37,8 +38,9 @@ const STRIPE_API_VERSION = '2025-09-30.clover';
 function printUsage() {
   console.log(`Reconcile Stripe add-on subscriptions orphaned before v1.7.0.
 
-Lists live subscriptions with metadata.addon whose customer has no live base
-subscription. Dry run by default; --cancel cancels them immediately.
+Lists live Postmill add-on subscriptions (\`metadata.service: postmill\` with
+\`metadata.addon\`) whose customer has no live base subscription. Dry run by
+default; --cancel cancels them immediately.
 
 Usage:
   STRIPE_SECRET_KEY=sk_live_... node tools/stripe/reconcile-orphaned-addons.mjs [options]

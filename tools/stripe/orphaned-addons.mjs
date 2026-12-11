@@ -1,9 +1,10 @@
 /**
  * Selection logic for the one-off Stripe add-on reconciliation tool.
  *
- * Add-ons are separate Stripe subscriptions marked with `metadata.addon`. Since
- * v1.7.0 the app cancels them when their base subscription ends, but add-ons
- * whose base ended before that change can still be live and billing. This
+ * Add-ons are separate Stripe subscriptions marked with `metadata.addon` and
+ * `metadata.service: postmill`. Since v1.7.0 the app cancels them when their
+ * base subscription ends, but add-ons whose base ended before that change can
+ * still be live and billing. This
  * module decides which of those subscriptions are orphaned. It is pure so the
  * decision can be unit-tested without touching Stripe.
  *
@@ -30,9 +31,15 @@ export function isLiveSubscription(subscription) {
   );
 }
 
-/** A subscription created for an add-on pack. */
+/** A Postmill subscription created for an add-on pack. */
 export function isAddonSubscription(subscription) {
-  return Boolean(subscription?.metadata?.addon);
+  // Require our service tag: the adapter supports another app on the same
+  // Stripe account, and that app's `metadata.addon` subscriptions must never be
+  // selected. Every add-on Postmill has ever created carries the tag.
+  return (
+    subscription?.metadata?.service === SERVICE_TAG &&
+    Boolean(subscription?.metadata?.addon)
+  );
 }
 
 /** A Postmill base-plan subscription (the subscription add-ons ride on). */

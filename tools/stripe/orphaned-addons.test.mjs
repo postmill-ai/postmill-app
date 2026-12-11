@@ -100,9 +100,13 @@ test('a base without the postmill service tag does not mask an orphan', () => {
   ]);
 });
 
-test('an add-on without the service tag is still selected', () => {
+test('an untagged or other-app add-on is never selected', () => {
   const untagged = addon({ metadata: { addon: 'storage' } });
-  assert.deepEqual(ids(selectOrphanedAddons([untagged])), ['sub_addon']);
+  const otherApp = addon({
+    id: 'sub_other_app',
+    metadata: { service: 'other-app', addon: 'seats' },
+  });
+  assert.deepEqual(selectOrphanedAddons([untagged, otherApp]), []);
 });
 
 test('handles expanded customer objects and missing customers', () => {

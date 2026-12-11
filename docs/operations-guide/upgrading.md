@@ -224,11 +224,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```bash
   STRIPE_SECRET_KEY=sk_live_... node tools/stripe/reconcile-orphaned-addons.mjs
   ```
-  It selects live Stripe subscriptions marked `metadata.addon` whose customer has no live base
-  subscription. A base subscription still in Stripe, including one in dunning, counts as live; only a
-  base that is absent or terminal (`canceled` / `incomplete_expired`) makes its add-ons orphans. The
-  default is a dry run; add `--cancel` to cancel them immediately (and `--json` for machine-readable
-  output). Cancelling does not refund past charges — decide refunds separately in the Stripe dashboard.
+  It selects live Postmill add-on subscriptions (`metadata.service: postmill` with `metadata.addon`)
+  whose customer has no live base subscription. A base subscription still in Stripe, including one in
+  dunning, counts as live; only a base that is absent or terminal (`canceled` / `incomplete_expired`)
+  makes its add-ons orphans. The default is a dry run; add `--cancel` to cancel them immediately
+  (and `--json` for machine-readable output). Cancelling does not refund past charges — decide
+  refunds separately in the Stripe dashboard.
 - **No new required env vars.** The new variables are optional. See [Configuration](./configuration.md):
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
