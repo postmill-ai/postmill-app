@@ -47,6 +47,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
   'image/gif': ['gif'],
   'image/webp': ['webp'],
   'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
   'video/mp4': ['mp4'],
   'video/webm': ['webm'],
   'video/quicktime': ['mov'],

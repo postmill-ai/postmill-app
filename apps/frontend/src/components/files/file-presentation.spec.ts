@@ -32,6 +32,8 @@ describe('file presentation', () => {
     [{ type: 'document', path: '/clip.mov?download=1', name: 'clip.mov' }, 'video'],
     [{ type: 'document', path: '/storage/clip.bin', name: 'clip.bin', originalName: 'clip.webm' }, 'video'],
     [{ type: 'document', path: '/image.webp', name: 'image.webp' }, 'image'],
+    [{ type: 'document', path: '/scan.tif', name: 'scan.tif' }, 'image'],
+    [{ type: 'document', path: '/scan.tiff?download=1', name: 'scan.tiff' }, 'image'],
     [{ type: 'document', path: '/sound.bin', name: 'sound.bin', metadata: { mimeType: 'audio/mpeg' } }, 'audio'],
     [{ type: 'document', path: '/file.pdf', name: 'file.pdf' }, null],
   ] as const)('detects real media from categories, MIME types, and extensions', (input, expected) => {
