@@ -64,10 +64,13 @@ export class BackfillService {
       (tx) => this.migrateRagSettingsMediaProviders(tx),
       true,
     );
-    await this._runStep(
+    // Per-org seeding runs 21 category resolutions/upserts per org — far more
+    // than Prisma's 5 s interactive-transaction budget on a multi-org instance,
+    // even though it uses the base client. Run it outside the transaction so a
+    // large deployment can finish and be ledger-marked applied.
+    await this._runOneTimeStepOutsideTransaction(
       'AI/media default models',
       () => this.backfillDefaultModels(),
-      true,
     );
     await this._runStep(
       'fal Kling default models',
@@ -232,9 +235,10 @@ export class BackfillService {
   }
 
   /**
-   * One-time steps that perform slow per-row work (FS/network, crypto) must not
-   * run inside Prisma's interactive transaction: its default 5 s timeout would
-   * abort the step with P2028 and it would rerun from scratch on every boot.
+   * One-time steps that can run past Prisma's 5 s interactive-transaction
+   * timeout (per-row FS/network or crypto work, per-org seeding) must not run
+   * inside one: it would abort the step with P2028 and it would rerun from
+   * scratch on every boot.
    * The callback gathers values and writes each row with its own short statement;
    * because it writes only rows still in the legacy state, a partial run resumes
    * rather than redoing completed work.

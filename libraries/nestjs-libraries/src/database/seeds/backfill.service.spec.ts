@@ -466,6 +466,51 @@ describe('BackfillService — AI/media default models', () => {
     expect(mockSeedUnset).not.toHaveBeenCalled();
   });
 
+  it('seeds organizations outside any interactive transaction', async () => {
+    let inTransaction = false;
+    const prisma = {
+      ...tx,
+      organization: {
+        ...tx.organization,
+        findMany: vi.fn().mockResolvedValue([{ id: 'org-1' }]),
+      },
+      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => {
+        inTransaction = true;
+        try {
+          return await fn(tx);
+        } finally {
+          inTransaction = false;
+        }
+      }),
+    };
+    // Record instead of asserting here: backfillDefaultModels catches and
+    // logs a per-org error, so a failed expect inside seedUnset is swallowed.
+    const seededInTransaction: boolean[] = [];
+    mockSeedUnset.mockImplementation(async () => {
+      seededInTransaction.push(inTransaction);
+    });
+    const ledger = {
+      wasApplied: mockWasApplied,
+      markApplied: mockMarkApplied,
+    };
+    const seedService = {
+      seedUnset: mockSeedUnset,
+      seedAllOrgs: vi.fn(),
+    };
+
+    await new BackfillService(
+      prisma as never,
+      ledger as never,
+      seedService as never,
+    ).backfill();
+
+    expect(mockSeedUnset).toHaveBeenCalledWith('org-1');
+    expect(seededInTransaction).toEqual([false]);
+    expect(mockMarkApplied).toHaveBeenCalledWith(
+      'backfill:AI/media default models',
+    );
+  });
+
   it('marks the step applied after success', async () => {
     await makeServiceWithSeed().backfill();
 
