@@ -39,7 +39,14 @@ export interface SocialAnalyticsData {
 
 export interface SocialMediaContent {
   type: 'image' | 'video';
+  /** Local storage path or remote URL the adapter reads the media from. */
   path: string;
+  /**
+   * Publicly reachable URL for platforms that fetch the media themselves
+   * (e.g. Lemmy's post thumbnail). Set by `PostsService.updateMedia()`; absent
+   * when it falls back to the raw media list.
+   */
+  url?: string;
   alt?: string;
   thumbnail?: string;
   thumbnailTimestamp?: number;
