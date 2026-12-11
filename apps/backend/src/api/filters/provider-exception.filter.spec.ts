@@ -146,6 +146,25 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
       expect(status).toHaveBeenCalledWith(422);
     });
 
+    it('redacts token query params from a provider message that embeds a URL', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(
+        new BadBodyError(
+          'x',
+          '{}',
+          '{}',
+          'Upload failed: https://graph.example.com/v1/me?access_token=EAAB123secret&fields=id',
+          400,
+        ),
+        host,
+      );
+
+      const message = json.mock.calls[0][0].message;
+      expect(message).toContain('access_token=[REDACTED]');
+      expect(message).not.toContain('EAAB123secret');
+    });
+
     it('falls back to a generic message when the provider supplied none', () => {
       const { host, json } = makeHost();
 
