@@ -1063,31 +1063,71 @@ export class DesignService {
   ): Promise<Map<string, FileRefRemap>> {
     const map = new Map<string, FileRefRemap>();
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
-    for (const [oldId, entry] of Object.entries(manifest.assets ?? {})) {
-      const bytes = assets.get(entry.path);
-      if (!bytes) {
-        throw new BadRequestException(
-          `The .pdesign file is missing the bundled asset ${entry.path}`
-        );
+    try {
+      for (const [oldId, entry] of Object.entries(manifest.assets ?? {})) {
+        const bytes = assets.get(entry.path);
+        if (!bytes) {
+          throw new BadRequestException(
+            `The .pdesign file is missing the bundled asset ${entry.path}`
+          );
+        }
+        const buffer = Buffer.from(bytes);
+        let path: string;
+        try {
+          // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
+          path = await adapter.writeBuffer(buffer, entry.mime);
+        } catch (err) {
+          throw new BadRequestException(
+            `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
+          );
+        }
+        try {
+          // Meter and quota-check the bytes actually unpacked, never the
+          // manifest's self-reported size — a crafted `size: 0` must not bypass
+          // the hosted storage cap.
+          const saved = await this._fileService.saveFile(
+            orgId,
+            entry.originalName || oldId,
+            path,
+            entry.originalName,
+            undefined,
+            buffer.length
+          );
+          map.set(oldId, { id: saved.id, path });
+        } catch (err) {
+          // The object is already stored. On ANY post-write failure (402 quota,
+          // folder ownership, DB error) best-effort delete it so a failed import
+          // does not leak orphan bytes. Cleanup failure is logged, never
+          // rethrown — the original error must surface.
+          try {
+            await adapter.removeFile(path);
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to clean up stored asset ${path} after import failure: ${(cleanupErr as Error)?.message}`
+            );
+          }
+          throw err;
+        }
       }
-      let path: string;
-      try {
-        // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
-        path = await adapter.writeBuffer(Buffer.from(bytes), entry.mime);
-      } catch (err) {
-        throw new BadRequestException(
-          `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
-        );
+    } catch (err) {
+      // A later asset failed after earlier ones were saved: roll back the
+      // already-saved rows and objects. The failed asset itself was cleaned up
+      // above. Use the local adapter that wrote the objects, not
+      // FileService.deleteFile — that resolves the row's folder adapter, which
+      // may be a BYO bucket.
+      for (const { id, path } of map.values()) {
+        await this._fileService.hardDeleteFileRecord(orgId, id).catch((cleanupErr) => {
+          this._logger.warn(
+            `Failed to roll back file record ${id} after import failure: ${(cleanupErr as Error)?.message}`
+          );
+        });
+        await adapter.removeFile(path).catch((cleanupErr) => {
+          this._logger.warn(
+            `Failed to roll back stored asset ${path} after import failure: ${(cleanupErr as Error)?.message}`
+          );
+        });
       }
-      const saved = await this._fileService.saveFile(
-        orgId,
-        entry.originalName || oldId,
-        path,
-        entry.originalName,
-        undefined,
-        entry.size
-      );
-      map.set(oldId, { id: saved.id, path });
+      throw err;
     }
     return map;
   }
