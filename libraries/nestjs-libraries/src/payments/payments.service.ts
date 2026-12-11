@@ -336,10 +336,14 @@ export class PaymentsService {
     ) as Record<string, string>;
 
     const current = await this._subscriptionService.getSubscription(organizationId);
-    if (current && !current.isLifetime) {
-      const customerRef = await this._ensureCustomer(org, binding);
+    // A manual (admin-granted) row has no vendor subscription. Treat it like a
+    // first purchase: start a fresh checkout (which creates the customer
+    // legitimately) instead of attempting an in-place change at the vendor.
+    // Also never create a customer just to attempt an in-place upgrade.
+    if (current && !current.isLifetime && current.provider !== MANUAL_PROVIDER && binding.customerRef) {
+      const customerRef = this._requireCustomer(binding);
       const result = await this._require(binding, 'changePlan')({
-        customerRef: customerRef!,
+        customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
         period,

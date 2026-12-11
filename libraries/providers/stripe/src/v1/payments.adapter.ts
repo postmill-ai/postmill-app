@@ -498,6 +498,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (request.direction === 'upgrade') {
       const price = await this._getOrCreatePrice(request.plan, request.period);
       const current = await this._activeSubscriptions(customer);
+      // No live subscription to change: fail explicitly instead of turning the
+      // access into a portal URL from inside the update's catch below.
+      if (!current[0]) {
+        throw new Error('No active base subscription to upgrade');
+      }
       try {
         await this.stripe.subscriptions.update(current[0].id, {
           cancel_at_period_end: false,

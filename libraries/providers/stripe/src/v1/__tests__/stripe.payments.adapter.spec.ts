@@ -381,6 +381,14 @@ describe('plan changes', () => {
     expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
   });
 
+  it('upgrade with no live subscription fails explicitly instead of opening the portal', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    await expect(adapter.changePlan({ customerRef: 'cus_1', currentTier: 'STARTER', plan: PLAN, period: 'MONTHLY', direction: 'upgrade', identifier: 'id-1', userId: 'u', metadata: {} })).rejects.toThrow('No active base subscription to upgrade');
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
   it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
