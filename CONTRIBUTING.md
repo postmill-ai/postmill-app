@@ -93,8 +93,8 @@ validator works on the production Node runtime.
 
    This builds `docker/Containerfile.render` even when `localhost/postmill-render:latest` already
    exists, so a stale image cannot survive a release, then verifies the image is visible to the
-   backend user. Do this before the restart in the next step: a render that starts between the
-   restart and the build can leave Podman renders failing until the next restart.
+   backend user. Do this before the restart in the next step: until the image is rebuilt, the new
+   backend renders with the previous release's image, and those renders can fail.
 
 2. **Tag backend Sentry events with the deployed revision.** In the backend unit's environment set
    `SENTRY_RELEASE` to `$(git rev-parse HEAD)` (or the release tag, for example `v2.0.0`). The value

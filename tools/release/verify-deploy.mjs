@@ -130,7 +130,7 @@ Options:
   -h, --help             Show this help.
 
 Run as the backend's user from the deployed checkout. See
-docs/operations-guide/upgrading.md ("Verify a production deploy").`;
+CONTRIBUTING.md ("Production deploy verification").`;
 }
 
 /**
