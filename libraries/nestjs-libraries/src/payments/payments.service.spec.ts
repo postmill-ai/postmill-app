@@ -815,12 +815,13 @@ describe('web checkout + plan changes', () => {
   });
 
   it('an upgrade from a manual grant starts a new checkout instead of an in-place change', async () => {
-    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: 'user-1', paymentProvider: 'manual' });
     subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'MONTHLY', isLifetime: false, provider: 'manual' });
     capability.createCheckout.mockResolvedValue({ kind: 'client_secret', clientSecret: 'cs' });
     expect(await service.startCheckout('embedded', undefined, 'org-1', 'user-1', { billing: 'AGENCY', period: 'MONTHLY' } as any, true)).toEqual({ client_secret: 'cs' });
     expect(capability.changePlan).not.toHaveBeenCalled();
     expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ customerRef: 'cus_new', plan: expect.objectContaining({ tier: 'AGENCY' }) }));
+    // The customer is created by the checkout, never by an in-place plan change.
     expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'cus_new', 'stripe');
   });
 
