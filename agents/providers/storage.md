@@ -111,7 +111,7 @@ Even bespoke adapters reuse kernel helpers `parseDataUrl`, `fromBuffer`, `fromFi
 
 ## Prisma enum quirk (critical)
 
-A new storage provider requires a **new `StorageProviderType` enum value** in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (enum at line 815; current values: `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER`) **plus a committed migration**:
+A new storage provider requires a **new `StorageProviderType` enum value** in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (`enum StorageProviderType`; current values: `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER`) **plus a committed migration**:
 
 ```sql
 -- AlterEnum
@@ -155,14 +155,13 @@ Org-mounted S3-family adapters retain their original behavior: flat keys, last-s
 
 ## Frontend (settings UI)
 
-The storage settings UI does **not** read the catalog for its type lists — types are hardcoded in two files. Both must be updated:
+The storage settings UI does **not** read the catalog for its type lists — types are hardcoded in `storage.tab.tsx`; `provider-form.modal.tsx` needs an entry only for non-default fields:
 
 - `apps/frontend/src/components/settings/storage/provider-form.modal.tsx`
-  - `allProviderTypes` (line 14): add `{ value: 'EXAMPLE', label: 'Example Storage' }`. This drives the provider-type picker grid.
-  - `TYPE_FIELD_SPECS` (line 71): **only** add an entry if the provider's credential/config fields differ from the S3 defaults (`accessKeyId`, `secretAccessKey` + `region`, `bucket`, `endpoint`, `publicUrl`). Unlisted types fall back to `DEFAULT_CREDENTIAL_SPECS` / `DEFAULT_CONFIG_SPECS`. Precedent: the `MEDIALOCKER` entry.
+  - `TYPE_FIELD_SPECS`: **only** add an entry if the provider's credential/config fields differ from the S3 defaults (`accessKeyId`, `secretAccessKey` + `region`, `bucket`, `endpoint`, `publicUrl`). Unlisted types fall back to `DEFAULT_CREDENTIAL_SPECS` / `DEFAULT_CONFIG_SPECS`. Precedent: the `MEDIALOCKER` entry.
 - `apps/frontend/src/components/settings/storage/storage.tab.tsx`
-  - `PROVIDER_TYPE_LABELS` (line 99): add `EXAMPLE: 'Example Storage'`.
-  - `CLOUD_TYPES` (line 118): add `'EXAMPLE'`.
+  - `PROVIDER_TYPE_LABELS`: add `EXAMPLE: 'Example Storage'`.
+  - `CLOUD_TYPES`: add `'EXAMPLE'`. This drives the provider-type picker grid: one row per type, and the clicked row fixes the form's type.
 
 The featured/catalog projection (`useProviderCatalog('storage')` → `GET /providers/catalog?domain=storage`) is sourced from registered kernel manifests — no frontend change needed for it once the module is registered in `providers.generated.ts`. `GET /providers/catalog` is authenticated; unknown `?domain=` → 400.
 
@@ -182,7 +181,7 @@ Icon (optional): `apps/frontend/src/components/shared/provider-icon.tsx`. Withou
 3. [ ] Set the factory `type` to the exact enum value; verify `providerId` (`type.toLowerCase()`) matches `StorageService.#storageTypeToKernelId` output.
 4. [ ] Register the package: import + spread in `apps/backend/src/providers.generated.ts`, dependency in `apps/backend/package.json`, two paths in `tsconfig.base.json`; run `pnpm install`.
 5. [ ] Refresh `libraries/providers/PROVIDERS_INVENTORY.md` (module row + per-domain count).
-6. [ ] Frontend: add the type to `allProviderTypes` in `provider-form.modal.tsx`, `PROVIDER_TYPE_LABELS` and `CLOUD_TYPES` in `storage.tab.tsx`; add `TYPE_FIELD_SPECS` only for non-default fields; optionally add icon entries in `provider-icon.tsx`.
+6. [ ] Frontend: add the type to `PROVIDER_TYPE_LABELS` and `CLOUD_TYPES` in `storage.tab.tsx`; add `TYPE_FIELD_SPECS` in `provider-form.modal.tsx` only for non-default fields; optionally add icon entries in `provider-icon.tsx`.
 7. [ ] Add `src/v1/__tests__/conformance.spec.ts` with `runDomainConformance('storage', …)` and all eleven required methods.
 8. [ ] Run `pnpm --filter @postmill-ai/provider-<id> test` and `vitest run --root libraries/providers`; fix any conformance or metadata failures.
 9. [ ] Smoke-test in the UI: Settings → Storage → Add Provider, pick the new type, save, and run Test Connection on the created config.
