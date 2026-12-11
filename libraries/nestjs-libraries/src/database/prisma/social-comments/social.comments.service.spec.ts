@@ -651,4 +651,202 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
   });
+
+  describe('Discord comment target', () => {
+    const makePost = (
+      providerIdentifier = 'discord',
+      settings: string | null = JSON.stringify({ channel: 'channel-9' }),
+    ) =>
+      ({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integrationId: 'integration-1',
+        releaseId: 'message-1',
+        settings,
+        integration: {
+          id: 'integration-1',
+          organizationId: 'org-1',
+          providerIdentifier,
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'guild-1',
+          token: 'token',
+          tokenExpiration: null,
+          refreshNeeded: false,
+          name: 'Postmill',
+          profile: 'postmill',
+          picture: null,
+        },
+      }) as any;
+
+    const makeComment = (raw: string | null = JSON.stringify({ channel_id: 'thread-9' })) =>
+      ({
+        id: 'comment-row-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'comment-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        authorUsername: 'author',
+        authorPicture: null,
+        content: 'hello',
+        raw,
+      }) as any;
+
+    const makeService = () => {
+      const commentRepository = {
+        getCommentById: vi.fn(),
+        upsertComment: vi.fn(),
+        getActiveCommentIds: vi.fn().mockResolvedValue([]),
+        softDeleteCommentsByIds: vi.fn(),
+        countComments: vi.fn().mockResolvedValue(0),
+      };
+      const posts = {
+        getPostById: vi.fn(),
+        updateCommentCount: vi.fn(),
+      };
+      const provider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
+        fetchComments: vi.fn().mockResolvedValue({ comments: [] }),
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'new-comment',
+          author: { id: 'bot', name: 'Postmill' },
+          content: 'reply',
+          createdAt: new Date().toISOString(),
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true }),
+      };
+      const integrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue({ token: 'bot-token' }),
+      };
+      const socialCommentsService = new SocialCommentsService(
+        commentRepository,
+        posts,
+        integrationManager,
+        { refresh: vi.fn() },
+        { refreshNeeded: vi.fn(), disconnectChannel: vi.fn() },
+        { dispatchEvent: vi.fn() },
+        {},
+        { checkOutput: vi.fn() } as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+      );
+      (socialCommentsService as any).refreshTokenIfExpired = vi
+        .fn()
+        .mockResolvedValue({ token: 'token' });
+
+      return { socialCommentsService, commentRepository, posts, provider };
+    };
+
+    it('syncs Discord comments from the post channel, not the guild id', async () => {
+      const { socialCommentsService, provider } = makeService();
+      const post = makePost();
+
+      await socialCommentsService.syncComments('org-1', post);
+
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'channel-9',
+        'token',
+        'message-1',
+        undefined,
+        post.integration,
+        { token: 'bot-token' },
+      );
+    });
+
+    it('replies in the channel the Discord comment lives in', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment());
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'thread-9',
+        'token',
+        'message-1',
+        'comment-1',
+        'reply',
+        post.integration,
+        { token: 'bot-token' },
+      );
+    });
+
+    it('likes in the channel the Discord comment lives in', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment());
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.likeComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        true,
+      );
+
+      expect(provider.likeComment).toHaveBeenCalledWith(
+        'thread-9',
+        'token',
+        'message-1',
+        'comment-1',
+        true,
+        post.integration,
+        { token: 'bot-token' },
+      );
+    });
+
+    it('falls back to the post channel when the comment has no raw channel', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment(null));
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
+    });
+
+    it('replies to a Discord post in the post channel', async () => {
+      const { socialCommentsService, posts, provider } = makeService();
+      const post = makePost();
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
+      expect(provider.replyToComment.mock.calls[0][3]).toBe('message-1');
+    });
+
+    it('keeps integration.internalId for non-Discord providers', async () => {
+      const { socialCommentsService, provider } = makeService();
+      await socialCommentsService.syncComments('org-1', makePost('linkedin'));
+
+      expect(provider.fetchComments.mock.calls[0][0]).toBe('guild-1');
+    });
+  });
 });
