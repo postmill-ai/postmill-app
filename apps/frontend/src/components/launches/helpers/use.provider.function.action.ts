@@ -2,7 +2,6 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { IntegrationFunctionError } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 /**
  * Runs an on-demand provider lookup (search, selection metadata) and keeps the
@@ -10,7 +9,6 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
  * can recover without the user repeating their action.
  */
 export const useProviderFunctionAction = () => {
-  const t = useT();
   const [error, setError] = useState<IntegrationFunctionError | null>(null);
   const [loading, setLoading] = useState(false);
   const lastAction = useRef<(() => Promise<void>) | null>(null);
@@ -26,18 +24,13 @@ export const useProviderFunctionAction = () => {
         setError(
           err instanceof IntegrationFunctionError
             ? err
-            : new IntegrationFunctionError(
-                t(
-                  'provider_function_load_failed',
-                  'Could not load the options. Please try again.',
-                ),
-              ),
+            : new IntegrationFunctionError('Failed to fetch'),
         );
       } finally {
         setLoading(false);
       }
     },
-    [t],
+    [],
   );
 
   const retry = useCallback(() => {

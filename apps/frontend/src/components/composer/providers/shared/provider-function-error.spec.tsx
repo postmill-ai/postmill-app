@@ -5,7 +5,11 @@ const mocks = vi.hoisted(() => ({
   reconnectChannel: vi.fn(),
   reconnectingChannelId: null as string | null,
   retry: vi.fn(),
-  integration: { id: 'int-1', identifier: 'slack' },
+  integration: {
+    id: 'int-1',
+    identifier: 'slack',
+    providerConfigId: 'config-1',
+  },
 }));
 
 vi.mock(
@@ -56,6 +60,10 @@ describe('ProviderFunctionError', () => {
       />,
     );
 
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Could not load the options. Please try again.',
+    );
+
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(mocks.retry).toHaveBeenCalledTimes(1);
 
@@ -63,6 +71,7 @@ describe('ProviderFunctionError', () => {
     expect(mocks.reconnectChannel).toHaveBeenCalledWith({
       id: 'int-1',
       providerIdentifier: 'slack',
+      providerConfigId: 'config-1',
     });
   });
 
@@ -70,15 +79,19 @@ describe('ProviderFunctionError', () => {
     render(
       <ProviderFunctionError
         error={
-          new IntegrationFunctionError('Slack channels failed: missing_scope', {
+          new IntegrationFunctionError('Failed to fetch', {
             reason: 'provider',
             retryable: false,
+            detail: 'Slack channels failed: missing_scope',
           })
         }
         onRetry={mocks.retry}
       />,
     );
 
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Slack channels failed: missing_scope',
+    );
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(
       screen.queryByRole('button', { name: 'Reconnect channel' }),

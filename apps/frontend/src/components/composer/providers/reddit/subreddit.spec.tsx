@@ -102,10 +102,11 @@ describe('Reddit Subreddit lookup', () => {
     mocks.get
       .mockResolvedValueOnce([{ id: '1', name: 'selfhosted' }])
       .mockRejectedValueOnce(
-        new IntegrationFunctionError(
-          'Reddit restrictions failed: missing_scope',
-          { reason: 'provider', retryable: true },
-        ),
+        new IntegrationFunctionError('Failed to fetch', {
+          reason: 'provider',
+          retryable: true,
+          detail: 'Reddit restrictions failed: missing_scope',
+        }),
       )
       .mockResolvedValueOnce({
         subreddit: 'selfhosted',

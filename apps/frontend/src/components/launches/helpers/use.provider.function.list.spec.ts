@@ -17,12 +17,6 @@ vi.mock(
   },
 );
 
-const translate = (_key: string, fallback: string) => fallback || _key;
-
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => translate,
-}));
-
 import { IntegrationFunctionError } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
 import { useProviderFunctionList } from './use.provider.function.list';
 
@@ -56,9 +50,7 @@ describe('useProviderFunctionList', () => {
     const { result } = renderHook(() => useProviderFunctionList('boards'));
 
     await waitFor(() => expect(result.current.error).not.toBeNull());
-    expect(result.current.error?.message).toBe(
-      'Could not load the options. Please try again.',
-    );
+    expect(result.current.error?.message).toBe('Failed to fetch');
     expect(result.current.error?.reason).toBe('unknown');
   });
 

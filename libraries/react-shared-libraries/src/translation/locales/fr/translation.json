@@ -4849,7 +4849,6 @@
   "select_type": "Sélectionner le type",
   "select_channel": "Sélectionner un canal",
   "select_template": "Sélectionner un modèle",
-  "slack_channels_load_failed": "Impossible de charger les canaux Slack. Veuillez réessayer.",
   "select_list": "Sélectionner une liste",
   "select_board": "Sélectionner un tableau",
   "provider_function_load_failed": "Impossible de charger les options. Veuillez réessayer.",

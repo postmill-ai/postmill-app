@@ -1,10 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
-
 import { IntegrationFunctionError } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
 import { useProviderFunctionAction } from './use.provider.function.action';
 
@@ -51,9 +47,7 @@ describe('useProviderFunctionAction', () => {
       await result.current.run(() => Promise.reject(new Error('network down')));
     });
 
-    expect(result.current.error?.message).toBe(
-      'Could not load the options. Please try again.',
-    );
+    expect(result.current.error?.message).toBe('Failed to fetch');
     expect(result.current.error?.reason).toBe('unknown');
   });
 });

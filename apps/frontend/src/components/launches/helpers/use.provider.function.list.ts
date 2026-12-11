@@ -5,7 +5,6 @@ import {
   IntegrationFunctionError,
   useCustomProviderFunction,
 } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export interface UseProviderFunctionListOptions {
   /**
@@ -25,7 +24,6 @@ export const useProviderFunctionList = <T = any>(
   options: UseProviderFunctionListOptions = {},
 ) => {
   const { get } = useCustomProviderFunction();
-  const t = useT();
   const { data } = options;
 
   const [items, setItems] = useState<T[]>([]);
@@ -43,17 +41,12 @@ export const useProviderFunctionList = <T = any>(
       setError(
         err instanceof IntegrationFunctionError
           ? err
-          : new IntegrationFunctionError(
-              t(
-                'provider_function_load_failed',
-                'Could not load the options. Please try again.',
-              ),
-            ),
+          : new IntegrationFunctionError('Failed to fetch'),
       );
     } finally {
       setLoading(false);
     }
-  }, [data, funcName, get, t]);
+  }, [data, funcName, get]);
 
   useEffect(() => {
     load();

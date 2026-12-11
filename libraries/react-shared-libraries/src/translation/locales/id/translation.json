@@ -4844,7 +4844,6 @@
   "select_type": "Pilih jenis",
   "select_channel": "Pilih kanal",
   "select_template": "Pilih template",
-  "slack_channels_load_failed": "Tidak dapat memuat saluran Slack. Silakan coba lagi.",
   "select_list": "Pilih daftar",
   "select_board": "Pilih board",
   "provider_function_load_failed": "Tidak dapat memuat opsi. Silakan coba lagi.",

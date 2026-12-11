@@ -4844,7 +4844,6 @@
   "select_type": "Typ auswählen",
   "select_channel": "Kanal auswählen",
   "select_template": "Vorlage auswählen",
-  "slack_channels_load_failed": "Slack-Kanäle konnten nicht geladen werden. Bitte versuche es erneut.",
   "select_list": "Liste auswählen",
   "select_board": "Pinnwand auswählen",
   "provider_function_load_failed": "Die Optionen konnten nicht geladen werden. Bitte versuche es erneut.",

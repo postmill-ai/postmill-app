@@ -4844,7 +4844,6 @@
   "select_type": "タイプを選択",
   "select_channel": "チャンネルを選択",
   "select_template": "テンプレートを選択",
-  "slack_channels_load_failed": "Slackチャンネルを読み込めませんでした。もう一度お試しください。",
   "select_list": "リストを選択",
   "select_board": "ボードを選択",
   "provider_function_load_failed": "オプションを読み込めませんでした。もう一度お試しください。",

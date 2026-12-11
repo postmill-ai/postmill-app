@@ -27,6 +27,8 @@ export const ProviderFunctionError: FC<{
     reconnectChannel({
       id: integration.id,
       providerIdentifier: integration.identifier,
+      providerConfigId: (integration as { providerConfigId?: string | null })
+        .providerConfigId,
     });
   }, [integration, reconnectChannel]);
 
@@ -35,7 +37,14 @@ export const ProviderFunctionError: FC<{
       role="alert"
       className="rounded-[8px] border border-newTableBorder bg-newTableHeader p-[10px]"
     >
-      <p className="text-[12px] text-dangerText">{error.message}</p>
+      <p className="text-[12px] text-dangerText">
+        {error.reason === 'provider' && error.detail
+          ? error.detail
+          : t(
+              'provider_function_load_failed',
+              'Could not load the options. Please try again.'
+            )}
+      </p>
       <div className="mt-[8px] flex flex-wrap gap-[8px]">
         <Button size="compact" secondary onClick={onRetry} loading={retrying}>
           {t('try_again', 'Try again')}

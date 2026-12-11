@@ -4844,7 +4844,6 @@
   "select_type": "유형 선택",
   "select_channel": "채널 선택",
   "select_template": "템플릿 선택",
-  "slack_channels_load_failed": "Slack 채널을 불러오지 못했습니다. 다시 시도해 주세요.",
   "select_list": "목록 선택",
   "select_board": "보드 선택",
   "provider_function_load_failed": "옵션을 불러오지 못했습니다. 다시 시도해 주세요.",
