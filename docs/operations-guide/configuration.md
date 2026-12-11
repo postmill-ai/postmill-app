@@ -332,6 +332,7 @@ Apart from the operator-level payment providers above, these channel and comms v
 | `VK_ID` | VK (id only, no secret) |
 | `WHOP_CLIENT_ID` | Whop (id only, PKCE) |
 | `TELEGRAM_TOKEN` | Telegram bot token (token-only) |
+| `TELEGRAM_COMMS_TOKEN` | Telegram comms platform app — dedicated chat bot token, separate from `TELEGRAM_TOKEN` (comms only; see [Platform Comms Apps](./platform-comms-apps.md#telegram)) |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API channel access token (token-only) |
 | `SLACK_SIGNING_SECRET` | Slack comms platform app — webhook signing secret (comms only; see [Platform Comms Apps](./platform-comms-apps.md#slack)) |
 | `DISCORD_PUBLIC_KEY` | Discord comms platform app — interaction webhook verification (comms only; see [Platform Comms Apps](./platform-comms-apps.md#discord)) |

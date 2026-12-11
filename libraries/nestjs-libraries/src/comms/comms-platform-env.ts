@@ -47,10 +47,14 @@ export const COMMS_PLATFORM_ENV_MAPPINGS: CommsPlatformEnvMapping[] = [
     ],
   },
   {
+    // Dedicated bot — never the posting bot. Telegram allows a bot to receive
+    // updates through either setWebhook or getUpdates, never both: pointing the
+    // comms webhook at TELEGRAM_TOKEN silently stopped channel connect and
+    // comment sync from polling that bot.
     identifier: 'telegram',
     platformConnect: 'env',
     manualWebhookUrl: false,
-    credentialEnvs: [{ env: 'TELEGRAM_TOKEN', key: 'botToken' }],
+    credentialEnvs: [{ env: 'TELEGRAM_COMMS_TOKEN', key: 'botToken' }],
   },
   {
     identifier: 'line',
@@ -96,12 +100,23 @@ export function isCommsPlatformConfigured(identifier: string): boolean {
 
 // Static salt for the derived Telegram platform webhook secret. Telegram
 // echoes this value back in X-Telegram-Bot-Api-Secret-Token; deriving it
-// deterministically from the bot token keeps `registerWebhook` and inbound
-// verification in agreement without another env var or stored secret.
+// deterministically from the dedicated comms bot token keeps `registerWebhook`
+// and inbound verification in agreement without another env var or stored
+// secret. Never derive it from TELEGRAM_TOKEN: that is the posting bot, which
+// must stay on getUpdates for channel connect and comment sync.
 const TELEGRAM_PLATFORM_WEBHOOK_SALT = 'postmill-comms-platform-webhook';
 
 export function getTelegramPlatformWebhookSecret(): string | undefined {
-  const token = process.env.TELEGRAM_TOKEN;
+  const token = process.env.TELEGRAM_COMMS_TOKEN;
   if (!token) return undefined;
   return hmacSha256Hex(TELEGRAM_PLATFORM_WEBHOOK_SALT, token);
+}
+
+/**
+ * True when the deployment accidentally points the comms platform app at the
+ * posting bot. Sharing one bot between setWebhook and getUpdates is exactly the
+ * conflict this mapping exists to prevent, so both connect paths reject it.
+ */
+export function telegramCommsSharesPostingBot(token?: string): boolean {
+  return !!token && !!process.env.TELEGRAM_TOKEN && token === process.env.TELEGRAM_TOKEN;
 }
