@@ -7,6 +7,10 @@ import {
   PodmanRenderConfig,
 } from './render-config';
 import { RenderJobSpec } from './render-job-spec';
+import {
+  podmanUserLabel,
+  RenderMisconfiguredError,
+} from './render-misconfigured.error';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -23,6 +27,11 @@ export class PodmanRenderService {
   private poolEnsured = false;
   // Set when pod creation failed and we degraded to per-container even-split caps.
   private splitMode = false;
+  // Per-process preflight: a podman image missing at boot is an operator
+  // misconfiguration. Checking it per job would spawn a podman CLI per render
+  // and could hammer the registry; cache the result (present or missing) after
+  // the first probe.
+  private imageState: 'unknown' | 'present' | 'missing' = 'unknown';
 
   /**
    * Run one render job inside a Podman container. The caller owns `workDir` (writes any
@@ -53,7 +62,7 @@ export class PodmanRenderService {
     await this.ensurePool(cfg);
 
     const name = this.containerName(workDir);
-    const args = ['run', '--rm', '--name', name];
+    const args = ['run', '--rm', '--name', name, '--pull=never'];
     if (this.poolEnsured && !this.splitMode) {
       // Aggregate cap lives on the shared pod cgroup; the pod owns networking.
       args.push('--pod', cfg.pod);
@@ -111,8 +120,37 @@ export class PodmanRenderService {
     return `postmill-render-${base}-${randomBytes(3).toString('hex')}`;
   }
 
+  /**
+   * Preflight the worker image once per process before any container runs.
+   * `podman run` with the default pull policy treats a missing
+   * `localhost/...` image as a remote registry reference and fails with a
+   * confusing TLS error against `https://localhost/v2/` (exit 125). Checking
+   * here (and passing `--pull=never`) turns that into an actionable
+   * misconfiguration: the image name, the user that must build it, and the
+   * documented build command. The error is logged once; subsequent jobs fail
+   * fast without re-probing or re-logging.
+   */
+  private async ensureImage(cfg: PodmanRenderConfig): Promise<void> {
+    if (this.imageState === 'present') return;
+    if (this.imageState === 'missing') {
+      throw new RenderMisconfiguredError(cfg.image, podmanUserLabel());
+    }
+
+    const exists = await this.exec(cfg.bin, ['image', 'exists', cfg.image], 15000);
+    if (exists.code === 0) {
+      this.imageState = 'present';
+      return;
+    }
+
+    this.imageState = 'missing';
+    const err = new RenderMisconfiguredError(cfg.image, podmanUserLabel());
+    this.logger.error(err.message);
+    throw err;
+  }
+
   /** Idempotently create the shared resource pool (aggregate cgroup cap). */
   private async ensurePool(cfg: PodmanRenderConfig): Promise<void> {
+    await this.ensureImage(cfg);
     if (this.poolEnsured) return;
 
     const exists = await this.exec(cfg.bin, ['pod', 'exists', cfg.pod], 15000);
