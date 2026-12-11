@@ -169,7 +169,32 @@ describe('receiveWebhook', () => {
         data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: { id: 'sub_1' } } } } },
       }),
     );
-    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
+    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1', isAddon: false });
+  });
+
+  it('classifies a failed add-on invoice using its subscription metadata', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_addon',
+      customer: 'cus_1',
+      status: 'past_due',
+      metadata: { service: 'postmill', addon: 'channels' },
+    });
+
+    const failed = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_addon_fail',
+        type: 'invoice.payment_failed',
+        data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: 'sub_addon' } } } },
+      }),
+    );
+
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith('sub_addon');
+    expect(failed.events[0]).toEqual({
+      type: 'payment.failed',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_addon',
+      isAddon: true,
+    });
   });
 
   it('maps trial_will_end using the invoice preview amount and trial charge date', async () => {
