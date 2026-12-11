@@ -15,7 +15,7 @@ export const selectionGeometryTargets = (
       for (const id of descendantIds(children, element.id)) covered.add(id);
     }
   }
-  return children.flatMap((element) => {
+  return children.flatMap((element): SelectionGeometryTarget[] => {
     if (!selected.has(element.id) || covered.has(element.id)) return [];
     if (element.type === 'group') {
       const bounds = groupBounds(children, element.id);
