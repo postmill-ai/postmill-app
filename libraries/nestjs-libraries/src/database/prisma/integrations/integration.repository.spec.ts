@@ -215,6 +215,47 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getProviderVersion', () => {
+    it("returns the row's pinned version", async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: null,
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'internal-1')
+      ).resolves.toBe('v2');
+      expect(mockIntegration.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_internalId: {
+            organizationId: 'org-1',
+            internalId: 'internal-1',
+          },
+        },
+        select: { providerVersion: true, deletedAt: true },
+      });
+    });
+
+    it('returns undefined when the channel does not exist', async () => {
+      mockIntegration.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.getProviderVersion('org-1', 'missing')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a soft-deleted channel (a reconnect is a new connect)', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'deleted')
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('createOrUpdateIntegration — rootInternalId', () => {
     const connect = (rootInternalId?: string) =>
       repository.createOrUpdateIntegration(

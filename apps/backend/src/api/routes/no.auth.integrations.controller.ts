@@ -266,6 +266,13 @@ export class NoAuthIntegrationsController {
       );
     }
 
+    // A refresh or a plain re-add of the same account goes through the upsert's
+    // update branch, which must keep the row's stored pin instead of repinning
+    // it to the credential source's version (the env app's `v1` default in
+    // particular). Only a brand-new row takes the credential source's version.
+    const pinnedProviderVersion =
+      await this._integrationService.getProviderVersion(org.id, String(id));
+
     let validName = name;
     if (!validName) {
       if (username) {
@@ -315,7 +322,7 @@ export class NoAuthIntegrationsController {
             )
           : undefined,
         providerConfigId || undefined,
-        (clientInformation as any)?.version ?? 'v1',
+        pinnedProviderVersion ?? (clientInformation as any)?.version ?? 'v1',
         rootId ? String(rootId) : undefined
       );
 

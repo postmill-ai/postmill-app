@@ -324,6 +324,10 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationById(org, id);
   }
 
+  getProviderVersion(org: string, internalId: string) {
+    return this._integrationRepository.getProviderVersion(org, internalId);
+  }
+
   getIntegrationsByIds(org: string, ids: string[]) {
     return this._integrationRepository.getIntegrationsByIds(org, ids);
   }
