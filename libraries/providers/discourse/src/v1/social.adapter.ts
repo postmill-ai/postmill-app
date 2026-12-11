@@ -6,7 +6,7 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { safeFetch, SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, safeFetch, SocialAbstract } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
@@ -306,7 +306,16 @@ export class DiscourseProvider extends SocialAbstract implements SocialProvider 
     ).json();
 
     if (!created?.topic_id) {
-      throw new Error('Discourse topic creation failed');
+      // Discourse returns 200 when it accepts a post but does not publish it
+      // (e.g. a new account's first post held for moderator approval). Retrying
+      // would queue another post, so fail permanently with an explanation.
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(created ?? {}),
+        '{}',
+        'Discourse accepted the post but did not publish a topic. It may be awaiting moderator approval.',
+        200
+      );
     }
 
     return [
