@@ -200,17 +200,18 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
         if (!data?.success) {
           throw this.moltbookWriteError(data, 'Moltbook rejected the post');
         }
-        return data;
+        // Read the id inside the write: a 2xx reply without one must fail as
+        // non-retriable through fetchAfterWrite, not escape as a TypeError.
+        return data.post.id;
       };
 
       // Only the first post may surface a retriable failure: once a post is
       // live, retrying the step would publish the earlier posts again.
-      const data = published
+      const postId = published
         ? await this.fetchAfterWrite(create)
         : await create();
       published = true;
 
-      const postId = data.post.id;
       results.push({
         id: post.id,
         postId: String(postId),
@@ -261,17 +262,18 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
         if (!data?.success) {
           throw this.moltbookWriteError(data, 'Moltbook rejected the comment');
         }
-        return data;
+        // Same rule as post(): read the id inside the write so a later 2xx
+        // reply without one fails as non-retriable through fetchAfterWrite.
+        return data.comment.id;
       };
 
       // Only the first comment may surface a retriable failure: once a comment
       // is live, retrying the step would publish the earlier comments again.
-      const data = published
+      const commentId = published
         ? await this.fetchAfterWrite(create)
         : await create();
       published = true;
 
-      const commentId = data.comment.id;
       results.push({
         id: post.id,
         postId: String(commentId),
