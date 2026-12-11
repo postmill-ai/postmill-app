@@ -35,7 +35,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
@@ -204,7 +207,10 @@ async function uploadVideo(
     'https://video.bsky.app/xrpc/app.bsky.video.uploadVideo'
   );
   uploadUrl.searchParams.append('did', agent.session!.did);
-  uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
+  uploadUrl.searchParams.append(
+    'name',
+    stripUrlQuery(videoPath).split('/').pop()!
+  );
 
   const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',

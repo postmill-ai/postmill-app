@@ -16,6 +16,7 @@ import slugify from 'slugify';
 // import FormData from 'form-data';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -417,7 +418,9 @@ export class WordpressProvider
           method: 'POST',
           headers: {
             Authorization: `Basic ${auth}`,
-            'Content-Disposition': `attachment; filename="${postDetails[0].settings.main_image.path
+            'Content-Disposition': `attachment; filename="${stripUrlQuery(
+              postDetails[0].settings.main_image.path
+            )
               .split('/')
               .pop()}"`,
             'Content-Type': blob.type,
