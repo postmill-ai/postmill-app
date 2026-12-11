@@ -506,6 +506,35 @@ describe('CalendarItem card layout (C2)', () => {
       }
     );
 
+    it('renders one valid link per destination for a comma-joined release URL', () => {
+      const releaseURL =
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/,https://www.reddit.com/r/webdev/comments/bbb/post/';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'reddit',
+              picture: '/reddit.jpg',
+              name: 'Reddit',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Reddit/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/',
+        'https://www.reddit.com/r/webdev/comments/bbb/post/',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Reddit (r/selfhosted)',
+        'View on Reddit (r/webdev)',
+      ]);
+    });
+
     it('offers duplicate and Postmill-only removal instead of full editing', () => {
       render(<CalendarItem {...baseProps()} />);
       fireEvent.click(screen.getByLabelText('Post actions'));

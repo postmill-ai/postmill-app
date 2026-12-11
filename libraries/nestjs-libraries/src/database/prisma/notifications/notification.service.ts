@@ -14,6 +14,7 @@ import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/dat
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
@@ -393,14 +394,25 @@ export class NotificationService {
     postId: string
   ) {
     const title = `Your post has been published on ${integrationName}`;
-    const message = `Your post has been published on ${integrationName} at ${releaseURL}`;
+    // Multi-destination providers (Reddit, Lemmy, Farcaster) store one
+    // comma-joined releaseURL. The in-app link must be a single URL, so point
+    // it at the first destination while the message lists all of them.
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const message = releaseUrls.length
+      ? `Your post has been published on ${integrationName} at ${releaseUrls.join(', ')}`
+      : `Your post has been published on ${integrationName}`;
     await this.notify({
       orgId,
       category: 'post_published',
       title,
       message,
-      link: releaseURL,
-      metadata: { postId, integrationName, releaseURL },
+      link: releaseUrls[0],
+      metadata: {
+        postId,
+        integrationName,
+        releaseURL,
+        releaseURLs: releaseUrls,
+      },
       channels: { email: true, push: false, inApp: true },
       digest: true,
     });

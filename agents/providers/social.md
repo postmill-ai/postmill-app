@@ -68,6 +68,8 @@ export type PostResponse = {
 };
 ```
 
+A provider that publishes one logical post to several destinations (Reddit subreddits, Lemmy communities, Farcaster channels) may join both `postId` and `releaseURL` with commas, as Reddit/Lemmy/Warpcast do. Consumers must split `releaseURL` with `splitReleaseUrls()` from `@postmill-ai/helpers/utils/release.urls` rather than opening the whole string as one link; `splitReleaseIds()` in the kernel covers the matching `releaseId`/`postId` case.
+
 `postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`).
 
 ## 3. Package layout and module export

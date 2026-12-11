@@ -69,6 +69,24 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     expect(res.cursor).toBeNull();
   });
 
+  it('exposes every destination and keeps releaseURL a single valid URL', async () => {
+    const releaseURL =
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/';
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' }, releaseURL },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURL).toBe(
+      'https://www.reddit.com/r/a/comments/1/post/'
+    );
+    expect(res.posts[0].releaseURLs).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
+    ]);
+  });
+
   it('omits channel-less drafts from the stable public response', async () => {
     const { ctrl } = makeWithPosts([
       { id: 'post-1', integration: { id: 'int-1' } },

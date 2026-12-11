@@ -534,6 +534,35 @@ describe('PostDetailModal', () => {
     }
   });
 
+  it('renders one valid release link per destination for a comma-joined releaseURL', () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          releaseURL:
+            'https://www.reddit.com/r/selfhosted/comments/aaa/post/,https://www.reddit.com/r/webdev/comments/bbb/post/',
+          releaseId: 't3_aaa,t3_bbb',
+          integration: {
+            id: 'int-1',
+            name: 'Reddit',
+            providerIdentifier: 'reddit',
+          },
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    const selfhosted = screen.getByRole('link', { name: 'r/selfhosted' });
+    const webdev = screen.getByRole('link', { name: 'r/webdev' });
+    expect(selfhosted.getAttribute('href')).toBe(
+      'https://www.reddit.com/r/selfhosted/comments/aaa/post/'
+    );
+    expect(webdev.getAttribute('href')).toBe(
+      'https://www.reddit.com/r/webdev/comments/bbb/post/'
+    );
+  });
+
   it('does not show "View on {{platform}}" when releaseURL is "missing"', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], releaseURL: 'missing' }],
