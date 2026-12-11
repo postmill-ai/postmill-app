@@ -886,6 +886,8 @@
   "weekly": "Mingguan",
   "never": "Tidak pernah",
   "save_failed": "Gagal menyimpan",
+  "failed_to_update_channel": "Gagal memperbarui saluran",
+  "failed_to_update_settings": "Gagal memperbarui pengaturan",
   "failed_to_load": "Gagal memuat",
   "try_again": "Coba lagi",
   "view": "Lihat",

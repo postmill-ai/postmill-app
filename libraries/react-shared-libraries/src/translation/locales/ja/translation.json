@@ -886,6 +886,8 @@
   "weekly": "毎週",
   "never": "受け取らない",
   "save_failed": "保存に失敗しました",
+  "failed_to_update_channel": "チャンネルの更新に失敗しました",
+  "failed_to_update_settings": "設定の更新に失敗しました",
   "failed_to_load": "読み込みに失敗しました",
   "try_again": "再試行",
   "view": "表示",

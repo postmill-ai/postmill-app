@@ -886,6 +886,8 @@
   "weekly": "每周",
   "never": "从不",
   "save_failed": "保存失败",
+  "failed_to_update_channel": "更新频道失败",
+  "failed_to_update_settings": "更新设置失败",
   "failed_to_load": "加载失败",
   "try_again": "重试",
   "view": "查看",

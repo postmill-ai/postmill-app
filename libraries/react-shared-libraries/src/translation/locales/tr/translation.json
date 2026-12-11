@@ -886,6 +886,8 @@
   "weekly": "Haftalık",
   "never": "Asla",
   "save_failed": "Kaydetme başarısız oldu",
+  "failed_to_update_channel": "Kanal güncellenemedi",
+  "failed_to_update_settings": "Ayarlar güncellenemedi",
   "failed_to_load": "Yükleme başarısız oldu",
   "try_again": "Tekrar dene",
   "view": "Görüntüle",

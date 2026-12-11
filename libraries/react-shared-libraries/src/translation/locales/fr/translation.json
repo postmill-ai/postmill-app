@@ -889,6 +889,8 @@
   "weekly": "Hebdomadaire",
   "never": "Jamais",
   "save_failed": "Échec de l'enregistrement",
+  "failed_to_update_channel": "Échec de la mise à jour du canal",
+  "failed_to_update_settings": "Échec de la mise à jour des paramètres",
   "failed_to_load": "Échec du chargement",
   "try_again": "Réessayer",
   "view": "Afficher",
