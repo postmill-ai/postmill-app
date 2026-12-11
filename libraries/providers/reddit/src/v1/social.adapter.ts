@@ -465,17 +465,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     // Reddit uses thing_id format like t3_xxx for posts
     const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
 
-    const {
-      json: {
-        data: {
-          things: [
-            {
-              data: { id: commentId, permalink },
-            },
-          ],
-        },
-      },
-    } = await (
+    const response = await (
       await this.fetch('https://oauth.reddit.com/api/comment', {
         method: 'POST',
         headers: {
@@ -489,6 +479,26 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+
+    // Reddit reports comment failures inside a 200 body, like submit. Nothing
+    // has been written yet, so a rate-limit rejection stays retriable while
+    // every other rejection fails with the platform's message.
+    const commentError = this.submitError(response);
+    if (commentError) {
+      throw commentError;
+    }
+
+    const {
+      json: {
+        data: {
+          things: [
+            {
+              data: { id: commentId, permalink },
+            },
+          ],
+        },
+      },
+    } = response;
 
     return [
       {

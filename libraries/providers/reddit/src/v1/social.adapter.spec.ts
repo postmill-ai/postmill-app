@@ -226,3 +226,83 @@ describe('RedditProvider.post — 200 responses with json.errors', () => {
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
   });
 });
+
+describe('RedditProvider.comment — 200 responses with json.errors', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const mockComment = (body: unknown) =>
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        return jsonResponse(body);
+      }
+      return jsonResponse({});
+    });
+
+  const comment = (provider: RedditProvider) =>
+    provider.comment(
+      'int',
+      't3_abc123',
+      undefined,
+      'token',
+      details,
+      undefined as any
+    );
+
+  it('returns the created comment on a success body', async () => {
+    mockComment({
+      json: {
+        data: {
+          things: [
+            {
+              data: {
+                id: 'c1',
+                permalink: '/r/test/comments/abc123/a_title/c1/',
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const [response] = await comment(new RedditProvider());
+
+    expect(response).toEqual({
+      postId: 'c1',
+      releaseURL: 'https://www.reddit.com/r/test/comments/abc123/a_title/c1/',
+      id: 'comment-1',
+      status: 'published',
+    });
+  });
+
+  it('maps a RATELIMIT body to a retriable rate-limit error', async () => {
+    mockComment({
+      json: {
+        errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+      },
+    });
+
+    const error = await comment(new RedditProvider()).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('maps a permanent rejection to a non-retriable error with the platform message', async () => {
+    mockComment({
+      json: {
+        errors: [['THREAD_LOCKED', 'The thread is locked', 'thread']],
+      },
+    });
+
+    const error = await comment(new RedditProvider()).catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.message).toContain('The thread is locked');
+  });
+});
