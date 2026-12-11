@@ -998,7 +998,7 @@ export class DesignService {
 
     let docRaw: unknown;
     let importedName: string | undefined;
-    let refMap = new Map<string, FileRefRemap>();
+    let bundled: ParsedPostmillFile | undefined;
     if (hasZipMagic(head)) {
       let parsed: ParsedPostmillFile;
       try {
@@ -1013,12 +1013,7 @@ export class DesignService {
       }
       docRaw = parsed.doc;
       importedName = parsed.manifest.name;
-      if (parsed.manifest.assets && Object.keys(parsed.manifest.assets).length) {
-        refMap = await this._reuploadBundledAssets(orgId, parsed.manifest, parsed.assets);
-      }
-      if (parsed.manifest.fonts?.length) {
-        await this._restoreBundledFonts(orgId, parsed.manifest, parsed.assets);
-      }
+      bundled = parsed;
     } else {
       try {
         docRaw = parseDesignJson(
@@ -1038,16 +1033,77 @@ export class DesignService {
       );
     }
 
+    // Validate BEFORE any bundled asset is written. The re-upload creates
+    // media rows and stored objects; if the doc is schema-invalid the import
+    // ends here, so nothing is left behind in the media library.
     const validated = this._designerDocService.validate(docRaw);
-    const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
-    const stripped = this._designerDocService.stripIds(remapped);
-    const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
 
-    const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
-    const name = importedName
-      || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
+    let refMap = new Map<string, FileRefRemap>();
+    try {
+      if (bundled?.manifest.assets && Object.keys(bundled.manifest.assets).length) {
+        refMap = await this._reuploadBundledAssets(orgId, bundled.manifest, bundled.assets);
+      }
+      if (bundled?.manifest.fonts?.length) {
+        await this._restoreBundledFonts(orgId, bundled.manifest, bundled.assets);
+      }
 
-    return this.createDesign(orgId, userId, { name, doc: normalized });
+      const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
+      const stripped = this._designerDocService.stripIds(remapped);
+      const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
+
+      const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
+      const name = importedName
+        || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
+
+      return await this.createDesign(orgId, userId, { name, doc: normalized });
+    } catch (err) {
+      // Anything that fails after the re-upload (a createDesign 400/500, a
+      // doc rewrite) must not strand the new media rows/objects. Font rows are
+      // not rolled back: addCustomFont dedupes and never fails the import.
+      await this._rollbackReuploadedAssets(orgId, refMap);
+      throw err;
+    }
+  }
+
+  /**
+   * Best-effort rollback for a failed v2 import: hard-delete the media rows
+   * written by _reuploadBundledAssets, then remove the stored objects with the
+   * local adapter that wrote them. (FileService.deleteFile resolves the row's
+   * folder adapter, which may be a BYO bucket.) Cleanup failures are logged;
+   * the original import error must still surface.
+   */
+  private async _rollbackReuploadedAssets(
+    orgId: string,
+    refMap: Map<string, FileRefRemap>
+  ): Promise<void> {
+    if (!refMap.size) {
+      return;
+    }
+    let adapter: Awaited<ReturnType<StorageService['getLocalAdapterForOrg']>>;
+    try {
+      adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to resolve local storage while rolling back import assets: ${(err as Error)?.message}`
+      );
+      return;
+    }
+    for (const { id, path } of refMap.values()) {
+      try {
+        await this._fileService.hardDeleteFileRecord(orgId, id);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to roll back file record ${id} after import failure: ${(err as Error)?.message}`
+        );
+      }
+      try {
+        await adapter.removeFile(path);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to roll back stored asset ${path} after import failure: ${(err as Error)?.message}`
+        );
+      }
+    }
   }
 
   /**
