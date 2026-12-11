@@ -363,7 +363,11 @@ export class AuthController {
     });
 
     if (userId) {
-      const refreshToken = await this._authService.createSession(userId, ip, userAgent);
+      const { refreshToken } = await this._authService.createSession(
+        userId,
+        ip,
+        userAgent
+      );
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'

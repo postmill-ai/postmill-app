@@ -121,8 +121,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - `POST /auth/register`, including invite acceptance, returns the same status/body
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
-  account-exists email notice instead of an error, never receive auth cookies or a
-  new session, and burn equivalent cost-12 password work. The notice links sign-in
+  account-exists email notice instead of an error, never receive auth cookies, and
+  burn equivalent cost-12 password work. When the existing account is still pending
+  activation, the notice carries a fresh purpose-scoped activation link
+  (`purpose: 'activation'`, 7-day `exp`) bound to a freshly created session so
+  activation can issue a session-bound JWT; an activated account's notice has no
+  activation link. The notice also links sign-in
   (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
   password reset. An invite is read-only pre-checked with
   `OrganizationService.assertInviteUsable`, which returns the same consumed,
@@ -146,6 +150,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
+- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`, and
+  carry the backing session id (`sid`). `activate` accepts that purpose or a legacy
+  purpose-free pending-activation link; reset, session and malformed tokens return
+  the invalid-link result before any user lookup or session signing.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
