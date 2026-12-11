@@ -23,6 +23,49 @@ beforeEach(() => {
   } as any);
 });
 
+describe('DevToProvider.likeComment', () => {
+  const integration = { internalId: '1' } as any;
+
+  it('rethrows when the reactions request fails instead of reporting a like', async () => {
+    const provider = new DevToProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('unauthorized');
+    });
+
+    await expect(
+      provider.likeComment(
+        'id',
+        'api-key',
+        'post-1',
+        'comment-1',
+        true,
+        integration
+      )
+    ).rejects.toThrow('unauthorized');
+  });
+
+  it('returns { liked: true } after a successful reactions request', async () => {
+    const provider = new DevToProvider();
+    const fetchMock = vi.fn(async () => ({ json: async () => ({}) }));
+    (provider as any).fetch = fetchMock;
+
+    await expect(
+      provider.likeComment(
+        'id',
+        'api-key',
+        'post-1',
+        'comment-1',
+        true,
+        integration
+      )
+    ).resolves.toEqual({ liked: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/reactions'),
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+});
+
 describe('DevToProvider.authenticate (S-19)', () => {
   it('accepts a valid apiKey callback', async () => {
     const provider = new DevToProvider();

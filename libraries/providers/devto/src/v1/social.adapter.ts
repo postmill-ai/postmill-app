@@ -177,19 +177,19 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
     like: boolean,
     integration: Integration
   ): Promise<{ liked: boolean; likeCount?: number }> {
-    try {
-      if (like) {
-        await this.fetch(`https://dev.to/api/reactions?reactable_type=comment&reactable_id=${commentId}`, {
-          method: 'POST',
-          headers: {
-            'api-key': accessToken,
-          },
-        });
-      }
-      return { liked: like };
-    } catch (err) {
-      return { liked: like };
+    // Let a failed reactions request reject so the comments service keeps the
+    // stored state and the UI can revert its optimistic toggle, matching the
+    // providers that already rethrow. Swallowing it used to report a like that
+    // Dev.to never applied.
+    if (like) {
+      await this.fetch(`https://dev.to/api/reactions?reactable_type=comment&reactable_id=${commentId}`, {
+        method: 'POST',
+        headers: {
+          'api-key': accessToken,
+        },
+      });
     }
+    return { liked: like };
   }
 
   async customFields() {
