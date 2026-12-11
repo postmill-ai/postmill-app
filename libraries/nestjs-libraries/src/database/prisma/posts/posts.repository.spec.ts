@@ -28,8 +28,29 @@ describe('PostsRepository', () => {
           publishDate: { not: null },
           integrationId: { not: null },
         },
-        data: { state: 'PUBLISHING' },
+        data: {
+          state: 'PUBLISHING',
+          publishClaimedAt: expect.any(Date),
+        },
       });
+    });
+
+    it('records the Inngest run id atomically with the claim (KAN-948)', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.claimForPublish('post-1', 'org-1', 'run-1');
+
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            state: 'PUBLISHING',
+            publishClaimedAt: expect.any(Date),
+            publishRunId: 'run-1',
+          },
+        })
+      );
     });
 
     it('returns 0 when the row is no longer QUEUE (already claimed / published)', async () => {
@@ -58,8 +79,87 @@ describe('PostsRepository', () => {
           publishDate: { not: null },
           integrationId: { not: null },
         },
-        data: { state: 'PUBLISHING' },
+        data: {
+          state: 'PUBLISHING',
+          publishClaimedAt: expect.any(Date),
+        },
       });
+    });
+  });
+
+  describe('recoverStalePublishing (KAN-948)', () => {
+    it('never re-queues a stale PUBLISHING row with publish evidence', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'legacy-row',
+          releaseId: null,
+          releaseURL: null,
+          publishClaimedAt: null,
+          publishRunId: null,
+        },
+        {
+          id: 'claimed-row',
+          releaseId: null,
+          releaseURL: null,
+          publishClaimedAt: new Date(),
+          publishRunId: 'run-1',
+        },
+        {
+          id: 'published-row',
+          releaseId: 'release-1',
+          releaseURL: null,
+          publishClaimedAt: new Date(),
+          publishRunId: 'run-2',
+        },
+      ]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      const result = await repository.recoverStalePublishing();
+
+      expect(result).toEqual({
+        reset: 1,
+        reconciled: 1,
+        flagged: ['claimed-row'],
+      });
+
+      const queued = updateMany.mock.calls.find(
+        ([call]) => call.data.state === 'QUEUE'
+      )![0];
+      expect(queued.where.id.in).toEqual(['legacy-row']);
+
+      const reconciled = updateMany.mock.calls.find(
+        ([call]) => call.data.state === 'PUBLISHED'
+      )![0];
+      expect(reconciled.where.id.in).toEqual(['published-row']);
+
+      const flagged = updateMany.mock.calls.find(
+        ([call]) => call.data.state === 'ERROR'
+      )![0];
+      expect(flagged.where.id.in).toEqual(['claimed-row']);
+      expect(flagged.data.error).toContain('Publish outcome unknown');
+    });
+
+    it('only inspects PUBLISHING rows older than 3 hours and younger than 2 days', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      await repository.recoverStalePublishing();
+
+      const where = findMany.mock.calls[0][0].where;
+      expect(where.state).toBe('PUBLISHING');
+      expect(where.deletedAt).toBeNull();
+      expect(where.integrationId).toEqual({ not: null });
+      const now = dayjs.utc();
+      const lower = dayjs.utc(where.publishDate.gte);
+      const upper = dayjs.utc(where.publishDate.lt);
+      expect(lower.isBefore(upper)).toBe(true);
+      expect(Math.abs(upper.diff(now, 'hour') + 3)).toBeLessThanOrEqual(1);
+      expect(Math.abs(lower.diff(now, 'hour') + 48)).toBeLessThanOrEqual(1);
+      expect(updateMany).not.toHaveBeenCalled();
     });
   });
 

@@ -96,8 +96,10 @@ export class PostActivity {
   // 0.7: atomic publish-state claim. Delegates to the repository's
   // `updateMany({ state: 'QUEUE' → 'PUBLISHING' })` which returns the row count
   // (1 = this run won the claim, 0 = a concurrent/stale run already claimed it).
-  async claimForPublish(id: string, orgId: string) {
-    return this._postsRepository.claimForPublish(id, orgId);
+  // KAN-948: the same write records the claim marker + Inngest run id so a later
+  // recovery sweep knows the row was at least attempted.
+  async claimForPublish(id: string, orgId: string, runId?: string) {
+    return this._postsRepository.claimForPublish(id, orgId, runId);
   }
 
   async isOrganizationPaused(orgId: string) {
@@ -200,10 +202,31 @@ export class PostActivity {
   }
 
   async searchForMissingThreeHoursPosts() {
-    // 0.7 follow-up: first reclaim any post orphaned in PUBLISHING (a terminal run
-    // loss after the atomic claim) back to QUEUE, so the finder below re-enqueues it
-    // this same sweep. Idempotent — safe on Inngest step retry.
-    await this._postService.resetStalePublishingToQueue();
+    // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
+    // run loss after the atomic claim). Only rows with no publish-claim evidence
+    // go back to QUEUE for the finder below; rows that may already have published
+    // are reconciled or flagged for an operator instead. Idempotent.
+    const recovery = await this._postService.recoverStalePublishing();
+
+    if (recovery.flagged.length) {
+      this.logger.error(
+        `Publish outcome unknown for ${recovery.flagged.length} stale PUBLISHING post(s); ` +
+          `flagged for operator review: ${recovery.flagged.join(', ')}`
+      );
+      if (isInngestEnabled()) {
+        for (const postId of recovery.flagged) {
+          // Stop any lingering run before an operator decides what to do.
+          await inngest.send({ name: 'post/cancel', data: { postId } });
+        }
+      }
+    }
+
+    if (recovery.reconciled) {
+      this.logger.log(
+        `Reconciled ${recovery.reconciled} stale PUBLISHING post(s) to PUBLISHED`
+      );
+    }
+
     const list = await this._postService.searchForMissingThreeHoursPosts();
     for (const post of list) {
       // 5.4: thread the row's pinned version so recovery resolves the EXACT

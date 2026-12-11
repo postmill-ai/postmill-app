@@ -54,7 +54,7 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 }, new Map<string, number>());
 
 const runPostPublish = (postActivity: PostActivity) =>
-  async ({ step, event }: any) => {
+  async ({ step, event, runId }: any) => {
     const {
       postId,
       organizationId,
@@ -150,7 +150,7 @@ const runPostPublish = (postActivity: PostActivity) =>
       occurrenceDate || (firstPost as any).publishDate;
     if (!repeat) {
       const claimed = await step.run('claim-publish', () =>
-        postActivity.claimForPublish(postId, organizationId)
+        postActivity.claimForPublish(postId, organizationId, runId)
       );
       if (!claimed) {
         return;
