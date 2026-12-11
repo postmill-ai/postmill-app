@@ -75,7 +75,7 @@ describe('SentryReportFilter', () => {
     );
   });
 
-  it.each([422, 429])(
+  it.each([409, 422, 429])(
     'does not report the deliberate %i answers the AI user routes now return',
     (status) => {
       filter.catch(new HttpException('AI is not configured', status), makeHost());
