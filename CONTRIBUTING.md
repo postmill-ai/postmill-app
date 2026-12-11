@@ -106,9 +106,9 @@ validator works on the production Node runtime.
    systemctl --user restart postmill-backend
    ```
 
-3. **Verify the running backend's release.** The script checks the render image, the running
-   backend's `SENTRY_RELEASE`, and the import-chunk validator. It is read-only unless
-   `--build-render-image` is passed:
+3. **Verify the running backend's release.** This checks the running backend's `SENTRY_RELEASE`
+   against the deployed revision; the render image and import checks already ran in step 1. It is
+   read-only:
 
    ```bash
    node tools/release/verify-deploy.mjs \
