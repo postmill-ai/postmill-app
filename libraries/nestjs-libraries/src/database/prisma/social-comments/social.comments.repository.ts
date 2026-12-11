@@ -1,4 +1,5 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import dayjs from 'dayjs';
 import {
@@ -233,7 +234,11 @@ export class SocialCommentsRepository {
     replyCount?: number;
     likedByMe?: boolean;
     isOwn?: boolean;
-    platformCreatedAt: Date;
+    // Optional on purpose: the provider may not return a usable timestamp ('' or
+    // missing). On update, an absent value must leave the stored one untouched so
+    // a provider that never returns a time isn't re-stamped with "now" on every
+    // sync. On create it still needs a value, so fall back to the current time.
+    platformCreatedAt?: Date;
     raw?: string;
   }) {
     return this._socialComment.model.socialComment.upsert({
@@ -245,6 +250,7 @@ export class SocialCommentsRepository {
       },
       create: {
         ...data,
+        platformCreatedAt: data.platformCreatedAt ?? new Date(),
         likeCount: data.likeCount ?? 0,
         replyCount: data.replyCount ?? 0,
         likedByMe: data.likedByMe ?? false,
@@ -260,6 +266,13 @@ export class SocialCommentsRepository {
         authorUsername: data.authorUsername,
         authorPicture: data.authorPicture,
         content: data.content,
+        // Parent is create-only: a provider's sync may not know the real
+        // parent (Slack reports every thread message as a child of the post)
+        // and re-parenting an existing comment on the next sync would move
+        // Postmill's own replies out from under the comment they answered.
+        ...(data.platformCreatedAt !== undefined
+          ? { platformCreatedAt: data.platformCreatedAt }
+          : {}),
         ...(data.likeCount !== undefined ? { likeCount: data.likeCount } : {}),
         ...(data.replyCount !== undefined ? { replyCount: data.replyCount } : {}),
         ...(data.likedByMe !== undefined ? { likedByMe: data.likedByMe } : {}),
@@ -275,6 +288,155 @@ export class SocialCommentsRepository {
       where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
       select: { id: true, platformCommentId: true },
     });
+  }
+
+  // Resolve stored comments that a bot-wide comment queue refers to. A nested
+  // reply's `reply_to_message.message_id` is another comment, not the post, so
+  // a post lookup by that id misses. Match (chat, platform comment id) instead
+  // and return the post/org the comment belongs to; the sync service then stores
+  // the reply with `parentPlatformCommentId` set to this comment. Like the post
+  // lookup below this crosses organizations (a shared bot drains every org's
+  // replies) and may not compare the encrypted integration token in SQL.
+  async getCommentsByCommentQueueReplyTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    platformCommentIds: string[]
+  ) {
+    if (!chatIds.length || !platformCommentIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const candidates = await this._socialComment.model.socialComment.findMany({
+      where: {
+        platformCommentId: { in: platformCommentIds },
+        post: {
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier,
+              deletedAt: null,
+            },
+          },
+        },
+      },
+      select: {
+        platformCommentId: true,
+        postId: true,
+        organizationId: true,
+        integrationId: true,
+        raw: true,
+        post: {
+          select: {
+            integration: { select: { token: true } },
+          },
+        },
+      },
+    });
+
+    const targets: Array<{
+      chatPlatformId: string;
+      platformCommentId: string;
+      postId: string;
+      organizationId: string;
+      integrationId: string;
+    }> = [];
+    for (const candidate of candidates) {
+      const chatPlatformId = this._commentChatId(candidate);
+      if (!chatPlatformId || !chats.has(chatPlatformId)) continue;
+      targets.push({
+        chatPlatformId,
+        platformCommentId: candidate.platformCommentId,
+        postId: candidate.postId,
+        organizationId: candidate.organizationId,
+        integrationId: candidate.integrationId,
+      });
+    }
+    return targets;
+  }
+
+  // A comment's chat is in its stored raw payload (Telegram `raw.chat.id`).
+  // Legacy rows without a usable payload fall back to the post's connected chat
+  // — correct for same-chat replies, but never for a discussion group, so a row
+  // that cannot be placed is skipped instead of guessed.
+  private _commentChatId(candidate: {
+    raw?: string | null;
+    post?: { integration?: { token?: string | null } | null } | null;
+  }): string | undefined {
+    if (candidate.raw) {
+      try {
+        const chatId = JSON.parse(candidate.raw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return String(chatId);
+        }
+      } catch {
+        // Not JSON: fall through to the post chat.
+      }
+    }
+    const token = candidate.post?.integration?.token;
+    if (!token) return undefined;
+    try {
+      return decryptIntegrationTokens({ token }).token || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Resolve the posts a bot-wide comment queue refers to. The caller drains one
+  // bot shared by every channel/org that uses it, so targets are matched by the
+  // chat the update came from plus the replied-to message id. Message ids are
+  // per chat (`postPlatformId` alone would collide across chats and across
+  // providers), and a shared bot can carry another organization's replies, so
+  // this is deliberately not scoped to one org: each comment is written with
+  // its target post's own `organizationId`.
+  //
+  // `Integration.token` is stored v2:-encrypted with a random IV, so it cannot
+  // be compared in SQL. Query by provider and release id, then decrypt each
+  // candidate and keep the ones whose token is one of the drained chats.
+  async getPostsByCommentQueueTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    releaseIds: string[]
+  ) {
+    if (!chatIds.length || !releaseIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const candidates = await this._post.model.post.findMany({
+      where: {
+        releaseId: { in: releaseIds },
+        deletedAt: null,
+        integration: {
+          is: {
+            providerIdentifier,
+            deletedAt: null,
+          },
+        },
+      },
+      select: {
+        id: true,
+        releaseId: true,
+        integrationId: true,
+        organizationId: true,
+        integration: { select: { token: true } },
+      },
+    });
+
+    const targets: typeof candidates = [];
+    for (const candidate of candidates) {
+      if (!candidate.integration?.token) continue;
+      try {
+        const { token } = decryptIntegrationTokens({
+          token: candidate.integration.token,
+        });
+        if (!token || !chats.has(token)) continue;
+        targets.push({ ...candidate, integration: { token } });
+      } catch {
+        // A row that cannot be decrypted is not a usable target; skip it rather
+        // than failing the whole drain.
+        continue;
+      }
+    }
+    return targets;
   }
 
   softDeleteCommentsByIds(ids: string[], orgId: string) {

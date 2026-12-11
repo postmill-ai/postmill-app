@@ -118,6 +118,9 @@ Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, 
 Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Discourse, Medium, Dev.to, Hashnode, WordPress.
 
+Telegram channels that use a linked discussion group receive comments only when the Postmill bot is
+an admin of that discussion group — comments are posted there, not in the channel itself.
+
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
 Matrix, Odysee.

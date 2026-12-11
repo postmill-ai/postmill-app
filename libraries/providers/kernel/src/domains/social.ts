@@ -99,6 +99,54 @@ export interface SocialCommentsResult {
   nextCursor?: string;
 }
 
+/**
+ * Context for threading a reply under an existing comment. Some platforms keep
+ * comments in a different chat from the post (Telegram channel posts with a
+ * linked discussion group), so the parent comment's stored raw payload is
+ * forwarded for the provider to resolve the chat that owns the comment.
+ */
+export interface SocialCommentReplyContext {
+  parentCommentRaw?: string;
+}
+
+/**
+ * One item drained from a bot-wide update queue (Telegram Bot API `getUpdates`).
+ * `chatPlatformId` scopes the item to the chat it came from: platform message
+ * ids are only unique within a chat (Telegram message ids restart at 1 in every
+ * chat), so a bare `postPlatformId` cannot identify a post on its own.
+ * `postPlatformId` is the platform id of the message the update replies to: the
+ * post's `releaseId` for a top-level reply, or another comment's
+ * `platformCommentId` for a nested reply. The sync service resolves the latter
+ * against stored comments by `(chatPlatformId, platformCommentId)` and stores
+ * the reply with `parentPlatformCommentId` set to that comment.
+ */
+export interface SocialCommentUpdate {
+  chatPlatformId: string;
+  postPlatformId: string;
+  comment: SocialCommentDTO;
+}
+
+export interface SocialCommentUpdatesResult {
+  updates: SocialCommentUpdate[];
+  nextCursor?: string;
+}
+
+/**
+ * Comment sources that return a *queue* (one bot-wide stream) rather than an
+ * authoritative per-post list. The caller drains the queue, persists every
+ * returned comment, and only then stores `nextCursor`; that is the only safe
+ * point to acknowledge the platform, because earlier items are gone for good.
+ */
+export interface SocialCommentsQueueIntegration {
+  fetchCommentUpdates?(
+    id: string,
+    accessToken: string,
+    integration: any,
+    cursor: string | undefined,
+    clientInformation?: SocialClientInformation
+  ): Promise<SocialCommentUpdatesResult>;
+}
+
 export interface SocialMentionResult {
   id: string;
   label: string;
@@ -145,10 +193,21 @@ export interface SocialMediaIntegration {
   deletePost?(id: string, accessToken: string, postDetails: SocialDeletePostDetails, integration: any, clientInformation?: SocialClientInformation): Promise<SocialDeletePostResult>;
 }
 
-export interface SocialCommentsIntegration {
-  commentsCapabilities?: { read: boolean; reply: boolean; like: boolean };
+export interface SocialCommentsIntegration extends SocialCommentsQueueIntegration {
+  commentsCapabilities?: {
+    read: boolean;
+    reply: boolean;
+    like: boolean;
+    /**
+     * Whether a successful fetch is an authoritative full list of the post's
+     * comments, so missing ids mean the comments were deleted on-platform.
+     * Defaults to true. Queue-backed sources (Telegram `getUpdates`) set this
+     * to false: an empty queue is "no new items", not "every comment is gone".
+     */
+    reconcileDeletions?: boolean;
+  };
   fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentsResult>;
-  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
+  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation, replyContext?: SocialCommentReplyContext): Promise<SocialCommentDTO>;
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;
 }
 
