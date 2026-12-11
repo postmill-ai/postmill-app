@@ -18,6 +18,7 @@ import { Integration } from '@prisma/client';
 import { FarcasterDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { socialMetadata as providerMetadata } from './metadata';
 @Rules(
@@ -79,7 +80,7 @@ export class FarcasterProvider
   ): Promise<string | true> {
     if (
       list?.some((item) =>
-        item?.some((field) => (field?.path?.indexOf?.('mp4') ?? -1) > -1)
+        item?.some((field) => hasExtension(field?.path, 'mp4'))
       )
     ) {
       return 'Can only accept images';

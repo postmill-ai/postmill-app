@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { Input } from '@postmill-ai/react/form/input';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { TiktokPreview } from '@postmill-ai/frontend/components/composer/providers/tiktok/tiktok.preview';
 
 const TikTokSettings: FC<{
@@ -26,7 +27,7 @@ const TikTokSettings: FC<{
   const t = useT();
 
   const isTitle = useMemo(() => {
-    return value?.[0]?.image?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1);
+    return value?.[0]?.image?.some((p) => !hasExtension(p?.path, 'mp4'));
   }, [value]);
 
   const hasMedia = (value?.[0]?.image?.length ?? 0) > 0;

@@ -3,25 +3,25 @@ import {
   ValidatorConstraintInterface,
   ValidatorConstraint,
 } from 'class-validator';
+import {
+  hasPostableMediaExtension,
+  POSTABLE_MEDIA_EXTENSIONS,
+} from '../upload-limits.client';
 
 @ValidatorConstraint({ name: 'checkValidExtension', async: false })
 export class ValidUrlExtension implements ValidatorConstraintInterface {
   validate(text: string, args: ValidationArguments) {
-    return (
-      !!text?.split?.('?')?.[0].endsWith('.png') ||
-      !!text?.split?.('?')?.[0].endsWith('.jpg') ||
-      !!text?.split?.('?')?.[0].endsWith('.jpeg') ||
-      !!text?.split?.('?')?.[0].endsWith('.gif') ||
-      !!text?.split?.('?')?.[0].endsWith('.webp') ||
-      !!text?.split?.('?')?.[0].endsWith('.mp4')
-    );
+    // Derived from the upload allowlist (image/video subset) and matched
+    // case-insensitively, so an upload the app accepted can always be attached
+    // and an external `.JPG` URL is not rejected.
+    return hasPostableMediaExtension(text);
   }
 
   defaultMessage(args: ValidationArguments) {
     // here you can provide default error message if validation failed
-    return (
-      'File must have a valid extension: .png, .jpg, .jpeg, .gif, .webp, or .mp4'
-    );
+    return `File must have a valid extension: ${POSTABLE_MEDIA_EXTENSIONS.map(
+      (extension) => `.${extension}`,
+    ).join(', ')}`;
   }
 }
 

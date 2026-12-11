@@ -19,6 +19,7 @@ import {
 import dayjs from 'dayjs';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { GmbSettingsDto } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
@@ -143,7 +144,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
     // Check for video - GMB doesn't support video in local posts
     if ((items?.length ?? 0) > 0 && (items?.[0]?.length ?? 0) > 0) {
       const media = items?.[0]?.[0];
-      if ((media?.path?.indexOf?.('mp4') ?? -1) > -1) {
+      if (hasExtension(media?.path, 'mp4')) {
         return 'Google My Business posts do not support video attachments';
       }
     }

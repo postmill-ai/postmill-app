@@ -29,6 +29,7 @@ import Schema$Video = youtube_v3.Schema$Video;
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
 import { Logger } from '@nestjs/common';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 
@@ -166,7 +167,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     if (items?.[0]?.length !== 1) {
       return 'You need one media';
     }
-    if ((firstItems?.[0]?.path?.indexOf?.('mp4') ?? -1) === -1) {
+    if (!hasExtension(firstItems?.[0]?.path, 'mp4')) {
       return 'Item must be a video';
     }
     return true;

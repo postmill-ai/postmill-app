@@ -15,6 +15,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import { InstagramDto } from '@postmill-ai/provider-kernel';
 import { InstagramProvider } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Integration } from '@prisma/client';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
@@ -160,7 +161,7 @@ export class InstagramStandaloneProvider
         return 'Trial Reels can only have one video';
       }
       const hasVideo = firstPost?.some(
-        (f) => (f?.path?.indexOf?.('mp4') ?? -1) > -1
+        (f) => hasExtension(f?.path, 'mp4')
       );
       if (!hasVideo) {
         return 'Trial Reels must be a video';

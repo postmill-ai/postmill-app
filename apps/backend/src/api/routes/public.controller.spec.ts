@@ -102,5 +102,16 @@ describe('PublicController', () => {
 
       expect(mediaStreamService.streamExternalUrl).toHaveBeenCalledWith(url, req, res);
     });
+
+    it('delegates upper-case .MP4 URLs too', async () => {
+      const res = makeRes() as Response;
+      const req = makeReq() as Request;
+      const url = 'https://example.com/CLIP.MP4';
+
+      await controller.streamFile({ url } as any, res, req);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(mediaStreamService.streamExternalUrl).toHaveBeenCalledWith(url, req, res);
+    });
   });
 });
