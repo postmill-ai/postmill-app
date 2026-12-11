@@ -201,13 +201,21 @@ org's own app (Slack Event Subscriptions Request URL, Discord Interactions
 Endpoint URL, LINE Webhook URL). A per-org config always wins over the
 platform app. Matrix, having no platform app, is always configured this way.
 
-**Telegram:** chat cannot use one of the org's posting-channel bots. Channel
-connect and comment sync poll with `getUpdates`, and Telegram refuses that
-while a webhook is set, so saving a chat bot whose token matches any of the
-org's Telegram channel configs is rejected. Postmill also detaches the stale
-webhook from a bot that was connected before this guard existed, so the
-channel recovers on its next poll. Create a separate bot with @BotFather for
-chat.
+**Telegram:** chat cannot use a bot token that any workspace on this
+installation uses as a posting-channel bot. Channel connect and comment sync
+poll with `getUpdates`, and Telegram refuses that while a webhook is set.
+Saving a chat bot whose token matches a Telegram channel bot in another
+workspace on this instance is rejected with `telegram_bot_in_use_by_channel`;
+saving a channel bot whose token matches this or another workspace's chat bot
+is rejected with `telegram_bot_in_use_by_comms`. Both messages are translated
+in the settings dialog. Two posting channels may share a bot; only
+channel-vs-chat reuse is refused. A bot shared with a separate deployment
+cannot be seen by the save-time check: its `getUpdates` conflict appears in
+the channel connect dialog (`telegram_webhook_conflict`) instead of polling
+silently. Postmill also detaches a stale webhook from a bot that was connected
+before this guard existed, but only when that webhook is this org's own comms
+route — a bot shared with another org or deployment keeps its webhook.
+Create a separate bot with @BotFather for chat.
 
 ## Related
 

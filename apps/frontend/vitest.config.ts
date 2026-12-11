@@ -83,6 +83,7 @@ export default defineConfig({
       'src/components/settings/*.spec.{ts,tsx}',
       'src/components/settings/channels/*.spec.{ts,tsx}',
       'src/components/launches/continue.integration.spec.{ts,tsx}',
+      'src/components/launches/web3/**/*.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',
       'src/components/preview/*.spec.{ts,tsx}',

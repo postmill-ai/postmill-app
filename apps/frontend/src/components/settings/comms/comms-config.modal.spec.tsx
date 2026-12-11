@@ -103,6 +103,34 @@ describe('CommsConfigForm', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
+  it('shows the translated message when the chat bot is already a channel bot', async () => {
+    mockFetchFn.mockImplementation((url: unknown, init?: unknown) => {
+      if (typeof url === 'string' && url === '/settings/comms/config' && !init) {
+        return Promise.resolve({ ok: true, json: async () => configData });
+      }
+      if (url === '/settings/comms/config/telegram') {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ code: 'telegram_bot_in_use_by_channel' }),
+        });
+      }
+      return defaultFetchImpl(url, init);
+    });
+    await renderForm('telegram');
+
+    const input = await screen.findByPlaceholderText(/saved — leave blank/);
+    fireEvent.change(input, { target: { value: 'shared-bot' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() =>
+      expect(mockToasterShow).toHaveBeenCalledWith(
+        'This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.',
+        'warning',
+      ),
+    );
+  });
+
   it('warns instead of saving when a required credential is missing', async () => {
     await renderForm('slack');
 

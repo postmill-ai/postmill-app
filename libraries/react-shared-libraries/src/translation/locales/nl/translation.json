@@ -8457,5 +8457,8 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Geslaagde verwijderingen op platforms kunnen niet ongedaan worden gemaakt. De post blijft in Postmill staan, zodat je de mislukte kanalen opnieuw kunt proberen.",
   "remote_delete_confirmation_one": "{{count}} gepubliceerde publicatie definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
-  "remote_delete_confirmation_other": "{{count}} gepubliceerde publicaties definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt."
+  "remote_delete_confirmation_other": "{{count}} gepubliceerde publicaties definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
+  "telegram_bot_webhook_conflict": "Deze bot ontvangt al chatberichten in een andere werkruimte of deployment. Telegram staat een bot toe om of chatupdates te ontvangen of in een kanaal te posten, niet beide. Maak een aparte bot met @BotFather voor dit kanaal.",
+  "telegram_bot_in_use_by_channel": "Deze bot is al verbonden als postkanaal in een andere werkruimte of deployment. Chat heeft zijn eigen bot nodig. Maak een aparte bot met @BotFather voor chat.",
+  "telegram_bot_in_use_by_comms": "Deze bot ontvangt al chatberichten in deze of een andere werkruimte. Dit kanaal heeft zijn eigen bot nodig. Maak een aparte bot met @BotFather voor dit kanaal."
 }

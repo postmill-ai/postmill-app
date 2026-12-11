@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -43,7 +44,7 @@ import { MoltbookRegisterDto } from '@postmill-ai/nestjs-libraries/dtos/integrat
 import { MoltbookStatusQueryDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-status-query.dto';
 
 
-import { TelegramProvider } from '@postmill-ai/provider-telegram';
+import { isTelegramWebhookConflict, TelegramProvider } from '@postmill-ai/provider-telegram';
 import { MoltbookProvider } from '@postmill-ai/provider-moltbook';
 import { setCredentials } from '@postmill-ai/nestjs-libraries/integrations/credentials';
 import {
@@ -409,12 +410,23 @@ export class IntegrationsController {
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg),
+        provider.getBotId(query, boundOrg, info ?? undefined),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);
       return { ...updates, ...(me ? { bot: me } : {}) };
     } catch (err) {
+      // A webhook on the bot (another workspace/deployment's comms route, or a
+      // BYO app) is not ours to detach: stop the poll loop with a visible 409
+      // so the connect dialog can tell the user to use a separate bot instead
+      // of polling forever with no feedback.
+      if (isTelegramWebhookConflict(err)) {
+        throw new ConflictException({
+          code: 'telegram_webhook_conflict',
+          message:
+            'This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.',
+        });
+      }
       // Telegram bot not configured for this org (no org token and no platform
       // env app) or a transient getUpdates error. The frontend polls this while
       // waiting for the user's /connect message, so a 500 here just spams

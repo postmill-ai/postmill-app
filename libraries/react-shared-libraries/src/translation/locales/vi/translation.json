@@ -8457,5 +8457,8 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Các lượt xóa thành công trên nền tảng không thể hoàn tác. Bài đăng vẫn ở lại Postmill để bạn có thể thử lại các kênh bị lỗi.",
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
-  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác."
+  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
+  "telegram_bot_webhook_conflict": "Bot này đã nhận tin nhắn trò chuyện trong một không gian làm việc hoặc triển khai khác. Telegram chỉ cho phép bot nhận cập nhật trò chuyện hoặc đăng lên kênh, không thể cả hai. Hãy tạo một bot riêng bằng @BotFather cho kênh này.",
+  "telegram_bot_in_use_by_channel": "Bot này đã được kết nối làm kênh đăng bài trong một không gian làm việc hoặc triển khai khác. Trò chuyện cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho trò chuyện.",
+  "telegram_bot_in_use_by_comms": "Bot này đã nhận tin nhắn trò chuyện trong không gian làm việc này hoặc không gian làm việc khác. Kênh này cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho kênh này."
 }

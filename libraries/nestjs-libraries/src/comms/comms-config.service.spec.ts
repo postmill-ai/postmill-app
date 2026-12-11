@@ -55,6 +55,7 @@ describe('CommsConfigService', () => {
   let audit: any;
   let adapter: any;
   let orgProviderConfigs: any;
+  let telegramBotConflicts: any;
 
   beforeEach(() => {
     process.env.NEXT_PUBLIC_BACKEND_URL = 'https://backend.example';
@@ -103,6 +104,10 @@ describe('CommsConfigService', () => {
     orgProviderConfigs = {
       getDecryptedConfigs: vi.fn().mockResolvedValue([]),
     };
+    telegramBotConflicts = {
+      isTokenUsedByAnyTelegramChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramComms: vi.fn().mockResolvedValue(false),
+    };
     const encryption = {
       encrypt: vi.fn((value: string) => `enc:${value}`),
       decrypt: vi.fn((value: string) => value.replace(/^enc:/, '')),
@@ -113,6 +118,7 @@ describe('CommsConfigService', () => {
       resolution as ProviderResolutionService,
       audit as AuditService,
       orgProviderConfigs,
+      telegramBotConflicts,
     );
   });
 
@@ -255,6 +261,32 @@ describe('CommsConfigService', () => {
       const extra = repository.upsert.mock.calls[0][2].extraConfig;
       expect(extra.webhookRegistered).toBe(false);
       expect(extra.webhookError).toContain('its own bot');
+    });
+
+    it("rejects a chat token that another org uses as a channel bot", async () => {
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
+
+      const error = await service
+        .upsert(ORG, 'telegram', { credentials: { botToken: 'other-org-bot' } })
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_channel',
+      });
+      expect(repository.upsert).not.toHaveBeenCalled();
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
+    it('saves a chat token when no org uses it for a channel', async () => {
+      await service.upsert(ORG, 'telegram', {
+        credentials: { botToken: 'fresh-chat-bot' },
+      });
+
+      expect(
+        telegramBotConflicts.isTokenUsedByAnyTelegramChannel,
+      ).toHaveBeenCalledWith('fresh-chat-bot');
+      expect(repository.upsert).toHaveBeenCalled();
     });
   });
 
@@ -584,6 +616,21 @@ describe('CommsConfigService', () => {
       });
       await service.platformConnect(ORG, 'telegram');
       expect(repository.upsert.mock.calls[0][2].webhookToken).toBe('preminted');
+    });
+
+    it('refuses the platform bot token when any org uses it for a channel', async () => {
+      process.env.TELEGRAM_TOKEN = 'tg-1';
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
+
+      const error = await service
+        .platformConnect(ORG, 'telegram')
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_channel',
+      });
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
     });
 
     it('400s with the verbatim provider error when the test fails', async () => {

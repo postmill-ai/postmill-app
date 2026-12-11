@@ -8629,5 +8629,8 @@
   "remote_delete_confirmation_one": "Trwale usunąć {{count}} opublikowaną publikację z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_few": "Trwale usunąć {{count}} opublikowane publikacje z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_many": "Trwale usunąć {{count}} opublikowanych publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
-  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć."
+  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
+  "telegram_bot_webhook_conflict": "Ten bot już odbiera wiadomości czatu w innym obszarze roboczym lub wdrożeniu. Telegram pozwala botowi albo odbierać aktualizacje czatu, albo publikować w kanale — nie oba naraz. Utwórz osobnego bota przez @BotFather dla tego kanału.",
+  "telegram_bot_in_use_by_channel": "Ten bot jest już połączony jako kanał publikacji w innym obszarze roboczym lub wdrożeniu. Czat potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla czatu.",
+  "telegram_bot_in_use_by_comms": "Ten bot już odbiera wiadomości czatu w tym lub innym obszarze roboczym. Ten kanał potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla tego kanału."
 }

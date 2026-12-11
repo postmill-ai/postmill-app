@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   SocialProvider,
@@ -25,6 +26,7 @@ import {
   isEnvEnabled,
 } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
+import { CommsConfigRepository } from '@postmill-ai/nestjs-libraries/comms/comms-config.repository';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -46,6 +48,10 @@ export class IntegrationManager {
     private _integrationRepository: IntegrationRepository,
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
+    // Optional so the many unit-test constructions (and lean command contexts)
+    // do not need the comms module; production resolves it from the @Global
+    // CommsDeliveryModule.
+    @Optional() private _commsConfigs?: CommsConfigRepository,
   ) {}
 
   // Raw social provider singletons, sourced through ProviderResolutionService so
@@ -398,20 +404,58 @@ export class IntegrationManager {
         ? await this._orgProviderConfigManager.getClientInfoById(orgId, configId)
         : undefined;
       if (orgInfo?.client_id || orgInfo?.token) {
-        return { ...orgInfo, version: configVersion };
+        return this._withTelegramCommsWebhookToken(
+          { ...orgInfo, version: configVersion },
+          integration,
+          orgId,
+        );
       }
       // Platform-owned OAuth app (deployment env) — powers click-connect when the
       // org hasn't brought its own keys.
       const envInfo = getEnvClientInfo(integration);
       if (envInfo) {
-        return { ...envInfo, version: configVersion };
+        return this._withTelegramCommsWebhookToken(
+          { ...envInfo, version: configVersion },
+          integration,
+          orgId,
+        );
       }
-      return orgInfo ? { ...orgInfo, version: configVersion } : undefined;
+      return orgInfo
+        ? this._withTelegramCommsWebhookToken(
+            { ...orgInfo, version: configVersion },
+            integration,
+            orgId,
+          )
+        : undefined;
     }
     // No org context: the platform env app is the only live credential source
     // (the deprecated global DB scope is read nowhere).
     const envInfo = getEnvClientInfo(integration);
     return envInfo ? { ...envInfo, version: configVersion } : undefined;
+  }
+
+  /**
+   * Telegram channel polling needs to know whether a webhook on the polled bot
+   * belongs to THIS org's comms config. Attach the org's per-org comms routing
+   * token so the Telegram adapter can scope its getUpdates self-heal: a webhook
+   * registered by another org (or another deployment sharing the bot) must be
+   * left alone, with the 409 surfaced. Best-effort — a comms lookup failure
+   * yields no token, which disables the detach rather than deleting blindly.
+   */
+  private async _withTelegramCommsWebhookToken<T extends Record<string, any>>(
+    info: T,
+    integration: string,
+    orgId: string,
+  ): Promise<T> {
+    if (integration !== 'telegram' || !this._commsConfigs) return info;
+    try {
+      const config = await this._commsConfigs.getByIdentifier(orgId, 'telegram');
+      return config?.webhookToken
+        ? { ...info, commsWebhookToken: config.webhookToken }
+        : info;
+    } catch {
+      return info;
+    }
   }
 
   /**

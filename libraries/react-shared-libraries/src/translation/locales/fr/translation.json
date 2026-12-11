@@ -8463,5 +8463,8 @@
   "remote_delete_partial_explanation": "Les suppressions réussies sur les plateformes sont irréversibles. La publication reste dans Postmill pour vous permettre de réessayer les canaux en échec.",
   "remote_delete_confirmation_one": "Supprimer définitivement {{count}} publication publiée de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
   "remote_delete_confirmation_many": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
-  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible."
+  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
+  "telegram_bot_webhook_conflict": "Ce bot reçoit déjà des messages de chat dans un autre espace de travail ou déploiement. Telegram permet à un bot soit de recevoir les mises à jour de chat, soit de publier dans un canal, mais pas les deux. Créez un bot séparé avec @BotFather pour ce canal.",
+  "telegram_bot_in_use_by_channel": "Ce bot est déjà connecté comme canal de publication dans un autre espace de travail ou déploiement. Le chat a besoin de son propre bot. Créez un bot séparé avec @BotFather pour le chat.",
+  "telegram_bot_in_use_by_comms": "Ce bot reçoit déjà des messages de chat dans cet espace de travail ou un autre. Ce canal a besoin de son propre bot. Créez un bot séparé avec @BotFather pour ce canal."
 }

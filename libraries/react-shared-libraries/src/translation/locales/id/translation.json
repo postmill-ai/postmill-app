@@ -8457,5 +8457,8 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Penghapusan yang berhasil di platform tidak dapat dibatalkan. Postingan tetap ada di Postmill agar Anda dapat mencoba lagi kanal yang gagal.",
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
-  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan."
+  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
+  "telegram_bot_webhook_conflict": "Bot ini sudah menerima pesan chat di ruang kerja atau penerapan lain. Telegram memungkinkan bot menerima pembaruan chat atau memposting ke saluran, bukan keduanya. Buat bot terpisah dengan @BotFather untuk saluran ini.",
+  "telegram_bot_in_use_by_channel": "Bot ini sudah terhubung sebagai saluran posting di ruang kerja atau penerapan lain. Chat memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk chat.",
+  "telegram_bot_in_use_by_comms": "Bot ini sudah menerima pesan chat di ruang kerja ini atau ruang kerja lain. Saluran ini memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk saluran ini."
 }

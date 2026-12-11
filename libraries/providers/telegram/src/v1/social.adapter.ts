@@ -21,6 +21,16 @@ import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmi
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Telegram answers 409 "Conflict: can't use getUpdates method while webhook is
+// active" when a webhook is registered on the bot. Shared with the backend
+// route so the connect dialog can surface the conflict instead of swallowing
+// it as an empty poll response.
+export function isTelegramWebhookConflict(error: unknown): boolean {
+  const message = String((error as Error)?.message || '').toLowerCase();
+  return message.includes('webhook') && message.includes('getupdates');
+}
+
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -134,21 +144,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   // webhook there, leaving channel connect (getBotId) and comment sync with a
   // 409 "webhook is active" forever. Comms now rejects those tokens, but a bot
   // that still carries that legacy webhook self-heals on the next poll: detach
-  // it once and retry. Only Postmill's own comms webhook is ours to remove — a
-  // BYO bot may point at the org's own app, so leave any other webhook alone
-  // and surface the conflict.
+  // it once and retry. Only the webhook THIS org's comms config registered is
+  // ours to remove — a bot shared with another org/deployment, or one whose
+  // webhook belongs to the org's own app, keeps its webhook and the conflict is
+  // surfaced instead of silently breaking the other side.
   private _isWebhookConflict(error: unknown): boolean {
-    const message = String((error as Error)?.message || '').toLowerCase();
-    return message.includes('webhook') && message.includes('getupdates');
+    return isTelegramWebhookConflict(error);
   }
 
-  private async _hasPostmillCommsWebhook(bot: TelegramBot): Promise<boolean> {
+  private async _hasOwnCommsWebhook(
+    bot: TelegramBot,
+    commsWebhookToken?: string
+  ): Promise<boolean> {
+    if (!commsWebhookToken) return false;
     try {
       const info = await bot.getWebHookInfo();
-      return (
-        typeof info?.url === 'string' &&
-        info.url.includes('/webhooks/comms/')
-      );
+      if (typeof info?.url !== 'string') return false;
+      const path = new URL(info.url).pathname.replace(/\/+$/, '');
+      return path.endsWith(`/webhooks/comms/telegram/${commsWebhookToken}`);
     } catch {
       return false;
     }
@@ -157,7 +170,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private async _getUpdates(
     bot: TelegramBot,
     token: string,
-    params: Parameters<TelegramBot['getUpdates']>[0]
+    params: Parameters<TelegramBot['getUpdates']>[0],
+    commsWebhookToken?: string
   ) {
     try {
       return await bot.getUpdates(params);
@@ -166,12 +180,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         !this._isWebhookConflict(error) ||
         !token ||
         typeof bot.deleteWebHook !== 'function' ||
-        !(await this._hasPostmillCommsWebhook(bot))
+        !(await this._hasOwnCommsWebhook(bot, commsWebhookToken))
       ) {
         throw error;
       }
       this.logger.warn(
-        'Telegram bot has a webhook set; detaching it so getUpdates can resume'
+        "Telegram bot has this org's comms webhook set; detaching it so getUpdates can resume"
       );
       try {
         await bot.deleteWebHook();
@@ -192,15 +206,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { username: me.username, first_name: me.first_name };
   }
 
-  async getBotId(query: { id?: number; word: string }, integration?: Integration) {
+  async getBotId(
+    query: { id?: number; word: string },
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const orgId = integration?.organizationId || '';
     const token = this.resolveBotToken(orgId);
     const bot = this.createBot(token);
     // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await this._getUpdates(bot, token, {
-      ...(query.id ? { offset: query.id } : {}),
-      allowed_updates: ['message', 'channel_post'],
-    });
+    const res = await this._getUpdates(
+      bot,
+      token,
+      {
+        ...(query.id ? { offset: query.id } : {}),
+        allowed_updates: ['message', 'channel_post'],
+      },
+      clientInformation?.commsWebhookToken
+    );
     //message.text is for groups, channel_post.text is for channels
     const match = res.find(
       (p) =>
@@ -503,11 +526,16 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     try {
       const chatId = accessToken;
       const offset = cursor ? parseInt(cursor, 10) : undefined;
-      const updates = await this._getUpdates(bot, botToken, {
-        offset,
-        allowed_updates: ['message'],
-        limit: 100,
-      });
+      const updates = await this._getUpdates(
+        bot,
+        botToken,
+        {
+          offset,
+          allowed_updates: ['message'],
+          limit: 100,
+        },
+        clientInformation?.commsWebhookToken
+      );
 
       const comments: SocialCommentDTO[] = updates
         .filter((u) => {
