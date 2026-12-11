@@ -12,7 +12,6 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { UploadModule } from '@postmill-ai/nestjs-libraries/upload/upload.module';
 import { OpenaiService } from '@postmill-ai/nestjs-libraries/openai/openai.service';
 import { ExtractContentService } from '@postmill-ai/nestjs-libraries/openai/extract.content.service';
-import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.service';
 import { PublicIntegrationsController } from '@postmill-ai/backend/public-api/routes/v1/public.integrations.controller';
 import { PublicAnalyticsV1Controller } from '@postmill-ai/backend/public-api/routes/v1/public.analytics.v1.controller';
 import { PublicCampaignController } from '@postmill-ai/backend/public-api/routes/public.campaign.controller';
@@ -50,7 +49,6 @@ const publicController = [
     ExtractContentService,
     PoliciesGuard,
     PermissionsService,
-    CodesService,
     IntegrationManager,
     AuthContextResolver,
     CsrfMiddleware,

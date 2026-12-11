@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Logger } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, MANUAL_PROVIDER } from './payments.service';
+import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
@@ -989,6 +991,39 @@ describe('cancel + expiry', () => {
     });
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 2, tornDown: 1, failed: 1, staleStripe: 0 });
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-2', 'paypal');
+  });
+});
+
+describe('lifetime codes', () => {
+  it('redeems a code minted by CodesService and records its plaintext as used', async () => {
+    const { service, subscriptionService } = build();
+    const code = new CodesService().mintLifetimeCodes(1)[0];
+
+    expect(await service.lifetimeDeal(ORG.id, code)).toEqual({ success: true });
+
+    const plaintext = AuthService.fixedDecryption(code);
+    expect(subscriptionService.getCode).toHaveBeenCalledWith(plaintext);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      expect.any(String),
+      ORG.id,
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      plaintext,
+      ORG.id,
+      MANUAL_PROVIDER
+    );
+  });
+
+  it('refuses a code that has already been recorded as used', async () => {
+    const { service, subscriptionService } = build();
+    const code = new CodesService().mintLifetimeCodes(1)[0];
+    subscriptionService.getCode.mockResolvedValue({ id: 'used-1' });
+
+    expect(await service.lifetimeDeal(ORG.id, code)).toEqual({ success: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
   });
 });
 
