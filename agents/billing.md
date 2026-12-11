@@ -211,6 +211,10 @@ super-admin branch to the billing path.
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
+- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats a subscription
+  row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
+  fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
+  path, and that path requires an existing customer ref (it never mints one).
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
