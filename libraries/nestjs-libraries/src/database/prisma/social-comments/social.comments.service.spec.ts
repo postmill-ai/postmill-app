@@ -1056,6 +1056,58 @@ describe('SocialCommentsService — controller-moved logic', () => {
         );
       });
 
+      it("keys a same-drain parent by the comment's own chat, not the dispatched channel", async () => {
+        // A linked discussion-group comment is dispatched under the channel
+        // post it replies to, but its message (and every reply to it) lives in
+        // the group chat.
+        const groupComment = makeUpdate(
+          '-100CHAN',
+          '42',
+          '501',
+          'group comment',
+        );
+        groupComment.comment.raw = { chat: { id: '-100GROUP' } };
+        const nestedReply = makeUpdate(
+          '-100GROUP',
+          '501',
+          'nested-1',
+          'reply to a group comment',
+        );
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [groupComment, nestedReply],
+          nextCursor: '18',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-100CHAN' },
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'post-1',
+            platformCommentId: '501',
+          }),
+        );
+        // Without keying by the comment's raw chat, the reply misses the
+        // same-drain map, the stored lookup already ran, and the reply is
+        // dropped while the cursor acknowledges it.
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'post-1',
+            platformCommentId: 'nested-1',
+            parentPlatformCommentId: '501',
+          }),
+        );
+      });
+
       it("persists another organization's reply on that organization's post", async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [makeUpdate('-2002', '77', 'comment-org2', 'reply on org 2')],

@@ -266,9 +266,10 @@ export class SocialCommentsRepository {
         authorUsername: data.authorUsername,
         authorPicture: data.authorPicture,
         content: data.content,
-        ...(data.parentPlatformCommentId !== undefined
-          ? { parentPlatformCommentId: data.parentPlatformCommentId }
-          : {}),
+        // Parent is create-only: a provider's sync may not know the real
+        // parent (Slack reports every thread message as a child of the post)
+        // and re-parenting an existing comment on the next sync would move
+        // Postmill's own replies out from under the comment they answered.
         ...(data.platformCreatedAt !== undefined
           ? { platformCreatedAt: data.platformCreatedAt }
           : {}),

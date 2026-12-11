@@ -717,6 +717,30 @@ export class SocialCommentsService {
     return `comments:update-cursor:${post.integration.providerIdentifier}:${digest}`;
   }
 
+  // The chat a comment's message lives in, read from its stored raw payload
+  // (`raw.chat.id`). This can differ from the chat an update was dispatched
+  // under: a linked discussion-group comment is stored from the group's copy
+  // but dispatched as the channel post it replies to. Fall back to the
+  // dispatched chat for payloads that carry no chat.
+  private _queuedCommentChatId(
+    comment: SocialCommentDTO,
+    fallbackChatId: string
+  ): string {
+    let raw = comment.raw;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = undefined;
+      }
+    }
+    const chatId =
+      raw && typeof raw === 'object' ? raw.chat?.id : undefined;
+    return chatId === undefined || chatId === null
+      ? fallbackChatId
+      : String(chatId);
+  }
+
   private async _syncQueuedComments(
     orgId: string,
     post: Post & { integration: Integration },
@@ -880,8 +904,16 @@ export class SocialCommentsService {
           : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
       });
+      // Key the same-drain parent by the chat its message actually lives in.
+      // A linked discussion-group comment is dispatched under the channel post
+      // it replies to, but the comment's own message (and every reply to it)
+      // belongs to the group chat; keying by the dispatched chat would file the
+      // group message id under the channel and lose the nested reply.
       commentTargets.set(
-        targetKey(update.chatPlatformId, comment.platformCommentId),
+        targetKey(
+          this._queuedCommentChatId(comment, update.chatPlatformId),
+          comment.platformCommentId
+        ),
         {
           postId: target.id,
           organizationId: target.organizationId,

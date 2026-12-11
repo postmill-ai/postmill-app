@@ -708,6 +708,29 @@ describe('SocialCommentsRepository', () => {
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
     });
+
+    it('does not re-parent an existing comment on upsert', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        parentPlatformCommentId: 'pc-parent',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: new Date('2024-01-01'),
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      // A provider's sync can report a different parent (Slack reports every
+      // thread message under the post) than the one stored when Postmill's own
+      // reply was created. The create branch keeps the parent; updates don't.
+      expect(call.create.parentPlatformCommentId).toBe('pc-parent');
+      expect(call.update).not.toHaveProperty('parentPlatformCommentId');
+    });
   });
 
   describe('getActiveCommentIds', () => {
