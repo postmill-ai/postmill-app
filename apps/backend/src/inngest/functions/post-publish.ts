@@ -323,7 +323,13 @@ const runPostPublish = (postActivity: PostActivity) =>
                   isRoot ? postsList : [postsList[i]]
                 )
               );
-              return;
+
+              if (isRoot) {
+                return;
+              }
+
+              // The root is live: run the post-loop steps for it, as 2.3 does.
+              break postItems;
             }
             // 2.5 — do NOT copy the token into `post.integration` (that value
             // would ride into the next step's serialized state). The retried

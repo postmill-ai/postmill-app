@@ -369,6 +369,59 @@ describe('runPostPublish handler', () => {
     );
   });
 
+  it('KAN-789 — a failed refresh on a delayed comment still runs the post-loop for the live root', async () => {
+    const root = rootPost({ intervalInDays: 1 });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      delay: 0,
+      integration: root.integration,
+    };
+    const refreshErr = Object.assign(new Error('token revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw refreshErr;
+      }),
+      refreshTokenWithCause: vi.fn(async () => false),
+      updatePost: vi.fn(async (id: string) => {
+        if (id === root.id) {
+          root.state = 'PUBLISHED';
+        }
+      }),
+      changeState: vi.fn(async (id: string, state: string) => {
+        const post = id === root.id ? root : child;
+        post.state = state;
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-2']);
+    expect(root.state).toBe('PUBLISHED');
+    expect(child.state).toBe('ERROR');
+    // The live root still gets its webhooks and schedules the next recurrence.
+    expect(activity.sendWebhooks).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      'int-1'
+    );
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      'repeat-post-0',
+      expect.objectContaining({ name: 'post/publish' })
+    );
+  });
+
   it('2.3 — a mid-thread failure keeps the root PUBLISHED, notifies, and still sends webhooks', async () => {
     const root = rootPost();
     const child = {
