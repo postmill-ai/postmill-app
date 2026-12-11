@@ -1,57 +1,139 @@
 'use client';
 
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useCookie from 'react-use-cookie';
-import useSWR from 'swr';
+import { useMemo, useState } from 'react';
+import { FormProvider, SubmitHandler, useForm } from 'react-hook-form';
+import { classValidatorResolver } from '@hookform/resolvers/class-validator';
+import { ActivateUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/activate.user.dto';
+import { Button } from '@postmill-ai/react/form/button';
+import { Input } from '@postmill-ai/react/form/input';
+
+type Inputs = {
+  code: string;
+  password: string;
+  repeatPassword: string;
+};
 
 export const AfterActivate = () => {
   const fetch = useFetch();
-  const params = useParams();
+  const params = useParams<{ code: string }>();
   const t = useT();
   const [datafast_visitor_id] = useCookie('datafast_visitor_id');
-
-  const { data, isLoading } = useSWR(
-    params.code ? ['activate', params.code, datafast_visitor_id] : null,
-    async (key: [string, string, string]) => {
-      const [, code, visitor] = key;
-      const { can } = await (
-        await fetch(`/auth/activate`, {
-          method: 'POST',
-          body: JSON.stringify({
-            code,
-            datafast_visitor_id: visitor,
-          }),
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        })
-      ).json();
-      return { can };
+  const [loading, setLoading] = useState(false);
+  const [invalidLink, setInvalidLink] = useState(false);
+  const code = Array.isArray(params.code) ? params.code[0] : params.code;
+  const resolver = useMemo(() => {
+    return classValidatorResolver(ActivateUserDto);
+  }, []);
+  const form = useForm<Inputs>({
+    resolver,
+    mode: 'onChange',
+    defaultValues: {
+      code,
     },
-    {
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-    }
-  );
+  });
 
-  if (isLoading || !data || data.can !== false) {
-    return <LoadingComponent />;
-  }
+  const onSubmit: SubmitHandler<Inputs> = async (data) => {
+    setLoading(true);
+    setInvalidLink(false);
+
+    const response = await fetch('/auth/activate', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...data,
+        datafast_visitor_id,
+      }),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    });
+    const result = await response.json();
+
+    if (!result.can) {
+      setInvalidLink(true);
+      setLoading(false);
+      // A successful activation sets the auth cookie and an `onboarding`
+      // header; the layout navigates to /dashboard for us, so keep the button
+      // busy until that happens.
+    }
+  };
 
   return (
-    <>
-      {t('user_already_activated', 'This user is already activated,')}
-      <br />
-      <Link href="/auth/login" className="underline">
-        {t(
-          'click_here_to_go_back_to_login',
-          'Click here to go back to login'
+    <FormProvider {...form}>
+      <form
+        method="post"
+        onSubmit={form.handleSubmit(onSubmit)}
+        className="flex flex-col flex-1"
+      >
+        <input type="hidden" {...form.register('code')} />
+        <div>
+          <h1 className="text-3xl font-bold text-start mb-4 cursor-pointer">
+            {t('activate_your_account', 'Activate your account')}
+          </h1>
+        </div>
+        <div className="space-y-2 text-textColor">
+          <p>{t('set_password_to_activate', 'Choose a password to activate your account.')}</p>
+          <p className="text-sm text-textColor">
+            {t(
+              'activation_replaces_previous_password',
+              'This replaces any password set before activation.'
+            )}
+          </p>
+        </div>
+
+        {invalidLink && (
+          <div className="text-red-400 text-[13px] mt-4" role="alert">
+            {t(
+              'activation_link_invalid',
+              'This activation link is invalid or has expired.'
+            )}{' '}
+            <Link href="/auth/activate" className="underline">
+              {t('resend_activation_email', 'Resend Activation Email')}
+            </Link>
+          </div>
         )}
-      </Link>
-    </>
+
+        <div className="space-y-4 text-textColor mt-6">
+          <Input
+            label="New Password"
+            translationKey="label_new_password"
+            {...form.register('password')}
+            type="password"
+            autoComplete="new-password"
+            placeholder={t('label_password', 'Password')}
+          />
+          <Input
+            label="Repeat Password"
+            translationKey="label_repeat_password"
+            {...form.register('repeatPassword')}
+            type="password"
+            autoComplete="new-password"
+            placeholder={t('label_repeat_password', 'Repeat Password')}
+          />
+        </div>
+
+        <div className="text-center mt-6">
+          <div className="w-full flex">
+            <Button
+              type="submit"
+              className="flex-1 rounded-[10px] h-[52px]!"
+              loading={loading}
+              disabled={loading}
+            >
+              {t('activate', 'Activate')}
+            </Button>
+          </div>
+          <p className="mt-4 text-sm">
+            <Link href="/auth/login" className="underline cursor-pointer">
+              {t('go_back_to_login', 'Go back to login')}
+            </Link>
+          </p>
+        </div>
+      </form>
+    </FormProvider>
   );
 };

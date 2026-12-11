@@ -336,6 +336,12 @@ paths:
     post:
       operationId: AuthController_activate
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateUserDto"
       responses:
         "201":
           description: ""
@@ -354,10 +360,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -11435,6 +11437,24 @@ components:
         - password
         - repeatPassword
         - token
+    ActivateUserDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+        password:
+          type: string
+          minLength: 3
+          maxLength: 64
+        repeatPassword:
+          type: string
+        datafast_visitor_id:
+          type: string
+      required:
+        - code
+        - password
+        - repeatPassword
     ResendActivationDto:
       type: object
       properties:

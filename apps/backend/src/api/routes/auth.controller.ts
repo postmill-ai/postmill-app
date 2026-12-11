@@ -17,6 +17,7 @@ import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot-return.password.dto';
+import { ActivateUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/activate.user.dto';
 import { ForgotPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot.password.dto';
 import { ResendActivationDto } from '@postmill-ai/nestjs-libraries/dtos/auth/resend-activation.dto';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
@@ -276,13 +277,17 @@ export class AuthController {
   @Post('/activate')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async activate(
-    @Body('code') code: string,
-    @Body('datafast_visitor_id') datafast_visitor_id: string,
-    @Res({ passthrough: false }) response: Response
+    @Body() body: ActivateUserDto,
+    @Res({ passthrough: false }) response: Response,
+    @RealIP() ip: string,
+    @UserAgent() userAgent: string
   ) {
     const activate = await this._authService.activate(
-      code,
-      datafast_visitor_id
+      body.code,
+      body.password,
+      body.datafast_visitor_id,
+      ip,
+      userAgent
     );
     if (!activate) {
       return response.status(200).json({ can: false });

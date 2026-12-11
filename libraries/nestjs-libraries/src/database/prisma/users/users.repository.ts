@@ -174,6 +174,24 @@ export class UsersRepository {
     });
   }
 
+  // Activation is the first moment the mailbox owner proves they control the
+  // account, so it must be the moment the password is chosen. Replacing (not
+  // merely verifying) whatever was stored at registration closes the
+  // pre-registration takeover: a password chosen by whoever created the pending
+  // account can never survive activation.
+  activateUserWithPassword(id: string, password: string) {
+    return this._user.model.user.update({
+      where: {
+        id,
+        providerName: Provider.LOCAL,
+      },
+      data: {
+        activated: true,
+        password: AuthService.hashPassword(password),
+      },
+    });
+  }
+
   getUserByProvider(providerId: string, provider: Provider) {
     return this._user.model.user.findFirst({
       where: {
