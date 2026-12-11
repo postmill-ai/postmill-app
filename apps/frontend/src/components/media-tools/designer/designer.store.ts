@@ -628,10 +628,10 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const uniqueOutputName = (
   outputs: DesignerDoc['outputs'],
-  requestedName: string,
+  requestedName: string | undefined,
   excludeIndex = -1
 ) => {
-  const base = requestedName.trim().slice(0, 200);
+  const base = (requestedName ?? '').trim().slice(0, 200);
   if (!base) return '';
   const taken = new Set(
     outputs.filter((_, index) => index !== excludeIndex).map((output) => output.name)
@@ -1887,7 +1887,7 @@ export const createDesignerStore = (
         // Page 1's name slot is the output's own name — it already has a
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
-        const trimmed = name.trim();
+        const trimmed = name.trim().slice(0, 200);
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -2018,10 +2018,10 @@ export const createDesignerStore = (
         const source = doc.outputs[index];
         if (!source || doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
-        let name = source.name;
-        for (let suffix = 2; doc.outputs.some((out) => out.name === name); suffix++) {
-          name = `${source.name} ${suffix}`;
-        }
+        // Legacy documents may omit an output name; fall back to the preset
+        // label so the copy still gets a non-empty, unique name.
+        const requestedName = source.name?.trim() || matchPreset(source.width, source.height).name;
+        const name = uniqueOutputName(doc.outputs, requestedName);
         if ('tracks' in source) {
           const cloned = duplicateVideoOutput(source, name, linkContent);
           if (!cloned) return false;
