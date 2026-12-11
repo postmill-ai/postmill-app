@@ -313,16 +313,23 @@ const runPostPublish = (postActivity: PostActivity) =>
               };
             });
             if (!refresh.refreshed) {
+              const isRoot = i === 0;
               await step.run('mark-error-refresh-failed', () =>
                 postActivity.changeState(
-                  postsList[0].id,
+                  isRoot ? postsList[0].id : postsList[i].id,
                   'ERROR',
                   organizationId,
                   err,
-                  postsList
+                  isRoot ? postsList : [postsList[i]]
                 )
               );
-              return;
+
+              if (isRoot) {
+                return;
+              }
+
+              // The root is live: run the post-loop steps for it, as 2.3 does.
+              break postItems;
             }
             // 2.5 — do NOT copy the token into `post.integration` (that value
             // would ride into the next step's serialized state). The retried
