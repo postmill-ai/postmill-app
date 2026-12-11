@@ -4998,7 +4998,7 @@
   "campaign_copy_missing_media_many": "{{count}} szkiców zostało skopiowanych bez obrazów, które już nie istnieją",
   "campaign_copy_failed_drafts": "Nie udało się skopiować {{count}} szkiców",
   "campaign_copy_failed_drafts_one": "Nie udało się skopiować {{count}} szkicu",
-  "campaign_copy_failed_drafts_few": "Nie udało się skopiować {{count}} szkice",
+  "campaign_copy_failed_drafts_few": "Nie udało się skopiować {{count}} szkiców",
   "campaign_copy_failed_drafts_many": "Nie udało się skopiować {{count}} szkiców",
   "campaign_copy_failed_drafts_other": "Nie udało się skopiować {{count}} szkicu",
   "ai_org_budget_title": "Budżet organizacji",
