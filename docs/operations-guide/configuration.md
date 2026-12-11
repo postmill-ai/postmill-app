@@ -158,7 +158,7 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | `ENTERPRISE_PROVISIONING_SECRET` | — | Separate 32+ character HS256 secret for the optional external `POST /enterprise/create-user` flow. Unset, shorter than 32 characters, or identical to `JWT_SECRET` = provisioning disabled. Tokens must carry `purpose: 'enterprise-provision'`, `iat`, and `exp`, with a positive lifetime of at most five minutes. The payload requires a non-empty `id`, a valid `email`, and a 1–64 character `saasName` containing only letters, digits, `_`, and `-`, starting and ending with a letter or digit; the literal `undefined` is rejected |
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
-| `RESTRICT_UPLOAD_DOMAINS` | — | When set, media attached to a post must contain this domain in its path; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
+| `RESTRICT_UPLOAD_DOMAINS` | — | Comma-separated hostnames (optional `host:port`) allowed as the origin of media attached to a post. When set, the URL host must match an entry exactly; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
 | `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies; it also suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
