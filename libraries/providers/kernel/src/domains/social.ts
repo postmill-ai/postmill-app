@@ -114,9 +114,11 @@ export interface SocialCommentReplyContext {
  * `chatPlatformId` scopes the item to the chat it came from: platform message
  * ids are only unique within a chat (Telegram message ids restart at 1 in every
  * chat), so a bare `postPlatformId` cannot identify a post on its own.
- * `postPlatformId` is the platform id of the post message the update replies to
- * — the post's `releaseId` — so the sync service can dispatch the comment to the
- * right post instead of the one it happened to be syncing.
+ * `postPlatformId` is the platform id of the message the update replies to: the
+ * post's `releaseId` for a top-level reply, or another comment's
+ * `platformCommentId` for a nested reply. The sync service resolves the latter
+ * against stored comments by `(chatPlatformId, platformCommentId)` and stores
+ * the reply with `parentPlatformCommentId` set to that comment.
  */
 export interface SocialCommentUpdate {
   chatPlatformId: string;

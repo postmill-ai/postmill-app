@@ -766,11 +766,13 @@ export class SocialCommentsService {
     // (chat, replied-to message) pair among *Telegram* integrations only, then
     // write each comment to its own post's organization.
     const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
-    const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
+    // Either post release ids (top-level replies) or comment ids (nested
+    // replies); the post lookup returns only the former.
+    const repliedToIds = [...new Set(updates.map((u) => u.postPlatformId))];
     const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
       post.integration.providerIdentifier,
       chatIds,
-      releaseIds
+      repliedToIds
     );
 
     const targetKey = (chatId: string, releaseId: string) =>
@@ -793,21 +795,70 @@ export class SocialCommentsService {
       }
     }
 
+    // A nested reply targets another comment, not the post. Resolve the stored
+    // parent by (chat, platform comment id) so the reply can be stored as its
+    // child instead of being dropped; `commentTargets` also carries comments
+    // stored earlier in this same drain, because the parent may not be in the
+    // database yet (Telegram delivers the queue oldest first).
+    const unmatched = updates.filter(
+      (u) => !targets.has(targetKey(u.chatPlatformId, u.postPlatformId))
+    );
+    const parentCommentIds = [
+      ...new Set(unmatched.map((u) => u.postPlatformId).filter(Boolean)),
+    ];
+    const storedParents =
+      await this._socialCommentsRepository.getCommentsByCommentQueueReplyTargets(
+        post.integration.providerIdentifier,
+        chatIds,
+        parentCommentIds
+      );
+    const commentTargets = new Map<
+      string,
+      {
+        postId: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
+    >();
+    for (const parent of storedParents) {
+      commentTargets.set(
+        targetKey(parent.chatPlatformId, parent.platformCommentId),
+        {
+          postId: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId ?? null,
+        }
+      );
+    }
+
     const affectedPosts = new Map<
       string,
       { postId: string; organizationId: string }
     >();
     for (const update of updates) {
-      const target = targets.get(
+      const comment = update.comment;
+      let target = targets.get(
         targetKey(update.chatPlatformId, update.postPlatformId)
       );
+      let parentPlatformCommentId = comment.parentPlatformCommentId;
       if (!target) {
-        // Not a Postmill post in that chat (or a reply to a non-post message) —
-        // don't fabricate a comment row. The update carries no Postmill data.
-        continue;
+        const parent = commentTargets.get(
+          targetKey(update.chatPlatformId, update.postPlatformId)
+        );
+        if (!parent) {
+          // Not a Postmill post or stored comment in that chat — deliberately
+          // dropped, since the update carries no Postmill data. Every update we
+          // can place is persisted before the cursor below acknowledges it.
+          continue;
+        }
+        target = {
+          id: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId,
+        };
+        parentPlatformCommentId = update.postPlatformId;
       }
 
-      const comment = update.comment;
       const integrationId =
         target.integrationId ?? post.integrationId ?? post.integration.id;
       await this._socialCommentsRepository.upsertComment({
@@ -815,7 +866,7 @@ export class SocialCommentsService {
         postId: target.id,
         integrationId,
         platformCommentId: comment.platformCommentId,
-        parentPlatformCommentId: comment.parentPlatformCommentId,
+        parentPlatformCommentId,
         authorId: comment.author.id,
         authorName: comment.author.name,
         authorUsername: comment.author.username,
@@ -829,6 +880,14 @@ export class SocialCommentsService {
           : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
       });
+      commentTargets.set(
+        targetKey(update.chatPlatformId, comment.platformCommentId),
+        {
+          postId: target.id,
+          organizationId: target.organizationId,
+          integrationId,
+        }
+      );
       affectedPosts.set(target.id, {
         postId: target.id,
         organizationId: target.organizationId,

@@ -363,6 +363,47 @@ describe('TelegramProvider queue-backed comments', () => {
     expect(result.nextCursor).toBeUndefined();
   });
 
+  it('emits a reply to another comment with the chat and replied-to comment id', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 23,
+        message: {
+          message_id: 504,
+          text: 'nested reply',
+          date: 1700000400,
+          chat: { id: -1001 },
+          from: { id: 10, first_name: 'Nadia' },
+          reply_to_message: {
+            message_id: 200,
+            text: 'parent comment',
+            date: 1700000300,
+            chat: { id: -1001 },
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    // The service resolves (chat, 200) against stored comments; the adapter must
+    // not turn the parent comment id into a post id on its own.
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001',
+      postPlatformId: '200',
+      comment: {
+        platformCommentId: '504',
+        parentPlatformCommentId: undefined,
+      },
+    });
+  });
+
   it('keeps a manual forward in its own chat instead of the forwarded channel', async () => {
     // A user can forward any channel post by hand; that message carries
     // `forward_from_chat` / `forward_from_message_id` too, but without

@@ -641,6 +641,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           { id: 'stored-comment', platformCommentId: 'platform-old' },
         ]),
         getPostsByCommentQueueTargets: vi.fn().mockResolvedValue([]),
+        getCommentsByCommentQueueReplyTargets: vi.fn().mockResolvedValue([]),
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
         countComments: vi.fn().mockResolvedValue(0),
         upsertComment: vi.fn(),
@@ -968,6 +969,90 @@ describe('SocialCommentsService — controller-moved logic', () => {
         );
         expect(syncRepository.upsertComment).not.toHaveBeenCalledWith(
           expect.objectContaining({ platformCommentId: 'comment-other-chat' }),
+        );
+      });
+
+      it('stores a reply to a stored comment as a child of that comment', async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [makeUpdate('-1001', '100', 'nested-1', 'reply to a comment')],
+          nextCursor: '16',
+        });
+        // The replied-to message is a comment, not a post, so the post lookup
+        // misses and the stored-comment lookup resolves the owning post.
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([]);
+        syncRepository.getCommentsByCommentQueueReplyTargets.mockResolvedValue([
+          {
+            chatPlatformId: '-1001',
+            platformCommentId: '100',
+            postId: 'post-1',
+            organizationId: 'org-1',
+            integrationId: 'integration-1',
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        expect(
+          syncRepository.getCommentsByCommentQueueReplyTargets,
+        ).toHaveBeenCalledWith('telegram', ['-1001'], ['100']);
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org-1',
+            postId: 'post-1',
+            integrationId: 'integration-1',
+            platformCommentId: 'nested-1',
+            parentPlatformCommentId: '100',
+          }),
+        );
+        expect(syncPostsService.updateCommentCount).toHaveBeenCalledWith(
+          'post-1',
+          expect.any(Number),
+          'org-1',
+        );
+        // The batch is persisted before Telegram acknowledges it on the next read.
+        expect(mockRedisSet).toHaveBeenCalledWith(
+          expect.stringContaining('comments:update-cursor:'),
+          '16',
+          'EX',
+          expect.any(Number),
+        );
+      });
+
+      it('threads a reply under a comment stored earlier in the same drain', async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [
+            makeUpdate('-1001', '42', '101', 'top-level reply'),
+            makeUpdate('-1001', '101', 'nested-1', 'same-batch nested reply'),
+          ],
+          nextCursor: '17',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        // The parent comment is not in the database yet; it was persisted earlier
+        // in this batch, so the child must still attach to it and to its post.
+        expect(syncRepository.getCommentsByCommentQueueReplyTargets).toHaveBeenCalledWith(
+          'telegram',
+          ['-1001'],
+          ['101'],
+        );
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'post-1',
+            platformCommentId: 'nested-1',
+            parentPlatformCommentId: '101',
+          }),
         );
       });
 
