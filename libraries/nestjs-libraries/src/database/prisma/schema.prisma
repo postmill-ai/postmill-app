@@ -188,7 +188,7 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
 }
 
 model UserOrganization {

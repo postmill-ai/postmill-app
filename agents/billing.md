@@ -145,6 +145,12 @@ super-admin branch to the billing path.
 
 ## Key rules
 
+- **Lifetime codes are single-use in the database, not just the read path.** `UsedCodes.code`
+  is unique (migration `20261211120000_used_codes_unique_code`). `PaymentsService.lifetimeDeal`
+  reserves the code, upserts the subscription, and updates the org in **one transaction**; a
+  concurrent redemption loses the insert with P2002, its transaction rolls back, and it returns
+  `{ success: false }`. Keep the reservation insert inside that transaction — a pre-check alone
+  is a TOCTOU race.
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
