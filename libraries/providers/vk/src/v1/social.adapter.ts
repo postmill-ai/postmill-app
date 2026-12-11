@@ -1,10 +1,12 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId } from '@postmill-ai/provider-kernel';
@@ -16,6 +18,22 @@ import { Integration } from '@prisma/client';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
+
+// VK API error codes that are transient. Nothing has been published yet when
+// these arrive, so the job may retry instead of failing permanently.
+const VK_RATE_LIMIT_ERROR_CODES = new Set([6, 9]);
+
+// VK token/authorization failures. Retrying the same token cannot succeed, but
+// the user can reconnect the channel with a fresh one.
+const VK_AUTH_ERROR_CODES = new Set([
+  5, // User authorization failed
+  27, // Group authorization failed
+  28, // Application authorization failed
+  1114, // Anonymous token has expired
+  1116, // Anonymous token is invalid
+  1117, // Access token has expired
+]);
+
 export class VkProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // VK has moderate API limits
   identifier = 'vk';
@@ -244,6 +262,52 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  /**
+   * VK reports API failures as HTTP 200 with `{error:{error_code,error_msg}}`.
+   * Token/authorization failures raise a refresh error so the channel is
+   * flagged for reconnect; rate-limit codes stay retriable (nothing was
+   * published yet); every other error is permanent, because retrying it would
+   * only repeat the same failure.
+   */
+  private throwVkError(payload: any, operation: string): void {
+    const error = payload?.error;
+    if (!error) {
+      return;
+    }
+
+    const code = Number(error.error_code);
+    const reason = error.error_msg || `error ${error.error_code ?? 'unknown'}`;
+    const message = `VK rejected the ${operation}: ${reason}`;
+    if (VK_AUTH_ERROR_CODES.has(code)) {
+      throw new RefreshToken(
+        this.identifier,
+        JSON.stringify(error),
+        '{}',
+        message
+      );
+    }
+    if (VK_RATE_LIMIT_ERROR_CODES.has(code)) {
+      throw new Error(message);
+    }
+    throw new BadBody(
+      this.identifier,
+      JSON.stringify(error),
+      '{}',
+      message,
+      200
+    );
+  }
+
+  private missingVkField(payload: any, message: string): never {
+    throw new BadBody(
+      this.identifier,
+      JSON.stringify(payload ?? {}),
+      '{}',
+      message,
+      200
+    );
+  }
+
   private async uploadMedia(
     userId: string,
     accessToken: string,
@@ -258,6 +322,12 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
               : `https://api.vk.com/method/photos.getWallUploadServer?owner_id=${userId}&access_token=${accessToken}&v=5.251`
           )
         ).json();
+
+        this.throwVkError(all, 'media upload');
+        const uploadUrl = all?.response?.upload_url;
+        if (!uploadUrl) {
+          this.missingVkField(all, 'VK did not return an upload URL');
+        }
 
         const mediaResponse = await safeFetch(media.path!);
         if (!mediaResponse.ok) {
@@ -276,17 +346,27 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         const formData = new FormData();
         formData.append('photo', blob, slash);
         const value = await (
-          await this.fetch(all.response.upload_url, {
+          await this.fetch(uploadUrl, {
             method: 'POST',
             body: formData,
           })
         ).json();
 
+        this.throwVkError(value, 'media upload');
+
         if (hasExtension(media.path, 'mp4')) {
+          const videoId = all?.response?.video_id;
+          if (videoId == null) {
+            this.missingVkField(all, 'VK did not return a video id');
+          }
           return {
-            id: all.response.video_id,
+            id: videoId,
             type: 'video',
           };
+        }
+
+        if (!value?.photo || value?.server == null || value?.hash == null) {
+          this.missingVkField(value, 'VK did not return an uploaded photo');
         }
 
         const formSend = new FormData();
@@ -294,20 +374,24 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         formSend.append('server', value.server);
         formSend.append('hash', value.hash);
 
-        const { id } = (
-          await (
-            await this.fetch(
-              `https://api.vk.com/method/photos.saveWallPhoto?access_token=${accessToken}&v=5.251`,
-              {
-                method: 'POST',
-                body: formSend,
-              }
-            )
-          ).json()
-        ).response[0];
+        const saved = await (
+          await this.fetch(
+            `https://api.vk.com/method/photos.saveWallPhoto?access_token=${accessToken}&v=5.251`,
+            {
+              method: 'POST',
+              body: formSend,
+            }
+          )
+        ).json();
+
+        this.throwVkError(saved, 'photo upload');
+        const photoId = saved?.response?.[0]?.id;
+        if (photoId == null) {
+          this.missingVkField(saved, 'VK did not return a saved photo id');
+        }
 
         return {
-          id,
+          id: photoId,
           type: 'photo',
         };
       })
@@ -365,7 +449,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    const { response } = await (
+    const payload = await (
       await this.fetch(
         `https://api.vk.com/method/wall.post?v=5.251&access_token=${accessToken}&client_id=${clientId}`,
         {
@@ -375,11 +459,17 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
+    this.throwVkError(payload, 'post');
+    const postId = payload?.response?.post_id;
+    if (postId == null) {
+      this.missingVkField(payload, 'VK did not return a post id');
+    }
+
     return [
       {
         id: firstPost.id,
-        postId: String(response?.post_id),
-        releaseURL: `https://vk.com/feed?w=wall${userId}_${response?.post_id}`,
+        postId: String(postId),
+        releaseURL: `https://vk.com/feed?w=wall${userId}_${postId}`,
         status: 'completed',
       },
     ];
@@ -411,7 +501,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    const { response } = await (
+    const payload = await (
       await this.fetch(
         `https://api.vk.com/method/wall.createComment?v=5.251&access_token=${accessToken}&client_id=${clientId}`,
         {
@@ -421,10 +511,16 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
+    this.throwVkError(payload, 'comment');
+    const commentId = payload?.response?.comment_id;
+    if (commentId == null) {
+      this.missingVkField(payload, 'VK did not return a comment id');
+    }
+
     return [
       {
         id: commentPost.id,
-        postId: String(response?.comment_id),
+        postId: String(commentId),
         releaseURL: `https://vk.com/feed?w=wall${userId}_${postId}`,
         status: 'completed',
       },
