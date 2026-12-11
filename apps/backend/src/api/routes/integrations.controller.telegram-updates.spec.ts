@@ -1,0 +1,77 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Organization } from '@prisma/client';
+
+const getBotId = vi.fn();
+const getBotMe = vi.fn();
+const getClientInformation = vi.fn();
+
+vi.mock('@postmill-ai/provider-telegram', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@postmill-ai/provider-telegram')>();
+  return {
+    ...actual,
+    TelegramProvider: class {
+      getBotId = getBotId;
+      getBotMe = getBotMe;
+    },
+  };
+});
+
+vi.mock(
+  '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service',
+  () => ({ IntegrationService: class {} })
+);
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service', () => ({
+  PostsService: class {},
+}));
+vi.mock(
+  '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service',
+  () => ({ CampaignsService: class {} })
+);
+vi.mock(
+  '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service',
+  () => ({ SubscriptionService: class {} })
+);
+
+import { IntegrationsController } from './integrations.controller';
+
+const org = { id: 'org-1' } as Organization;
+
+describe('IntegrationsController.getUpdates', () => {
+  let controller: IntegrationsController;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getBotMe.mockResolvedValue(undefined);
+    getClientInformation.mockResolvedValue({ client_id: 'shared-bot' });
+    controller = new IntegrationsController(
+      { getClientInformation } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+  });
+
+  it("returns a 409 with a stable code when the bot's webhook belongs to another org", async () => {
+    getBotId.mockRejectedValue(
+      new Error("ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active")
+    );
+
+    const error = await controller
+      .getUpdates({ word: 'ab12' } as any, org)
+      .catch((err) => err);
+
+    expect(error.getStatus()).toBe(409);
+    expect(error.getResponse()).toMatchObject({
+      code: 'telegram_webhook_conflict',
+    });
+  });
+
+  it('still degrades every other poll failure to an empty response', async () => {
+    getBotId.mockRejectedValue(new Error('ETELEGRAM: 500 Internal Server Error'));
+
+    await expect(
+      controller.getUpdates({ word: 'ab12' } as any, org)
+    ).resolves.toEqual({});
+  });
+});

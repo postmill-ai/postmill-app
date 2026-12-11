@@ -77,6 +77,7 @@ import { AnnouncementsRepository } from '@postmill-ai/nestjs-libraries/database/
 import { AnnouncementsService } from '@postmill-ai/nestjs-libraries/database/prisma/announcements/announcements.service';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { OrgProviderConfigRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.repository';
+import { TelegramBotTokenConflictRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/telegram-bot-token-conflict.repository';
 import { FeaturedProviderRepository } from '@postmill-ai/nestjs-libraries/database/prisma/featured-providers/featured-provider.repository';
 import { FeaturedProviderService } from '@postmill-ai/nestjs-libraries/database/prisma/featured-providers/featured-provider.service';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
@@ -253,6 +254,7 @@ import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/pris
     BrandsRepository,
     OrgProviderConfigService,
     OrgProviderConfigRepository,
+    TelegramBotTokenConflictRepository,
     OrgProviderConfigManager,
     AuditRepository,
     AuditService,

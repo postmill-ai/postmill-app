@@ -442,6 +442,42 @@ describe('ChannelConfigForm token connect', () => {
     expect(screen.getByText('Bot Token')).toBeTruthy();
   });
 
+  it('telegram: shows the translated message when the bot is already a chat bot', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/integrations/list') {
+        return Promise.resolve({ ok: true, json: async () => ({ integrations: [] }) });
+      }
+      if (url === '/channels/config/cfg-tok') {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ code: 'telegram_bot_in_use_by_comms' }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    const { container } = renderTokenForm('telegram', { edit: true });
+    const advanced = screen.queryByRole('button', { name: /Advanced/ });
+    let input = container.querySelector(
+      'input[name="cred_clientId_telegram"]'
+    ) as HTMLInputElement | null;
+    if (!input && advanced) {
+      fireEvent.click(advanced);
+      input = container.querySelector(
+        'input[name="cred_clientId_telegram"]'
+      ) as HTMLInputElement | null;
+    }
+    fireEvent.change(input!, { target: { value: 'chat-bot' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.',
+        'warning'
+      )
+    );
+  });
+
   it('telegram: Connect renders the interactive connect view with the minted nonce', async () => {
     renderTokenForm('telegram');
     fireEvent.change(

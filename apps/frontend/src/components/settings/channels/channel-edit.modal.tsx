@@ -329,7 +329,15 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         return { id };
       }
       const errBody = await res.json().catch(() => ({}));
-      toaster.show(errBody.message || t('channel_save_failed', 'Failed to save channel'), 'warning');
+      toaster.show(
+        errBody.code === 'telegram_bot_in_use_by_comms'
+          ? t(
+              'telegram_bot_in_use_by_comms',
+              'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.'
+            )
+          : errBody.message || t('channel_save_failed', 'Failed to save channel'),
+        'warning'
+      );
       return null;
     } catch {
       toaster.show(t('network_error_saving', 'Network error while saving'), 'warning');

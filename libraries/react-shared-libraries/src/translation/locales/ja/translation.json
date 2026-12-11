@@ -8457,5 +8457,8 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "プラットフォームでの削除に成功した場合、元に戻すことはできません。投稿は Postmill に残るため、失敗したチャンネルで再試行できます。",
   "remote_delete_confirmation_one": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
-  "remote_delete_confirmation_other": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。"
+  "remote_delete_confirmation_other": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
+  "telegram_bot_webhook_conflict": "このボットはすでに別のワークスペースまたはデプロイメントでチャットメッセージを受信しています。Telegram では、ボットはチャット更新の受信かチャンネルへの投稿のどちらか一方のみ可能です。このチャンネル用に @BotFather で別のボットを作成してください。",
+  "telegram_bot_in_use_by_channel": "このボットはすでに別のワークスペースまたはデプロイメントで投稿チャンネルとして接続されています。チャットには専用のボットが必要です。チャット用に @BotFather で別のボットを作成してください。",
+  "telegram_bot_in_use_by_comms": "このボットはすでに別のワークスペースまたはデプロイメントでチャットを配信しています。このチャンネルには専用のボットが必要です。このチャンネル用に @BotFather で別のボットを作成してください。"
 }

@@ -21,6 +21,16 @@ import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmi
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Telegram answers 409 "Conflict: can't use getUpdates method while webhook is
+// active" when a webhook is registered on the bot. Shared with the backend
+// route so the connect dialog can surface the conflict instead of swallowing
+// it as an empty poll response.
+export function isTelegramWebhookConflict(error: unknown): boolean {
+  const message = String((error as Error)?.message || '').toLowerCase();
+  return message.includes('webhook') && message.includes('getupdates');
+}
+
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -139,8 +149,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   // webhook belongs to the org's own app, keeps its webhook and the conflict is
   // surfaced instead of silently breaking the other side.
   private _isWebhookConflict(error: unknown): boolean {
-    const message = String((error as Error)?.message || '').toLowerCase();
-    return message.includes('webhook') && message.includes('getupdates');
+    return isTelegramWebhookConflict(error);
   }
 
   private async _hasOwnCommsWebhook(

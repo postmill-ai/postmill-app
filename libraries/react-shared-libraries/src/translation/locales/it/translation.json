@@ -8463,5 +8463,8 @@
   "remote_delete_partial_explanation": "Le eliminazioni riuscite sulle piattaforme non possono essere annullate. Il post rimane in Postmill così puoi riprovare i canali non riusciti.",
   "remote_delete_confirmation_one": "Elimina definitivamente {{count}} pubblicazione pubblicata da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "remote_delete_confirmation_many": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
-  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata."
+  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
+  "telegram_bot_webhook_conflict": "Questo bot riceve già messaggi di chat in un altro workspace o deployment. Telegram consente a un bot di ricevere aggiornamenti chat oppure di pubblicare in un canale, non entrambi. Crea un bot separato con @BotFather per questo canale.",
+  "telegram_bot_in_use_by_channel": "Questo bot è già connesso come canale di pubblicazione in un altro workspace o deployment. La chat ha bisogno di un proprio bot. Crea un bot separato con @BotFather per la chat.",
+  "telegram_bot_in_use_by_comms": "Questo bot fornisce già la chat in un altro workspace o deployment. Questo canale ha bisogno di un proprio bot. Crea un bot separato con @BotFather per questo canale."
 }

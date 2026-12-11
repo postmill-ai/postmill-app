@@ -8,6 +8,7 @@ import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { CommsConfigRepository } from './comms-config.repository';
+import { TelegramBotTokenConflictRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/telegram-bot-token-conflict.repository';
 import {
   getCommsPlatformCredentials,
   getCommsPlatformDefinition,
@@ -66,6 +67,14 @@ const SLACK_OAUTH_SCOPES = 'chat:write,im:write,im:history,app_mentions:read';
 const TELEGRAM_SHARED_CHANNEL_BOT_ERROR =
   'This bot is one of your Telegram channel bots. Chat needs its own bot, or channel connect and comment sync will stop working. Create a separate bot with @BotFather for chat.';
 
+// A bot token belongs to one purpose across the whole installation, not just
+// one org: Telegram allows either `setWebhook` (comms) or `getUpdates`
+// (channels) per bot. Two orgs (or deployments) sharing a bot would silently
+// break whichever side loses, so a chat save is refused when any org already
+// uses the token for a posting channel.
+const TELEGRAM_BOT_IN_USE_BY_CHANNEL_ERROR =
+  'This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.';
+
 // Slack OAuth state → initiating org/user, Redis-bound and single-use (mirrors
 // the channels `organization:${state}` binding in IntegrationManager).
 const slackOAuthStateKey = (state: string) => `comms-oauth:${state}`;
@@ -80,6 +89,7 @@ export class CommsConfigService {
     private _resolution: ProviderResolutionService,
     private _audit: AuditService,
     private _orgProviderConfigs: OrgProviderConfigService,
+    private _telegramBotConflicts: TelegramBotTokenConflictRepository,
   ) {}
 
   webhookUrl(identifier: string, webhookToken: string): string {
@@ -302,6 +312,21 @@ export class CommsConfigService {
     ) {
       throw new BadRequestException(TELEGRAM_SHARED_CHANNEL_BOT_ERROR);
     }
+    // Any org (or deployment sharing this database) may already use the token
+    // for a posting channel. Refuse it for chat with a stable code the settings
+    // dialog translates.
+    if (
+      identifier === 'telegram' &&
+      suppliedBotToken &&
+      (await this._telegramBotConflicts.isTelegramChannelBotTokenUsedByComms(
+        suppliedBotToken,
+      ))
+    ) {
+      throw new BadRequestException({
+        code: 'telegram_bot_in_use_by_channel',
+        message: TELEGRAM_BOT_IN_USE_BY_CHANNEL_ERROR,
+      });
+    }
     const sharesChannelBot =
       identifier === 'telegram' &&
       !!merged.botToken?.trim() &&
@@ -444,6 +469,18 @@ export class CommsConfigService {
       (await this._telegramChannelBotTokens(orgId)).has(credentials.botToken.trim())
     ) {
       throw new BadRequestException(TELEGRAM_SHARED_CHANNEL_BOT_ERROR);
+    }
+    if (
+      identifier === 'telegram' &&
+      credentials.botToken &&
+      (await this._telegramBotConflicts.isTelegramChannelBotTokenUsedByComms(
+        credentials.botToken,
+      ))
+    ) {
+      throw new BadRequestException({
+        code: 'telegram_bot_in_use_by_channel',
+        message: TELEGRAM_BOT_IN_USE_BY_CHANNEL_ERROR,
+      });
     }
     const adapter = this._resolveAdapterWith(identifier, credentials, orgId);
 

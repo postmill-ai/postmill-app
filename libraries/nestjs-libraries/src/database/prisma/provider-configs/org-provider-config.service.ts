@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OrgProviderConfigRepository } from './org-provider-config.repository';
+import { TelegramBotTokenConflictRepository } from './telegram-bot-token-conflict.repository';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
@@ -46,6 +47,12 @@ type WritableConfig = {
   version?: string;
 };
 
+// Telegram allows either a comms webhook or channel `getUpdates` per bot, never
+// both. A token used for chat by any org must not become a channel bot here,
+// or that org's chat silently stops. The settings dialog translates the code.
+const TELEGRAM_BOT_IN_USE_BY_COMMS_ERROR =
+  'This bot already delivers chat in another workspace or deployment. This channel needs its own bot. Create a separate bot with @BotFather for this channel.';
+
 @Injectable()
 export class OrgProviderConfigService {
   private readonly _logger = new Logger(OrgProviderConfigService.name);
@@ -55,7 +62,8 @@ export class OrgProviderConfigService {
     private _encryption: EncryptionService,
     private _vpn: OrgVpnConfigService,
     private _resolution: ProviderResolutionService,
-    private _audit: AuditService
+    private _audit: AuditService,
+    private _telegramBotConflicts: TelegramBotTokenConflictRepository
   ) {}
 
   // No secrets — orgId/userId/action/provider identity only (#59).
@@ -179,6 +187,25 @@ export class OrgProviderConfigService {
     }
   }
 
+  // Reject a Telegram channel bot token that another org already uses for chat.
+  // Only a newly supplied token is checked: legacy rows that already conflict
+  // stay editable (rename/disable) instead of becoming undeletable.
+  async #assertTelegramTokenIsNotCommsBot(
+    identifier: string,
+    clientId?: string | null
+  ) {
+    const token = clientId?.trim();
+    if (identifier !== 'telegram' || !token) return;
+    if (
+      await this._telegramBotConflicts.isTelegramCommsBotTokenUsedByChannel(token)
+    ) {
+      throw new BadRequestException({
+        code: 'telegram_bot_in_use_by_comms',
+        message: TELEGRAM_BOT_IN_USE_BY_COMMS_ERROR,
+      });
+    }
+  }
+
   async createConfig(
     orgId: string,
     data: WritableConfig & { identifier: string; name: string },
@@ -188,6 +215,7 @@ export class OrgProviderConfigService {
     if (!name) {
       throw new BadRequestException('A channel name is required.');
     }
+    await this.#assertTelegramTokenIsNotCommsBot(data.identifier, data.clientId);
 
     // A platform app in the deployment env supplies the OAuth credentials for
     // this provider, so an org config set may be enabled without its own keys.
@@ -261,6 +289,10 @@ export class OrgProviderConfigService {
     if (data.name !== undefined && !data.name.trim()) {
       throw new BadRequestException('A channel name is required.');
     }
+    await this.#assertTelegramTokenIsNotCommsBot(
+      existing.identifier,
+      data.clientId
+    );
 
     const willBeEnabled = data.enabled ?? existing.enabled;
     if (willBeEnabled) {
