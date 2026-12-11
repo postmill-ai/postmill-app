@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Logger } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
-import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { pricing, ADDONS, addonPackSize } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
 // ---------------------------------------------------------------------------
@@ -879,6 +879,42 @@ describe('native-only deployment fallback', () => {
     config.defaultNativeProvider.mockReturnValue('apple');
     const cfg = await service.getConfig(org as any);
     expect(cfg.org).toMatchObject({ provider: 'stripe', checkoutMode: 'embedded', lockedTo: 'stripe' });
+  });
+});
+
+describe('add-on purchases', () => {
+  it('rejects an add-on with no base subscription before touching the vendor', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    subscriptionService.getSubscription.mockResolvedValue(null);
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toBeInstanceOf(BadRequestException);
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.upsertAddon).not.toHaveBeenCalled();
+    expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+
+  it('rejects lifetime and manual subscriptions', async () => {
+    for (const row of [
+      { isLifetime: true, provider: 'manual' },
+      { isLifetime: false, provider: 'manual' },
+    ]) {
+      const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+      subscriptionService.getSubscription.mockResolvedValue(row);
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toBeInstanceOf(BadRequestException);
+      expect(capability.ensureCustomer).not.toHaveBeenCalled();
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+    }
+  });
+
+  it('buys add-ons for an existing Stripe subscription and writes the capacity through', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ isLifetime: false, provider: 'stripe' });
+    capability.listAddonQuantities.mockResolvedValue({ storage: 2 });
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 2)).resolves.toEqual({ ok: true });
+    expect(capability.upsertAddon).toHaveBeenCalledWith('cus_1', expect.objectContaining({ type: 'storage' }), 2);
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ [ADDONS.storage.column]: addonPackSize('storage') * 2 }),
+    );
   });
 });
 
