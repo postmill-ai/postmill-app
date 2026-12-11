@@ -563,7 +563,12 @@ export class SocialCommentsService {
             post.integration,
             clientInformation,
             JSON.parse(post.settings || '{}'),
+            // The comment may live in a different chat from the post (Telegram
+            // discussion groups), so let the provider route the reply from the
+            // stored raw payload.
+            { parentCommentRaw: comment.raw ?? undefined },
           )
+
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
