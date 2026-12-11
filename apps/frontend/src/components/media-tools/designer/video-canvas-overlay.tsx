@@ -512,6 +512,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
   const doc = store((s) => s.doc);
   const currentOutput = store((s) => s.currentOutput);
   const selectedClip = store((s) => s.selectedClip);
+  const selectedClips = store((s) => s.selectedClips);
   const motionPathRecording = store((s) => s.motionPathRecording);
   const [tick, setTick] = useState(0);
   const mediaConsumer = useRef({});
@@ -740,10 +741,15 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
   };
   useEffect(() => {
     const activeId = gestureClipRef.current?.clipId;
-    if (activeId && !clipsAtPlayhead.some(({ clip }) => clip.id === activeId)) {
-      endClipGesture();
-    }
-  }, [clipsAtPlayhead, endClipGesture]);
+    if (!activeId) return;
+    const onPlayhead = clipsAtPlayhead.some(({ clip }) => clip.id === activeId);
+    const stillSelected = selectedClips.some((ref) => ref.clipId === activeId);
+    // The shared Transformer lives in canvas.tsx and unmounts as soon as the
+    // clip leaves the selection. Konva's destroy() detaches its nodes before it
+    // emits per-node transformend, so the clip handler never sees the final
+    // event. End the gesture here or autosave/collaboration stay paused.
+    if (!onPlayhead || !stillSelected) endClipGesture();
+  }, [clipsAtPlayhead, selectedClips, endClipGesture]);
   useEffect(() => () => {
     if (gestureClipRef.current) {
       gestureClipRef.current = null;

@@ -913,6 +913,28 @@ describe('video overlay selection and gesture commits', () => {
     expect(store.getState().gestureDepth).toBe(0);
   });
 
+  it('releases a held transform when the selection clears but not while it survives', async () => {
+    const { store, trackId } = gestureStore();
+    store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
+    const stage = await renderGestureStore(store);
+    const first = stage.findOne('#first')!;
+    await act(async () => first.fire('transformstart'));
+    expect(store.getState().gestureDepth).toBe(1);
+
+    // A selection update that still contains the clip must not end the gesture.
+    await act(async () => {
+      store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
+    });
+    expect(store.getState().gestureDepth).toBe(1);
+
+    // Escape/Delete/tool-switch clears the selection and unmounts the shared
+    // Transformer before it can emit per-node transformend.
+    await act(async () => {
+      store.getState().setSelectedClips([]);
+    });
+    expect(store.getState().gestureDepth).toBe(0);
+  });
+
   it('releases a held drag when the overlay unmounts', async () => {
     const { store } = gestureStore();
     const stage = await renderGestureStore(store);
