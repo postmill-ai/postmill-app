@@ -187,6 +187,9 @@ jobs:
       - name: Destructive schema guard unit tests
         run: node --test tools/db/schema-destructive-guard.test.mjs
 
+      - name: Provider credential guard unit tests
+        run: node --test tools/security/check-provider-credentials.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
