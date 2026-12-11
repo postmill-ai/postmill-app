@@ -35,7 +35,18 @@ describe('hasExtension', () => {
   it('matches only the suffix, not a substring elsewhere in the path', () => {
     expect(hasExtension('mp3/song.png', 'mp3')).toBe(false);
     expect(hasExtension('folder.mp3/song.png', 'mp3')).toBe(false);
-    expect(hasExtension('song.mp3?token=abc', 'mp3')).toBe(false);
     expect(hasExtension('song.mp3', 'mp3')).toBe(true);
+  });
+
+  it('ignores a query string, like post-media validation does', () => {
+    expect(hasExtension('https://host/clip.mp4?x=1', 'mp4')).toBe(true);
+    expect(hasExtension('https://host/image.PNG?w=100&h=100', 'png')).toBe(true);
+    expect(hasExtension('song.mp3?token=abc', 'mp3')).toBe(true);
+    expect(hasExtension('https://host/clip.mp4?x=1', 'png')).toBe(false);
+    expect(hasExtension('https://host/clip.mp4/extra?x=1', 'mp4')).toBe(false);
+    expect(hasExtension('https://host/clip.webm?x=1', 'mp4')).toBe(false);
+    // Validation rejects `clip.mp4#t=2` and accepts `page#x.mp4`; match it.
+    expect(hasExtension('https://host/clip.mp4#t=2', 'mp4')).toBe(false);
+    expect(hasExtension('https://host/page#x.mp4', 'mp4')).toBe(true);
   });
 });
