@@ -49,9 +49,10 @@ const capabilitiesResponse = (cancelAt?: string) => ({
   ok: true,
   json: vi.fn().mockResolvedValue({ cancel_at: cancelAt }),
 });
-const subscription = (cancelAt?: Date) => ({
+const subscription = (cancelAt?: Date, overrides: Record<string, unknown> = {}) => ({
   id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
-  totalChannels: 10, isLifetime: false, cancelAt: cancelAt || null,
+  totalChannels: 10, isLifetime: false, cancelAt: cancelAt || null, provider: 'stripe',
+  ...overrides,
 } as any);
 
 const openDiscountOffer = async () => {
@@ -84,6 +85,31 @@ beforeEach(() => {
 });
 
 describe('MainBillingComponent cancellation actions', () => {
+  it('hides cancel, reactivate and portal for a manual (admin-granted) subscription', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(new Date('2031-01-01'), { provider: 'manual' })}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('keeps cancel and portal for a Stripe subscription', () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
+
   it('cancels through the explicit endpoint with optional feedback', async () => {
     mockOpenFeedback.mockResolvedValue({ reason: 'not_using', feedback: 'short' });
     mockFetch.mockResolvedValue(capabilitiesResponse('2031-01-01T00:00:00Z'));
