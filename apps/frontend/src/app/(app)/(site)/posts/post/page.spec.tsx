@@ -118,6 +118,44 @@ describe('CreatePostPage', () => {
     );
   });
 
+  it('passes generated media from the image query to the composer', () => {
+    h.params = {
+      content: encodeURIComponent('H\nhello'),
+      image: JSON.stringify([
+        { id: 'file-1', path: '/uploads/gen.png' },
+        { id: 'file-2', path: '/uploads/gen-2.png' },
+      ]),
+    };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      {
+        content: 'H\nhello',
+        id: 'new',
+        image: [
+          { id: 'file-1', path: '/uploads/gen.png' },
+          { id: 'file-2', path: '/uploads/gen-2.png' },
+        ],
+      },
+    ]);
+  });
+
+  it('ignores a malformed image query instead of crashing the composer', () => {
+    h.params = {
+      content: encodeURIComponent('hello'),
+      image: 'not-json',
+    };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
+  });
+
   it('passes the calendar instant, brand, and explicit zone to the composer', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     h.params = {

@@ -191,6 +191,14 @@ const FirstStep: FC = (props) => {
         const params = new URLSearchParams();
         params.set('date', dayjs.utc(load.date).local().format('YYYY-MM-DDTHH:mm:ss'));
         params.set('content', encodeURIComponent(messages[0]?.content || ''));
+        // Generated pictures are already saved to the media library, so hand
+        // them to the composer alongside the copy instead of orphaning them.
+        const media = (messages[0]?.image || [])
+          .filter((image: any) => image?.id && image?.path)
+          .map((image: any) => ({ id: image.id, path: image.path }));
+        if (media.length) {
+          params.set('image', JSON.stringify(media));
+        }
         router.push(`/posts/post?${params.toString()}`);
       } catch (err: any) {
         setShowStep('');

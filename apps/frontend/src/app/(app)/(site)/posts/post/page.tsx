@@ -10,6 +10,28 @@ import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guid
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
+// Generator handoffs pass already-saved pictures as `image` JSON. Keep the
+// composer usable when the param is absent or malformed instead of crashing the
+// new-post page.
+function parseHandoffMedia(value: string | null): Array<{ id: string; path: string }> {
+  if (!value) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (media): media is { id: string; path: string } =>
+        typeof media?.id === 'string' && typeof media?.path === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
 export default function CreatePostPage() {
   const fetch = useFetch();
   const router = useRouter();
@@ -47,11 +69,19 @@ export default function CreatePostPage() {
   const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
   const contentParam = searchParams.get('content');
+  const imageParam = searchParams.get('image');
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
+  const media = parseHandoffMedia(imageParam);
   const onlyValues = contentParam
-    ? [{ content: decodeURIComponent(contentParam), id: 'new' }]
+    ? [
+        {
+          content: decodeURIComponent(contentParam),
+          id: 'new',
+          ...(media.length ? { image: media } : {}),
+        },
+      ]
     : undefined;
 
   const handleLoadDraft = useCallback(
