@@ -59,6 +59,69 @@ describe('SocialAbstract.fetch', () => {
     ).rejects.toBeInstanceOf(TestBadBodyError);
   });
 
+  it.each([
+    [
+      'Graph code 4 (application request limit)',
+      { error: { code: 4, message: 'Application request limit reached' } },
+    ],
+    [
+      'Graph code 613 with lowercase rate limit text',
+      {
+        error: {
+          code: 613,
+          message: 'Calls to this api have exceeded the rate limit.',
+        },
+      },
+    ],
+    [
+      'a Graph throttle error_subcode',
+      { error: { code: 80004, error_subcode: 2446079 } },
+    ],
+    [
+      'mixed-case rate limit text on an unrecognised code',
+      { error: { code: 80001, message: 'RATE LIMIT exceeded' } },
+    ],
+  ])('retries a 400 reporting %s', async (_label, body) => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(body), { status: 400 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://graph.facebook.com/v20.0/me/feed'
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up on persistent Graph throttling with a retriable error, not BadBodyError', async () => {
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 4, message: 'Application request limit reached' },
+          }),
+          { status: 400 }
+        )
+    );
+    setPorts(undiciFetch);
+
+    const error = await new TestProvider()
+      .fetch('https://graph.facebook.com/v20.0/me/feed')
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('rate-limiting');
+    expect(error.message.toLowerCase()).toContain('rate limit');
+    // The initial attempt plus three in-transport retries.
+    expect(undiciFetch).toHaveBeenCalledTimes(4);
+  });
+
   it('preserves non-2xx responses for SDK transports', async () => {
     const response = new Response('{"error":"invalid_grant"}', {
       status: 400,

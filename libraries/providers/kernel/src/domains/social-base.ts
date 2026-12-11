@@ -222,6 +222,58 @@ function safeStringify(obj: any) {
   });
 }
 
+// Meta Graph reports throttling as an HTTP 400 with a numeric error code, not a
+// 429, so the generic status check misses it. Confirmed against Meta's current
+// rate-limit reference (https://developers.facebook.com/docs/graph-api/overview/rate-limiting):
+//   4   - Application request limit reached
+//   17  - User request limit reached (older Ads API uses subcode 2446079)
+//   32  - Page request limit reached
+//   613 - Custom rate limit reached (subcode 1996 means inconsistent volume)
+// Threads, Instagram and Facebook all extend this class, so the detection lives
+// here rather than in each provider's handleErrors.
+const GRAPH_THROTTLE_ERROR_CODES = new Set([4, 17, 32, 613]);
+const GRAPH_THROTTLE_ERROR_SUBCODES = new Set([1996, 2446079]);
+
+function numericCode(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function isGraphThrottle(body: string): boolean {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  const error = parsed?.error;
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = numericCode(error.code);
+  if (code !== undefined && GRAPH_THROTTLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const subcode = numericCode(error.error_subcode);
+  return subcode !== undefined && GRAPH_THROTTLE_ERROR_SUBCODES.has(subcode);
+}
+
+// 429, the Graph throttle codes/subcodes above, or any response whose body
+// mentions a rate limit regardless of casing ("rate_limit", "Rate Limit", …).
+function isRateLimited(status: number, body: string): boolean {
+  return (
+    status === 429 ||
+    /rate[_ -]?limit/i.test(body) ||
+    isGraphThrottle(body)
+  );
+}
+
 export abstract class SocialAbstract {
   abstract identifier: string;
   maxConcurrentJob = 1;
@@ -484,10 +536,6 @@ export abstract class SocialAbstract {
       return request;
     }
 
-    if (totalRetries > 2) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message, request.status);
-    }
-
     let json = '{}';
     try {
       json = await request.text();
@@ -496,25 +544,35 @@ export abstract class SocialAbstract {
     }
 
     const handleError = this.handleErrors(json || '{}', request.status);
+    const rateLimited = isRateLimited(request.status, json);
 
     if (
-      request.status === 429 ||
+      rateLimited ||
       (request.status === 500 && !handleError) ||
-      json.includes('rate_limit_exceeded') ||
-      json.includes('Rate limit')
+      handleError?.type === 'retry'
     ) {
-      await _ports!.timer(5000);
-      return this.fetch(
-        url,
-        options,
-        identifier,
-        totalRetries + 1,
-        ignoreConcurrency,
-        handleError?.value || 'Unknown Error'
-      );
-    }
-
-    if (handleError?.type === 'retry') {
+      if (totalRetries > 2) {
+        // Throttling is transient. A BadBodyError is a NonRetriableError, which
+        // makes Inngest drop the post permanently; surface a retriable error
+        // instead so Inngest's own backoff can publish it later.
+        if (rateLimited) {
+          const detail = handleError?.value || message;
+          throw new Error(
+            `${identifier || 'Provider'} is rate-limiting requests after ${totalRetries} retries (HTTP ${request.status}): ${
+              detail && detail !== 'Unknown Error'
+                ? detail
+                : 'rate limit exceeded'
+            }`
+          );
+        }
+        throw new _ports!.BadBodyError(
+          identifier,
+          '{}',
+          options.body || '{}',
+          message,
+          request.status
+        );
+      }
       await _ports!.timer(5000);
       return this.fetch(
         url,
