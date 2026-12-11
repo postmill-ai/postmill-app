@@ -401,6 +401,10 @@ describe('DiscordProvider.fetchComments', () => {
     const provider = new DiscordProvider();
     (provider as any).fetch = vi.fn(async (url: string) => {
       if (isPostUrl(url)) return postResponse(threadId);
+      // Only the page of the source under test is malformed.
+      if (threadId && !url.includes(`/channels/${threadId}/`)) {
+        return { json: async () => [] };
+      }
       return { json: async () => payload };
     });
 
