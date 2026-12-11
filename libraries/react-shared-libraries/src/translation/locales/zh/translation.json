@@ -4844,6 +4844,7 @@
   "select_type": "选择类型",
   "select_channel": "选择频道",
   "select_template": "选择模板",
+  "all_provider_accounts_already_connected": "所有可用账户均已连接。",
   "select_list": "选择列表",
   "select_board": "选择看板",
   "select_forum": "选择论坛",

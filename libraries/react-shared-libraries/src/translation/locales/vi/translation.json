@@ -4844,6 +4844,7 @@
   "select_type": "Chọn loại",
   "select_channel": "Chọn kênh",
   "select_template": "Chọn mẫu",
+  "all_provider_accounts_already_connected": "Tất cả tài khoản khả dụng đều đã được kết nối.",
   "select_list": "Chọn danh sách",
   "select_board": "Chọn bảng",
   "select_forum": "Chọn diễn đàn",

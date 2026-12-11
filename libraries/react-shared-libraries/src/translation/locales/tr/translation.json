@@ -4844,6 +4844,7 @@
   "select_type": "Tür seçin",
   "select_channel": "Kanal seçin",
   "select_template": "Şablon seçin",
+  "all_provider_accounts_already_connected": "Kullanılabilir tüm hesaplar zaten bağlı.",
   "select_list": "Liste seçin",
   "select_board": "Pano seçin",
   "select_forum": "Forum seçin",

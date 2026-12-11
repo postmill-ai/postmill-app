@@ -4844,6 +4844,7 @@
   "select_type": "Selecteer type",
   "select_channel": "Selecteer kanaal",
   "select_template": "Selecteer sjabloon",
+  "all_provider_accounts_already_connected": "Alle beschikbare accounts zijn al verbonden.",
   "select_list": "Selecteer lijst",
   "select_board": "Selecteer bord",
   "select_forum": "Selecteer forum",

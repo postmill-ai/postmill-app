@@ -4844,6 +4844,7 @@
   "select_type": "タイプを選択",
   "select_channel": "チャンネルを選択",
   "select_template": "テンプレートを選択",
+  "all_provider_accounts_already_connected": "利用可能なアカウントはすべて接続済みです。",
   "select_list": "リストを選択",
   "select_board": "ボードを選択",
   "select_forum": "フォーラムを選択",

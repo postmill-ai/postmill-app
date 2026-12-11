@@ -4844,6 +4844,7 @@
   "select_type": "Pilih jenis",
   "select_channel": "Pilih kanal",
   "select_template": "Pilih template",
+  "all_provider_accounts_already_connected": "Semua akun yang tersedia sudah terhubung.",
   "select_list": "Pilih daftar",
   "select_board": "Pilih board",
   "select_forum": "Pilih forum",

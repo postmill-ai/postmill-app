@@ -4862,6 +4862,7 @@
   "select_type": "Wybierz typ",
   "select_channel": "Wybierz kanał",
   "select_template": "Wybierz szablon",
+  "all_provider_accounts_already_connected": "Wszystkie dostępne konta są już połączone.",
   "select_list": "Wybierz listę",
   "select_board": "Wybierz tablicę",
   "select_forum": "Wybierz forum",
