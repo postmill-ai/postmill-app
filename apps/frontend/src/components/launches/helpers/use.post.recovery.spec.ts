@@ -52,9 +52,17 @@ describe('usePostRecovery', () => {
 
   it('starts OAuth reconnect for the existing channel and credential config', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    mocks.fetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ url: 'https://provider.example/oauth' }),
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/integrations/list') {
+        return {
+          ok: true,
+          json: async () => ({ integrations: [{ id: 'channel-1', isCustomFields: false }] }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ url: 'https://provider.example/oauth' }),
+      };
     });
     const { result } = renderHook(() => usePostRecovery());
 
@@ -64,7 +72,9 @@ describe('usePostRecovery', () => {
       providerConfigId: 'config-1',
     });
 
-    expect(mocks.fetch).toHaveBeenCalledWith(
+    expect(mocks.fetch).toHaveBeenNthCalledWith(1, '/integrations/list');
+    expect(mocks.fetch).toHaveBeenNthCalledWith(
+      2,
       '/integrations/social/facebook?refresh=channel-1&config=config-1'
     );
     expect(open).toHaveBeenCalledWith('https://provider.example/oauth', '_self');
@@ -82,6 +92,33 @@ describe('usePostRecovery', () => {
 
     expect(mocks.push).toHaveBeenCalledWith('/settings/channels');
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('resolves credential-form metadata from the integration list when the post row lacks it', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        integrations: [
+          {
+            id: 'channel-1',
+            customFields: [{ key: 'password' }],
+            isCustomFields: true,
+          },
+        ],
+      }),
+    });
+    const { result } = renderHook(() => usePostRecovery());
+
+    expect(mocks.fetch).not.toHaveBeenCalled();
+
+    await result.current.reconnectChannel({
+      id: 'channel-1',
+      providerIdentifier: 'bluesky',
+    });
+
+    expect(mocks.push).toHaveBeenCalledWith('/settings/channels');
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith('/integrations/list');
   });
 
   it('clears pending state after a reconnect failure', async () => {
