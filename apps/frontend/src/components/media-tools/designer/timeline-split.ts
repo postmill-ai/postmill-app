@@ -62,11 +62,13 @@ export const splitClipAnimation = (
   if (clip.transitionIn != null) first.transitionIn = clip.transitionIn;
   if (clip.transitionOut != null) second.transitionOut = clip.transitionOut;
 
+  // Keep the clip's shape: when the original carried a `keyframes` array (even
+  // an empty one) both halves keep an array, as they did before the split.
+  // Dropping it would change the stored document the renderers and the editor
+  // round-trip.
   const keyframes = splitKeyframes(clip, cutOffsetMs);
-  if (keyframes.first.length) {
+  if (Array.isArray(clip.keyframes)) {
     first.keyframes = keyframes.first as NonNullable<VideoClip['keyframes']>;
-  }
-  if (keyframes.second.length) {
     second.keyframes = keyframes.second as NonNullable<VideoClip['keyframes']>;
   }
 

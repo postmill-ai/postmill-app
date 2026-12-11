@@ -157,7 +157,9 @@ describe('splitClip animation', () => {
     store.getState().splitClip(0, trackId, 'clip', 1400); // 1200ms into the clip
     const [, second] = clips(store);
 
-    expect(second.keyframes).toBeUndefined();
+    // The entrance stays on the first half only. The half still carries the
+    // clip's keyframes array, now empty, so the document keeps its shape.
+    expect(second.keyframes).toEqual([]);
   });
 
   it('continues a straddled exit on the second half', () => {
@@ -256,5 +258,18 @@ describe('splitClip animation', () => {
     expect(second.transitionIn).toBeUndefined();
     expect(second.transitionOut).toBeUndefined();
     expect(second.keyframes).toBeUndefined();
+  });
+
+  it('keeps an empty keyframes array on both halves', () => {
+    const { store, trackId } = setup();
+    store.getState().updateClip(0, trackId, 'clip', { keyframes: [] });
+    expect(originalClip(store).keyframes).toEqual([]);
+    store.getState().splitClip(0, trackId, 'clip', 1000);
+    const [first, second] = clips(store);
+
+    // The split must keep the clip's stored shape: dropping the empty array
+    // changed a document that a save/reload round-trip has to reproduce.
+    expect(first.keyframes).toEqual([]);
+    expect(second.keyframes).toEqual([]);
   });
 });

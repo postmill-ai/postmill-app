@@ -223,7 +223,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      if the held opacity still replaces the clip's own, that half keeps one
      held boundary frame instead. A looping emphasis preset keeps the
      unchanged cycle on the first half and a phase-rotated cycle on the second,
-     so it resumes at `cutOffsetMs % cycleMs` instead of restarting.
+     so it resumes at `cutOffsetMs % cycleMs` instead of restarting. Both
+     halves keep the clip's stored `keyframes` array shape — an empty array
+     stays an empty array — so a split does not change the document.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
