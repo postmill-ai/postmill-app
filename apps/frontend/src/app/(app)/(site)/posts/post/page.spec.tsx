@@ -203,7 +203,7 @@ describe('CreatePostPage', () => {
     h.params = { set: 'set-1' };
     mockUseSWR.mockImplementation((key: string) =>
       key === '/sets'
-        ? { data: undefined, isLoading: true }
+        ? { data: undefined, isLoading: true, isValidating: true }
         : {
             data: [{ id: 'int-1' }],
             isLoading: false,

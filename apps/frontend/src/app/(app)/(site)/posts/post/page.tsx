@@ -53,13 +53,16 @@ export default function CreatePostPage() {
     return (await fetch(path)).json();
   }, [fetch]);
 
-  const { data: sets, isLoading: setsLoading } = useSWR(
+  // Refetch on every mount: the calendar picks from a fresh list, so a Set
+  // created or edited since an earlier `?set=` visit must not come from cache.
+  const { data: sets, isValidating: setsValidating } = useSWR(
     setParam ? '/sets' : null,
     loadSets,
     {
       revalidateOnFocus: false,
       revalidateOnReconnect: false,
       revalidateIfStale: false,
+      revalidateOnMount: true,
     }
   );
 
@@ -90,7 +93,7 @@ export default function CreatePostPage() {
     [router]
   );
 
-  if (isLoading || (setParam && setsLoading)) {
+  if (isLoading || (setParam && setsValidating)) {
     return <LoadingComponent />;
   }
 
