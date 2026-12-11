@@ -272,6 +272,60 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('createOrUpdateIntegration — provider version pin', () => {
+    const connect = (providerVersion?: string) =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'Name',
+        undefined,
+        'social',
+        'internal-1',
+        'skool',
+        'tok',
+        '',
+        3600,
+        'user',
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        providerVersion
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('creates a new row on the requested version and defaults to v1', async () => {
+      await connect();
+      let { create } = mockIntegration.upsert.mock.calls[0][0];
+      expect(create.providerVersion).toBe('v1');
+
+      mockIntegration.upsert.mockClear();
+      await connect('v2');
+      ({ create } = mockIntegration.upsert.mock.calls[0][0]);
+      expect(create.providerVersion).toBe('v2');
+    });
+
+    it('does not reset the stored version when a refresh omits it', async () => {
+      await connect();
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      // A refresh/re-auth caller passes no version: the update must leave the
+      // row's pin untouched (AGENTS.md: rows keep their version until an
+      // explicit upgrade) instead of writing the v1 default.
+      expect(update).not.toHaveProperty('providerVersion');
+    });
+
+    it('writes an explicitly supplied version so a connect can pin v2', async () => {
+      await connect('v2');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.providerVersion).toBe('v2');
+    });
+  });
+
   describe('findByMetaUser', () => {
     it('matches live rows of the given providers by root or internal id, across orgs', async () => {
       await repository.findByMetaUser(['facebook', 'instagram'], 'fb-9');

@@ -527,6 +527,16 @@ describe('IntegrationService published-post import enqueue', () => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
   });
 
+  it('passes no provider version through when the caller omits it', async () => {
+    const { service, repository } = build(true);
+
+    await connect(service);
+
+    // Refresh callers omit the version; a 'v1' default here would reset a
+    // pinned channel on the repository's update branch.
+    expect(repository.createOrUpdateIntegration.mock.calls[0][17]).toBeUndefined();
+  });
+
   it('enqueues a fresh event id on every explicit reconnect', async () => {
     const { service } = build(true);
 
