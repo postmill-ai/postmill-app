@@ -701,10 +701,25 @@ const DesignerContent: FC<
     }
   }, [fetch]);
 
+  // `useModals()` returns a new object on every render, and the translator spot
+  // in React can change with the language. Read both through refs so
+  // `resolveSaveConflict` — and therefore the autosave instance and its
+  // subscription below — stays stable across renders. A rebuilt subscription
+  // clears the trailing debounce timer, so an edit made just before any
+  // unrelated re-render would never be autosaved.
+  const modalsRef = useRef(modals);
+  useEffect(() => {
+    modalsRef.current = modals;
+  }, [modals]);
+  const translateRef = useRef(translate);
+  useEffect(() => {
+    translateRef.current = translate;
+  }, [translate]);
+
   const resolveSaveConflict = useCallback(() => new Promise<DesignConflictResolution>((resolve) => {
-    modals.openModal({
+    modalsRef.current.openModal({
       id: 'design-save-conflict',
-      title: translate('design_save_conflict_title', 'This design changed elsewhere'),
+      title: translateRef.current('design_save_conflict_title', 'This design changed elsewhere'),
       center: true,
       closeOnEscape: false,
       closeOnClickOutside: false,
@@ -715,13 +730,13 @@ const DesignerContent: FC<
             close();
             resolve({
               choice,
-              versionName: translate('design_save_conflict_version_name', 'Before conflict save'),
+              versionName: translateRef.current('design_save_conflict_version_name', 'Before conflict save'),
             });
           }}
         />
       ),
     });
-  }), [modals, translate]);
+  }), []);
 
   // Autosave pipeline (create-on-first-edit, then PUT) — hoisted so both the
   // debounced-doc effect and manual Save share the same in-flight create guard.
