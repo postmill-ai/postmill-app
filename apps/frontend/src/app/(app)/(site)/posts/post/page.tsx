@@ -1,5 +1,5 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -9,6 +9,24 @@ import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/co
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
+import { readGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
+
+type HandoffMedia = { id: string; path: string };
+
+// Generator handoffs pass already-saved file ids as a comma-separated `image`
+// param. The path is resolved server-side from the org's media library, so a
+// crafted link cannot preload an arbitrary remote or local path.
+function parseHandoffMediaIds(value: string | null): string[] {
+  if (!value) {
+    return [];
+  }
+
+  const ids = value
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return [...new Set(ids)].slice(0, 100);
+}
 
 export default function CreatePostPage() {
   const fetch = useFetch();
@@ -46,13 +64,72 @@ export default function CreatePostPage() {
       : getTimezone();
   const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
+  const handoffParam = searchParams.get('handoff');
   const contentParam = searchParams.get('content');
+  const imageParam = searchParams.get('image');
+
+  const { handoff, mediaIds } = useMemo(() => {
+    const stored = readGeneratorHandoff(handoffParam);
+    return {
+      handoff: stored,
+      mediaIds: parseHandoffMediaIds(
+        stored ? stored.flatMap((post) => post.imageIds).join(',') : imageParam
+      ),
+    };
+  }, [handoffParam, imageParam]);
+  const mediaKey = mediaIds.join(',');
+
+  const loadHandoffMedia = useCallback(async (): Promise<HandoffMedia[]> => {
+    try {
+      const response = await fetch(
+        `/files/by-ids?ids=${encodeURIComponent(mediaKey)}`
+      );
+      if (!response.ok) {
+        return [];
+      }
+      const body = (await response.json()) as { results?: HandoffMedia[] };
+      const files = Array.isArray(body.results) ? body.results : [];
+      const byId = new Map(files.map((file) => [file.id, file]));
+      return mediaIds
+        .map((id) => byId.get(id))
+        .filter((file): file is HandoffMedia => !!file)
+        .map((file) => ({ id: file.id, path: file.path }));
+    } catch {
+      return [];
+    }
+  }, [fetch, mediaIds, mediaKey]);
+
+  const { data: media, isLoading: isMediaLoading } = useSWR<HandoffMedia[]>(
+    mediaKey ? ['composer-handoff-media', mediaKey] : null,
+    loadHandoffMedia,
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+      revalidateOnMount: true,
+      refreshWhenHidden: false,
+      refreshWhenOffline: false,
+    }
+  );
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
-  const onlyValues = contentParam
-    ? [{ content: decodeURIComponent(contentParam), id: 'new' }]
-    : undefined;
+  const posts = handoff?.length
+    ? handoff
+    : contentParam
+      ? [{ content: decodeURIComponent(contentParam), imageIds: mediaIds }]
+      : undefined;
+  const mediaById = new Map((media || []).map((file) => [file.id, file]));
+  const onlyValues = posts?.map((post) => {
+    const image = post.imageIds
+      .map((id) => mediaById.get(id))
+      .filter((file): file is HandoffMedia => !!file);
+    return {
+      content: post.content,
+      id: 'new',
+      ...(image.length ? { image } : {}),
+    };
+  });
 
   const handleLoadDraft = useCallback(
     (group: string) => {
@@ -61,7 +138,7 @@ export default function CreatePostPage() {
     [router]
   );
 
-  if (isLoading) {
+  if (isLoading || isMediaLoading) {
     return <LoadingComponent />;
   }
 

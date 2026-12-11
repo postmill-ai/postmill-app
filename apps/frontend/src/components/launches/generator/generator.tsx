@@ -21,6 +21,7 @@ import dayjs from 'dayjs';
 import { Select } from '@postmill-ai/react/form/select';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 const FirstStep: FC = (props) => {
   const router = useRouter();
@@ -190,7 +191,26 @@ const FirstStep: FC = (props) => {
         setShowStep('');
         const params = new URLSearchParams();
         params.set('date', dayjs.utc(load.date).local().format('YYYY-MM-DDTHH:mm:ss'));
-        params.set('content', encodeURIComponent(messages[0]?.content || ''));
+        const posts = messages.map((message: any) => ({
+          content: message?.content || '',
+          imageIds: (message?.image || [])
+            .map((image: any) => image?.id)
+            .filter(
+              (id: unknown): id is string => typeof id === 'string' && !!id
+            ),
+        }));
+        // A whole thread can outgrow a proxy's request-line limit, so the
+        // payload rides in this tab's session storage and the URL carries only
+        // its id. Fall back to the first post when storage is unavailable.
+        const handoffId = saveGeneratorHandoff(posts);
+        if (handoffId) {
+          params.set('handoff', handoffId);
+        } else {
+          params.set('content', encodeURIComponent(posts[0]?.content || ''));
+          if (posts[0]?.imageIds.length) {
+            params.set('image', posts[0].imageIds.join(','));
+          }
+        }
         router.push(`/posts/post?${params.toString()}`);
       } catch (err: any) {
         setShowStep('');
