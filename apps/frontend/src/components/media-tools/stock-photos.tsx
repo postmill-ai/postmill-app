@@ -7,6 +7,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { StockPreviewModal } from './stock-preview-modal';
 import { StockMediaSelection, StockPhotoItem, stockSourceLabel } from './stock.types';
 import { useStockSearch } from './use-stock-search';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const COLOR_SWATCHES: { value: string; label: string; swatch: string }[] = [
@@ -54,9 +55,12 @@ interface StockPhotosProps {
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
   compact?: boolean;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false }) => {
+export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport: canImportProp }) => {
+  const canImport = useCanImportStockMedia(canImportProp);
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -106,10 +110,10 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
         closeOnEscape: true,
         withCloseButton: true,
         classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <StockPreviewModal item={photo} type="photo" />,
+        children: <StockPreviewModal item={photo} type="photo" canImport={canImport} />,
         size: '80%',
       }),
-    [modal]
+    [modal, canImport]
   );
 
   const initialLoading = isLoading && items.length === 0 && !error;
@@ -311,7 +315,7 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
                 name: photo.description || undefined,
               };
               const activate = () => {
-                if (mode === 'select' && (onSelect || onSelectFull)) {
+                if (mode === 'select' && canImport && (onSelect || onSelectFull)) {
                   onSelectFull?.(payload);
                   onSelect?.(payload);
                 } else {
@@ -326,8 +330,8 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={photo.description || t('open_preview', 'Open preview')}
                   className="block w-full relative overflow-hidden cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                   style={{ aspectRatio: photo.width && photo.height ? `${photo.width} / ${photo.height}` : '4 / 3' }}

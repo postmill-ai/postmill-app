@@ -6,6 +6,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { SaveToFilesModal } from './save-to-files-modal';
 import { StockAudioItem, StockMediaSelection, stockSourceLabel } from './stock.types';
 import { useStockSearch } from './use-stock-search';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 import { AudioPlayer } from './audio-player';
 import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -22,9 +23,18 @@ interface StockAudioProps {
    */
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart }) => {
+export const StockAudio: FC<StockAudioProps> = ({
+  mode = 'browse',
+  onSelect,
+  onSelectFull,
+  onDragStart,
+  canImport: canImportProp,
+}) => {
+  const canImport = useCanImportStockMedia(canImportProp);
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -205,45 +215,47 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
                     <AudioPlayer src={item.url} lazy height={36} />
                   </div>
                 </div>
-                <button
-                  type="button"
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.({
-                    url: item.downloadUrl || item.url,
-                    width: 0,
-                    height: 0,
-                    type: 'audio',
-                    name: decodeEntities(item.name),
-                    source: item.source || 'jamendo',
-                    attribution: item.attribution as Record<string, unknown> | undefined,
-                  }, event)}
-                  onClick={() => {
-                    if (mode !== 'select' || (!onSelect && !onSelectFull)) {
-                      saveToFiles(item);
-                      return;
-                    }
-                    // Prefer the download URL, as SaveToFiles does — `url` is a
-                    // streaming/preview endpoint on some providers.
-                    const url = item.downloadUrl || item.url;
-                    const name = decodeEntities(item.name);
-                    onSelectFull?.({
-                      url,
+                {canImport && (
+                  <button
+                    type="button"
+                    draggable={canImport && !!onDragStart}
+                    onDragStart={canImport ? (event) => onDragStart?.({
+                      url: item.downloadUrl || item.url,
                       width: 0,
                       height: 0,
                       type: 'audio',
-                      name,
+                      name: decodeEntities(item.name),
                       source: item.source || 'jamendo',
                       attribution: item.attribution as Record<string, unknown> | undefined,
-                    });
-                    onSelect?.({ url, name });
-                  }}
-                  className="shrink-0 px-[14px] py-[8px] rounded-[8px] bg-[#2B5CD3] text-white text-[12px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-                  </svg>
-                  {mode === 'select' ? t('use', 'Use') : t('save', 'Save')}
-                </button>
+                    }, event) : undefined}
+                    onClick={() => {
+                      if (mode !== 'select' || (!onSelect && !onSelectFull)) {
+                        saveToFiles(item);
+                        return;
+                      }
+                      // Prefer the download URL, as SaveToFiles does — `url` is a
+                      // streaming/preview endpoint on some providers.
+                      const url = item.downloadUrl || item.url;
+                      const name = decodeEntities(item.name);
+                      onSelectFull?.({
+                        url,
+                        width: 0,
+                        height: 0,
+                        type: 'audio',
+                        name,
+                        source: item.source || 'jamendo',
+                        attribution: item.attribution as Record<string, unknown> | undefined,
+                      });
+                      onSelect?.({ url, name });
+                    }}
+                    className="shrink-0 px-[14px] py-[8px] rounded-[8px] bg-[#2B5CD3] text-white text-[12px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                    </svg>
+                    {mode === 'select' ? t('use', 'Use') : t('save', 'Save')}
+                  </button>
+                )}
               </div>
             ))}
           </div>

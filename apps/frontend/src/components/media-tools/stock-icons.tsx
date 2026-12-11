@@ -6,6 +6,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { StockPreviewModal } from './stock-preview-modal';
 import { StockIconItem, StockMediaSelection, stockSourceLabel } from './stock.types';
 import { useStockSearch } from './use-stock-search';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const SUGGESTED_SEARCHES: { key: string; label: string }[] = [
@@ -22,9 +23,12 @@ interface StockIconsProps {
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
   compact?: boolean;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false }) => {
+export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport: canImportProp }) => {
+  const canImport = useCanImportStockMedia(canImportProp);
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -69,10 +73,10 @@ export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onS
         closeOnEscape: true,
         withCloseButton: true,
         classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <StockPreviewModal item={icon} type="icon" />,
+        children: <StockPreviewModal item={icon} type="icon" canImport={canImport} />,
         size: '80%',
       }),
-    [modal]
+    [modal, canImport]
   );
 
   const initialLoading = isLoading && items.length === 0 && !error;
@@ -217,7 +221,7 @@ export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onS
                 name: icon.description || undefined,
               };
               const activate = () => {
-                if (mode === 'select' && (onSelect || onSelectFull)) {
+                if (mode === 'select' && canImport && (onSelect || onSelectFull)) {
                   onSelectFull?.(payload);
                   onSelect?.(payload);
                 } else {
@@ -232,8 +236,8 @@ export const StockIcons: FC<StockIconsProps> = ({ mode = 'browse', onSelect, onS
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={icon.description || t('open_preview', 'Open preview')}
                   className="block w-full relative overflow-hidden p-[16px] flex items-center justify-center aspect-square cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >

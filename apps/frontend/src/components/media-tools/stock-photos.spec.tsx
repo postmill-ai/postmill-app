@@ -4,10 +4,18 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { StockPhotos } from './stock-photos';
 
 const search = vi.hoisted(() => ({ result: {} as any }));
+const modalOpen = vi.hoisted(() => vi.fn());
+let mockMediaCreateAllowed = true;
 
 vi.mock('./use-stock-search', () => ({ useStockSearch: () => search.result }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn() }),
+  useModals: () => ({ openModal: modalOpen }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockMediaCreateAllowed,
+  }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
@@ -43,6 +51,8 @@ const photo = {
 };
 
 beforeEach(() => {
+  mockMediaCreateAllowed = true;
+  modalOpen.mockClear();
   search.result = {
     items: [photo],
     lastPage: { results: [photo], page: 1, totalPages: 1, configured: true, source: 'unsplash' },
@@ -79,6 +89,30 @@ describe('StockPhotos in Elements mode', () => {
     });
     expect(onSelectFull).toHaveBeenCalledWith(expected);
     expect(onDragStart).toHaveBeenCalledWith(expected, expect.anything());
+  });
+
+  it('keeps stock browse but drops the select/import action without media:create', () => {
+    mockMediaCreateAllowed = false;
+    const onSelectFull = vi.fn();
+    render(<StockPhotos mode="select" compact onSelectFull={onSelectFull} />);
+
+    const tile = screen.getByRole('button', { name: 'QA mountain photo' });
+    fireEvent.click(tile);
+
+    expect(onSelectFull).not.toHaveBeenCalled();
+    expect(modalOpen).toHaveBeenCalled();
+  });
+
+  it('does not offer a drag import without media:create', () => {
+    mockMediaCreateAllowed = false;
+    const onDragStart = vi.fn();
+    render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={onDragStart} />);
+
+    const tile = screen.getByRole('button', { name: 'QA mountain photo' });
+    expect(tile).toHaveProperty('draggable', false);
+    fireEvent.dragStart(tile);
+
+    expect(onDragStart).not.toHaveBeenCalled();
   });
 
   it('does not HTML-escape the query in the empty-search message', async () => {
