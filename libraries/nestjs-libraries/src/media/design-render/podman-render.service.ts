@@ -27,11 +27,13 @@ export class PodmanRenderService {
   private poolEnsured = false;
   // Set when pod creation failed and we degraded to per-container even-split caps.
   private splitMode = false;
-  // Per-process preflight: a podman image missing at boot is an operator
-  // misconfiguration. Checking it per job would spawn a podman CLI per render
-  // and could hammer the registry; cache the result (present or missing) after
-  // the first probe.
-  private imageState: 'unknown' | 'present' | 'missing' = 'unknown';
+  // Per-process preflight. A present image is cached: podman's `image exists`
+  // lookup is local, but there is no reason to re-probe an image that works.
+  // A missing image is NOT cached: the operator may build it while the backend
+  // is running, and the next job must pick it up without a restart. Only the
+  // error log is once-per-process.
+  private imagePresent = false;
+  private imageMissingLogged = false;
 
   /**
    * Run one render job inside a Podman container. The caller owns `workDir` (writes any
@@ -121,30 +123,40 @@ export class PodmanRenderService {
   }
 
   /**
-   * Preflight the worker image once per process before any container runs.
+   * Preflight the worker image before any container runs.
    * `podman run` with the default pull policy treats a missing
    * `localhost/...` image as a remote registry reference and fails with a
    * confusing TLS error against `https://localhost/v2/` (exit 125). Checking
    * here (and passing `--pull=never`) turns that into an actionable
    * misconfiguration: the image name, the user that must build it, and the
-   * documented build command. The error is logged once; subsequent jobs fail
-   * fast without re-probing or re-logging.
+   * documented build command.
+   *
+   * `podman image exists` exits 1 only when the image is absent from local
+   * storage. A present image is cached; a missing one is re-probed on the next
+   * job so an operator can build it without restarting the backend, and the
+   * error is logged once per process. Any other exit (storage error, spawn
+   * failure, probe timeout) is not a missing image and is surfaced as-is.
    */
   private async ensureImage(cfg: PodmanRenderConfig): Promise<void> {
-    if (this.imageState === 'present') return;
-    if (this.imageState === 'missing') {
-      throw new RenderMisconfiguredError(cfg.image, podmanUserLabel());
-    }
+    if (this.imagePresent) return;
 
     const exists = await this.exec(cfg.bin, ['image', 'exists', cfg.image], 15000);
     if (exists.code === 0) {
-      this.imageState = 'present';
+      this.imagePresent = true;
       return;
     }
 
-    this.imageState = 'missing';
+    if (exists.code !== 1) {
+      throw new Error(
+        `Podman image check failed (exit ${exists.code}): ${this.errorDetail(exists.stderr)}`,
+      );
+    }
+
     const err = new RenderMisconfiguredError(cfg.image, podmanUserLabel());
-    this.logger.error(err.message);
+    if (!this.imageMissingLogged) {
+      this.imageMissingLogged = true;
+      this.logger.error(err.message);
+    }
     throw err;
   }
 

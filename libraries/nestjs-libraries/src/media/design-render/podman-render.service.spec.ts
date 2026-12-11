@@ -164,7 +164,7 @@ describe('PodmanRenderService', () => {
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('preflights the image only once per process', async () => {
+  it('caches a present image so it is probed only once per process', async () => {
     // image exists -> 0; pod exists -> 1; pod create -> 0; run -> 0; run -> 0
     shared.codes.push(0, 1, 0, 0, 0);
     const workDir = makeWorkDir();
@@ -177,6 +177,43 @@ describe('PodmanRenderService', () => {
       shared.calls.filter((call) => call.args[0] === 'image' && call.args[1] === 'exists'),
     ).toHaveLength(1);
     expect(shared.calls.filter((call) => call.args[0] === 'run')).toHaveLength(2);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('re-probes a missing image on the next job so building it needs no restart', async () => {
+    // First job: image exists -> 1 (missing). Second job: image exists -> 0;
+    // pod exists -> 0; run -> 0. Only the second job may run a container.
+    shared.codes.push(1, 0, 0, 0);
+    shared.stderr.push('Error: no such image');
+    const workDir = makeWorkDir();
+    const svc = new PodmanRenderService();
+
+    await expect(svc.run(workDir, designSpec)).rejects.toBeInstanceOf(
+      RenderMisconfiguredError,
+    );
+    await svc.run(workDir, designSpec);
+
+    const imageProbes = shared.calls.filter(
+      (call) => call.args[0] === 'image' && call.args[1] === 'exists',
+    );
+    expect(imageProbes).toHaveLength(2);
+    expect(shared.calls.filter((call) => call.args[0] === 'run')).toHaveLength(1);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('surfaces image-check failures other than "not found" as-is', async () => {
+    // `podman image exists` exits 1 only for a missing image; 125 is a storage
+    // or runtime error and must not be reported as a build-the-image problem.
+    shared.codes.push(125);
+    shared.stderr.push('Error: database is locked');
+    const workDir = makeWorkDir();
+    const svc = new PodmanRenderService();
+
+    const error = await svc.run(workDir, designSpec).catch((err) => err);
+
+    expect(error).not.toBeInstanceOf(RenderMisconfiguredError);
+    expect(error.message).toContain('database is locked');
+    expect(shared.calls.some((call) => call.args[0] === 'run')).toBe(false);
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
