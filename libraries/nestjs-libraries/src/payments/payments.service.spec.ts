@@ -823,6 +823,21 @@ describe('web checkout + plan changes', () => {
     expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ mode: 'hosted', customerRef: null }));
   });
 
+  it('proration preview for an org with no customer is free and does not create one', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability({ previewProration: vi.fn() }), { paymentId: null, paymentProvider: null });
+    expect(await service.prorate('org-1', { billing: 'PRO', period: 'MONTHLY' } as any)).toEqual({ price: 0 });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.previewProration).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+  });
+
+  it('proration preview uses the existing customer without creating one', async () => {
+    const { service, capability } = build(fakeCapability({ previewProration: vi.fn().mockResolvedValue({ amountCents: 1234 }) }));
+    expect(await service.prorate('org-1', { billing: 'PRO', period: 'MONTHLY' } as any)).toEqual({ price: 12.34 });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.previewProration).toHaveBeenCalledWith(expect.objectContaining({ customerRef: 'cus_1' }));
+  });
+
   it('changePlan: same tier is a no-op, upgrade clears pendingTier and re-subscribes, downgrade sets pendingTier', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'YEARLY', isLifetime: false });
@@ -904,6 +919,15 @@ describe('cancel + expiry', () => {
     await service.resumeSubscription('org-1');
     expect(capability.setCancelAtPeriodEnd).toHaveBeenCalledWith('cus_1', false);
     expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+  });
+
+  it('cancel/resume for an org with no customer is a no-op: no create, no provider call', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    expect(await service.cancelAtPeriodEnd('org-1')).toEqual({ id: expect.any(String), cancel_at: undefined });
+    expect(await service.resumeSubscription('org-1')).toEqual({ id: expect.any(String), cancel_at: undefined });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.setCancelAtPeriodEnd).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
   });
 
   it('a provider without period-end cancel keeps the row with cancelAt for the expiry cron', async () => {

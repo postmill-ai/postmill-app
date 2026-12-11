@@ -177,6 +177,9 @@ super-admin branch to the billing path.
   `payments-expire-canceled` tears it down after `cancelAt` (Stripe/manual rows are excluded from that query).
   A null-to-set `cancelAt` transition sends one localized transactional email to each active owner;
   duplicate snapshots and resume do not renotify. Delivery is non-fatal and billing-off sends nothing.
+- **Only checkout creates a vendor customer.** Cancellation, resume and proration preview use the
+  org's existing customer ref; with none they no-op (`cancel_at: undefined` / `price: 0`) and never
+  call the provider's `ensureCustomer` create path.
 - **Price-env changes grandfather:** a new `ADDON_*_PRICE_CENTS` value creates a new Stripe
   Price for new purchases only; existing add-on subscriptions keep the old price (migrating
   them is a manual Stripe operation). The same env value must feed both the Stripe price

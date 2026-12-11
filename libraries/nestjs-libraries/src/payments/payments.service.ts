@@ -446,13 +446,15 @@ export class PaymentsService {
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    if (!binding.capability.previewProration) {
+    const binding = await this.resolveOrgProvider(org);
+    const customerRef = binding?.customerRef;
+    // Previewing never creates a vendor customer; an org without one has no
+    // current subscription to prorate from.
+    if (!binding || !customerRef || !binding.capability.previewProration) {
       return { price: 0 };
     }
-    const customerRef = await this._ensureCustomer(org, binding);
     const { amountCents } = await binding.capability.previewProration({
-      customerRef: customerRef!,
+      customerRef,
       plan: this._plan(body.billing),
       period: body.period,
     });
@@ -472,14 +474,19 @@ export class PaymentsService {
   private async _setCancellation(organizationId: string, cancel: boolean) {
     const id = makeId(10);
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
+    const binding = await this.resolveOrgProvider(org);
+    const customerRef = binding?.customerRef;
+    // Cancelling/resuming never creates a vendor customer. An org with none
+    // (never subscribed, manual/lifetime grant) has nothing to change at the vendor.
+    if (!binding || !customerRef) {
+      return { id, cancel_at: undefined };
+    }
     const current = await this._subscriptionService.getSubscription(organizationId);
-    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, cancel);
+    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef, cancel);
     if (result.canceledNow) {
       // The vendor already tore it down (payment had failed) — drop our row too.
       const accessEndsAt = result.cancelAt ?? new Date();
-      await this._subscriptionService.deleteSubscription(customerRef!, binding.providerId);
+      await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
       if (cancel && current && !current.cancelAt) {
         await this._notifyCancellation(organizationId, current.subscriptionTier, accessEndsAt);
       }
