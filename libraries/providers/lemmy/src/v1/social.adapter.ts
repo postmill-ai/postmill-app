@@ -22,6 +22,10 @@ import net from 'node:net';
 
 import { metadata as providerMetadata } from './metadata';
 
+// Lemmy's `custom_thumbnail` takes the URL of the post's cover picture, so an
+// attached image is the only media it can render there.
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif)$/i;
+
 // S-11: validate callback service URL before interpolating it into API calls.
 function validateLemmyService(value: unknown): { ok: true; base: string } | { ok: false; error: string } {
   if (typeof value !== 'string' || !value.trim()) {
@@ -115,13 +119,14 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     items: Array<ValidityMedia[]>
   ): Promise<string | true> {
     const [firstItems] = items ?? [];
-    if (
-      firstItems?.length &&
-      (firstItems?.[0]?.path?.indexOf?.('png') ?? -1) === -1 &&
-      (firstItems?.[0]?.path?.indexOf?.('jpg') ?? -1) === -1 &&
-      (firstItems?.[0]?.path?.indexOf?.('jpef') ?? -1) === -1 &&
-      (firstItems?.[0]?.path?.indexOf?.('gif') ?? -1) === -1
-    ) {
+    if (!firstItems?.length) {
+      return true;
+    }
+    // Lemmy uses the first attachment as the post's cover picture
+    // (`custom_thumbnail`), so it must be an image. Strip a remote URL's
+    // query/hash before matching the filename extension.
+    const file = (firstItems[0]?.path ?? '').split(/[?#]/)[0];
+    if (!IMAGE_FILE.test(file)) {
       return 'You can set only one picture for a cover';
     }
     return true;

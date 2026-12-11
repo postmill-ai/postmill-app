@@ -125,3 +125,48 @@ describe('LemmyProvider.authenticate (S-11)', () => {
     expect(result).toBe('Invalid credentials');
   });
 });
+
+describe('LemmyProvider.checkValidity — cover picture types', () => {
+  const check = (paths: string[]) =>
+    new LemmyProvider().checkValidity(
+      paths.length ? [paths.map((path) => ({ path }))] : []
+    );
+
+  it.each([
+    'uploads/cover.png',
+    'uploads/cover.jpg',
+    'uploads/cover.jpeg',
+    'uploads/cover.JPEG',
+    'uploads/cover.gif',
+    'uploads/cover.webp',
+    'uploads/cover.avif',
+    'https://cdn.example.com/cover.jpg?width=800&v=2',
+  ])('accepts %s', async (path) => {
+    await expect(check([path])).resolves.toBe(true);
+  });
+
+  it('rejects a non-image attachment', async () => {
+    await expect(check(['uploads/clip.mp4'])).resolves.toBe(
+      'You can set only one picture for a cover'
+    );
+  });
+
+  it.each(['uploads/cover.bmp', 'uploads/cover.tiff'])(
+    'rejects %s, which pict-rs cannot process',
+    async (path) => {
+      await expect(check([path])).resolves.toBe(
+        'You can set only one picture for a cover'
+      );
+    }
+  );
+
+  it('rejects a path without an image extension', async () => {
+    await expect(check(['uploads/cover'])).resolves.toBe(
+      'You can set only one picture for a cover'
+    );
+  });
+
+  it('accepts a post without media', async () => {
+    await expect(check([])).resolves.toBe(true);
+  });
+});
