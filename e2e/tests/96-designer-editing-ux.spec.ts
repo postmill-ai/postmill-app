@@ -695,12 +695,64 @@ async function editText(page: Page) {
 
 async function selectDesignFormat(page: Page, id: string) {
   const tab = page.locator(`[data-format-select="${id}"]`);
-  // The format tabs can re-render while the design finishes loading, which can
-  // swallow a single click. Retry until the selection is actually reflected.
+  await expect(tab).toBeVisible();
+  await expect(tab).toBeEnabled();
+  // The format bar is painted from the design that is still being fetched, and
+  // the tabs can be replaced under the pointer while the canvas performs its
+  // first fit. A click in that window never reaches the button, and an
+  // unbounded inner assertion would burn the whole toPass budget on that one
+  // attempt. Bound both the click and the selection assertion so toPass can
+  // re-issue the click until the bar actually reflects the choice.
   await expect(async () => {
-    await tab.click();
-    await expect(tab).toHaveAttribute('aria-current', 'true');
+    await tab.click({ timeout: 3_000 });
+    await expect(tab).toHaveAttribute('aria-current', 'true', { timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
+}
+
+/**
+ * The canvas auto-fits after the design loads and after any chrome change that
+ * resizes the stage. Screen coordinates for a gesture are only meaningful once
+ * that fit has caught up, and every point in one gesture must come from the
+ * same stage box — measuring again mid-gesture can mix two coordinate spaces.
+ *
+ * Collapsing a tool-options panel grows `.designer-canvas-container` at once,
+ * but the stage only resizes later: ResizeObserver → `setStageSize` → resize
+ * refit → `fitToScreen`. Until that chain runs, the old stage box and the old
+ * zoom readout still agree with each other, so a plain "readout matches the
+ * stage box" poll can pass against the pre-collapse layout. Measure the
+ * container the fit actually uses (`offsetWidth`/`offsetHeight`) and require
+ * both the stage box to reach it and the readout to equal the fit for it;
+ * only then map points through the stage box.
+ */
+async function fittedCanvas(page: Page) {
+  const stage = page.locator('.konva-stage').first();
+  const container = page.locator('.designer-canvas-container').first();
+  const zoomReadout = page.locator('[data-testid="canvas-zoom-controls"] span[aria-live="polite"]');
+  await expect.poll(async () => {
+    const stageBox = await stage.boundingBox();
+    if (!stageBox) return false;
+    const size = await container.evaluate((el) => {
+      const element = el as HTMLElement;
+      return { width: element.offsetWidth, height: element.offsetHeight };
+    });
+    if (!size.width || !size.height) return false;
+    // The stage width/height props are the container's offset size; a stale
+    // `stageSize` leaves the stage box smaller than the container after a
+    // collapse, even though the old readout still matches the old box.
+    if (Math.abs(stageBox.width - size.width) > 1) return false;
+    if (Math.abs(stageBox.height - size.height) > 1) return false;
+    const scale = Math.min(size.width / 400, size.height / 400) * 0.85;
+    return (await zoomReadout.innerText()).trim() === `${Math.round(scale * 100)}%`;
+  }, { timeout: 15_000 }).toBe(true);
+  const box = await stage.boundingBox();
+  if (!box) throw new Error('Canvas has no bounding box');
+  const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
+  return {
+    point: (x: number, y: number) => ({
+      x: box.x + (box.width - 400 * scale) / 2 + x * scale,
+      y: box.y + (box.height - 400 * scale) / 2 + y * scale,
+    }),
+  };
 }
 
 async function selectBodyCopy(page: Page) {
@@ -1719,22 +1771,24 @@ test('grouped mixed media survives Undo, independent clone, reload, and export',
     return cloned;
   };
 
-  await page.locator('[data-format-select="source-output"]').click();
+  await selectDesignFormat(page, 'source-output');
   await page.getByRole('menuitem', { name: 'View', exact: true }).click();
   await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
-  const stage = page.locator('.konva-stage').first();
-  const box = await stage.boundingBox();
-  if (!box) throw new Error('Canvas has no bounding box');
-  const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
-  const outputX = (box.width - 400 * scale) / 2;
-  const outputY = (box.height - 400 * scale) / 2;
-  await page.mouse.move(box.x + outputX - 8, box.y + outputY + 4);
+  const canvas = await fittedCanvas(page);
+  const marqueeFrom = canvas.point(-10, 5);
+  const marqueeTo = canvas.point(300, 390);
+  await page.mouse.move(marqueeFrom.x, marqueeFrom.y);
   await page.mouse.down();
-  await page.mouse.move(box.x + outputX + 300 * scale, box.y + outputY + 390 * scale, { steps: 12 });
+  await page.mouse.move(marqueeTo.x, marqueeTo.y, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press('Control+g');
   await persist();
 
+  // The first save that lands after Ctrl+S still has to be the grouped doc. Poll
+  // the mock's saved copy instead of reading whichever save happened to arrive
+  // first (a pending autosave can win the race).
+  await expect.poll(() => (state.saveDocs.at(-1) as any)?.outputs?.[1]?.children
+    ?.some((el: any) => el.type === 'group')).toBe(true);
   const grouped = (state.saveDocs.at(-1) as any).outputs[1];
   const group = grouped.children.find((el: any) => el.type === 'group');
   expect(group).toBeTruthy();
@@ -2484,10 +2538,16 @@ test('Gradient setup targets only the dragged layer with Cancel, saved Apply, an
   await expect(page.getByText('Choose colors and stops, then drag across a supported layer.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add stop', exact: true }).click();
   await page.getByRole('button', { name: 'Colors and stops', exact: true }).click();
+  // Collapsing the stops editor changes the tool-options height, which resizes
+  // and re-fits the canvas. Wait for that layout to settle before mapping the
+  // drag, and derive both ends from the same stage box (a mid-gesture re-measure
+  // used to mix two coordinate spaces and miss the shape entirely).
+  await expect(page.getByTestId('gradient-editor')).toHaveCount(0);
+  const canvas = await fittedCanvas(page);
 
   const drag = async () => {
-    const start = await editingCanvasPoint(page, 50, 150);
-    const end = await editingCanvasPoint(page, 180, 160);
+    const start = canvas.point(50, 150);
+    const end = canvas.point(180, 160);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 8 });
