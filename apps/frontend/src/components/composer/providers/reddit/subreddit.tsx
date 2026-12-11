@@ -259,7 +259,7 @@ export const Subreddit: FC<{
                   type="button"
                   onClick={setResult(r)}
                   key={r.id}
-                  className="px-[16px] py-[5px] hover:bg-secondary cursor-pointer text-left w-full border-0 bg-transparent"
+                  className="px-[16px] py-[5px] hover:bg-secondary cursor-pointer text-left w-full border-0 bg-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >
                   {r.name}
                 </button>

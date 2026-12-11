@@ -103,6 +103,9 @@ describe('Reddit Subreddit lookup', () => {
     });
 
     const option = await screen.findByRole('button', { name: 'selfhosted' });
+    option.focus();
+    expect(document.activeElement).toBe(option);
+    expect(option.className).toContain('focus-visible:ring-2');
     fireEvent.click(option);
 
     await waitFor(() => expect(mocks.onChange).toHaveBeenCalled());
