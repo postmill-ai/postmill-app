@@ -64,7 +64,7 @@ function sanitizeBadBodyMessage(message: string): string {
   if (!cleaned || cleaned === 'Unknown Error') {
     return BAD_BODY_FALLBACK_MESSAGE;
   }
-  return cleaned.slice(0, 500);
+  return redactError(cleaned, 500);
 }
 
 @Catch(
