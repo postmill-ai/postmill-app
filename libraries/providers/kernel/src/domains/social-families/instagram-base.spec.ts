@@ -286,6 +286,21 @@ describe('InstagramProvider', () => {
   });
 
   describe('handleErrors — OAuth token-exchange errors', () => {
+    it('maps any Graph code-190 OAuthException body to refresh-token', () => {
+      const body = JSON.stringify({
+        error: {
+          code: 190,
+          type: 'OAuthException',
+          message: 'Invalid OAuth access token - Cannot parse access token',
+        },
+      });
+      expect(provider.handleErrors(body, 400)).toEqual({
+        type: 'refresh-token',
+        value:
+          'Your Instagram access token is invalid or has expired, please re-authenticate',
+      });
+    });
+
     it('maps an invalid/used authorization code to a retry-promptly message', () => {
       const body = JSON.stringify({
         error_type: 'OAuthException',

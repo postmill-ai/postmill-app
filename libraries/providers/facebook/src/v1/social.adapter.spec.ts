@@ -39,6 +39,24 @@ function setupPorts(
   return { undiciFetch };
 }
 
+describe('FacebookProvider.handleErrors', () => {
+  it('maps any Graph code-190 OAuthException body to refresh-token', () => {
+    const provider = new FacebookProvider();
+    const body = JSON.stringify({
+      error: {
+        code: 190,
+        type: 'OAuthException',
+        message: 'Invalid OAuth access token - Cannot parse access token',
+      },
+    });
+
+    expect(provider.handleErrors(body, 400)).toEqual({
+      type: 'refresh-token',
+      value: 'Please re-authenticate your Facebook account',
+    });
+  });
+});
+
 describe('FacebookProvider.generateAuthUrl — FBfB config_id', () => {
   const FRONTEND = 'https://app.example.com';
 
