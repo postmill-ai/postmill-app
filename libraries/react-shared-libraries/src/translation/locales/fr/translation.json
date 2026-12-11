@@ -690,6 +690,7 @@
   "billing_hosted_description": "Vous serez redirigé vers {{provider}} pour approuver l'abonnement, puis ramené ici.",
   "billing_continue_with_provider": "Continuer avec {{provider}}",
   "billing_native_only": "Les abonnements de cette installation sont gérés via la boutique d'applications mobile.",
+  "billing_managed_by_admin": "Géré par votre administrateur",
   "billing_managed_by_store": "Votre abonnement est géré via la boutique d'applications de votre téléphone.",
   "billing_manage_in_store": "Gérer l'abonnement",
   "billing_resubscribe_after_end": "Vous pourrez vous réabonner à la fin de la période en cours.",

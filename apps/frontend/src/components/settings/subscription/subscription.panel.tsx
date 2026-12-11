@@ -299,6 +299,9 @@ export const SubscriptionPanel: React.FC = () => {
   const capabilities = billingConfig?.org?.capabilities;
   const managedByStore = billingConfig?.org?.checkoutMode === 'native';
   const manageUrl = billingConfig?.org?.manageUrl ?? null;
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume is meaningless for them (KAN-929).
+  const manualOrLifetime = !!subscription && (subscription.isLifetime || subscription.provider === 'manual');
   // Hold provider-specific sections until the config resolves (no flash of
   // Stripe-only affordances for a store-billed org); show everything only if
   // the config endpoint itself fails.
@@ -622,6 +625,12 @@ export const SubscriptionPanel: React.FC = () => {
               <a href={manageUrl} target="_blank" rel="noreferrer">
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
               </a>
+            ) : null
+          ) : manualOrLifetime ? (
+            subscription?.provider === 'manual' && !subscription.isLifetime ? (
+              <span className="text-[13px] text-newTableText">
+                {t('billing_managed_by_admin', 'Managed by your administrator')}
+              </span>
             ) : null
           ) : !configReady ? null : subscription?.cancelAt && !can('periodEndCancel') ? (
             <span className="text-[13px] text-newTableText">
