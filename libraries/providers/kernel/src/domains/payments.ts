@@ -36,7 +36,7 @@ export interface PaymentsCapabilityFlags {
   portal: boolean;
   /** `previewProration` — the vendor can quote the immediate charge of a plan change. */
   proration: boolean;
-  /** `upsertAddon` / `cancelAddon` / `listAddonQuantities`. */
+  /** `upsertAddon` / `cancelAddon` / `cancelAddons` / `listAddonQuantities`. */
   addons: boolean;
   /** `listCharges` + `refund`. */
   refunds: boolean;
