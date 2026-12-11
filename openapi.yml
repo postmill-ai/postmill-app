@@ -9585,6 +9585,21 @@ paths:
                 type: object
       tags:
         - Admin Orgs
+  /admin/lifetime-codes:
+    post:
+      operationId: AdminLifetimeCodesController_mint
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MintLifetimeCodesDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Admin Lifetime Codes
   /providers/catalog:
     get:
       operationId: ProvidersController_catalog
@@ -14767,6 +14782,14 @@ components:
           $ref: "#/components/schemas/LimitOverridesMapDto"
       required:
         - overrides
+    MintLifetimeCodesDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of codes to mint. Defaults to one.
+          minimum: 1
+          maximum: 10000
     CreateOrgExportDto:
       type: object
       properties:

@@ -332,10 +332,25 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
 
 ## Lifetime codes
 
-Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code
-(produced out-of-band), decrypts it with `AuthService.fixedDecryption`, and applies the `AGENCY`
-plan permanently (`isLifetime: true`). A code can only be used once; the plaintext is recorded in
-`UsedCodes` to prevent reuse.
+Operators can mint lifetime codes through the super-admin API. A code is an AES-256-GCM
+(`v2:`) value encrypted with the deployment key (`ENCRYPTION_KEY`, or a key derived from
+`JWT_SECRET`) — **not** a JWT — so the operator never handles the key directly.
+
+```
+POST /admin/lifetime-codes
+```
+
+The separate admin app authenticates as a super-admin and sends the JWT in the custom `auth`
+header. Body `{ "count": 1 }` is optional (`1`–`10000`, default `1`); the response is
+`{ "codes": ["v2:…"], "count": 1 }`. The route carries `SuperAdminGuard` and an explicit
+`isSuperAdmin` check, so a tenant org owner gets `403` and no code is minted. Treat the returned
+codes as bearer entitlements: they are not logged or stored at mint time.
+
+Redeem a code with `POST /billing/lifetime` and body `{ "code": "v2:…" }`. The handler decrypts it
+with `AuthService.fixedDecryption`, applies the `AGENCY` plan permanently (`isLifetime: true`), and
+records the decrypted plaintext in `UsedCodes` so the same code cannot be reused. Redemption is
+tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
+is operator-only.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 

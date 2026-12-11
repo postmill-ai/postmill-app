@@ -91,6 +91,7 @@ import {
   AdminProvidersController,
 } from '@postmill-ai/backend/api/routes/providers.controller';
 import { AdminOrgsController } from '@postmill-ai/backend/api/routes/admin.orgs.controller';
+import { AdminLifetimeCodesController } from '@postmill-ai/backend/api/routes/admin.lifetime-codes.controller';
 import { InngestModule } from '@postmill-ai/nestjs-libraries/inngest/inngest.module';
 import { ReplicateStudioModule } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-studio.module';
 import { ReplicateStudioController } from './routes/replicate-studio.controller';
@@ -173,6 +174,7 @@ export const authenticatedController = [
   AiDesignerController,
   AdminProvidersController,
   AdminOrgsController,
+  AdminLifetimeCodesController,
   // PROVIDER_REMEDIATION 3.1: `/providers/catalog` was fully anonymous. It is
   // org-agnostic but must be authenticated — it fingerprints the deployment's exact
   // release + the `verified:false` beta cohort. Moved into the authenticated group so
