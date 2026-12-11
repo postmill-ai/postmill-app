@@ -1,9 +1,10 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
+import { FC, useState } from 'react';
 import { Select } from '@postmill-ai/react/form/select';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 export const SelectList: FC<{
   name: string;
@@ -16,11 +17,15 @@ export const SelectList: FC<{
 }> = (props) => {
   const { onChange, name } = props;
   const t = useT();
-  const customFunc = useCustomProviderFunction();
-  const [orgs, setOrgs] = useState([]);
+  const {
+    items: orgs,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('list');
   const { getValues } = useSettings();
   const [currentMedia, setCurrentMedia] = useState<string | undefined>(
-    () => getValues()[props.name]
+    () => getValues()[props.name],
   );
   const onChangeInner = (event: {
     target: {
@@ -31,9 +36,15 @@ export const SelectList: FC<{
     setCurrentMedia(event.target.value);
     onChange(event);
   };
-  useEffect(() => {
-    customFunc.get('list').then((data) => setOrgs(data));
-  }, []);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!orgs.length) {
     return null;
   }

@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { FC, useMemo, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Select } from '@postmill-ai/react/form/select';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -18,11 +19,16 @@ const SkoolLabelSelectInner: FC<{
 }> = (props) => {
   const { onChange, name, groupId } = props;
   const t = useT();
-  const customFunc = useCustomProviderFunction();
-  const [labels, setLabels] = useState([]);
+  const data = useMemo(() => ({ id: groupId }), [groupId]);
+  const {
+    items: labels,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('label', { data });
   const { getValues } = useSettings();
   const [currentLabel, setCurrentLabel] = useState<string | undefined>(
-    () => getValues()[name]
+    () => getValues()[name],
   );
   const onChangeInner = (event: {
     target: {
@@ -33,9 +39,15 @@ const SkoolLabelSelectInner: FC<{
     setCurrentLabel(event.target.value);
     onChange(event);
   };
-  useEffect(() => {
-    customFunc.get('label', { id: groupId }).then((data) => setLabels(data));
-  }, [groupId, customFunc]);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!labels.length) {
     return null;
   }
@@ -71,5 +83,11 @@ export const SkoolLabelSelect: FC<{
   if (!props.groupId) {
     return null;
   }
-  return <SkoolLabelSelectInner key={props.groupId} {...props} groupId={props.groupId} />;
+  return (
+    <SkoolLabelSelectInner
+      key={props.groupId}
+      {...props}
+      groupId={props.groupId}
+    />
+  );
 };

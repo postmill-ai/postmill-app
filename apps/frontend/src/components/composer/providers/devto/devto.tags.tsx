@@ -1,8 +1,9 @@
 'use client';
 
-import { FC, useCallback, useEffect, useState } from 'react';
+import { FC, useCallback, useState } from 'react';
 import { ReactTags } from 'react-tag-autocomplete';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 export const DevtoTags: FC<{
   name: string;
@@ -16,11 +17,15 @@ export const DevtoTags: FC<{
 }> = (props) => {
   const { onChange, name, label } = props;
   const form = useSettings();
-  const customFunc = useCustomProviderFunction();
-  const [tags, setTags] = useState<any[]>([]);
+  const {
+    items: tags,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('tags');
   const { getValues } = useSettings();
   const [tagValue, setTagValue] = useState<any[]>(
-    () => getValues()[props.name] || []
+    () => getValues()[props.name] || [],
   );
   const onDelete = useCallback(
     (tagIndex: number) => {
@@ -28,7 +33,7 @@ export const DevtoTags: FC<{
       setTagValue(modify);
       form.setValue(name, modify);
     },
-    [tagValue, name, form]
+    [tagValue, name, form],
   );
   const onAddition = useCallback(
     (newTag: any) => {
@@ -39,11 +44,17 @@ export const DevtoTags: FC<{
       setTagValue(modify);
       form.setValue(name, modify);
     },
-    [tagValue, name, form]
+    [tagValue, name, form],
   );
-  useEffect(() => {
-    customFunc.get('tags').then((data) => setTags(data));
-  }, []);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!tags.length) {
     return null;
   }

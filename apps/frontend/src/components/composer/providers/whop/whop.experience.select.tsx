@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { FC, useMemo, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Select } from '@postmill-ai/react/form/select';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -18,8 +19,13 @@ const WhopExperienceSelectInner: FC<{
 }> = (props) => {
   const { onChange, name, companyId } = props;
   const t = useT();
-  const customFunc = useCustomProviderFunction();
-  const [experiences, setExperiences] = useState([]);
+  const data = useMemo(() => ({ id: companyId }), [companyId]);
+  const {
+    items: experiences,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('experiences', { data });
   const { getValues } = useSettings();
   const [currentExperience, setCurrentExperience] = useState<
     string | undefined
@@ -33,11 +39,15 @@ const WhopExperienceSelectInner: FC<{
     setCurrentExperience(event.target.value);
     onChange(event);
   };
-  useEffect(() => {
-    customFunc
-      .get('experiences', { id: companyId })
-      .then((data) => setExperiences(data));
-  }, [companyId, customFunc]);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!experiences.length) {
     return null;
   }

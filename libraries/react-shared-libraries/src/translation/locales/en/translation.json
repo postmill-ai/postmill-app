@@ -4861,7 +4861,7 @@
   "select_type": "Select type",
   "select_channel": "Select Channel",
   "select_template": "Select Template",
-  "slack_channels_load_failed": "Could not load Slack channels. Please try again.",
+  "provider_function_load_failed": "Could not load the options. Please try again.",
   "select_list": "Select List",
   "select_board": "Select board",
   "select_forum": "Select Forum",

@@ -1,14 +1,9 @@
 'use client';
 
-import { FC, useCallback, useEffect, useState } from 'react';
-import {
-  IntegrationFunctionError,
-  useCustomProviderFunction,
-} from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
-import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
-import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
+import { FC, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Select } from '@postmill-ai/react/form/select';
-import { Button } from '@postmill-ai/react/form/button';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -25,15 +20,15 @@ export const SlackChannelSelect: FC<{
 }> = (props) => {
   const { onChange, name } = props;
   const t = useT();
-  const { get } = useCustomProviderFunction();
-  const { integration } = useIntegration();
-  const { reconnectChannel, reconnectingChannelId } = usePostRecovery();
-  const [publications, setPublications] = useState<Publication[]>([]);
-  const [error, setError] = useState<IntegrationFunctionError | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    items: publications,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList<Publication>('channels');
   const { getValues } = useSettings();
   const [currentMedia, setCurrentMedia] = useState<string | undefined>(
-    () => getValues()[props.name]
+    () => getValues()[props.name],
   );
   const onChangeInner = (event: {
     target: {
@@ -45,70 +40,13 @@ export const SlackChannelSelect: FC<{
     onChange(event);
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await get('channels');
-      setPublications(Array.isArray(data) ? data : []);
-      setError(null);
-    } catch (err) {
-      setPublications([]);
-      setError(
-        err instanceof IntegrationFunctionError
-          ? err
-          : new IntegrationFunctionError('Failed to fetch')
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [get]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const reconnect = useCallback(() => {
-    if (!integration) {
-      return;
-    }
-    reconnectChannel({
-      id: integration.id,
-      providerIdentifier: integration.identifier,
-      providerConfigId: (integration as { providerConfigId?: string | null })
-        .providerConfigId,
-    });
-  }, [integration, reconnectChannel]);
-
   if (error) {
     return (
-      <div
-        role="alert"
-        className="rounded-[8px] border border-newTableBorder bg-newTableHeader p-[10px]"
-      >
-        <p className="text-[12px] text-dangerText">
-          {error.reason === 'provider' && error.detail
-            ? error.detail
-            : t(
-                'slack_channels_load_failed',
-                'Could not load Slack channels. Please try again.'
-              )}
-        </p>
-        <div className="mt-[8px] flex flex-wrap gap-[8px]">
-          <Button size="compact" secondary onClick={load} loading={loading}>
-            {t('try_again', 'Try again')}
-          </Button>
-          {error.reconnect && integration && (
-            <Button
-              size="compact"
-              secondary
-              onClick={reconnect}
-              loading={reconnectingChannelId === integration.id}
-            >
-              {t('reconnect_channel', 'Reconnect channel')}
-            </Button>
-          )}
-        </div>
-      </div>
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
     );
   }
 
