@@ -412,25 +412,32 @@ describe('runPostPublish handler', () => {
     expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
   });
 
-  it('KAN-938 — an update-post failure is retried by the run and never marks the live post ERROR', async () => {
+  it('KAN-938 — a terminal update-post failure retries the write in record-published and never marks the live post ERROR', async () => {
+    let state = 'PUBLISHING';
     const activity = makeActivity({
-      updatePost: vi.fn(async () => {
-        throw new Error('db unavailable');
-      }),
+      updatePost: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('db unavailable'))
+        .mockImplementation(async () => {
+          state = 'PUBLISHED';
+        }),
     });
     const handler = getHandler(activity);
+    const step = makeStep();
 
-    // Surfacing the error lets Inngest retry; post-social is memoized so this
-    // cannot publish the post twice.
-    await expect(
-      handler({ step: makeStep(), event: runEvent() })
-    ).rejects.toThrow('db unavailable');
+    // A rethrown StepError would be final and leave the row PUBLISHING for the
+    // stale-claim recovery to republish, so the write is retried in a new step.
+    await expect(handler({ step, event: runEvent() })).resolves.toBeUndefined();
 
+    expect(step.run).toHaveBeenCalledWith('record-published', expect.any(Function));
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledTimes(2);
+    expect(state).toBe('PUBLISHED');
     expect(
       activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
     ).toBe(false);
     expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
   });
 
   it('4.4c — a duplicate event on a PUBLISHED post returns without marking ERROR', async () => {

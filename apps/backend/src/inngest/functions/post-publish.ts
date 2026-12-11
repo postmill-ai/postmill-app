@@ -354,8 +354,9 @@ const runPostPublish = (postActivity: PostActivity) =>
 
       // KAN-938 — the provider accepted the post; persist the live state and
       // release id. This is NOT part of the publish try: if the write fails, the
-      // function must retry (post-social/post-comment are memoized, so nothing is
-      // published twice) instead of flipping the live post to ERROR.
+      // write is retried under a fresh step id below instead of flipping the
+      // live post to ERROR. The run must not fail here either: a failed run would
+      // leave the row PUBLISHING for the stale-claim recovery to republish.
       try {
         await step.run('update-post', () =>
           postActivity.updatePost(
@@ -371,7 +372,18 @@ const runPostPublish = (postActivity: PostActivity) =>
             err instanceof Error ? err.message : String(err)
           }`
         );
-        throw err;
+        // A rethrown StepError is final in Inngest: the run would fail with the
+        // row left PUBLISHING, and resetStalePublishingToQueue would re-queue it
+        // for a second publish. Retry the write under a new step id instead
+        // (fresh retry budget; only reached on this path, so replay-safe).
+        await step.run('record-published', () =>
+          postActivity.updatePost(
+            postsList[i].id,
+            postsResults[i].postId,
+            postsResults[i].releaseURL,
+            organizationId
+          )
+        );
       }
 
       if (i === 0) {
