@@ -107,16 +107,24 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
           encoding: '',
         });
 
-        return this._fileService.saveFile(
-          org.id,
-          getFile.originalname,
-          getFile.path,
-          undefined,
-          undefined,
-          // Object storage returns a URL, so saveFile cannot stat the path;
-          // pass the byte length or the row is metered as 0 bytes.
-          buffer.length
-        );
+        // The object is already stored: on any saveFile failure (its own 402
+        // quota re-check, a DB error) delete it best-effort so the bytes are not
+        // left unmetered, then surface the original error.
+        try {
+          return await this._fileService.saveFile(
+            org.id,
+            getFile.originalname,
+            getFile.path,
+            undefined,
+            undefined,
+            // Object storage returns a URL, so saveFile cannot stat the path;
+            // pass the byte length or the row is metered as 0 bytes.
+            buffer.length
+          );
+        } catch (error) {
+          await adapter.removeFile(getFile.path).catch(() => undefined);
+          throw error;
+        }
       },
     });
   }

@@ -106,4 +106,42 @@ describe('UploadFromUrlTool storage quota', () => {
       BODY.length
     );
   });
+
+  it('removes the stored object when saveFile fails after the write', async () => {
+    const uploadFile = vi.fn().mockResolvedValue({
+      originalname: 'upload.png',
+      path: 'https://cdn.example.com/upload.png',
+    });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi
+        .fn()
+        .mockResolvedValue({ uploadFile, removeFile }),
+    };
+    const fileService = {
+      saveFile: vi
+        .fn()
+        .mockRejectedValue(
+          new HttpException(
+            'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+            402
+          )
+        ),
+    };
+    const tool = new UploadFromUrlTool(fileService as any, storageService as any);
+
+    await expect(
+      executeTool(tool, {
+        inputData: { url: 'https://example.com/pic.png' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toThrow('Hosted storage limit reached');
+
+    expect(removeFile).toHaveBeenCalledWith(
+      'https://cdn.example.com/upload.png'
+    );
+  });
 });
