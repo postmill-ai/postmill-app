@@ -104,7 +104,7 @@ export class SocialCommentsRepository {
             publishDate: true,
             brandId: true,
             brand: { select: { id: true, name: true } },
-            integration: { select: { name: true, providerIdentifier: true, picture: true } },
+            integration: { select: { name: true, providerIdentifier: true, providerVersion: true, picture: true } },
           },
         },
         // Who marked the thread handled — surfaced as "Handled by …" in the list.

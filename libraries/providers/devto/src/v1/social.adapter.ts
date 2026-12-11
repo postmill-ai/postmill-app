@@ -75,7 +75,11 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // Forem's API only exposes reactions to platform admins
+    // (`ReactionPolicy#api?`) and its comment payloads carry the alphanumeric
+    // `id_code`, not the numeric id the reaction endpoint wants. Keep likes off
+    // until Forem supports reacting to comments through the public API.
+    return { read: true, reply: true, like: false };
   }
 
   async fetchComments(
@@ -166,29 +170,6 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
         content: message,
         createdAt: new Date().toISOString(),
       };
-    }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    try {
-      if (like) {
-        await this.fetch(`https://dev.to/api/reactions?reactable_type=comment&reactable_id=${commentId}`, {
-          method: 'POST',
-          headers: {
-            'api-key': accessToken,
-          },
-        });
-      }
-      return { liked: like };
-    } catch (err) {
-      return { liked: like };
     }
   }
 

@@ -193,6 +193,8 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
+**Dev.to likes are disabled.** Forem's `POST /api/reactions` and `/api/reactions/toggle` are admin-only (`ReactionPolicy#api?`), and its comment payloads expose only the alphanumeric `id_code`, not the numeric comment id those endpoints require. `DevToProvider.commentsCapabilities.like` therefore stays `false` so the UI does not offer a like that can never succeed; re-enable it only if Forem opens reactions to normal API keys and returns a numeric id (or accepts `id_code`).
+
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
 ## 8. Outbound HTTP and error semantics

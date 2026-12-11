@@ -227,6 +227,28 @@ describe('SocialCommentsService — controller-moved logic', () => {
         aiSuggestionsEnabled: false,
       });
     });
+
+    it('marks inbox comments as unlikeable when the provider turns likes off', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: { name: 'Dev.to', providerIdentifier: 'devto', providerVersion: 'v1' },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(result.comments[0].canLike).toBe(false);
+    });
   });
 
   describe('saved replies', () => {
@@ -649,6 +671,74 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('comment likes capability', () => {
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'devto',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    beforeEach(() => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      repository.getComments = vi.fn().mockResolvedValue([]);
+      repository.getUnreadCount = vi.fn().mockResolvedValue(0);
+    });
+
+    it('tells the UI when the provider cannot like comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canLike: false,
+      });
+    });
+
+    it('keeps likes enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canLike: true,
+      });
+    });
+
+    it('rejects a like request when the provider turns likes off', async () => {
+      const likeComment = vi.fn();
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+        likeComment,
+      });
+
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Liking comments is not supported for this channel');
+      expect(likeComment).not.toHaveBeenCalled();
     });
   });
 });

@@ -362,18 +362,6 @@ export class WordpressProvider
     }
   }
 
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
-  }
-
   async deletePost(
     _id: string,
     accessToken: string,
