@@ -5,6 +5,9 @@ import { NextFunction, Request, Response } from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BillingController } from './billing.controller';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-admin.guard';
+
+const GUARDS_METADATA = '__guards__';
 
 const org = { id: 'org-1', name: 'Org' } as any;
 const owner = { id: 'user-1', email: 'owner@example.com', isSuperAdmin: false } as any;
@@ -168,4 +171,22 @@ describe('BillingController — in-handler super-admin backstop', () => {
     );
     expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_2']);
   });
+});
+
+// The in-handler backstop throws the same 403 as SuperAdminGuard, so the HTTP
+// assertions above cannot prove the structural guard is still attached. Pin the
+// guard metadata directly — removing it must fail this test.
+describe('BillingController — structural super-admin gate', () => {
+  it.each(['addSubscription', 'refundCharges'] as const)(
+    '%s carries SuperAdminGuard',
+    (method) => {
+      const guards =
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          BillingController.prototype[method]
+        ) ?? [];
+
+      expect(guards).toContain(SuperAdminGuard);
+    }
+  );
 });
