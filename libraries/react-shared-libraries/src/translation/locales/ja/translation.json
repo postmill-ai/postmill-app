@@ -687,6 +687,7 @@
   "billing_hosted_description": "{{provider}} に移動してサブスクリプションを承認した後、ここに戻ります。",
   "billing_continue_with_provider": "{{provider}} で続ける",
   "billing_native_only": "このデプロイのサブスクリプションはモバイルアプリストアで管理されます。",
+  "billing_managed_by_admin": "管理者によって管理されています",
   "billing_managed_by_store": "サブスクリプションはスマートフォンのアプリストアで管理されています。",
   "billing_manage_in_store": "サブスクリプションを管理",
   "billing_resubscribe_after_end": "現在の期間が終了すると再度登録できます。",

@@ -696,6 +696,7 @@
   "billing_hosted_description": "Przejdziesz do {{provider}}, aby zatwierdzić subskrypcję, a następnie wrócisz tutaj.",
   "billing_continue_with_provider": "Kontynuuj z {{provider}}",
   "billing_native_only": "Subskrypcje w tym wdrożeniu są zarządzane przez sklep z aplikacjami mobilnymi.",
+  "billing_managed_by_admin": "Zarządzane przez administratora",
   "billing_managed_by_store": "Twoja subskrypcja jest zarządzana przez sklep z aplikacjami na telefonie.",
   "billing_manage_in_store": "Zarządzaj subskrypcją",
   "billing_resubscribe_after_end": "Możesz ponownie wykupić subskrypcję po zakończeniu bieżącego okresu.",
