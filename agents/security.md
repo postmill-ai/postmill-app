@@ -72,7 +72,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
   and persists the stored `File.path`; an id or path that does not belong to the caller's
   organization is rejected with **400**. A relative `../` path has no `File` row and can
-  never reach a filesystem sink.
+  never reach a filesystem sink. Campaign copy is the one explicit exception: it passes
+  `onUnresolvedMedia` so a draft whose file was permanently deleted is still copied without
+  that item, and the copy response reports the affected drafts.
 - **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
   It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
   agent's `posts.get` tool. A File row deleted after scheduling must still let the user

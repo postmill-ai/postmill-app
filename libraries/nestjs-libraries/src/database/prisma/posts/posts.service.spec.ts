@@ -1044,6 +1044,40 @@ describe('createPost — media ownership', () => {
     expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
+  it('drops media that no longer resolves when a copy opts in, keeping the draft', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+    const onUnresolvedMedia = vi.fn();
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'deleted-file', path: '/uploads/org1/gone.png' },
+        { id: 'external', path: 'https://cdn.example.com/a.png' },
+      ]) as any,
+      'WEB',
+      undefined,
+      { onUnresolvedMedia }
+    );
+
+    const stored = postRepository.createOrUpdatePost.mock.calls[0][3] as any;
+    expect(stored.value[0].image).toEqual([
+      {
+        id: 'external',
+        path: 'https://cdn.example.com/a.png',
+        url: 'https://cdn.example.com/a.png',
+      },
+    ]);
+    expect(onUnresolvedMedia).toHaveBeenCalledTimes(1);
+    expect(onUnresolvedMedia).toHaveBeenCalledWith({
+      id: 'deleted-file',
+      path: '/uploads/org1/gone.png',
+    });
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects another organization's media id", async () => {
     const { service, postRepository, fileService } = makePostsService();
     const savedFrontendUrl = process.env.FRONTEND_URL;

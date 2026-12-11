@@ -603,6 +603,43 @@ describe('CampaignsService', () => {
     expect(() => new Date(dtoArg.date)).not.toThrow();
   });
 
+  it('reports drafts copied without media without dropping them', async () => {
+    const postsService = {
+      getCampaignDrafts: vi.fn().mockResolvedValue({
+        group1: [
+          { id: 'd1', title: 'Missing image', publishDate: new Date('2024-01-01') },
+          { id: 'd2', title: 'Good draft', publishDate: new Date('2024-01-02') },
+        ],
+      }),
+      buildCreateDtoFromPost: vi.fn((draft: any) => ({ draftId: draft.id })),
+      createPost: vi.fn(
+        async (
+          _orgId: string,
+          dto: any,
+          _creationMethod: string,
+          _createdById: string | undefined,
+          options: { onUnresolvedMedia?: () => void }
+        ) => {
+          if (dto.draftId === 'd1') {
+            options.onUnresolvedMedia?.();
+          }
+          return [{ postId: `p-${dto.draftId}` }];
+        }
+      ),
+      setDraftPending: vi.fn().mockResolvedValue(undefined),
+    };
+    const { service, postsService: ps } = makeService({ postsService });
+
+    const result = await service.copy('c1', 'org1', 'u2', {});
+
+    expect(result).toMatchObject({
+      draftsCopiedWithoutMedia: 1,
+      draftIdsCopiedWithoutMedia: ['d1'],
+    });
+    expect(ps.createPost).toHaveBeenCalledTimes(2);
+    expect(ps.setDraftPending).toHaveBeenCalledTimes(2);
+  });
+
   it('continues copying when a single draft fails and logs the error', async () => {
     const postsService = {
       getCampaignDrafts: vi.fn().mockResolvedValue({
@@ -621,8 +658,16 @@ describe('CampaignsService', () => {
     const { service, postsService: ps, audit } = makeService({ postsService });
     const warnSpy = vi.spyOn((service as any).logger, 'warn').mockImplementation(() => {});
 
-    await service.copy('c1', 'org1', 'u2', {});
+    const result = await service.copy('c1', 'org1', 'u2', {});
 
+    expect(result).toMatchObject({
+      draftsFailedToCopy: 1,
+      draftIdsFailedToCopy: ['d1'],
+      draftsCopiedWithoutMedia: 0,
+    });
+    expect(JSON.parse(audit.create.mock.calls[0][0].details)).toMatchObject({
+      draftsFailedToCopy: 1,
+    });
     expect(ps.createPost).toHaveBeenCalledTimes(2);
     expect(ps.setDraftPending).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalled();
