@@ -8,6 +8,7 @@ const {
   readResponseCapped,
   checkUploadLimit,
   uploadFile,
+  removeFile,
   saveFile,
 } = vi.hoisted(() => ({
   safeFetch: vi.fn(),
@@ -15,6 +16,7 @@ const {
   readResponseCapped: vi.fn(),
   checkUploadLimit: vi.fn(),
   uploadFile: vi.fn(),
+  removeFile: vi.fn(),
   saveFile: vi.fn(),
 }));
 
@@ -46,9 +48,10 @@ const makeResponse = (contentLength?: string) => ({
 });
 
 const makeController = () => {
+  const adapter = { uploadFile, removeFile };
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
-    getLocalAdapterForOrg: vi.fn().mockResolvedValue({ uploadFile }),
+    getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
   };
   const fileService = { saveFile };
   const controller = new (PublicIntegrationsController as any)(
@@ -62,7 +65,7 @@ const makeController = () => {
     {},
     {},
   );
-  return { controller, storageService };
+  return { controller, storageService, adapter };
 };
 
 const multipartFile = (size: number = bytes.length) => ({
@@ -81,6 +84,7 @@ describe('PublicIntegrationsController upload limits', () => {
     readResponseCapped.mockResolvedValue(bytes);
     checkUploadLimit.mockReturnValue({ ok: true });
     uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    removeFile.mockResolvedValue(undefined);
     saveFile.mockResolvedValue({ id: 'file-1' });
   });
 
@@ -169,6 +173,7 @@ describe('PublicIntegrationsController upload quota', () => {
     readResponseCapped.mockResolvedValue(bytes);
     checkUploadLimit.mockReturnValue({ ok: true });
     uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    removeFile.mockResolvedValue(undefined);
     saveFile.mockResolvedValue({ id: 'file-1' });
   });
 
@@ -237,5 +242,30 @@ describe('PublicIntegrationsController upload quota', () => {
       undefined,
       bytes.length,
     );
+  });
+
+  it('removes the stored multipart object when saveFile fails after the write', async () => {
+    const { controller, adapter } = makeController();
+    const error = Object.assign(new Error('Hosted storage limit reached'), { status: 402 });
+    saveFile.mockRejectedValue(error);
+
+    await expect(
+      controller.uploadSimple(org, multipartFile(2048) as any),
+    ).rejects.toBe(error);
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/upload.png');
+  });
+
+  it('removes the stored URL object when saveFile fails after the write', async () => {
+    safeFetch.mockResolvedValue(makeResponse());
+    const { controller, adapter } = makeController();
+    const error = Object.assign(new Error('Hosted storage limit reached'), { status: 402 });
+    saveFile.mockRejectedValue(error);
+
+    await expect(
+      controller.uploadsFromUrl(org, { url: 'https://example.com/valid.png' }),
+    ).rejects.toBe(error);
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/upload.png');
   });
 });

@@ -35,6 +35,7 @@ import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/post
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
 import { ChangePostStatusDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change.post.status.dto';
@@ -109,6 +110,30 @@ export class PublicIntegrationsController {
     private _aiMediaService: AiMediaService,
   ) {}
 
+  // The object is already stored when saveFile runs; on any post-write failure
+  // (its own 402 quota re-check, a DB error) delete it best-effort so the bytes
+  // are not left unmetered, then surface the original error.
+  private async _saveOrRemove(
+    orgId: string,
+    adapter: IStorageAdapter,
+    getFile: { originalname: string; path: string },
+    size: number,
+  ) {
+    try {
+      return await this._fileService.saveFile(
+        orgId,
+        getFile.originalname,
+        getFile.path,
+        undefined,
+        undefined,
+        size,
+      );
+    } catch (error) {
+      await adapter.removeFile(getFile.path).catch(() => undefined);
+      throw error;
+    }
+  }
+
   @Post('/upload')
   @ApiHeader({
     name: 'Idempotency-Key',
@@ -137,14 +162,7 @@ export class PublicIntegrationsController {
     await this._storageService.assertWithinQuota(org.id, file.size);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile(file);
-    return this._fileService.saveFile(
-      org.id,
-      getFile.originalname,
-      getFile.path,
-      undefined,
-      undefined,
-      file.size
-    );
+    return this._saveOrRemove(org.id, adapter, getFile, file.size);
   }
 
   @Post('/upload-from-url')
@@ -205,14 +223,7 @@ export class PublicIntegrationsController {
       encoding: '',
     });
 
-    return this._fileService.saveFile(
-      org.id,
-      getFile.originalname,
-      getFile.path,
-      undefined,
-      undefined,
-      buffer.length
-    );
+    return this._saveOrRemove(org.id, adapter, getFile, buffer.length);
   }
 
   @Get('/find-slot/:id')
