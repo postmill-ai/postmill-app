@@ -13,6 +13,7 @@ const {
   startRefreshWorkflow,
   tagItem,
   invalidateIntegrationListCache,
+  getProviderVersion,
 } = vi.hoisted(() => ({
   redisStore: new Map<string, string>(),
   getAllowedSocialsIntegrations: vi.fn(),
@@ -25,6 +26,7 @@ const {
   startRefreshWorkflow: vi.fn(),
   tagItem: vi.fn(),
   invalidateIntegrationListCache: vi.fn(),
+  getProviderVersion: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -56,6 +58,7 @@ vi.mock(
       createOrUpdateIntegration = createOrUpdateIntegration;
       checkPreviousConnections = checkPreviousConnections;
       saveProviderPage = saveProviderPage;
+      getProviderVersion = getProviderVersion;
     },
   })
 );
@@ -173,6 +176,7 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     });
     checkPreviousConnections.mockResolvedValue(false);
     startRefreshWorkflow.mockResolvedValue(undefined);
+    getProviderVersion.mockResolvedValue(undefined);
 
     controller = new NoAuthIntegrationsController(
       new (IntegrationManager as any)(),
@@ -344,6 +348,49 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
         body('state-3', { refresh: authDetails.id })
       )
     ).rejects.toThrow('Invalid or expired state');
+  });
+
+  it('refresh of a v2-pinned channel through the platform env app keeps v2', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    // The platform env OAuth app carries no version — requireClientInformation
+    // reports the v1 default, which must not overwrite the stored pin.
+    requireClientInformation.mockResolvedValue({
+      client_id: 'env-id',
+      client_secret: 'env-secret',
+    });
+    redisStore.set('login:state-pin', 'verifier');
+    redisStore.set('organization:state-pin', 'org-1');
+    getProviderVersion.mockResolvedValue('v2');
+    redisStore.set('refresh:state-pin', authDetails.id);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-pin', { refresh: 'int-row-1' })
+    );
+
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
+    // Arg 18 is providerVersion — a reconnect must forward the stored pin, not
+    // the env app's implied v1 default.
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+  });
+
+  it('new channel still takes the version supplied by its named credential config', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({
+      client_id: 'org-id',
+      client_secret: 'org-secret',
+      version: 'v2',
+    });
+    redisStore.set('login:state-new', 'verifier');
+    redisStore.set('organization:state-new', 'org-1');
+    redisStore.set('config:state-new', 'config-1');
+
+    await controller.connectSocialMedia('testprovider', body('state-new'));
+
+    expect(getProviderVersion).not.toHaveBeenCalled();
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
   });
 
   it('externalUrl provider: merges the stashed dynamic credentials into authenticate and persists them encrypted', async () => {

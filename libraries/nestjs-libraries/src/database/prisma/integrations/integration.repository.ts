@@ -446,6 +446,22 @@ export class IntegrationRepository {
     });
   }
 
+  // The provider version pinned on an existing channel. A re-auth/refresh must
+  // keep that pin (AGENTS.md: rows keep their version until an explicit
+  // upgrade); only a new row takes the credential source's version.
+  async getProviderVersion(org: string, internalId: string) {
+    const row = await this._integration.model.integration.findUnique({
+      where: {
+        organizationId_internalId: {
+          organizationId: org,
+          internalId,
+        },
+      },
+      select: { providerVersion: true },
+    });
+    return row?.providerVersion;
+  }
+
   async getIntegrationById(org: string, id: string) {
     const result = await this._integration.model.integration.findFirst({
       where: {

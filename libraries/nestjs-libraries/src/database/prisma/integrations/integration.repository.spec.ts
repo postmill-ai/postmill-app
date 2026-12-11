@@ -215,6 +215,33 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getProviderVersion', () => {
+    it("returns the row's pinned version", async () => {
+      mockIntegration.findUnique.mockResolvedValue({ providerVersion: 'v2' });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'internal-1')
+      ).resolves.toBe('v2');
+      expect(mockIntegration.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_internalId: {
+            organizationId: 'org-1',
+            internalId: 'internal-1',
+          },
+        },
+        select: { providerVersion: true },
+      });
+    });
+
+    it('returns undefined when the channel does not exist', async () => {
+      mockIntegration.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.getProviderVersion('org-1', 'missing')
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('createOrUpdateIntegration — rootInternalId', () => {
     const connect = (rootInternalId?: string) =>
       repository.createOrUpdateIntegration(
