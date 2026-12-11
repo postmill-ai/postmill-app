@@ -4846,6 +4846,7 @@
   "select_template": "Şablon seçin",
   "select_list": "Liste seçin",
   "select_board": "Pano seçin",
+  "provider_function_load_failed": "Seçenekler yüklenemedi. Lütfen tekrar deneyin.",
   "select_forum": "Forum seçin",
   "select_company": "Şirket seçin",
   "select_team": "Takım seçin",

@@ -4846,6 +4846,7 @@
   "select_template": "テンプレートを選択",
   "select_list": "リストを選択",
   "select_board": "ボードを選択",
+  "provider_function_load_failed": "オプションを読み込めませんでした。もう一度お試しください。",
   "select_forum": "フォーラムを選択",
   "select_company": "会社を選択",
   "select_team": "チームを選択",

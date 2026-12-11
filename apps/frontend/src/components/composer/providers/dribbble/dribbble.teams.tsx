@@ -45,11 +45,8 @@ export const DribbbleTeams: FC<{
       />
     );
   }
-  if (!orgs) {
-    return null;
-  }
   if (!orgs.length) {
-    return <></>;
+    return null;
   }
   return (
     <Select

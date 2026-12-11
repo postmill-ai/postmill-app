@@ -4851,6 +4851,7 @@
   "select_template": "Sélectionner un modèle",
   "select_list": "Sélectionner une liste",
   "select_board": "Sélectionner un tableau",
+  "provider_function_load_failed": "Impossible de charger les options. Veuillez réessayer.",
   "select_forum": "Sélectionner un forum",
   "select_company": "Sélectionner une entreprise",
   "select_team": "Sélectionner une équipe",

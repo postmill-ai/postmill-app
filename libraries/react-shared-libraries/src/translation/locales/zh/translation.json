@@ -4846,6 +4846,7 @@
   "select_template": "选择模板",
   "select_list": "选择列表",
   "select_board": "选择看板",
+  "provider_function_load_failed": "无法加载选项，请重试。",
   "select_forum": "选择论坛",
   "select_company": "选择公司",
   "select_team": "选择团队",

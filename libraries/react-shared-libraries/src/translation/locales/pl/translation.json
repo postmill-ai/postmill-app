@@ -4864,6 +4864,7 @@
   "select_template": "Wybierz szablon",
   "select_list": "Wybierz listę",
   "select_board": "Wybierz tablicę",
+  "provider_function_load_failed": "Nie udało się załadować opcji. Spróbuj ponownie.",
   "select_forum": "Wybierz forum",
   "select_company": "Wybierz firmę",
   "select_team": "Wybierz zespół",

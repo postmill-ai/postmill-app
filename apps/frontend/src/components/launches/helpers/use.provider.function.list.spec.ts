@@ -78,14 +78,4 @@ describe('useProviderFunctionList', () => {
     expect(result.current.error).toBeNull();
     expect(result.current.items).toEqual([{ id: 'C1', name: 'general' }]);
   });
-
-  it('does not call the provider while disabled', () => {
-    const { result } = renderHook(() =>
-      useProviderFunctionList('label', { enabled: false }),
-    );
-
-    expect(mocks.get).not.toHaveBeenCalled();
-    expect(result.current.items).toEqual([]);
-    expect(result.current.loading).toBe(false);
-  });
 });

@@ -4846,6 +4846,7 @@
   "select_template": "Selecteer sjabloon",
   "select_list": "Selecteer lijst",
   "select_board": "Selecteer bord",
+  "provider_function_load_failed": "Kan de opties niet laden. Probeer het opnieuw.",
   "select_forum": "Selecteer forum",
   "select_company": "Selecteer bedrijf",
   "select_team": "Selecteer een team",

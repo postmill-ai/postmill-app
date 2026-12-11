@@ -46,7 +46,7 @@ export const PinterestBoard: FC<{
       />
     );
   }
-  if (!orgs) {
+  if (loading && !orgs.length) {
     return null;
   }
   if (!orgs.length) {

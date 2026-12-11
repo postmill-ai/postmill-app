@@ -4862,6 +4862,7 @@
   "select_template": "Выберите шаблон",
   "select_list": "Выберите список",
   "select_board": "Выберите доску",
+  "provider_function_load_failed": "Не удалось загрузить параметры. Повторите попытку.",
   "select_forum": "Выберите форум",
   "select_company": "Выберите компанию",
   "select_team": "Выберите команду",

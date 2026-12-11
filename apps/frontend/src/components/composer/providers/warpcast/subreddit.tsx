@@ -2,6 +2,8 @@
 
 import { FC, FormEvent, useCallback, useState } from 'react';
 import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { useProviderFunctionAction } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.action';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Input } from '@postmill-ai/react/form/input';
 import { useDebouncedCallback } from 'use-debounce';
 import { useWatch } from 'react-hook-form';
@@ -33,6 +35,12 @@ export const Subreddit: FC<{
   const errors = state?.formState?.errors?.[split?.[0]]?.[split?.[1]]?.value;
   const [results, setResults] = useState([]);
   const func = useCustomProviderFunction();
+  const {
+    error: lookupError,
+    loading: retrying,
+    run,
+    retry,
+  } = useProviderFunctionAction();
   const value = useWatch({
     name,
   });
@@ -85,18 +93,21 @@ export const Subreddit: FC<{
     [value, name, onChange]
   );
   const search = useDebouncedCallback(
-    useCallback(async (e: FormEvent<HTMLInputElement>) => {
-      // @ts-ignore
-      setResults([]);
-      // @ts-ignore
-      if (!e.target.value) {
-        return;
-      }
-      // @ts-ignore
-      const results = await func.get('subreddits', { word: e.target.value });
-      // @ts-ignore
-      setResults(results);
-    }, [func]),
+    useCallback(
+      async (e: FormEvent<HTMLInputElement>) => {
+        setResults([]);
+        const word = (e.target as HTMLInputElement).value;
+        if (!word) {
+          return;
+        }
+        await run(async () => {
+          const results = await func.get('subreddits', { word });
+          // @ts-ignore
+          setResults(results);
+        });
+      },
+      [func, run]
+    ),
     500
   );
   return (
@@ -142,6 +153,15 @@ export const Subreddit: FC<{
                 </li>
               ))}
             </ul>
+          )}
+          {lookupError && (
+            <div className="mt-[12px]">
+              <ProviderFunctionError
+                error={lookupError}
+                onRetry={retry}
+                retrying={retrying}
+              />
+            </div>
           )}
         </div>
       )}

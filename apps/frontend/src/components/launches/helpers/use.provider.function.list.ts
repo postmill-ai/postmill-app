@@ -13,8 +13,6 @@ export interface UseProviderFunctionListOptions {
    * `useMemo`) when it carries a parent id, so the load effect stays stable.
    */
   data?: any;
-  /** Skip the call until the parent selection exists. */
-  enabled?: boolean;
 }
 
 /**
@@ -28,19 +26,13 @@ export const useProviderFunctionList = <T = any>(
 ) => {
   const { get } = useCustomProviderFunction();
   const t = useT();
-  const { data, enabled = true } = options;
+  const { data } = options;
 
   const [items, setItems] = useState<T[]>([]);
   const [error, setError] = useState<IntegrationFunctionError | null>(null);
-  const [loading, setLoading] = useState(enabled);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    if (!enabled) {
-      setItems([]);
-      setError(null);
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     try {
       const result = await get(funcName, data);
@@ -61,7 +53,7 @@ export const useProviderFunctionList = <T = any>(
     } finally {
       setLoading(false);
     }
-  }, [data, enabled, funcName, get, t]);
+  }, [data, funcName, get, t]);
 
   useEffect(() => {
     load();

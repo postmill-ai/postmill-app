@@ -20,7 +20,7 @@ vi.mock(
     useIntegration: () => ({
       integration: mocks.integration,
     }),
-  })
+  }),
 );
 
 vi.mock(
@@ -30,24 +30,18 @@ vi.mock(
       reconnectChannel: mocks.reconnectChannel,
       reconnectingChannelId: mocks.reconnectingChannelId,
     }),
-  })
+  }),
 );
 
-vi.mock(
-  '@postmill-ai/frontend/components/launches/helpers/use.values',
-  () => ({
-    useSettings: () => ({ getValues: () => ({}) }),
-  })
-);
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.values', () => ({
+  useSettings: () => ({ getValues: () => ({}) }),
+}));
 
 const translate = (_key: string, fallback: string) => fallback || _key;
 
-vi.mock(
-  '@postmill-ai/react/translation/get.transation.service.client',
-  () => ({
-    useT: () => translate,
-  })
-);
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => translate,
+}));
 
 import { SlackChannelSelect } from './slack.channel.select';
 
@@ -88,7 +82,7 @@ describe('SlackChannelSelect', () => {
           message: 'Slack channels failed: missing_scope',
           retryable: true,
           reconnect: false,
-        })
+        }),
       )
       .mockResolvedValueOnce({
         status: 200,
@@ -98,11 +92,9 @@ describe('SlackChannelSelect', () => {
     renderPicker();
 
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'Slack channels failed: missing_scope'
+      'Slack channels failed: missing_scope',
     );
-    expect(
-      screen.getByRole('button', { name: 'Try again' })
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(screen.queryByRole('combobox')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -127,12 +119,10 @@ describe('SlackChannelSelect', () => {
     renderPicker();
 
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'The connection to Slack needs to be reconnected.'
+      'The connection to Slack needs to be reconnected.',
     );
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Reconnect channel' })
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect channel' }));
 
     expect(mocks.reconnectChannel).toHaveBeenCalledWith({
       id: 'int-1',
@@ -146,10 +136,8 @@ describe('SlackChannelSelect', () => {
     renderPicker();
 
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'Could not load Slack channels. Please try again.'
+      'Could not load the options. Please try again.',
     );
-    expect(
-      screen.getByRole('button', { name: 'Try again' })
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });

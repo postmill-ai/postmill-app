@@ -4846,6 +4846,7 @@
   "select_template": "Vorlage auswählen",
   "select_list": "Liste auswählen",
   "select_board": "Pinnwand auswählen",
+  "provider_function_load_failed": "Die Optionen konnten nicht geladen werden. Bitte versuche es erneut.",
   "select_forum": "Forum auswählen",
   "select_company": "Unternehmen auswählen",
   "select_team": "Team auswählen",
