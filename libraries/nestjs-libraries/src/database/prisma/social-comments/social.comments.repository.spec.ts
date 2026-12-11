@@ -826,7 +826,7 @@ describe('SocialCommentsRepository', () => {
       expect(result).toBe(3);
     });
 
-    it('filters by platformCreatedAt after lastReadAt when read state exists scoped to org', async () => {
+    it('filters by createdAt after lastReadAt when read state exists scoped to org', async () => {
       const lastReadAt = new Date('2024-01-10T10:00:00Z');
       mockPostCommentRead.findUnique.mockResolvedValue({
         userId: 'u1',
@@ -843,7 +843,7 @@ describe('SocialCommentsRepository', () => {
           postId: 'p1',
           deletedAt: null,
           isOwn: false,
-          platformCreatedAt: { gt: lastReadAt },
+          createdAt: { gt: lastReadAt },
           post: { organizationId: 'org1', deletedAt: null },
         },
       });

@@ -489,7 +489,11 @@ export class SocialCommentsRepository {
       post: { organizationId: orgId, deletedAt: null },
     };
     if (readState) {
-      where.platformCreatedAt = { gt: readState.lastReadAt };
+      // Unread means "stored after the user marked the thread read", not
+      // "posted on the platform after it". A comment posted before the user
+      // marked the thread read but synced afterwards must still be unread —
+      // platform timestamps can be older than lastReadAt by the sync lag.
+      where.createdAt = { gt: readState.lastReadAt };
     }
     return this._socialComment.model.socialComment.count({ where });
   }
