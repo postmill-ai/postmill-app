@@ -54,6 +54,7 @@ import { VoiceoverClipSection } from './voiceover-clip-section';
 import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
+import { useContentPackImport } from '../use-content-pack-import';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
 import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
@@ -414,6 +415,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const translate = useT();
   const orgId = useUser()?.orgId;
   const toaster = useToaster();
+  const importContentPack = useContentPackImport();
   const modals = useModals();
   const doc = store((s: any) => s.doc);
   const selectedClips = store((s: any) => s.selectedClips);
@@ -490,12 +492,20 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
+      let resolved = item;
       try {
-        return await replaceClipImage({
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show((error as Error).message || translate('import_failed', 'Import failed'), 'warning');
+        return false;
+      }
+      try {
+        const replaced = await replaceClipImage({
           store,
           target: { outputIndex, trackId, clipId },
-          item,
+          item: resolved,
         });
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),

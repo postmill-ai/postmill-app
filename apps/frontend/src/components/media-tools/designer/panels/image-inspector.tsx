@@ -21,6 +21,7 @@ import { QrCodeControls } from './qr-code-controls';
 import { trySetPointerCapture } from '../pointer-capture';
 import { usePresetPreview } from '../use-preset-preview';
 import { replaceStaticImage } from '../image-replacement';
+import { useContentPackImport } from '../use-content-pack-import';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
 import { ImageFilterControls } from './image-filter-controls';
 import { ImageAiTools } from './image-ai-tools';
@@ -48,6 +49,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const updateElements = store((s: any) => s.updateElements);
   const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const { preview, cancel } = usePresetPreview(store);
+  const importContentPack = useContentPackImport();
 
   const [aiLoading, setAiLoading] = useState<string | false>(false);
   const replacePicker = useMediaPicker({
@@ -55,12 +57,19 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
+      let resolved = item;
       try {
-        const replaced = await replaceStaticImage({ store, elementId: element.id, item });
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+        return false;
+      }
+      try {
+        const replaced = await replaceStaticImage({ store, elementId: element.id, item: resolved });
         if (!replaced) {
           toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         }
-        return replaced;
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         return false;

@@ -6,6 +6,8 @@ import { useBrandColors } from './use-brand-colors';
 import { GradientEditor, gradientCss } from '../controls/gradient-editor';
 import { useMediaPicker } from '../../use-media-picker';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { useContentPackImport } from '../use-content-pack-import';
 import type { DesignerBackground, DesignerGradient, DesignerOutput, DesignerTexture, VideoOutput } from '../designer.store';
 import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -38,6 +40,8 @@ type BgMode = 'color' | 'gradient' | 'image';
 // current canvas/output — size, background, and (video) duration.
 export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
   const t = useT();
+  const toaster = useToaster();
+  const importContentPack = useContentPackImport();
   const doc = store((s: any) => s.doc);
   const currentOutput = store((s: any) => s.currentOutput);
   const brandColors = useBrandColors();
@@ -160,15 +164,23 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
   const imagePicker = useMediaPicker({
     title: t('background_image', 'Background image'),
     kinds: ['image'],
-    onSelect: (item) => {
+    onSelect: async (item) => {
       if (item.type !== 'image') return false;
+      let resolved = item;
+      try {
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+        return false;
+      }
       store.getState().setOutputBackground({
         type: 'image',
-        src: item.url,
-        fileId: item.fileId,
-        naturalWidth: item.width || undefined,
-        naturalHeight: item.height || undefined,
+        src: resolved.url,
+        fileId: resolved.fileId,
+        naturalWidth: resolved.width || undefined,
+        naturalHeight: resolved.height || undefined,
       });
+      return resolved.fileId ? [resolved.fileId] : true;
     },
   });
 

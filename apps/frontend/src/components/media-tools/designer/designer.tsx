@@ -11,7 +11,6 @@ import type { TimelineAwareness, ImageAwareness } from './collaboration';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
-import { addImageElementFromMedia } from './insert-image';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   useDecisionModal,
@@ -1259,24 +1258,6 @@ const DesignerContent: FC<
     );
   }, [store, fetch, toaster, translate]);
 
-  // Placement is instant even when the intrinsic size is unknown — the helper
-  // drops the element at the canvas fit and corrects the box when the (cache-
-  // shared) probe resolves.
-  const addImageFromMedia = useCallback(
-    (item: { url: string; fileId?: string; width?: number; height?: number }) => {
-      addImageElementFromMedia(store, item);
-    },
-    [store]
-  );
-
-  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
-  // modal around an untitled one.
-  const mediaPicker = useMediaPicker({
-    title: translate('add_media', 'Add media'),
-    onSelect: (item) => addImageFromMedia(item as any),
-  });
-  const onOpenMedia = mediaPicker.open;
-
   /**
    * Insert ▸ Image / Sticker / Vector / Video / Audio.
    *
@@ -1288,6 +1269,25 @@ const DesignerContent: FC<
    * and uses an animated sticker's static thumbnail without changing the document mode.
    */
   const insertMedia = useDesignerMediaInsertion(store);
+
+  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
+  // modal around an untitled one. The canvas context menu's "Add Image" narrows
+  // the shared picker per call so its image-only restriction (and `usageAction`)
+  // never leaks into Insert ▸ Video/Audio, which reuse the same instance.
+  const mediaPicker = useMediaPicker({
+    title: translate('add_media', 'Add media'),
+  });
+  const onOpenMedia = useCallback(
+    () =>
+      mediaPicker.openWith({
+        title: translate('add_media', 'Add media'),
+        kinds: ['image'],
+        usageAction: 'none',
+        onSelect: (item) => insertMedia('image', item),
+      }),
+    [mediaPicker, translate, insertMedia]
+  );
+
   const onInsertMedia = useCallback(
     (kind: DesignerMediaKind) => {
       const TABS = {
