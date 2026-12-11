@@ -618,6 +618,21 @@ describe('CommsConfigService', () => {
       expect(repository.upsert.mock.calls[0][2].webhookToken).toBe('preminted');
     });
 
+    it('refuses the platform bot token when any org uses it for a channel', async () => {
+      process.env.TELEGRAM_TOKEN = 'tg-1';
+      telegramBotConflicts.isTelegramChannelBotTokenUsedByComms.mockResolvedValue(true);
+
+      const error = await service
+        .platformConnect(ORG, 'telegram')
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_channel',
+      });
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
     it('400s with the verbatim provider error when the test fails', async () => {
       process.env.TELEGRAM_TOKEN = 'tg-1';
       adapter.testConnection.mockResolvedValue({ ok: false, error: 'Telegram getMe failed: 401 unauthorized' });
