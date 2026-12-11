@@ -4862,6 +4862,7 @@
   "select_type": "Wybierz typ",
   "select_channel": "Wybierz kanał",
   "select_template": "Wybierz szablon",
+  "slack_channels_load_failed": "Nie udało się załadować kanałów Slack. Spróbuj ponownie.",
   "select_list": "Wybierz listę",
   "select_board": "Wybierz tablicę",
   "select_forum": "Wybierz forum",

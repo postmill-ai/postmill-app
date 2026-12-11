@@ -120,8 +120,8 @@ Deep tour of the libraries: `agents/libraries.md`.
 13. Global filters, in registration order: `SubscriptionExceptionFilter` →
     `PostValidationExceptionFilter` → `HttpExceptionFilter`
     (`@postmill-ai/nestjs-libraries/services/exception.filter`). Additional `APP_FILTER`s from
-    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
-    `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
+    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`,
+    `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
     runs **before** listen; fatal-missing secrets exit non-zero in production or under
