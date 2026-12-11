@@ -114,15 +114,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
-- **Enterprise provisioning is a separate credential domain.** `POST /enterprise/create-user`
-  verifies HS256 with `ENTERPRISE_PROVISIONING_SECRET`, never `JWT_SECRET`; it requires
-  `purpose: 'enterprise-provision'`, `iat`/`exp`, and a positive lifetime of at most five minutes.
-  The secret must be at least 32 characters and different from `JWT_SECRET`; unset or invalid
-  configuration disables provisioning. Session, reset, activation, invite, wrong-purpose, expired,
-  and session-secret-signed tokens cannot reach `createMaxUser`. The endpoint also requires a
-  non-empty `id`, a valid `email`, and a 1–64 character `saasName` restricted to letters, digits,
-  `_`, and `-` (alphanumeric at both ends); missing or literal `undefined` values are rejected.
-  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController.createUser`.
+- **Enterprise provisioning is a separate credential domain.** `POST /enterprise/create-user` and
+  `POST /public/modify-subscription` verify HS256 with `ENTERPRISE_PROVISIONING_SECRET`, never
+  `JWT_SECRET`; they require `purpose: 'enterprise-provision'`, `iat`/`exp`, and a positive lifetime
+  of at most five minutes. The secret must be at least 32 characters and different from
+  `JWT_SECRET`; unset or invalid configuration disables provisioning. Session, reset, activation,
+  invite, wrong-purpose, expired, and session-secret-signed tokens cannot reach `createMaxUser` or
+  `modifySubscriptionByOrg`. The create-user endpoint also requires a non-empty `id`, a valid
+  `email`, and a 1–64 character `saasName` restricted to letters, digits, `_`, and `-`
+  (alphanumeric at both ends); missing or literal `undefined` values are rejected. The
+  modify-subscription payload requires a non-empty `orgId` and a known `billing` tier.
+  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController.createUser` /
+  `SubscriptionService.modifyFromJwtToken`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 

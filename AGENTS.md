@@ -223,9 +223,9 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
 - **Imported posts:** `CreationMethod.IMPORT` rows are insert-only snapshots from connected channels, unique on `(integrationId, releaseId)` for real platform ids (the legacy `'missing'` sentinel is exempt). They are excluded from monthly post quotas and never enter publishing/webhook/notification/streak flows; content, scheduling, release, color, and deletion are read-only, while campaign, tags, and internal notes remain editable. First-release import providers: X, Threads, Mastodon, Bluesky (30 days / 50 posts, provider-hosted media URLs).
 - **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
   session-auth verify sites require `exp` (legacy exp-less session tokens rejected).
-  `POST /enterprise/create-user` uses only a separate `ENTERPRISE_PROVISIONING_SECRET`, requires
-  `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fails closed when unconfigured.
-  IDs/secrets use CSPRNG.
+  `POST /enterprise/create-user` and `POST /public/modify-subscription` use only a separate
+  `ENTERPRISE_PROVISIONING_SECRET`, require `purpose: 'enterprise-provision'` and a maximum
+  five-minute lifetime, and fail closed when unconfigured. IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
   `authenticatedController` array get it automatically). The **global validation pipe rejects unknown
   fields** (`whitelist` + `forbidNonWhitelisted`) — declare new optional fields on their DTO.
