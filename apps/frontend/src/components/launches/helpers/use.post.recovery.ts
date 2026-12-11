@@ -1,12 +1,11 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { resolveReconnectAction } from './reconnect-url';
-import { useIntegrationList } from './use.integration.list';
 
 export interface RecoverableChannel {
   id: string;
@@ -21,27 +20,8 @@ export const usePostRecovery = (onRecovered?: () => void) => {
   const toaster = useToaster();
   const router = useRouter();
   const t = useT();
-  const { data: integrations } = useIntegrationList();
   const [retryingPostId, setRetryingPostId] = useState<string | null>(null);
   const [reconnectingChannelId, setReconnectingChannelId] = useState<string | null>(null);
-
-  // Post rows carry only the integration table columns, so a reconnect started
-  // from the calendar or post detail has no `customFields`/`isCustomFields`.
-  // Resolve that provider metadata from the org's integration list by channel id.
-  const integrationMetadata = useMemo(() => {
-    const entries = Array.isArray(integrations) ? integrations : [];
-    return entries.reduce<
-      Record<string, { customFields?: unknown; isCustomFields?: boolean }>
-    >((all, entry: { id?: string; customFields?: unknown; isCustomFields?: boolean }) => {
-      if (entry?.id) {
-        all[entry.id] = {
-          customFields: entry.customFields,
-          isCustomFields: entry.isCustomFields,
-        };
-      }
-      return all;
-    }, {});
-  }, [integrations]);
 
   const retryPost = useCallback(
     async (postId: string) => {
@@ -74,13 +54,29 @@ export const usePostRecovery = (onRecovered?: () => void) => {
       if (reconnectingChannelId) return;
       setReconnectingChannelId(channel.id);
       try {
-        const metadata = integrationMetadata[channel.id];
+        let { customFields, isCustomFields } = channel;
+        // Post rows carry only the integration table columns, so a reconnect
+        // started from the calendar or post detail has no
+        // `customFields`/`isCustomFields`. Those are provider metadata on the
+        // org's integration list; resolve them at click time so every calendar
+        // column does not subscribe to (and revalidate) that list.
+        if (customFields === undefined && isCustomFields === undefined) {
+          const listResponse = await fetch('/integrations/list');
+          const list = listResponse.ok
+            ? (await listResponse.json().catch(() => null))?.integrations
+            : undefined;
+          const entry = Array.isArray(list)
+            ? list.find((item: { id?: string }) => item?.id === channel.id)
+            : undefined;
+          customFields = entry?.customFields;
+          isCustomFields = entry?.isCustomFields;
+        }
         const action = resolveReconnectAction({
           providerIdentifier: channel.providerIdentifier,
           integrationId: channel.id,
           providerConfigId: channel.providerConfigId,
-          customFields: channel.customFields ?? metadata?.customFields,
-          isCustomFields: channel.isCustomFields ?? metadata?.isCustomFields,
+          customFields,
+          isCustomFields,
         });
         if (action.kind === 'settings') {
           router.push(action.path);
@@ -105,7 +101,7 @@ export const usePostRecovery = (onRecovered?: () => void) => {
         setReconnectingChannelId(null);
       }
     },
-    [fetch, integrationMetadata, reconnectingChannelId, router, t, toaster]
+    [fetch, reconnectingChannelId, router, t, toaster]
   );
 
   return { retryPost, reconnectChannel, retryingPostId, reconnectingChannelId };

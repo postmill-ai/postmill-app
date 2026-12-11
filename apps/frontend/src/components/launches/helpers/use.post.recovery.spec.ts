@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   show: vi.fn(),
   push: vi.fn(),
   recovered: vi.fn(),
-  integrationResult: { data: [] as unknown[] },
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
@@ -19,16 +18,12 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
-vi.mock('./use.integration.list', () => ({
-  useIntegrationList: () => mocks.integrationResult,
-}));
 
 import { usePostRecovery } from './use.post.recovery';
 
 describe('usePostRecovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.integrationResult = { data: [] };
   });
 
   it('retries a failed post and refreshes calendar data', async () => {
@@ -57,9 +52,17 @@ describe('usePostRecovery', () => {
 
   it('starts OAuth reconnect for the existing channel and credential config', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    mocks.fetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ url: 'https://provider.example/oauth' }),
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/integrations/list') {
+        return {
+          ok: true,
+          json: async () => ({ integrations: [{ id: 'channel-1', isCustomFields: false }] }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ url: 'https://provider.example/oauth' }),
+      };
     });
     const { result } = renderHook(() => usePostRecovery());
 
@@ -69,7 +72,9 @@ describe('usePostRecovery', () => {
       providerConfigId: 'config-1',
     });
 
-    expect(mocks.fetch).toHaveBeenCalledWith(
+    expect(mocks.fetch).toHaveBeenNthCalledWith(1, '/integrations/list');
+    expect(mocks.fetch).toHaveBeenNthCalledWith(
+      2,
       '/integrations/social/facebook?refresh=channel-1&config=config-1'
     );
     expect(open).toHaveBeenCalledWith('https://provider.example/oauth', '_self');
@@ -90,16 +95,21 @@ describe('usePostRecovery', () => {
   });
 
   it('resolves credential-form metadata from the integration list when the post row lacks it', async () => {
-    mocks.integrationResult = {
-      data: [
-        {
-          id: 'channel-1',
-          customFields: [{ key: 'password' }],
-          isCustomFields: true,
-        },
-      ],
-    };
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        integrations: [
+          {
+            id: 'channel-1',
+            customFields: [{ key: 'password' }],
+            isCustomFields: true,
+          },
+        ],
+      }),
+    });
     const { result } = renderHook(() => usePostRecovery());
+
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
     await result.current.reconnectChannel({
       id: 'channel-1',
@@ -107,7 +117,8 @@ describe('usePostRecovery', () => {
     });
 
     expect(mocks.push).toHaveBeenCalledWith('/settings/channels');
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith('/integrations/list');
   });
 
   it('clears pending state after a reconnect failure', async () => {
