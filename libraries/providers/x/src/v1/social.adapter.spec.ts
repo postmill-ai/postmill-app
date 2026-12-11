@@ -6,7 +6,28 @@ vi.mock('twitter-api-v2', () => ({
   TwitterApi: vi.fn(),
 }));
 
+// Media bytes come through readOrFetch (safeFetch for URLs, readFileSync for
+// local-storage paths) — stub it at the module boundary.
+const readOrFetchMock = vi.fn(async () => Buffer.from([1, 2, 3, 4]));
+vi.mock('@postmill-ai/helpers/utils/read.or.fetch', () => ({
+  readOrFetch: (...args: unknown[]) => readOrFetchMock(...args),
+}));
+
+// Keep real sharp in the image path but make it observable.
+vi.mock('sharp', () => ({
+  default: vi.fn(() => ({
+    resize: vi.fn(function (this: any) {
+      return this;
+    }),
+    gif: vi.fn(function (this: any) {
+      return this;
+    }),
+    toBuffer: vi.fn().mockResolvedValue(Buffer.from('resized-image')),
+  })),
+}));
+
 import { TwitterApi } from 'twitter-api-v2';
+import sharp from 'sharp';
 import { XProvider } from './social.adapter';
 
 describe('XProvider analytics pagination', () => {
@@ -280,5 +301,46 @@ describe('XProvider plug metadata', () => {
     expect(
       plug.fields.find((field: any) => field.name === 'likesAmount').description
     ).toBe('The amount of likes to trigger the plug');
+  });
+});
+
+describe('XProvider media upload', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readOrFetchMock.mockResolvedValue(Buffer.from('media-bytes'));
+  });
+
+  it('uploads a clip.mp4 URL with a query string as video, not through sharp', async () => {
+    const provider = new XProvider();
+    const uploadMedia = vi.fn().mockResolvedValue('media-123');
+    const client = { v2: { uploadMedia } } as any;
+
+    const result = await (provider as any).uploadMedia(client, [
+      { id: 'post-1', media: [{ path: 'https://host/clip.mp4?x=1' }] },
+    ]);
+
+    expect(sharp).not.toHaveBeenCalled();
+    expect(readOrFetchMock).toHaveBeenCalledWith('https://host/clip.mp4?x=1');
+    expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('media-bytes'), {
+      media_type: 'video/mp4',
+    });
+    expect(result).toEqual({ 'post-1': ['media-123'] });
+  });
+
+  it('still sends image URLs through sharp and keeps GIF animation', async () => {
+    const provider = new XProvider();
+    const uploadMedia = vi.fn().mockResolvedValue('media-456');
+    const client = { v2: { uploadMedia } } as any;
+
+    await (provider as any).uploadMedia(client, [
+      { id: 'post-2', media: [{ path: 'https://host/anim.gif?x=1' }] },
+    ]);
+
+    expect(sharp).toHaveBeenCalledWith(Buffer.from('media-bytes'), {
+      animated: true,
+    });
+    expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('resized-image'), {
+      media_type: 'image/gif',
+    });
   });
 });

@@ -75,4 +75,27 @@ describe('facebook provider post() contract', () => {
     expect(body.published).toBe(true);
     expect(out[0].postId).toBe('fb-post-1');
   });
+
+  it('uploads a clip.mp4 URL with a query string as a video, not a photo', async () => {
+    const recs = recorder(() =>
+      res({ id: 'fb-video-1', permalink_url: 'https://facebook.com/fb-video-1' })
+    );
+    const provider = new FacebookProvider();
+
+    const out = await provider.post('page-1', 'fb-token', [
+      {
+        id: 'p2',
+        message: 'watch this',
+        media: [{ path: 'https://host/clip.mp4?x=1' }],
+        settings: {},
+      } as any,
+    ]);
+
+    expect(recs.map((r) => new URL(r.url).pathname)).toEqual([
+      '/v20.0/page-1/videos',
+    ]);
+    const body = JSON.parse(recs[0].body);
+    expect(body.file_url).toBe('https://host/clip.mp4?x=1');
+    expect(out[0].postId).toBe('fb-video-1');
+  });
 });
