@@ -10,7 +10,6 @@ import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon'
 import { useUploadCustomFont, fontServerRenderable, CustomFontEntry } from './use-brand-fonts';
 import { getBrandViolations } from '../brand-compliance';
 import { useMediaPicker } from '../../use-media-picker';
-import { useContentPackImport } from '../use-content-pack-import';
 import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { useBrandKit } from '../brand-kit-context';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -34,7 +33,6 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
   const fetch = useFetch();
   const user = useUser();
   const toaster = useToaster();
-  const importContentPack = useContentPackImport();
   const permissions = usePermissions();
   const canManage = !permissions.isResolved || permissions.hasPermission('brands', 'update');
   const selectedIds = store((s: any) => s.selectedIds);
@@ -277,29 +275,19 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     onSelect: handleModalSelect,
   });
 
+  // `requireFile` mints every stock pick (content packs and free stock alike)
+  // before `onSelect`, so a real File id is always available to save.
   const introPicker = useMediaPicker({
     title: t('designer_brand_intro', 'Intro video'),
     kinds: ['video'],
-    onSelect: async (item) => {
-      try {
-        const resolved = await importContentPack(item);
-        setBrandVideo('introFileId', resolved.fileId || null);
-      } catch (error) {
-        toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
-      }
-    },
+    requireFile: true,
+    onSelect: (item) => setBrandVideo('introFileId', item.fileId || null),
   });
   const outroPicker = useMediaPicker({
     title: t('designer_brand_outro', 'Outro video'),
     kinds: ['video'],
-    onSelect: async (item) => {
-      try {
-        const resolved = await importContentPack(item);
-        setBrandVideo('outroFileId', resolved.fileId || null);
-      } catch (error) {
-        toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
-      }
-    },
+    requireFile: true,
+    onSelect: (item) => setBrandVideo('outroFileId', item.fileId || null),
   });
 
   const handleFontUpload = useCallback(

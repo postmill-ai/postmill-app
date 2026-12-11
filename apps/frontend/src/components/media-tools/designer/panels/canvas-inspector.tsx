@@ -180,7 +180,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
         naturalWidth: resolved.width || undefined,
         naturalHeight: resolved.height || undefined,
       });
-      return true;
+      return resolved.fileId ? [resolved.fileId] : true;
     },
   });
 

@@ -130,17 +130,17 @@ describe('CanvasInspector background image', () => {
       width: 400, height: 300, type: 'image',
     });
     render(<CanvasInspector store={store} />);
-    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<boolean>;
+    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<unknown>;
 
-    let applied = false;
+    let outcome: unknown;
     await act(async () => {
-      applied = await onSelect({
+      outcome = await onSelect({
         source: 'stock', url: 'https://cdn.example.test/preview.png', width: 400, height: 300,
         type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
       });
     });
 
-    expect(applied).toBe(true);
+    expect(outcome).toEqual(['licensed-1']);
     expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
       id: 'vecteezy-1', stockSource: 'vecteezy', stockType: 'photo',
     }));

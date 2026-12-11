@@ -69,7 +69,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
         if (!replaced) {
           toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         }
-        return replaced;
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
         return false;

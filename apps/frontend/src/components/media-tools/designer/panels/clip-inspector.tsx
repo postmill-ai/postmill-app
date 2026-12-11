@@ -500,11 +500,12 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         return false;
       }
       try {
-        return await replaceClipImage({
+        const replaced = await replaceClipImage({
           store,
           target: { outputIndex, trackId, clipId },
           item: resolved,
         });
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),

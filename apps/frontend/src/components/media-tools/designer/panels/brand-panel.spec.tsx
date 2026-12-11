@@ -78,10 +78,6 @@ vi.mock('../../use-media-picker', () => ({
     return { open: vi.fn(), element: null };
   },
 }));
-const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
-vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
-  useImportStockMedia: () => mediaImportMocks.importStock,
-}));
 vi.mock('./brand-actions', () => ({
   addBrandLogo: vi.fn(),
   applyBrandColor: vi.fn(),
@@ -90,7 +86,6 @@ vi.mock('./brand-actions', () => ({
 
 beforeEach(() => {
   pickerMocks.options.length = 0;
-  mediaImportMocks.importStock.mockReset();
 });
 
 describe('BrandPanel mode descriptions', () => {
@@ -203,7 +198,7 @@ describe('BrandPanel stickers', () => {
   });
 });
 
-describe('BrandPanel content-pack intro/outro videos', () => {
+describe('BrandPanel intro/outro videos', () => {
   beforeEach(() => {
     brandKit.activeBrand = activeBrand;
     fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
@@ -212,43 +207,24 @@ describe('BrandPanel content-pack intro/outro videos', () => {
   const pickerFor = (title: string) =>
     pickerMocks.options.find((options) => options.title === title)!;
 
-  it('mints a content-pack intro video before saving its file id', async () => {
-    mediaImportMocks.importStock.mockResolvedValue({
-      source: 'file', url: '/uploads/intro.mp4', fileId: 'licensed-intro',
-      width: 1920, height: 1080, type: 'video',
-    });
+  it.each([
+    ['Intro video', 'introFileId'],
+    ['Outro video', 'outroFileId'],
+  ] as const)('mints the %s before saving its file id', async (title, slot) => {
     render(<BrandPanel store={createDesignerStore()} />);
-    const onSelect = pickerFor('Intro video').onSelect as (item: Record<string, unknown>) => Promise<void>;
 
+    expect(pickerFor(title)).toMatchObject({ kinds: ['video'], requireFile: true });
+
+    const onSelect = pickerFor(title).onSelect as (item: Record<string, unknown>) => Promise<void>;
     await act(async () => {
       await onSelect({
-        source: 'stock', url: 'https://cdn.example.test/preview.mp4', width: 1920, height: 1080,
-        type: 'video', stockSource: 'vecteezy', id: 'vecteezy-video-1', stockType: 'video',
+        source: 'file', url: '/uploads/clip.mp4', fileId: 'imported-video',
+        width: 1920, height: 1080, type: 'video',
       });
     });
 
-    expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'vecteezy-video-1', stockSource: 'vecteezy', stockType: 'video',
-    }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
     const [, init] = fetchMock.mock.calls.at(-1)!;
-    expect(JSON.parse(init.body)).toMatchObject({ introFileId: 'licensed-intro' });
-  });
-
-  it('saves a free stock intro video without an unnecessary import', async () => {
-    render(<BrandPanel store={createDesignerStore()} />);
-    const onSelect = pickerFor('Intro video').onSelect as (item: Record<string, unknown>) => Promise<void>;
-
-    await act(async () => {
-      await onSelect({
-        source: 'stock', url: 'https://cdn.example.test/free.mp4', width: 1920, height: 1080,
-        type: 'video', stockSource: 'pexels', fileId: 'free-file',
-      });
-    });
-
-    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
-    const [, init] = fetchMock.mock.calls.at(-1)!;
-    expect(JSON.parse(init.body)).toMatchObject({ introFileId: 'free-file' });
+    expect(JSON.parse(init.body)).toMatchObject({ [slot]: 'imported-video' });
   });
 });

@@ -1271,14 +1271,22 @@ const DesignerContent: FC<
   const insertMedia = useDesignerMediaInsertion(store);
 
   // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
-  // modal around an untitled one. The canvas context menu's "Add Image" routes
-  // through the shared inserter so content packs are minted before placement.
+  // modal around an untitled one. The canvas context menu's "Add Image" narrows
+  // the shared picker per call so its image-only restriction (and `usageAction`)
+  // never leaks into Insert ▸ Video/Audio, which reuse the same instance.
   const mediaPicker = useMediaPicker({
     title: translate('add_media', 'Add media'),
-    kinds: ['image'],
-    onSelect: (item) => insertMedia('image', item),
   });
-  const onOpenMedia = mediaPicker.open;
+  const onOpenMedia = useCallback(
+    () =>
+      mediaPicker.openWith({
+        title: translate('add_media', 'Add media'),
+        kinds: ['image'],
+        usageAction: 'none',
+        onSelect: (item) => insertMedia('image', item),
+      }),
+    [mediaPicker, translate, insertMedia]
+  );
 
   const onInsertMedia = useCallback(
     (kind: DesignerMediaKind) => {
