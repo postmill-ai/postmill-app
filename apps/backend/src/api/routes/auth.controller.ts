@@ -309,18 +309,17 @@ export class AuthController {
   async resendActivation(@Body() body: ResendActivationDto) {
     try {
       await this._authService.resendActivationEmail(body.email);
-      return {
-        success: true,
-      };
     } catch (e: any) {
       this._logger.error(
         `Resend activation failed: ${(e as Error)?.message ?? String(e)}`
       );
-      return {
-        success: false,
-        message: 'Resend activation failed',
-      };
     }
+
+    // Anonymous callers must not be able to tell unknown, pending and
+    // already-activated addresses apart, so this response never varies.
+    return {
+      success: true,
+    };
   }
 
   @Post('/oauth/:provider/exists')
