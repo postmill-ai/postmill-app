@@ -385,7 +385,12 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
                     }
                   : {}),
                 ...(firstPost.media?.length
-                  ? { custom_thumbnail: firstPost.media[0].path }
+                  ? {
+                      // Lemmy fetches the cover itself, so it needs the
+                      // publicly reachable URL, not our storage path.
+                      custom_thumbnail:
+                        firstPost.media[0].url ?? firstPost.media[0].path,
+                    }
                   : {}),
                 nsfw: false,
               }),

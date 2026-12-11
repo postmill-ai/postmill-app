@@ -301,3 +301,96 @@ describe('LemmyProvider multi-community writes', () => {
     expect(error.name).toBe('SocialRateLimitError');
   });
 });
+
+describe('LemmyProvider.post — cover thumbnail', () => {
+  const integration = {
+    customInstanceDetails: JSON.stringify({
+      service: 'https://lemmy.world',
+      identifier: 'user',
+      password: 'secret',
+    }),
+  } as any;
+
+  const respond = (body: any, status = 200) => ({
+    ok: status < 300,
+    status,
+    json: async () => body,
+  });
+
+  const capturePostBody = () => {
+    const bodies: any[] = [];
+    setSocialFetchPorts({
+      safeFetch: vi.fn(async (url: string, init?: any) => {
+        if (url.endsWith('/api/v3/user/login')) {
+          return respond({ jwt: 'jwt' });
+        }
+        bodies.push(JSON.parse(init.body));
+        return respond({ post_view: { post: { id: 11 } } });
+      }),
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(),
+      RefreshTokenError: class extends Error {},
+      BadBodyError: class extends Error {},
+      timer: vi.fn(async () => {}),
+      sharp: vi.fn(),
+      readOrFetch: vi.fn(),
+    } as any);
+    return bodies;
+  };
+
+  const post = (media: any[]) =>
+    new LemmyProvider().post(
+      'p1',
+      '',
+      [
+        {
+          id: 'p1',
+          message: 'hello',
+          settings: {
+            subreddit: [{ value: { id: '1', title: 'one' } }],
+          },
+          media,
+        } as any,
+      ],
+      integration
+    );
+
+  it('sends the public URL of a stored upload as the thumbnail', async () => {
+    const bodies = capturePostBody();
+
+    await post([
+      {
+        type: 'image',
+        path: '/uploads/abc.png',
+        url: 'https://app.example.com/uploads/abc.png',
+      },
+    ]);
+
+    expect(bodies[0].custom_thumbnail).toBe(
+      'https://app.example.com/uploads/abc.png'
+    );
+    expect(bodies[0].custom_thumbnail).not.toBe('/uploads/abc.png');
+  });
+
+  it('sends a remote media URL as the thumbnail', async () => {
+    const bodies = capturePostBody();
+
+    await post([
+      { type: 'image', path: 'https://cdn.example.com/cover.jpg' },
+    ]);
+
+    expect(bodies[0].custom_thumbnail).toBe(
+      'https://cdn.example.com/cover.jpg'
+    );
+  });
+
+  it('omits the thumbnail when no media is attached', async () => {
+    const bodies = capturePostBody();
+
+    await post([]);
+
+    expect(bodies[0]).not.toHaveProperty('custom_thumbnail');
+  });
+});
