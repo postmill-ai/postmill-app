@@ -389,7 +389,24 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
 
     await controller.connectSocialMedia('testprovider', body('state-new'));
 
-    expect(getProviderVersion).not.toHaveBeenCalled();
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+  });
+
+  it('re-adding an existing v2-pinned channel without refresh keeps v2', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({
+      client_id: 'env-id',
+      client_secret: 'env-secret',
+    });
+    redisStore.set('login:state-readd', 'verifier');
+    redisStore.set('organization:state-readd', 'org-1');
+    getProviderVersion.mockResolvedValue('v2');
+
+    await controller.connectSocialMedia('testprovider', body('state-readd'));
+
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
     expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
   });
 

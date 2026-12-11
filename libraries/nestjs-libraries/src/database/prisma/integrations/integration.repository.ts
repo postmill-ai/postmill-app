@@ -446,9 +446,11 @@ export class IntegrationRepository {
     });
   }
 
-  // The provider version pinned on an existing channel. A re-auth/refresh must
-  // keep that pin (AGENTS.md: rows keep their version until an explicit
-  // upgrade); only a new row takes the credential source's version.
+  // The provider version pinned on an existing channel. A refresh or a plain
+  // re-add of the same account must keep that pin (AGENTS.md: rows keep their
+  // version until an explicit upgrade); only a new row takes the credential
+  // source's version. A soft-deleted row is a new connect, so it returns
+  // undefined and the credential source's version applies when it is revived.
   async getProviderVersion(org: string, internalId: string) {
     const row = await this._integration.model.integration.findUnique({
       where: {
@@ -457,9 +459,9 @@ export class IntegrationRepository {
           internalId,
         },
       },
-      select: { providerVersion: true },
+      select: { providerVersion: true, deletedAt: true },
     });
-    return row?.providerVersion;
+    return row && !row.deletedAt ? row.providerVersion : undefined;
   }
 
   async getIntegrationById(org: string, id: string) {

@@ -217,7 +217,10 @@ describe('IntegrationRepository', () => {
 
   describe('getProviderVersion', () => {
     it("returns the row's pinned version", async () => {
-      mockIntegration.findUnique.mockResolvedValue({ providerVersion: 'v2' });
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: null,
+      });
 
       await expect(
         repository.getProviderVersion('org-1', 'internal-1')
@@ -229,7 +232,7 @@ describe('IntegrationRepository', () => {
             internalId: 'internal-1',
           },
         },
-        select: { providerVersion: true },
+        select: { providerVersion: true, deletedAt: true },
       });
     });
 
@@ -238,6 +241,17 @@ describe('IntegrationRepository', () => {
 
       await expect(
         repository.getProviderVersion('org-1', 'missing')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a soft-deleted channel (a reconnect is a new connect)', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'deleted')
       ).resolves.toBeUndefined();
     });
   });
