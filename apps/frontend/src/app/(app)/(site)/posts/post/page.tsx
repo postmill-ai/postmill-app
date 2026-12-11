@@ -12,6 +12,7 @@ import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/compo
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 // useSearchParams() already decodes the URL once. Handoff callers encode their
 // content an extra time, so decode it here — but a crafted/truncated link can
@@ -81,10 +82,19 @@ export default function CreatePostPage() {
       : getTimezone();
   const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
+  const handoffParam = searchParams.get('handoff');
   const contentParam = searchParams.get('content');
   const imageParam = searchParams.get('image');
 
-  const mediaIds = useMemo(() => parseHandoffMediaIds(imageParam), [imageParam]);
+  const { handoff, mediaIds } = useMemo(() => {
+    const stored = readGeneratorHandoff(handoffParam);
+    return {
+      handoff: stored,
+      mediaIds: parseHandoffMediaIds(
+        stored ? stored.flatMap((post) => post.imageIds).join(',') : imageParam
+      ),
+    };
+  }, [handoffParam, imageParam]);
   const mediaKey = mediaIds.join(',');
 
   const loadHandoffMedia = useCallback(async (): Promise<HandoffMedia[]> => {
@@ -122,15 +132,22 @@ export default function CreatePostPage() {
 
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
-  const onlyValues = contentParam
-    ? [
-        {
-          content: decodeContentParam(contentParam),
-          id: 'new',
-          ...(media?.length ? { image: media } : {}),
-        },
-      ]
-    : undefined;
+  const posts = handoff?.length
+    ? handoff
+    : contentParam
+      ? [{ content: decodeContentParam(contentParam), imageIds: mediaIds }]
+      : undefined;
+  const mediaById = new Map((media || []).map((file) => [file.id, file]));
+  const onlyValues = posts?.map((post) => {
+    const image = post.imageIds
+      .map((id) => mediaById.get(id))
+      .filter((file): file is HandoffMedia => !!file);
+    return {
+      content: post.content,
+      id: 'new',
+      ...(image.length ? { image } : {}),
+    };
+  });
 
   const handleLoadDraft = useCallback(
     (group: string) => {
