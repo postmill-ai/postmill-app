@@ -2287,9 +2287,15 @@ test('canvas controls stay usable through workspace, viewport, and fullscreen ch
 
   await page.setViewportSize({ width: 390, height: 844 });
   // A mobile workspace sheet is an overlay, not a docked panel: close it before
-  // checking that the canvas controls are still reachable.
-  const mobileSheetCollapse = page.getByRole('button', { name: 'Collapse panel', exact: true });
-  if (await mobileSheetCollapse.isVisible()) await mobileSheetCollapse.click();
+  // checking that the canvas controls are still reachable. The resize remounts
+  // the sheet asynchronously, so wait for it to appear rather than sampling
+  // visibility once — and wait for React to detach it before hit-testing. A
+  // single visibility sample plus an immediate `elementFromPoint` loses that
+  // race on slower CI runners and reports the sheet's controls as the hit.
+  const mobileSheet = page.getByRole('region', { name: /^(Canvas|Inspector)$/ });
+  await expect(mobileSheet).toBeVisible();
+  await mobileSheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await expect(mobileSheet).toBeHidden();
   await expectControlsInCanvas();
   await expect(page.getByRole('button', { name: 'Expand properties panel', exact: true })).toBeHidden();
 });
