@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ Nháp bằng AI",
   "ai_draft_failed": "Nháp AI thất bại. Vui lòng thử lại.",
   "ai_drafting": "✨ Đang tạo nháp...",
+  "comment_reply_channel_reconnect_required": "Bạn cần kết nối lại kênh này trước khi có thể trả lời. Kết nối lại để tiếp tục trả lời.",
   "failed_to_send": "Gửi phản hồi thất bại",
   "reply_input": "Trả lời",
   "replying_as": "Đang trả lời với tư cách",

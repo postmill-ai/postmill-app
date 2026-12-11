@@ -6084,6 +6084,7 @@
   "ai_draft": "✨ Borrador con IA",
   "ai_draft_failed": "Error al generar el borrador con IA. Inténtalo de nuevo.",
   "ai_drafting": "✨ Generando borrador...",
+  "comment_reply_channel_reconnect_required": "Debes volver a conectar este canal antes de poder responder. Vuelve a conectarlo para reanudar las respuestas.",
   "failed_to_send": "Error al enviar la respuesta",
   "reply_input": "Responder",
   "replying_as": "Respondiendo como",

@@ -6084,6 +6084,7 @@
   "ai_draft": "✨ Bozza con l'IA",
   "ai_draft_failed": "Bozza IA non riuscita. Riprova.",
   "ai_drafting": "✨ Creazione bozza in corso...",
+  "comment_reply_channel_reconnect_required": "Devi riconnettere questo canale prima di poter rispondere. Riconnettilo per riprendere le risposte.",
   "failed_to_send": "Invio risposta non riuscito",
   "reply_input": "Rispondi",
   "replying_as": "Rispondi come",

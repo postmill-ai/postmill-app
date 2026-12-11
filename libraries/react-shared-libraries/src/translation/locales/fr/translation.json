@@ -6084,6 +6084,7 @@
   "ai_draft": "✨ Rédiger avec l'IA",
   "ai_draft_failed": "Échec de la rédaction IA. Veuillez réessayer.",
   "ai_drafting": "✨ Rédaction en cours...",
+  "comment_reply_channel_reconnect_required": "Vous devez reconnecter ce canal avant de pouvoir répondre. Reconnectez-le pour reprendre les réponses.",
   "failed_to_send": "Échec de l'envoi de la réponse",
   "reply_input": "Répondre",
   "replying_as": "Répondre en tant que",

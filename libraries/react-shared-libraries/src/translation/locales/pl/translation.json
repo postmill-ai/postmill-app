@@ -6161,6 +6161,7 @@
   "ai_draft": "✨ Szkicuj z AI",
   "ai_draft_failed": "Szkic AI nie powiódł się. Spróbuj ponownie.",
   "ai_drafting": "✨ Tworzenie szkicu...",
+  "comment_reply_channel_reconnect_required": "Musisz ponownie połączyć ten kanał, zanim będziesz mógł odpowiedzieć. Połącz ponownie, aby wznowić odpowiedzi.",
   "failed_to_send": "Nie udało się wysłać odpowiedzi",
   "reply_input": "Odpowiedz",
   "replying_as": "Odpowiadasz jako",

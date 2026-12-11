@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ AI ile taslak oluştur",
   "ai_draft_failed": "AI taslağı başarısız oldu. Lütfen tekrar deneyin.",
   "ai_drafting": "✨ Taslak oluşturuluyor...",
+  "comment_reply_channel_reconnect_required": "Yanıtlamadan önce bu kanalı yeniden bağlamanız gerekir. Yanıtları sürdürmek için yeniden bağlanın.",
   "failed_to_send": "Yanıt gönderilemedi",
   "reply_input": "Yanıtla",
   "replying_as": "Şu şekilde yanıtlıyorsunuz:",

@@ -5,6 +5,7 @@ import React, { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SavedRepliesMenu } from '@postmill-ai/frontend/components/comments/saved-replies';
+import type { RecoverableChannel } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 
 interface CommentComposerProps {
   postId: string;
@@ -14,6 +15,15 @@ interface CommentComposerProps {
   onSubmitted: () => void;
   postContent?: string;
   parentCommentText?: string;
+  /**
+   * Channel the reply is sent as. Enables the reconnect prompt when the
+   * backend rejects the reply because the channel needs reauthorizing.
+   */
+  channel?: RecoverableChannel | null;
+  /** Starts the existing reconnect flow, preserving the named config. */
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  /** True while the reconnect flow for `channel` is in progress. */
+  reconnecting?: boolean;
   /** Brand voice for AI drafts; omitted falls back to the org default brand. */
   brandId?: string | null;
   /**
@@ -27,6 +37,40 @@ interface CommentComposerProps {
    */
   enableSavedReplies?: boolean;
 }
+
+/**
+ * Read a reply failure body once and surface its message. Nest wraps thrown
+ * errors as `{ statusCode, message }` and the missing-scopes filter as
+ * `{ msg, code }`; showing either as raw JSON puts braces and quotes in the UI.
+ * The authorization code is returned so the caller can offer a reconnect.
+ */
+export const parseReplyErrorBody = (
+  text: string
+): { message?: string; code?: string } => {
+  const trimmed = text.trim();
+  if (!trimmed || /<\/?[a-z][\s\S]*>/i.test(trimmed)) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object') {
+      return {};
+    }
+    const rawMessage = parsed.message ?? parsed.msg ?? parsed.error;
+    const message = Array.isArray(rawMessage)
+      ? rawMessage.join(', ')
+      : rawMessage;
+    return {
+      ...(typeof message === 'string' && message.trim() ? { message } : {}),
+      ...(typeof parsed.code === 'string' && parsed.code
+        ? { code: parsed.code }
+        : {}),
+    };
+  } catch {
+    // Plain-text body — the caller shows it as-is.
+    return {};
+  }
+};
 
 const humanizeAiError = (
   t: ReturnType<typeof useT>,
@@ -87,6 +131,9 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   onSubmitted,
   postContent,
   parentCommentText,
+  channel,
+  onReconnect,
+  reconnecting = false,
   brandId,
   enableAiSuggestions = true,
   enableSavedReplies = false,
@@ -96,6 +143,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDrafted, setAiDrafted] = useState(false);
   // Summarize prompts the model with the selected comment only. With no
@@ -107,6 +155,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
     if (!message.trim() || sending) return;
     setSending(true);
     setError('');
+    setErrorCode(null);
     try {
       const url = replyToCommentId
         ? `/posts/${postId}/social-comments/${replyToCommentId}/reply`
@@ -116,9 +165,20 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         body: JSON.stringify({ message: message.trim() }),
       });
       if (!res.ok) {
-        const text = await res.text();
+        const text = await res.text().catch(() => '');
+        const body = parseReplyErrorBody(text);
+        if (body.code === 'CHANNEL_AUTHORIZATION_REJECTED') {
+          setErrorCode(body.code);
+          setError(
+            t(
+              'comment_reply_channel_reconnect_required',
+              'This channel needs to be reconnected before you can reply. Reconnect to resume replies.'
+            )
+          );
+          return;
+        }
         const looksLikeHtml = /<\/?[a-z][\s\S]*>/i.test(text);
-        throw new Error(!text || looksLikeHtml ? '' : text);
+        throw new Error(body.message || (looksLikeHtml ? '' : text.trim()));
       }
       setMessage('');
       onSubmitted();
@@ -187,7 +247,23 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         className="bg-newBgColor border border-newTableBorder rounded-[6px] px-[10px] py-[6px] text-[13px] text-textColor outline-hidden resize-none"
       />
       {error && (
-        <div className="text-[12px] text-red-500" role="alert">{error}</div>
+        <div className="flex flex-col gap-[4px]" role="alert">
+          <div className="text-[12px] text-dangerText">{error}</div>
+          {errorCode === 'CHANNEL_AUTHORIZATION_REJECTED' &&
+            channel &&
+            onReconnect && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onReconnect(channel)}
+                  disabled={reconnecting || sending}
+                  className="text-[12px] font-[500] text-btnPrimaryAccent hover:underline disabled:opacity-50"
+                >
+                  {t('reconnect', 'Reconnect')}
+                </button>
+              </div>
+            )}
+        </div>
       )}
       <div className="flex flex-col gap-[6px]">
         <div className="flex flex-wrap items-center gap-[8px]">

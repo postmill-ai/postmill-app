@@ -6111,6 +6111,7 @@
   "ai_draft": "✨ Draft with AI",
   "ai_draft_failed": "AI draft failed. Please try again.",
   "ai_drafting": "✨ Drafting...",
+  "comment_reply_channel_reconnect_required": "This channel needs to be reconnected before you can reply. Reconnect to resume replies.",
   "failed_to_send": "Failed to send reply",
   "reply_input": "Reply",
   "replying_as": "Replying as",

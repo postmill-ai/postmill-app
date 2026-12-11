@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ Ontwerp met AI",
   "ai_draft_failed": "AI-ontwerp mislukt. Probeer het opnieuw.",
   "ai_drafting": "✨ Ontwerp wordt gemaakt...",
+  "comment_reply_channel_reconnect_required": "Je moet dit kanaal opnieuw verbinden voordat je kunt reageren. Verbind opnieuw om reacties te hervatten.",
   "failed_to_send": "Reactie verzenden mislukt",
   "reply_input": "Antwoorden",
   "replying_as": "Antwoorden als",

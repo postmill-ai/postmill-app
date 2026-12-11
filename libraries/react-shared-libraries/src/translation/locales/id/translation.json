@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ Draf dengan AI",
   "ai_draft_failed": "Draf AI gagal. Silakan coba lagi.",
   "ai_drafting": "✨ Sedang menyusun draf...",
+  "comment_reply_channel_reconnect_required": "Kanal ini perlu disambungkan ulang sebelum Anda dapat membalas. Sambungkan ulang untuk melanjutkan balasan.",
   "failed_to_send": "Gagal mengirim balasan",
   "reply_input": "Balas",
   "replying_as": "Membalas sebagai",

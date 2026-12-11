@@ -179,6 +179,85 @@ describe('CommentComposer', () => {
     });
   });
 
+  it('shows the message from a JSON error body instead of the raw JSON', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            statusCode: 400,
+            message: 'Post not found or missing release ID',
+            error: 'Bad Request',
+          })
+        ),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText('Post not found or missing release ID')
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText(/statusCode/)).toBeNull();
+  });
+
+  it('does not show an HTML error page as the reply error', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('<html><body>Bad gateway</body></html>'),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(screen.getByText('Failed to send reply')).toBeTruthy();
+    });
+    expect(screen.queryByText(/Bad gateway/)).toBeNull();
+  });
+
+  it('shows a reconnect prompt for a CHANNEL_AUTHORIZATION_REJECTED reply error', async () => {
+    const onReconnect = vi.fn();
+    const channel = {
+      id: 'channel-1',
+      providerIdentifier: 'slack',
+      providerConfigId: 'config-1',
+    };
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            msg: 'This channel needs to be reconnected before you can reply to comments.',
+            code: 'CHANNEL_AUTHORIZATION_REJECTED',
+          })
+        ),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        channel={channel}
+        onReconnect={onReconnect}
+      />
+    );
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText(
+          'This channel needs to be reconnected before you can reply. Reconnect to resume replies.'
+        )
+      ).toBeTruthy();
+    });
+    expect(
+      screen.queryByText(
+        'This channel needs to be reconnected before you can reply to comments.'
+      )
+    ).toBeNull();
+    fireEvent.click(screen.getByText('Reconnect'));
+    expect(onReconnect).toHaveBeenCalledWith(channel);
+  });
+
   it('calls onSubmitted on success', async () => {
     const onSubmitted = vi.fn();
     mockFetchFn.mockResolvedValueOnce({ ok: true });

@@ -6079,6 +6079,7 @@
   "ai_draft": "✨ AI 起草",
   "ai_draft_failed": "AI 起草失败，请重试。",
   "ai_drafting": "✨ 正在起草...",
+  "comment_reply_channel_reconnect_required": "在回复之前，需要重新连接此频道。重新连接以恢复回复。",
   "failed_to_send": "发送回复失败",
   "reply_input": "回复",
   "replying_as": "正在以以下身份回复：",
