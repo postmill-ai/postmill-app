@@ -24,7 +24,6 @@ export const InstagramContinue = withContinueProvider<
   InstagramSelection
 >({
   endpoint: 'pages',
-  swrKey: 'load-instagram-pages',
   titleKey: 'select_instagram_account',
   titleDefault: 'Select Instagram Account:',
   emptyStateMessages: [
