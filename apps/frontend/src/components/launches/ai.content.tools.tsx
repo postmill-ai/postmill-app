@@ -24,14 +24,14 @@ type Tab = (typeof tabs)[number];
 // (tools/codegen/collect-i18n-keys.mjs) sees them. A key map indexed by a
 // variable is invisible to the extractor and lets a missing catalog entry ship
 // as a silent English fallback.
-const tabLabel = (translate: ReturnType<typeof useT>, tab: Tab): string => {
+const tabLabel = (t: ReturnType<typeof useT>, tab: Tab): string => {
   switch (tab) {
     case 'Repurpose':
-      return translate('ai_tool_repurpose', 'Repurpose');
+      return t('ai_tool_repurpose', 'Repurpose');
     case 'Translate':
-      return translate('ai_tool_translate', 'Translate');
+      return t('ai_tool_translate', 'Translate');
     case 'A/B Variants':
-      return translate('ai_tool_ab_variants', 'A/B Variants');
+      return t('ai_tool_ab_variants', 'A/B Variants');
   }
 };
 

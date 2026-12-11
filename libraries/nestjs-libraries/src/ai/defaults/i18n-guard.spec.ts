@@ -145,4 +145,10 @@ describe('i18n guard', () => {
       ).toEqual([]);
     }
   });
+
+  it('collects the Content Tools tab label keys', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining(['ai_tool_repurpose', 'ai_tool_translate', 'ai_tool_ab_variants'])
+    );
+  });
 });
