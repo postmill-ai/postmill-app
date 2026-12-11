@@ -425,6 +425,20 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
     expect(dialogs()).toHaveLength(0);
   });
 
+  it('closes the removeLayout composer after a successful save', async () => {
+    h.state.selectedIntegrations = [];
+    h.getAllValues = [];
+    h.fetchImpl = vi.fn(async (u: string) =>
+      res(true, 200, u === '/posts/valid' ? [] : {})
+    );
+    openComposerInModal({ removeLayout: true });
+    expect(dialogs()).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+
+    await waitFor(() => expect(dialogs()).toHaveLength(0));
+  });
+
   it('closes only the save-as-template dialog after saving', async () => {
     openComposerInModal();
 
