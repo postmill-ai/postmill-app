@@ -7,6 +7,10 @@ import { SocialCommentUpdate } from '@postmill-ai/provider-kernel';
 const CONNECT_COMMAND = /^\/connect\s+(\S+)\s*$/;
 const CONNECT_TTL_MS = 5 * 60 * 1000;
 const UPDATES_LIMIT = 100;
+// A single connect poll reads at most this many pages so a long backlog cannot
+// hold the request open forever; the next poll continues from the last page.
+// Telegram keeps updates for 24 hours, so a backlog is always finite.
+const MAX_PAGES_PER_POLL = 5;
 
 interface ConnectCommand {
   word: string;
@@ -19,6 +23,37 @@ interface StagedUpdate {
   reply?: SocialCommentUpdate;
   connectClaimed?: boolean;
   replyDelivered?: boolean;
+  replyPersisted?: boolean;
+}
+
+export interface StagedRepliesBatch {
+  updates: SocialCommentUpdate[];
+  nextCursor?: string;
+}
+
+export interface UpdateReaderPollOptions {
+  /**
+   * Keep reading further pages while the current one can be acknowledged.
+   * The connect poll sets this so a `/connect` behind a backlog of updates is
+   * reached; comment sync reads exactly one page per drain.
+   */
+  drainPages?: boolean;
+  /**
+   * Persist staged replies before their page is acknowledged. The connect poll
+   * provides the comment-sync write path here: reading past a page of replies
+   * acknowledges them to Telegram, so they must be written before the poll
+   * moves on. The replies stay staged, so the next drain returns them and owns
+   * the user-visible side effects (webhook dispatch, notifications). A drain
+   * without this option stops at a page that stages replies and lets its caller
+   * persist them via `takeReplies`.
+   */
+  persistReplies?: (batch: StagedRepliesBatch) => Promise<void>;
+  /**
+   * The durable (Redis) cursor to resume from. The connect poll does not keep
+   * its own echoed cursor any more, so this is how a new process or replica
+   * picks up where the last stored drain stopped.
+   */
+  cursor?: string;
 }
 
 /**
@@ -32,11 +67,9 @@ interface StagedUpdate {
  *
  * - It drains the queue with the last acknowledged offset and stages connect
  *   messages and replies separately.
- * - It never advances the offset on its own. A candidate `nextCursor` is only
- *   produced once every staged update has been consumed (connects matched or
- *   expired, replies handed to the comment sync), and only the caller that
- *   persists comments stores it. Passing that cursor back on the next read is
- *   what acknowledges the batch to Telegram.
+ * - It only advances the offset when nothing staged in that range can be lost:
+ *   every connect is claimed or expired and every reply has been persisted
+ *   through the caller's sink (or nothing was staged at all).
  * - A cursor that has not been stored replays the same batch; comment upserts
  *   are idempotent, so retries never lose an update.
  *
@@ -54,8 +87,12 @@ export class TelegramBotUpdateReader {
   // rejected by Telegram with 409.
   private queue: Promise<unknown> = Promise.resolve();
 
-  poll(bot: TelegramBot, cursor?: string): Promise<void> {
-    const run = this.queue.then(() => this._poll(bot, cursor));
+  poll(
+    bot: TelegramBot,
+    cursor?: string,
+    options: UpdateReaderPollOptions = {}
+  ): Promise<void> {
+    const run = this.queue.then(() => this._poll(bot, cursor, options));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -95,11 +132,15 @@ export class TelegramBotUpdateReader {
    * Every reply currently staged. The items stay staged until the caller
    * persists them and its stored cursor comes back, so a failed sync replays
    * the batch instead of losing it.
+   *
+   * `undeliveredOnly` skips replies already handed to a sink so the connect
+   * poll does not re-upsert them on every page; a sink that failed still gets
+   * them because they are only marked persisted after it resolves.
    */
-  takeReplies(): { updates: SocialCommentUpdate[]; nextCursor?: string } {
+  takeReplies(undeliveredOnly = false): StagedRepliesBatch {
     const updates: SocialCommentUpdate[] = [];
     for (const item of this.pending.values()) {
-      if (item.reply) {
+      if (item.reply && (!undeliveredOnly || !item.replyPersisted)) {
         item.replyDelivered = true;
         updates.push(item.reply);
       }
@@ -113,36 +154,86 @@ export class TelegramBotUpdateReader {
     };
   }
 
-  /** The safe cursor for the next acknowledgement, once every item is claimed. */
-  candidateCursor(): string | undefined {
-    this.updateCandidateCursor();
-    return this.nextOffset !== undefined ? String(this.nextOffset) : undefined;
-  }
-
-  private async _poll(bot: TelegramBot, cursor?: string): Promise<void> {
-    const parsed = cursor ? parseInt(cursor, 10) : undefined;
-    if (parsed !== undefined && Number.isFinite(parsed)) {
-      if (this.nextOffset !== undefined && parsed >= this.nextOffset) {
-        // The caller persisted the candidate cursor: this batch is safe to
-        // acknowledge, so drop it and continue from the stored offset.
-        this.safeOffset = parsed;
-        this.clearPending();
-      } else if (this.safeOffset === undefined || parsed > this.safeOffset) {
-        // An older cursor than our candidate (the caller's persist failed):
-        // keep the staged batch and replay from the last acknowledged offset.
-        this.safeOffset = parsed;
+  /** Mark the replies returned by the last `takeReplies` as durably stored. */
+  confirmRepliesPersisted(): void {
+    for (const item of this.pending.values()) {
+      if (item.reply && item.replyDelivered) {
+        item.replyPersisted = true;
       }
     }
-
-    const updates = await bot.getUpdates({
-      offset: this.safeOffset,
-      allowed_updates: ['message', 'channel_post'],
-      limit: UPDATES_LIMIT,
-    });
-
-    this.absorb(updates || []);
-    this.expireStaleConnects();
     this.updateCandidateCursor();
+  }
+
+  private async _poll(
+    bot: TelegramBot,
+    cursor?: string,
+    options: UpdateReaderPollOptions = {}
+  ): Promise<void> {
+    this.applyCursor(cursor);
+
+    for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
+      const updates = await bot.getUpdates({
+        offset: this.safeOffset,
+        allowed_updates: ['message', 'channel_post'],
+        limit: UPDATES_LIMIT,
+      });
+      const received = updates || [];
+
+      this.absorb(received);
+      this.expireStaleConnects();
+      this.updateCandidateCursor();
+
+      // Only the connect poll pages ahead. An empty page is the end of the
+      // queue; a shorter page is the last one and can still be acknowledged
+      // for the same reason any other page can.
+      if (!options.drainPages || received.length === 0) {
+        break;
+      }
+
+      // A page that staged replies can only be acknowledged once they are
+      // persisted. A connect poll that was given a sink does that here; a
+      // caller without one stops and handles the batch itself.
+      const batch = this.takeReplies(true);
+      if (batch.updates.length > 0 && !options.persistReplies) {
+        break;
+      }
+      if (
+        options.persistReplies &&
+        (batch.updates.length > 0 || batch.nextCursor !== undefined)
+      ) {
+        await options.persistReplies(batch);
+        this.confirmRepliesPersisted();
+      }
+
+      // An unclaimed connect (or a reply without a sink) pins this page.
+      if (!this.everyStagedUpdateAcknowledged()) {
+        break;
+      }
+      if (this.nextOffset === undefined) {
+        break;
+      }
+      this.safeOffset = this.nextOffset;
+      // Deliberately keep the staged replies: the next comment drain returns
+      // them (idempotently) and stores the cursor that clears them, so a
+      // connect poll never becomes the final consumer of a reply.
+    }
+  }
+
+  private applyCursor(cursor?: string): void {
+    const parsed = cursor ? parseInt(cursor, 10) : undefined;
+    if (parsed === undefined || !Number.isFinite(parsed)) {
+      return;
+    }
+    if (this.nextOffset !== undefined && parsed >= this.nextOffset) {
+      // The caller persisted the candidate cursor: this batch is safe to
+      // acknowledge, so drop it and continue from the stored offset.
+      this.safeOffset = parsed;
+      this.clearPending();
+    } else if (this.safeOffset === undefined || parsed > this.safeOffset) {
+      // An older cursor than our candidate (the caller's persist failed):
+      // keep the staged batch and replay from the last acknowledged offset.
+      this.safeOffset = parsed;
+    }
   }
 
   private clearPending(): void {
@@ -252,6 +343,22 @@ export class TelegramBotUpdateReader {
         this.handledConnects.add(updateId);
       }
     }
+  }
+
+  /**
+   * Nothing read so far can be lost by acknowledging the page: every connect
+   * is claimed or expired and every reply has been persisted by a sink.
+   */
+  private everyStagedUpdateAcknowledged(): boolean {
+    for (const item of this.pending.values()) {
+      if (item.connect && !item.connectClaimed) {
+        return false;
+      }
+      if (item.reply && !item.replyPersisted) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private updateCandidateCursor(): void {

@@ -22,20 +22,14 @@ export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
   const [botUsername, setBotUsername] = useState('');
   const toaster = useToaster();
   async function* load() {
-    let id = '';
     while (true) {
+      // The backend owns the bot's update cursor; the dialog only asks whether
+      // its `/connect` word has been seen yet.
       const data = await (
-        await fetch(
-          `/integrations/telegram/updates?word=${word.current}${
-            id ? `&id=${id}` : ''
-          }`
-        )
+        await fetch(`/integrations/telegram/updates?word=${word.current}`)
       ).json();
       if (data?.bot?.username) {
         setBotUsername(data.bot.username);
-      }
-      if (data.lastChatId) {
-        id = data.lastChatId;
       }
       yield data;
     }

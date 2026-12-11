@@ -61,8 +61,9 @@ describe('TelegramProvider.getBotId', () => {
 
     const result = await provider.getBotId({ word: 'ab12' });
 
-    // No chatId — the connect must not complete against a private DM.
-    expect(result).toEqual({ lastChatId: 101 });
+    // No chatId — the connect must not complete against a private DM, and the
+    // response carries no cursor any more.
+    expect(result).toEqual({});
     expect(sendMessage).toHaveBeenCalledWith(
       8861130977,
       expect.stringContaining('in your channel or group')
@@ -122,13 +123,35 @@ describe('TelegramProvider shared per-bot update reader', () => {
       message_id: 201,
       text: 'reply on the post',
       date: 1700000000,
+      chat: { id: -1001234567890 },
       from: { id: 5, first_name: 'Ada', username: 'ada' },
       reply_to_message: { message_id: 42 },
     },
   };
 
-  const makeBot = (updates: unknown[]) => ({
-    getUpdates: vi.fn(async () => updates),
+  const replyUpdateWithId = (updateId: number, messageId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: messageId,
+      text: `reply ${messageId}`,
+      date: 1700000000,
+      chat: { id: -1001234567890 },
+      from: { id: 5, first_name: 'Ada', username: 'ada' },
+      reply_to_message: { message_id: 42 },
+    },
+  });
+
+  const ordinaryUpdate = (updateId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: 1000 + updateId,
+      text: `chatter ${updateId}`,
+      date: 1700000000,
+      chat: { id: -1001234567890 },
+    },
+  });
+
+  const botBasics = () => ({
     getMe: vi.fn(async () => ({ id: 42, username: 'postmill_bot' })),
     getChatMember: vi.fn(async () => ({
       status: 'administrator',
@@ -136,6 +159,40 @@ describe('TelegramProvider shared per-bot update reader', () => {
     })),
     deleteMessage: vi.fn(async () => true),
     sendMessage: vi.fn(async () => ({ message_id: 8 })),
+  });
+
+  const makeBot = (updates: unknown[]) => ({
+    getUpdates: vi.fn(async () => updates),
+    ...botBasics(),
+  });
+
+  // A fake bot that applies Bot API offset semantics: calling getUpdates with
+  // an offset confirms (deletes) everything below it, and no offset returns the
+  // oldest unconfirmed updates up to `limit`. This is what makes the backlog
+  // cases meaningful — a fake that re-serves everything cannot catch a poll
+  // that never advances.
+  const makeQueueBot = (queue: any[]) => {
+    let confirmed = 0;
+    return {
+      ...botBasics(),
+      getUpdates: vi.fn(async (params: { offset?: number; limit?: number } = {}) => {
+        if (params.offset !== undefined) {
+          confirmed = Math.max(confirmed, params.offset);
+        }
+        return queue
+          .filter((update) => update.update_id >= confirmed)
+          .slice(0, params.limit ?? 100);
+      }),
+    };
+  };
+
+  const connectAt = (updateId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: 9000 + updateId,
+      text: '/connect ab12',
+      chat: { id: -1001234567890, type: 'channel' },
+    },
   });
 
   it('a connect poll does not drop pending comment replies', async () => {
@@ -209,6 +266,128 @@ describe('TelegramProvider shared per-bot update reader', () => {
     await expect(
       provider.getBotId({ word: 'ab12' }, integration)
     ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('reaches a /connect behind a full page of channel chatter', async () => {
+    // 120 ordinary group messages fill the first page; the command is 121.
+    const queue = [
+      ...Array.from({ length: 120 }, (_, index) => ordinaryUpdate(index + 1)),
+      connectAt(121),
+    ];
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+    // It acknowledged the first page (which staged nothing it could lose) to
+    // reach the second, and stopped as soon as the command was staged.
+    expect(bot.getUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('persists replies before paging past them to reach a /connect', async () => {
+    // The first page holds replies; the command sits behind them on page two.
+    const queue: any[] = [];
+    for (let id = 1; id <= 120; id++) {
+      queue.push(
+        id === 5 || id === 50 || id === 99
+          ? replyUpdateWithId(id, 300 + id)
+          : ordinaryUpdate(id)
+      );
+    }
+    queue.push(connectAt(121));
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    const persisted: unknown[] = [];
+    let storedCursor: string | undefined;
+    const persistReplies = vi.fn(
+      async (batch: {
+        updates: any[];
+        nextCursor?: string;
+      }) => {
+        persisted.push(...batch.updates);
+        if (batch.nextCursor) {
+          storedCursor = batch.nextCursor;
+        }
+      }
+    );
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration, undefined, {
+        persistReplies,
+      })
+    ).resolves.toEqual({ chatId: -1001234567890 });
+
+    // Each reply on the acknowledged page was written before the poll moved on.
+    expect(persistReplies).toHaveBeenCalledTimes(1);
+    expect(
+      (persisted as any[]).map((u) => u.comment.platformCommentId)
+    ).toEqual(['305', '350', '399']);
+    expect((persisted as any[])[0].chatPlatformId).toBe('-1001234567890');
+    // The acknowledgement cursor covers the page those replies came from.
+    expect(storedCursor).toBe('101');
+
+    // The connect poll is never the last consumer: a later drain still returns
+    // every reply from the backlog (idempotent upserts), and only that drain
+    // stores the cursor that acknowledges them for good.
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      storedCursor,
+      { client_id: botToken } as any
+    );
+    expect(
+      drained.updates.map((u) => u.comment.platformCommentId)
+    ).toEqual(['305', '350', '399']);
+    expect(drained.nextCursor).toBe('122');
+  });
+
+  it('does not move the acknowledgement past replies it cannot persist', async () => {
+    const queue = [
+      ...Array.from({ length: 99 }, (_, index) => ordinaryUpdate(index + 1)),
+      replyUpdateWithId(100, 400),
+      connectAt(121),
+    ];
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    // No sink: the page with a reply must stay unacknowledged, so the command
+    // behind it is not reachable yet.
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
+
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+    expect(drained.updates.map((u) => u.comment.platformCommentId)).toEqual([
+      '400',
+    ]);
+    expect(drained.nextCursor).toBe('101');
+
+    // Once the drain's cursor is stored, the next connect poll resumes past
+    // the replies and finds the command.
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration, undefined, {
+        cursor: drained.nextCursor,
+        persistReplies: vi.fn(async () => undefined),
+      })
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('returns no cursor in the connect response', async () => {
+    const bot = makeBot([replyUpdate]);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
   });
 });
 

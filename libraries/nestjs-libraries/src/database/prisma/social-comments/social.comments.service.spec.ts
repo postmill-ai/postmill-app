@@ -713,7 +713,12 @@ describe('SocialCommentsService — controller-moved logic', () => {
         },
       } as any;
 
-      const makeQueuedService = (fetchCommentUpdates: any) => {
+      const makeQueuedService = (
+        fetchCommentUpdates: any,
+        webhooks: { dispatchEvent: any } = {
+          dispatchEvent: vi.fn().mockResolvedValue(undefined),
+        }
+      ) => {
         const integrationManager = {
           getSocialIntegrationUnchecked: vi
             .fn()
@@ -728,7 +733,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           integrationManager,
           { refresh: vi.fn() },
           integrationService,
-          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          webhooks,
           {},
           guardrails as any,
           { getBrand: vi.fn() } as any,
@@ -958,6 +963,86 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(mockRedisSet).not.toHaveBeenCalled();
         expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+      });
+
+      it('persists replies handed over by the connect poll before acknowledging', async () => {
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+        const queuedService = makeQueuedService(vi.fn(), webhooks);
+
+        await queuedService.persistQueuedCommentReplies(
+          'telegram',
+          [makeUpdate('-1001', '42', 'comment-connect', 'reply while connecting')],
+          '21',
+          { client_id: 'bot-token' }
+        );
+
+        // Same resolution and write path as a drain: the reply is stored before
+        // the cursor that acknowledges its page.
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org-1',
+            postId: 'post-1',
+            integrationId: 'integration-1',
+            platformCommentId: 'comment-connect',
+          })
+        );
+        expect(syncPostsService.updateCommentCount).toHaveBeenCalled();
+        expect(mockRedisSet).toHaveBeenCalledWith(
+          expect.stringContaining('comments:update-cursor:telegram:'),
+          '21',
+          'EX',
+          expect.any(Number)
+        );
+        // The next drain returns the same replies and dispatches once, so the
+        // connect-time write must not fire a duplicate notification.
+        expect(webhooks.dispatchEvent).not.toHaveBeenCalled();
+      });
+
+      it('stores cursor progress for a page with no replies', async () => {
+        const queuedService = makeQueuedService(vi.fn());
+
+        await queuedService.persistQueuedCommentReplies(
+          'telegram',
+          [],
+          '31',
+          { client_id: 'bot-token' }
+        );
+
+        expect(
+          syncRepository.getPostsByCommentQueueTargets
+        ).not.toHaveBeenCalled();
+        expect(syncRepository.upsertComment).not.toHaveBeenCalled();
+        expect(mockRedisSet).toHaveBeenCalledWith(
+          expect.stringContaining('comments:update-cursor:telegram:'),
+          '31',
+          'EX',
+          expect.any(Number)
+        );
+      });
+
+      it('reads the stored bot cursor for the connect poll', async () => {
+        mockRedisGet.mockResolvedValueOnce('41');
+        const queuedService = makeQueuedService(vi.fn());
+
+        await expect(
+          queuedService.getQueuedCommentCursor('telegram', {
+            client_id: 'bot-token',
+          } as any)
+        ).resolves.toBe('41');
+        // The key is hashed from the credential, so the token is not in Redis.
+        expect(mockRedisGet).toHaveBeenCalledWith(
+          expect.stringContaining('comments:update-cursor:telegram:')
+        );
+        expect(mockRedisGet.mock.calls[0][0]).not.toContain('bot-token');
       });
     });
   });

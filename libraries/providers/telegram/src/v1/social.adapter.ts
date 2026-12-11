@@ -22,7 +22,10 @@ import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmi
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
-import { getTelegramUpdateReader } from './update-reader';
+import {
+  getTelegramUpdateReader,
+  StagedRepliesBatch,
+} from './update-reader';
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -143,7 +146,11 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   async getBotId(
     query: { id?: number; word: string },
     integration?: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    options: {
+      cursor?: string;
+      persistReplies?: (batch: StagedRepliesBatch) => Promise<void>;
+    } = {}
   ) {
     const orgId = integration?.organizationId || '';
     const token =
@@ -152,11 +159,18 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     // `getUpdates` is a single queue per bot: reading it here with the
     // client-supplied offset used to acknowledge pending comment replies
     // without saving them. Both this connect poll and the comment drain go
-    // through the shared per-bot reader, which only advances the offset once
-    // the comment sync has persisted its batch. `query.id` is intentionally
-    // ignored — a browser-supplied id can never be an acknowledgement cursor.
+    // through the shared per-bot reader, which only advances the offset past
+    // updates it cannot lose. `query.id` is intentionally ignored — a
+    // browser-supplied id can never be an acknowledgement cursor.
+    //
+    // The connect poll pages past a backlog (so a `/connect` behind a full
+    // page of channel chatter is still reached) and hands replies to the
+    // comment-sync sink before acknowledging them.
     const reader = getTelegramUpdateReader(token);
-    await reader.poll(bot);
+    await reader.poll(bot, options.cursor, {
+      drainPages: true,
+      persistReplies: options.persistReplies,
+    });
     const match = reader.takeConnect(query.word);
     // get correct chatId based on the channel type
     const chatId = match?.message?.chat?.id || match?.channel_post?.chat?.id;
@@ -177,8 +191,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         reader.releaseConnect(match.update_id);
         throw err;
       }
-      const cursor = reader.candidateCursor();
-      return cursor ? { lastChatId: Number(cursor) } : {};
+      // Keep polling: the command in a DM is not a channel to connect.
+      return {};
     }
 
     // prevents the code from running while chatId is still undefined to avoid the error 'ETELEGRAM: 400 Bad Request: chat_id is empty'. the code would still work eventually but console spam is not pretty
@@ -218,14 +232,9 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       }
     }
 
-    // `lastChatId` is kept for older clients, which send it back as `id`; the
-    // adapter no longer treats it as an acknowledgement cursor.
-    const cursor = chatId ? undefined : reader.candidateCursor();
-    return chatId
-      ? { chatId }
-      : cursor
-      ? { lastChatId: Number(cursor) }
-      : {};
+    // No chat yet: the dialog keeps polling. There is deliberately no cursor
+    // in the response — advancement is owned by the reader (see update-reader).
+    return chatId ? { chatId } : {};
   }
 
   private processMedia(mediaFiles: PostDetails['media']) {
