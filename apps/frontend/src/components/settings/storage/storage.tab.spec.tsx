@@ -59,9 +59,9 @@ vi.mock('@postmill-ai/frontend/components/settings/storage/audit.tab', () => ({
 }));
 
 // storage.tab reads the kernel provider catalog to surface version status;
-// mock it to an empty catalog (mirrors shortlinks/vpn specs).
+// tests set `mockCatalog` per case (mirrors shortlinks/vpn specs).
 vi.mock('@postmill-ai/frontend/components/settings/shared/use-provider-catalog', () => ({
-  useProviderCatalog: () => ({ data: [] }),
+  useProviderCatalog: () => ({ data: mockCatalog }),
 }));
 
 type MockProvider = {
@@ -94,6 +94,7 @@ let mockProviders: MockProvider[] = [];
 let mockUsage: MockUsage = { providers: [] };
 let mockQuotaStatus: MockQuotaStatus = null;
 let mockUsageBreakdown: MockUsageBreakdown = null;
+let mockCatalog: Array<Record<string, unknown>> = [];
 
 const mockFetchFn = vi.fn(async (url: string) => {
   if (url === '/settings/storage') {
@@ -141,6 +142,7 @@ beforeEach(() => {
   mockUsage = { providers: [] };
   mockQuotaStatus = null;
   mockUsageBreakdown = null;
+  mockCatalog = [];
 });
 
 function renderWithSWR(ui: React.ReactElement) {
@@ -206,6 +208,32 @@ describe('StorageTab', () => {
       // Rows are clickable instead — no Edit/Configure affordances anywhere.
       expect(screen.queryByText('Configure')).toBeNull();
       expect(screen.queryByText('Edit')).toBeNull();
+    });
+
+    it('shows the catalog sunset date on a deprecated provider banner', async () => {
+      mockProviders = [localProvider, s3Provider];
+      mockCatalog = [
+        {
+          domain: 'storage',
+          providerId: 's3',
+          version: 'v1',
+          displayName: 'AWS S3',
+          status: 'deprecated',
+          sunsetAt: '2027-01-01T00:00:00.000Z',
+        },
+      ];
+
+      const { StorageTab } = await import('./storage.tab');
+      renderWithSWR(<StorageTab />);
+
+      await waitFor(() => {
+        expect(screen.getByText('AWS S3 Provider')).toBeDefined();
+      });
+
+      // Both the configured S3 instance and its template row are pinned to v1,
+      // so each renders the dated deprecation banner — not the generic one.
+      expect(screen.getAllByText(/will be retired on/).length).toBe(2);
+      expect(screen.queryByText(/Version v1 is deprecated\./)).toBeNull();
     });
 
     it('opens the edit modal when a configured instance row is clicked', async () => {
