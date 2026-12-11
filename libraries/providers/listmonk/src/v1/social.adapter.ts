@@ -397,7 +397,7 @@ export class ListmonkProvider extends SocialAbstract implements SocialProvider {
           throw this.listmonkWriteError(
             started.status,
             failed,
-            'Listmonk could not start the campaign'
+            'Your campaign was created but could not be started. Start it from Listmonk'
           );
         }
         return started;
