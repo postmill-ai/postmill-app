@@ -118,6 +118,18 @@ describe('CreatePostPage', () => {
     );
   });
 
+  it('shows malformed content encoding literally instead of crashing', () => {
+    h.params = { content: '50% off' };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: '50% off', id: 'new' },
+    ]);
+  });
+
   it('passes the calendar instant, brand, and explicit zone to the composer', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     h.params = {

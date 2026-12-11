@@ -10,6 +10,17 @@ import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guid
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 
+// useSearchParams() already decodes the URL once. Handoff callers encode their
+// content an extra time, so decode it here — but a crafted/truncated link can
+// still contain a lone percent escape, which must not crash the page.
+function decodeContentParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export default function CreatePostPage() {
   const fetch = useFetch();
   const router = useRouter();
@@ -51,7 +62,7 @@ export default function CreatePostPage() {
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
   const onlyValues = contentParam
-    ? [{ content: decodeURIComponent(contentParam), id: 'new' }]
+    ? [{ content: decodeContentParam(contentParam), id: 'new' }]
     : undefined;
 
   const handleLoadDraft = useCallback(
