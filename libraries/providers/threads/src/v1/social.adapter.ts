@@ -820,7 +820,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
           username: reply.username,
         },
         content: reply.text || '',
-        createdAt: reply.timestamp || new Date().toISOString(),
+        createdAt: reply.timestamp || '',
         likeCount: reply.like_count,
         replyCount: reply.replies?.data?.length,
         raw: reply,

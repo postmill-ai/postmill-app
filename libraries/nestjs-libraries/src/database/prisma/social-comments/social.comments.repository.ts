@@ -233,7 +233,11 @@ export class SocialCommentsRepository {
     replyCount?: number;
     likedByMe?: boolean;
     isOwn?: boolean;
-    platformCreatedAt: Date;
+    // Optional on purpose: the provider may not return a usable timestamp ('' or
+    // missing). On update, an absent value must leave the stored one untouched so
+    // a provider that never returns a time isn't re-stamped with "now" on every
+    // sync. On create it still needs a value, so fall back to the current time.
+    platformCreatedAt?: Date;
     raw?: string;
   }) {
     return this._socialComment.model.socialComment.upsert({
@@ -245,6 +249,7 @@ export class SocialCommentsRepository {
       },
       create: {
         ...data,
+        platformCreatedAt: data.platformCreatedAt ?? new Date(),
         likeCount: data.likeCount ?? 0,
         replyCount: data.replyCount ?? 0,
         likedByMe: data.likedByMe ?? false,
@@ -260,6 +265,9 @@ export class SocialCommentsRepository {
         authorUsername: data.authorUsername,
         authorPicture: data.authorPicture,
         content: data.content,
+        ...(data.platformCreatedAt !== undefined
+          ? { platformCreatedAt: data.platformCreatedAt }
+          : {}),
         ...(data.likeCount !== undefined ? { likeCount: data.likeCount } : {}),
         ...(data.replyCount !== undefined ? { replyCount: data.replyCount } : {}),
         ...(data.likedByMe !== undefined ? { likedByMe: data.likedByMe } : {}),

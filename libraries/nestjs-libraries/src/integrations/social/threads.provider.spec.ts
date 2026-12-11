@@ -91,6 +91,15 @@ describe('Threads - comment capabilities', () => {
       expect(result.comments).toEqual([]);
     });
 
+    it('returns an empty createdAt when a reply has no timestamp', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        data: [{ id: 'reply-1', text: 'Hi', username: 'follower' }],
+      }));
+      const result = await provider.fetchComments('user-1', 'tok', 'thread-1', undefined, mockIntegration);
+      // Sync keeps the stored time for '' instead of re-stamping it with "now".
+      expect(result.comments[0].createdAt).toBe('');
+    });
+
     it('propagates API errors instead of returning an authoritative empty result', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
       await expect(
