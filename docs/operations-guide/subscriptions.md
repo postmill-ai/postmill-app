@@ -346,7 +346,9 @@ with the backend's `ENCRYPTION_KEY` (or `JWT_SECRET` when `ENCRYPTION_KEY` is un
 under any other key is rejected. `CodesService.generateCodes(encryptedSeed)` mints a batch, but no
 route or CLI command calls it: it decrypts the seed and emits
 `AuthService.fixedEncryption('<seed>:<index>')` for indexes 0–9,999, one per line. A code can only be
-used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse.
+used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse and in
+`RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
+the redeeming org (or its owner user) cannot free the code for a second redemption.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 

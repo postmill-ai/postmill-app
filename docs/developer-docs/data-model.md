@@ -191,7 +191,8 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
-| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` |
+| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` (cascade) |
+| `RedeemedLifetimeCode` | Permanent tombstone of every lifetime code ever redeemed; has no organization link, so it survives org deletion | Unique on `code` |
 
 ---
 
