@@ -392,4 +392,20 @@ describe('DiscordProvider.fetchComments', () => {
       provider.fetchComments('channel-1', 'token', postId, undefined, integration, client)
     ).rejects.toThrow('boom');
   });
+
+  it.each<[string, string | undefined, unknown]>([
+    ['channel', undefined, { message: 'unexpected' }],
+    ['thread', 'thread-1', { message: 'unexpected' }],
+    ['channel', undefined, null],
+  ])('rejects a malformed %s messages page', async (_source, threadId, payload) => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (isPostUrl(url)) return postResponse(threadId);
+      return { json: async () => payload };
+    });
+
+    await expect(
+      provider.fetchComments('channel-1', 'token', postId, undefined, integration, client)
+    ).rejects.toThrow(/malformed/);
+  });
 });

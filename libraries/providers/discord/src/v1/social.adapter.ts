@@ -634,8 +634,13 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         threadPages++;
         let url = `https://discord.com/api/channels/${threadId}/messages?limit=${limit}`;
         if (threadBefore) url += `&before=${threadBefore}`;
-        const page = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
-        const messages = Array.isArray(page) ? page : [];
+        const page: unknown = await (await this.fetch(url, { headers })).json();
+        // A non-list 200 is a malformed response, not an empty page: treating
+        // it as exhaustion would let a complete sweep soft-delete comments.
+        if (!Array.isArray(page)) {
+          throw new Error('Discord returned a malformed thread messages page');
+        }
+        const messages = page as any[];
         if (!messages.length) {
           threadExhausted = true;
           threadBefore = null;
@@ -667,8 +672,13 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         const after = channelAfter || postId;
         const url = `https://discord.com/api/channels/${id}/messages?limit=${limit}&after=${after}`;
         channelPages++;
-        const page = ((await (await this.fetch(url, { headers })).json()) || []) as any[];
-        const messages = Array.isArray(page) ? [...page] : [];
+        const page: unknown = await (await this.fetch(url, { headers })).json();
+        // A non-list 200 is a malformed response, not an empty page: treating
+        // it as exhaustion would let a complete sweep soft-delete comments.
+        if (!Array.isArray(page)) {
+          throw new Error('Discord returned a malformed channel messages page');
+        }
+        const messages = [...page] as any[];
         messages.sort((a: any, b: any) => this.compareSnowflakes(a?.id, b?.id) ?? 0);
 
         let reachedPost = false;
