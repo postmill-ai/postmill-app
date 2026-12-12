@@ -18,6 +18,7 @@ import {
   resolveStoredArtifactType,
   DetectedFileType,
   detectTextDocument,
+  STORED_ARTIFACT_ALLOWED_MIME,
   UploadValidationError,
 } from '@postmill-ai/provider-kernel';
 
@@ -425,6 +426,12 @@ export class MediaLockerStorage implements StorageCapability {
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
     const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
+    // Same stored-artifact invariant as S3StorageBase.writeBuffer: never persist
+    // or presign an active/unrecognized type (e.g. text/html from a malicious
+    // artifact URL).
+    if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
+      throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
+    }
     const id = randomBytes(8).toString('hex');
     const key = `${id}.${ext}`;
 
