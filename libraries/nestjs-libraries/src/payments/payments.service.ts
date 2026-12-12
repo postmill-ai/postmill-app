@@ -748,8 +748,12 @@ export class PaymentsService {
         // Vendor events are unordered snapshots. An update for an old
         // subscription that lands after the org resubscribed must not overwrite
         // the live row (that would also resurrect its stale pending downgrade).
+        // Only a row this provider bills can be replaced: an update over a
+        // manual (admin-granted) or lifetime row is the checkout that supersedes
+        // it, and may arrive before its `created` event.
         if (
           event.type === 'subscription.updated' &&
+          dbSub?.provider === providerId &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
           this._warnStaleSubscriptionEvent(
