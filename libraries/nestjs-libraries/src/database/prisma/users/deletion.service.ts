@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
@@ -19,6 +20,10 @@ import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audi
  * explicit child→parent `deleteMany` teardown that is deterministic and FK-safe, and
  * delete the (now childless) organization row last. The cascades remain as
  * defense-in-depth for any table this list might miss.
+ *
+ * Spooled organization-portability archives live outside PostgreSQL. Their files
+ * are removed only after the row deletion commits, so a cascade or rollback can
+ * never leave an archive without a job row pointing at its expiry.
  */
 @Injectable()
 export class DeletionService {
@@ -37,6 +42,27 @@ export class DeletionService {
   ) {}
 
   /**
+   * Remove spooled organization portability archives after their job rows are
+   * gone. The files are outside PostgreSQL, so deleting the row (or letting the
+   * Organization/User cascade remove it) does not remove the archive. Called only
+   * after a successful transaction: if the delete rolls back, the job rows and
+   * their archives must stay together.
+   */
+  private _removeSpoolArchives(paths: Array<string | null | undefined>): void {
+    for (const spoolPath of new Set(
+      paths.filter((value): value is string => !!value)
+    )) {
+      try {
+        rmSync(spoolPath, { force: true });
+      } catch (error) {
+        this._logger.warn(
+          `Failed to delete organization portability archive: ${(error as Error)?.message}`
+        );
+      }
+    }
+  }
+
+  /**
    * Delete an organization and every owned child in one transaction.
    * Returns the org id on success.
    */
@@ -44,10 +70,20 @@ export class DeletionService {
     orgId: string,
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
+    const spoolPaths: Array<string | null> = [];
     await this._prisma.$transaction(async (tx) => {
+      // Read the private spool paths before the job rows are removed. The
+      // organization delete below cascades those rows; their ZIPs live on disk
+      // and would otherwise become unreachable and never expire.
+      const jobs = await tx.orgPortabilityJob.findMany({
+        where: { organizationId: orgId },
+        select: { spoolPath: true },
+      });
+      spoolPaths.push(...jobs.map((job) => job.spoolPath));
       await this._teardownOrg(tx, orgId);
       await tx.organization.delete({ where: { id: orgId } });
     }, DeletionService.TX_OPTIONS);
+    this._removeSpoolArchives(spoolPaths);
 
     // Audit is best-effort and written AFTER the transaction (the org's own
     // AuditLog rows were just deleted; this row records the erasure itself).
@@ -85,7 +121,18 @@ export class DeletionService {
     }
 
     // 2. Remove the user and their remaining personal rows in one transaction.
+    const spoolPaths: Array<string | null> = [];
     await this._prisma.$transaction(async (tx) => {
+      // Portability jobs owned by the user but still attached to a shared org
+      // would cascade with the user row and strand their archives. Read the
+      // paths and remove the rows explicitly before the user delete.
+      const jobs = await tx.orgPortabilityJob.findMany({
+        where: { ownerId: userId },
+        select: { spoolPath: true },
+      });
+      spoolPaths.push(...jobs.map((job) => job.spoolPath));
+      await tx.orgPortabilityJob.deleteMany({ where: { ownerId: userId } });
+
       // Required-FK rows that would block the user delete (no cascade).
       // (DesignTemplate has no creator FK — nothing to delete there.
       //  DesignVersion.createdById is SetNull: versions this user saved on a
@@ -117,6 +164,7 @@ export class DeletionService {
       // .createdById are plain scalars with no FK — left as dangling ids.
       await tx.user.delete({ where: { id: userId } });
     }, DeletionService.TX_OPTIONS);
+    this._removeSpoolArchives(spoolPaths);
 
     this._logger.log(`Deleted user ${userId} and owned data`);
     return { id: userId };
@@ -205,6 +253,9 @@ export class DeletionService {
     await tx.sets.deleteMany({ where: org });
     await tx.usedCodes.deleteMany({ where: { orgId } });
     await tx.credits.deleteMany({ where: org });
+
+    // --- Organization portability jobs (spool archives removed after commit)
+    await tx.orgPortabilityJob.deleteMany({ where: org });
 
     // --- AI Designer sessions (messages cascade from the session)
     await tx.aiDesignerSession.deleteMany({ where: org });
