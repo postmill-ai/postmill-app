@@ -12,6 +12,7 @@ import {
   PaymentsPlanChangeResult,
   PaymentsPlanPrice,
   PaymentsPublicConfig,
+  PaymentsSubscriptionStatus,
   PaymentsTier,
   PaymentsUnsupportedOperationError,
   PaymentsWebhookInput,
@@ -674,6 +675,23 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         if (!subId) {
           return [];
         }
+        // A sale is not a subscription snapshot: PayPal may deliver it late,
+        // after a newer failure/suspension. Read the live subscription instead
+        // of asserting `active`, otherwise the orchestrator clears a fresh
+        // grace window and applies a stale pending tier on an unpaid account.
+        // A gone subscription (404) is authoritative too — never `active`. Any
+        // other lookup failure propagates so the webhook answers 500 and
+        // PayPal redelivers rather than us recording a false recovery.
+        let subscriptionStatus: PaymentsSubscriptionStatus;
+        try {
+          const live = await this._api<PaypalSubscription>('GET', `/v1/billing/subscriptions/${subId}`);
+          subscriptionStatus = this._toStatus(live.status);
+        } catch (err) {
+          if ((err as PaypalApiError)?.status !== 404) {
+            throw err;
+          }
+          subscriptionStatus = 'canceled';
+        }
         // No amount ⇒ omit it: the orchestrator then skips conversion tracking
         // rather than recording a $0 purchase.
         const total = Number(resource.amount?.total);
@@ -687,7 +705,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
             currency: (resource.amount?.currency || 'USD').toLowerCase(),
             isAddon: false,
             providerSubscriptionRef: subId,
-            subscriptionStatus: 'active',
+            subscriptionStatus,
           },
         ];
       }

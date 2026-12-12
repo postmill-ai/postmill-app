@@ -812,7 +812,12 @@ export class PaymentsService {
         if (event.isAddon) {
           return { ok: true };
         }
-        if (event.subscriptionStatus === 'active' || event.subscriptionStatus === 'trialing') {
+        // A payment only proves the charge, not the subscription's current
+        // state: vendors can deliver a sale late, after a newer suspension.
+        // Recover or apply a deferred tier only when the adapter says the
+        // subscription is live at payment time.
+        const recovered = event.subscriptionStatus === 'active' || event.subscriptionStatus === 'trialing';
+        if (recovered) {
           await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
         }
         const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
@@ -828,8 +833,9 @@ export class PaymentsService {
           }
         }
         // Apply a scheduled downgrade now that the period has been paid for and
-        // the new price is in effect.
-        if (org && dbSub?.pendingTier) {
+        // the new price is in effect — never from a stale sale processed after
+        // a suspension.
+        if (recovered && org && dbSub?.pendingTier) {
           await this._subscriptionService.modifySubscriptionByOrg(
             org.id,
             pricing[dbSub.pendingTier].channel,
