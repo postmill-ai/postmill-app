@@ -36,6 +36,9 @@ const MIME_MAP: Record<string, string> = {
   '.ogg': 'audio/ogg',
   '.flac': 'audio/flac',
   '.aac': 'audio/aac',
+  // Keep in lockstep with the accepted upload MIME list: file-type sniffs M4A
+  // as audio/x-m4a, and storage normalizes the stored object to a `.m4a` name.
+  '.m4a': 'audio/x-m4a',
   '.pdf': 'application/pdf',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -45,7 +48,9 @@ const MIME_MAP: Record<string, string> = {
   '.tar': 'application/x-tar',
   '.gz': 'application/gzip',
   '.txt': 'text/plain',
+  '.md': 'text/markdown',
   '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
 };
 
@@ -138,9 +143,13 @@ export class FileRepository {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      // MIME detected from the uploaded bytes (upload endpoints). Preferred
+      // over the extension map so a normalized storage filename cannot
+      // downgrade a known type to application/octet-stream.
+      mimeType?: string;
     }
   ) {
-    const mimeType = mimeFromName(fileName);
+    const mimeType = options?.mimeType || mimeFromName(fileName);
     const fileType = mediaCategoryFromMime(mimeType);
     const meta: Record<string, unknown> = {
       mimeType,

@@ -160,6 +160,7 @@ export class FilesController {
             ...(body.sourceDesignName
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
+            mimeType: uploadedFile.mimetype || file?.mimetype,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -232,6 +233,7 @@ export class FilesController {
           outputId: body.outputId,
           formatId: body.formatId,
           pageNumber: body.pageNumber,
+          mimeType: getFile.mimetype || file?.mimetype,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);

@@ -163,6 +163,35 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
+  it.each([
+    ['voice.m4a', 'audio/x-m4a', 'audio'],
+    ['notes.md', 'text/markdown', 'document'],
+    ['table.tsv', 'text/tab-separated-values', 'document'],
+  ])('classifies an uploaded %s as %s', async (name, mimeType, type) => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile('org-1', name, 'https://cdn.example.com/file', name, undefined, 100);
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe(type);
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType }));
+  });
+
+  it('prefers the detected MIME over an extensionless storage filename', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', '3f2a9c.m4a', 'https://cdn.example.com/file', 'voice.m4a', undefined, 100,
+      { mimeType: 'audio/x-m4a' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe('audio');
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType: 'audio/x-m4a' }));
+  });
+
   it('stores generated-media metadata as a JSON object', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'file-2' });
