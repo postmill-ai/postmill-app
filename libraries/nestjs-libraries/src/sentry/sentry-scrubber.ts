@@ -3,7 +3,7 @@
 // event.request.headers. Match on a lowercased copy so every casing is covered.
 const SENSITIVE_FIELDS = new Set([
   'Authorization', 'auth', 'cookie', 'showorg', 'impersonate',
-  'apiKey', 'api_key', 'pos_', 'pca_', 'pcs_', 'pm_', 'posf_',
+  'apiKey', 'api_key',
   'password', 'secret', 'accessToken', 'access_token',
   'refreshToken', 'refresh_token', 'token', 'id_token', 'code_verifier',
 ].map((field) => field.toLowerCase()));
@@ -12,16 +12,6 @@ const REDACTED = '[REDACTED]';
 
 const isSensitiveField = (field: string): boolean =>
   SENSITIVE_FIELDS.has(field.toLowerCase());
-
-function scrubValue(value: unknown): unknown {
-  if (typeof value === 'string') {
-    const normalized = value.toLowerCase();
-    for (const prefix of SENSITIVE_FIELDS) {
-      if (normalized.startsWith(prefix + ':') || normalized.startsWith(prefix + '=')) return REDACTED;
-    }
-  }
-  return value;
-}
 
 function scrubHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
   if (!headers) return headers;
