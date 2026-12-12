@@ -414,9 +414,10 @@ export class AnalyticsActivity {
 
   // ── Weekly "your week in numbers" summary (6.9) ──
   // Composes this-week-vs-last-week FLOW-metric totals from two non-overlapping
-  // 7-day windows of channel snapshots (grouped/summed here — never through
-  // AnalyticsService), plus a top post, the best channel, and a one-line anomaly
-  // recap, then fires the weekly `analytics`-category digest notification. Only
+  // 7-day windows of complete days of channel snapshots (grouped/summed here —
+  // never through AnalyticsService), plus a top post, the best channel, and a
+  // one-line anomaly recap, then fires the weekly `analytics`-category digest
+  // notification. Only
   // reads existing repo methods. Non-fatal: never throws, so it can ride the
   // daily sweep as a swallowed step.
   async buildWeeklySummary(
@@ -431,11 +432,16 @@ export class AnalyticsActivity {
         integrations.map((i) => [i.id, i.name || 'a channel'])
       );
 
-      // Two non-overlapping 7-day windows: the trailing week vs the week before.
-      const thisFrom = dayjs().subtract(6, 'day').startOf('day').toDate();
-      const thisTo = dayjs().endOf('day').toDate();
-      const lastFrom = dayjs().subtract(13, 'day').startOf('day').toDate();
-      const lastTo = dayjs().subtract(7, 'day').endOf('day').toDate();
+      // Two non-overlapping 7-day windows of COMPLETE days: the week ending
+      // yesterday vs the week before it. This runs during the 02:00 UTC sweep,
+      // when today's provider data is only a ~2-hour partial day. Ending the
+      // window at `endOf('day')` today would compare that partial day against a
+      // full prior weekday and can fabricate a week-over-week decline even when
+      // completed-day activity is flat. Yesterday is the newest complete day.
+      const thisFrom = dayjs().subtract(7, 'day').startOf('day').toDate();
+      const thisTo = dayjs().subtract(1, 'day').endOf('day').toDate();
+      const lastFrom = dayjs().subtract(14, 'day').startOf('day').toDate();
+      const lastTo = dayjs().subtract(8, 'day').endOf('day').toDate();
 
       const [thisWeekRows, lastWeekRows] = await Promise.all([
         this._analyticsService.getSnapshots(
@@ -540,8 +546,14 @@ export class AnalyticsActivity {
         const anomalies = await this._analyticsService.listAnomalies(orgId, {
           limit: 5,
         });
+        // The daily sweep flags each day's alerts on the previous complete day,
+        // so the alert raised on this window's first day (last Monday) is about
+        // the Sunday before it and was already counted in last week's digest.
+        // Start the recap after that sweep so a shift in the window does not
+        // double-count it.
+        const flaggedFrom = dayjs(thisFrom).add(1, 'day');
         const weekAnoms = anomalies.filter((a: any) =>
-          dayjs(a.createdAt).isAfter(dayjs(thisFrom))
+          dayjs(a.createdAt).isAfter(flaggedFrom)
         );
         if (weekAnoms.length > 0) {
           anomalyRecap = `${weekAnoms.length} analytics alert${
