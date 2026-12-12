@@ -10,6 +10,7 @@ import {
   getOwnerRoleIdInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -316,6 +317,27 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
+        // Serialise admission with account deletion, which erases a sole-member
+        // organization only while this lock is held. Without it, a membership
+        // can commit after the deletion's sole-member scan and then be torn down
+        // together with the organization.
+        await lockOrganizationForMembership(tx, orgId);
+
+        // The organization may have been erased while this acceptance waited for
+        // the lock. Treat that as a skipped join rather than inserting a
+        // membership that can no longer reference the organization.
+        const organization = await tx.organization.findFirst({
+          where: { id: orgId },
+          select: { id: true },
+        });
+        if (!organization) {
+          Logger.warn(
+            `addUserToOrg: org=${orgId} no longer exists (user=${userId})`,
+            OrganizationRepository.name
+          );
+          return false;
+        }
+
         const existingMembership = await tx.userOrganization.findUnique({
           where: {
             userId_organizationId: { userId, organizationId: orgId },
@@ -374,6 +396,11 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
+      // Same admission lock as addUserToOrg: a new invited account must not
+      // commit a membership into an organization that account deletion is
+      // erasing as its sole-member organization.
+      await lockOrganizationForMembership(tx, invite.orgId);
+
       const inviteConsumed = await tx.user.findFirst({
         where: { inviteId: invite.id },
         select: { id: true },
@@ -559,12 +586,17 @@ export class OrganizationRepository {
       });
       createdUserId = user.id;
 
-      await this._userOrg.model.userOrganization.create({
-        data: {
-          userId: user.id,
-          organizationId: orgId,
-          roleId: appRole?.id,
-        },
+      // Hold the same per-organization lock as invite acceptance so an admin
+      // cannot add a member while account deletion is erasing the organization.
+      await this._transaction.model.$transaction(async (tx) => {
+        await lockOrganizationForMembership(tx, orgId);
+        await tx.userOrganization.create({
+          data: {
+            userId: user.id,
+            organizationId: orgId,
+            roleId: appRole?.id,
+          },
+        });
       });
 
       return { id: user.id, email: user.email, role: appRole?.key ?? roleKey };

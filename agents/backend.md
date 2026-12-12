@@ -110,6 +110,8 @@ A valid invite creates the user/profile and invited-org membership in one transa
 
 A user with no active membership keeps their session and receives `403 NO_WORKSPACE`; the frontend renders `/no-workspace` instead of a logout loop. Only `/user/organizations`, `/user/join-org`, and `/user/logout` bypass that rejection so the user can inspect memberships, accept a new invite, or sign out. No personal org is created automatically when the last membership is removed.
 
+Invite acceptance takes the per-organization membership advisory lock before creating the membership, and account deletion takes the same lock and re-checks the sole-member condition before tearing an organization down. A membership committed after the deletion's candidate scan therefore survives with its organization; a join that arrives after erasure skips instead of inserting into a deleted organization. See `organization-lock.ts` and `DeletionService._deleteOrganizationIfSoleMember`. An organization kept that way is shared from then on: the deletion requires another enabled Owner of it (409 otherwise), like any shared organization.
+
 ---
 
 ## Organization portability
