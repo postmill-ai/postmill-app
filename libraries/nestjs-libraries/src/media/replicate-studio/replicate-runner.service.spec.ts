@@ -7,6 +7,11 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (url: string, init?: RequestInit) => mockSafeFetch(url, init),
 }));
 
+const { mockResolveClipsToFiles } = vi.hoisted(() => ({
+  mockResolveClipsToFiles: vi.fn(),
+}));
+vi.mock('./video-merge', () => ({ resolveClipsToFiles: mockResolveClipsToFiles }));
+
 import { ReplicateRunnerService } from './replicate-runner.service';
 import { ReplicateCatalogService } from './replicate-catalog.service';
 
@@ -672,6 +677,43 @@ describe('ReplicateRunnerService', () => {
           mime: 'video/mp4',
         },
       });
+    });
+  });
+
+  describe('runMerge', () => {
+    beforeEach(() => {
+      mockResolveClipsToFiles.mockReset();
+      mockResolveClipsToFiles.mockResolvedValue([]);
+    });
+
+    it('passes the File folder through so the clip reads from its own storage provider', async () => {
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-1' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-1')).resolves.toEqual({
+        path: 'uploads/file.png',
+        folderId: 'folder-1',
+      });
+    });
+
+    it('keeps org ownership checks when resolving a File', async () => {
+      mockFileService.getFileById.mockResolvedValue({
+        id: 'file-2',
+        path: 'uploads/other.png',
+        folderId: 'folder-2',
+        organizationId: 'org-other',
+      });
+
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-2' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-2')).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });
