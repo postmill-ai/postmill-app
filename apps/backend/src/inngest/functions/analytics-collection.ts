@@ -1,3 +1,4 @@
+import { referenceFunction } from 'inngest';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import {
   analyticsSyncIntegrationEvent,
@@ -15,6 +16,16 @@ import utc from 'dayjs/plugin/utc';
 dayjs.extend(utc);
 
 const INTEGRATION_DAYS_BACK = 7;
+
+// KAN-1148: the per-org handler runs one child execution per channel through
+// `step.invoke` rather than fire-and-forget `step.sendEvent`, so it can join on
+// every channel write before running the anomaly detector, rollup/prune,
+// `analytics.snapshot_complete` webhook and weekly summary. `referenceFunction`
+// keeps the factory decoupled from `createAnalyticsSyncIntegration` (the child
+// is registered independently in `functions/index.ts`).
+const analyticsSyncIntegrationFn = referenceFunction({
+  functionId: 'analytics-sync-integration',
+});
 
 // The cron only fans out one `analytics/sync-org` event per org; the per-org work runs in
 // `analytics-sync-org` (below) with its own concurrency cap. A slow org never blocks the rest
@@ -55,9 +66,10 @@ export const createAnalyticsCollection = (
   );
 
 // Per-org analytics sync, triggered by the cron's fan-out. `concurrency` bounds how many orgs
-// sync at once. Each operation is its OWN step.run, so on a retry/resume the already-completed
-// steps are skipped; the four side-effect steps swallow errors so one failing side-effect can't
-// fail the org. Mirrors `createCommentsSyncOrg`.
+// sync at once. Each operation is its OWN step.run (channel collections are parallel
+// `step.invoke` children), so on a retry/resume the already-completed steps are skipped; the
+// side-effect steps swallow errors so one failing side-effect can't fail the org. Mirrors
+// `createCommentsSyncOrg`.
 export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
   inngest.createFunction(
     {
@@ -68,21 +80,29 @@ export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
     async ({ step, event }) => {
       const { organizationId } = event.data;
 
-      // I-02: fan out one durable event per integration so a slow/failing channel
-      // never blocks the rest of the org's snapshot sweep.
+      // I-02: one durable child execution per integration. The invocations run
+      // in parallel (bounded by `analytics-sync-integration`'s own concurrency),
+      // so a slow/failing channel still can't block another channel — but unlike
+      // the old fire-and-forget `step.sendEvent` fan-out, the parent now joins on
+      // every invocation before running anything that reads channel snapshots.
       const integrations = await step.run(
         'list-channel-snapshot-integrations',
         () => analyticsActivity.getChannelSnapshotIntegrationIds(organizationId)
       );
       if (integrations.length > 0) {
-        const today = dayjs.utc().format('YYYY-MM-DD');
-        await step.sendEvent(
-          'fan-out-channel-snapshots',
-          integrations.map((integration) => ({
-            name: 'analytics/sync-integration' as const,
-            data: integration as any,
-            id: `analytics:channel:${organizationId}:${integration.id}:${today}`,
-          }))
+        // KAN-1148: `snapshot_complete` consumers, anomaly detection, the
+        // rollup/prune pass and the Monday summary all read channel snapshots,
+        // so they must only run once every channel write for this sweep has
+        // settled. `allSettled` keeps a single failed channel (already retried by
+        // the child) from failing the whole org or suppressing the other
+        // channels' dependent work; its own failure is recorded on the child run.
+        await Promise.allSettled(
+          integrations.map((integration) =>
+            step.invoke(`sync-channel-${integration.id}`, {
+              function: analyticsSyncIntegrationFn,
+              data: integration as any,
+            })
+          )
         );
       }
       // I-04: checkpoint each post-snapshot page in its own durable step so a
@@ -143,9 +163,10 @@ export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
     }
   );
 
-// Per-integration channel snapshot, triggered by the per-org fan-out. Each
-// integration gets its own durable execution with an idempotency key so retries
-// are scoped to the failing channel (I-02).
+// Per-integration channel snapshot, invoked by the per-org handler (the event
+// trigger remains for manually emitted/legacy runs). Each integration gets its
+// own durable execution, so retries are scoped to the failing channel (I-02),
+// while the parent joins on it before reading channel snapshots (KAN-1148).
 export const createAnalyticsSyncIntegration = (
   analyticsActivity: AnalyticsActivity
 ) =>
