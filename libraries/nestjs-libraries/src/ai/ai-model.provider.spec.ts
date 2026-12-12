@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
-import { BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { BudgetExceeded, CapabilityNotAvailable, GuardrailViolation } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
@@ -105,6 +105,16 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
     getSettings = vi.fn().mockResolvedValue(mockSettings);
     refreshCache = vi.fn();
   },
+}));
+
+// The embedding-model lookup reuses the shared 24h catalog cache when running
+// against Redis. Tests must exercise the fetcher each time (no cross-test cache).
+vi.mock('./defaults/defaults-cache', () => ({
+  getOrCacheModelList: vi.fn(
+    (_domain: string, _providerId: string, _version: string, _creds: any, fetcher: () => Promise<any>) =>
+      fetcher(),
+  ),
+  bustDefaultsCatalogCache: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/telemetry.service', () => ({
@@ -235,6 +245,211 @@ describe('AIModelProvider', () => {
     it('returns defaults for mcp scope', () => {
       const defaults = provider.getSurfaceDefaults('mcp');
       expect(defaults.textModel).toBe('gpt-4.1');
+    });
+  });
+
+  describe('embeddingModel', () => {
+    const makeAdapter = (overrides: Record<string, any> = {}) => ({
+      identifier: 'openai',
+      name: 'OpenAI',
+      type: 'direct' as const,
+      credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+      capabilities: { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true },
+      listModels: vi.fn().mockResolvedValue([]),
+      validateCredentials: vi.fn().mockResolvedValue({ ok: true }),
+      createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+      createLangchainModel: vi.fn(),
+      createImageModel: vi.fn(),
+      createEmbeddingModel: vi.fn().mockReturnValue({}),
+      createSpeechModel: vi.fn(),
+      ...overrides,
+    });
+
+    it('resolves an embedding-kind catalog model instead of the chat model', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1');
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+      expect(openai.createEmbeddingModel).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'gpt-4.1',
+      );
+    });
+
+    it('honors an explicit embedding model override', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1', { modelId: 'text-embedding-3-large' });
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-large',
+      );
+    });
+
+    it('allows an embedding model whose dimension matches the vector store', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).resolves.toBeDefined();
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the model width does not fit the vector store', async () => {
+      const google = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-004',
+            label: 'Text Embedding 004',
+            kind: 'embedding',
+            dimension: 768,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(google);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).rejects.toBeInstanceOf(CapabilityNotAvailable);
+      expect(google.createEmbeddingModel).not.toHaveBeenCalled();
+    });
+
+    it('throws CapabilityNotAvailable when the catalog has no embedding model', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the adapter cannot embed', async () => {
+      const openai = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the provider returns no embedding model', async () => {
+      const openai = makeAdapter({
+        createEmbeddingModel: vi.fn().mockReturnValue(undefined),
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('resolveEmbeddingModel reports the catalog embedding model for status', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toEqual({
+        providerId: 'openai',
+        modelId: 'text-embedding-3-small',
+        dimension: 1536,
+      });
+    });
+
+    it('resolveEmbeddingModel returns null when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toBeNull();
+    });
+
+    it('does not record a provider failure when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+      expect(health.recordError).not.toHaveBeenCalled();
     });
   });
 

@@ -11,9 +11,10 @@ import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/pri
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from './ai-settings.manager';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
-import type { ImageModel, LanguageModel } from './ai-provider.interface';
+import type { ImageModel, LanguageModel, ModelInfo } from './ai-provider.interface';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
+import { getOrCacheModelList } from './defaults/defaults-cache';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 
 import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
@@ -367,12 +368,19 @@ export class AIModelProvider {
     orgId?: string,
     options?: ReasoningOptions,
   ): Promise<T> {
+    // A missing capability (embedding/image on a text-only provider) is a
+    // configuration fact, not an upstream failure: it must not count against
+    // the provider's health or trip the circuit breaker that guards text
+    // generation. It still falls through to a configured fallback provider.
+    const isGovernanceError = (e: unknown) =>
+      e instanceof BudgetExceeded || e instanceof GuardrailViolation;
+    const isCapabilityGap = (e: unknown) => e instanceof CapabilityNotAvailable;
+    const countsAsProviderFailure = (e: unknown) =>
+      !isGovernanceError(e) && !isCapabilityGap(e);
+
     let attemptedFallbackProvider: string | null = null;
     try {
       const config = await this._resolveWithRetry(scope, orgId, options);
-
-      const isGovernanceError = (e: unknown) =>
-        e instanceof BudgetExceeded || e instanceof GuardrailViolation;
 
       let primaryErr: unknown;
       if (this._circuitBreaker.canAttempt(config.providerId)) {
@@ -382,8 +390,8 @@ export class AIModelProvider {
           return result;
         } catch (err) {
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
-          this._health.recordError(config.providerId);
-          if (!isGovernanceError(err)) {
+          if (countsAsProviderFailure(err)) {
+            this._health.recordError(config.providerId);
             this._circuitBreaker.recordFailure(config.providerId);
           }
         }
@@ -437,7 +445,7 @@ export class AIModelProvider {
               fallbackAdapter,
               fallbackRef.version,
             );
-            if (!isGovernanceError(fallbackErr)) {
+            if (countsAsProviderFailure(fallbackErrRaw)) {
               this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
             }
             if (isGovernanceError(primaryErr)) {
@@ -458,7 +466,7 @@ export class AIModelProvider {
       }
       throw primaryErr;
     } catch (err) {
-      if (attemptedFallbackProvider) {
+      if (attemptedFallbackProvider && countsAsProviderFailure(err)) {
         this._health.recordError(attemptedFallbackProvider);
       }
       throw err;
@@ -643,7 +651,11 @@ export class AIModelProvider {
     };
   }
 
-  async embeddingModel(scope: AIScope, orgId?: string): Promise<any> {
+  async embeddingModel(
+    scope: AIScope,
+    orgId?: string,
+    options?: { modelId?: string; dimension?: number },
+  ): Promise<any> {
     return this._withFallback(async (config) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
       if (!budgetCheck.allowed) {
@@ -651,17 +663,121 @@ export class AIModelProvider {
       }
 
       return this._telemetry.startSpan('ai.embeddingModel', async (span) => {
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
-        if (orgId) span.setAttribute('ai.organizationId', orgId);
         if (!config.adapter.createEmbeddingModel) {
           throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
         }
-        const model = config.adapter.createEmbeddingModel(config.creds, config.modelId);
+        // Never build an embedding model from the org's chat model id: the
+        // utility scope's modelId is a text model (e.g. gpt-4.1), and providers
+        // reject it on their embeddings endpoint. Resolve an embedding-kind
+        // model instead — an explicit override (RAG settings) wins, otherwise
+        // the provider's catalog default.
+        const selection = await this._pickEmbeddingModel(config, options?.modelId);
+        if (!selection) {
+          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+        }
+        // A vector store has one fixed dimension. Sending vectors of another
+        // width fails the INSERT, which would fail (and retry) an index job
+        // that can otherwise be indexed text-only. Treat it as "no embedding
+        // capability for this store" so callers degrade instead.
+        if (
+          options?.dimension &&
+          selection.dimension &&
+          selection.dimension !== options.dimension
+        ) {
+          throw new CapabilityNotAvailable(
+            `Embedding model "${selection.modelId}" emits ${selection.dimension}-dimension vectors, ` +
+              `but the RAG vector store expects ${options.dimension}. ` +
+              `Set the RAG embedding dimension to ${selection.dimension} (and rebuild the store) to use it.`,
+            'embedding',
+          );
+        }
+        const model = config.adapter.createEmbeddingModel(config.creds, selection.modelId);
+        if (!model) {
+          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+        }
+        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, selection.modelId);
+        if (orgId) span.setAttribute('ai.organizationId', orgId);
         this._health.recordSuccess(config.providerId);
-        return this._wrapEmbeddingModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId);
+        return this._wrapEmbeddingModelWithBudget(model, span, scope, orgId, config.providerId, selection.modelId);
       }, { 'ai.scope': scope });
     }, scope, orgId);
+  }
+
+  /**
+   * Resolve the embedding model the org's utility provider would use, without
+   * building it. Used by the Knowledge status display so it never reports the
+   * chat model as the embedding model. Returns null when the provider cannot
+   * embed (or the configured store dimension cannot be served).
+   */
+  async resolveEmbeddingModel(
+    scope: AIScope,
+    orgId?: string,
+    options?: { modelId?: string; dimension?: number },
+  ): Promise<{ providerId: string; modelId: string; dimension?: number } | null> {
+    try {
+      const config = await this._resolveConfig(scope, orgId);
+      if (!config?.adapter?.createEmbeddingModel) return null;
+      const selection = await this._pickEmbeddingModel(config, options?.modelId);
+      if (!selection) return null;
+      if (
+        options?.dimension &&
+        selection.dimension &&
+        selection.dimension !== options.dimension
+      ) {
+        return null;
+      }
+      return {
+        providerId: config.providerId,
+        modelId: selection.modelId,
+        dimension: selection.dimension,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Pick the embedding model for a resolved provider config. The utility
+   * scope's configured modelId is a chat model and must never be used here.
+   * Prefer an explicit caller override (the RAG settings), then the provider's
+   * first catalog entry of kind "embedding". The catalog is cached (24h) behind
+   * `listModels`, so a live models request is not made on every index job.
+   */
+  private async _pickEmbeddingModel(
+    config: ResolvedConfig,
+    override?: string,
+  ): Promise<{ modelId: string; dimension?: number } | undefined> {
+    const models = await this._catalogEmbeddingModels(config);
+    const explicit = override?.trim();
+    if (explicit) {
+      // The catalog entry (when present) supplies the model's vector width for
+      // the store-dimension guard; an operator-chosen id may be absent from it.
+      return {
+        modelId: explicit,
+        dimension: models.find((model) => model.id === explicit)?.dimension,
+      };
+    }
+    const match = models.find(
+      (model) => model.kind === 'embedding' && model.capabilities?.embeddings !== false,
+    );
+    return match ? { modelId: match.id, dimension: match.dimension } : undefined;
+  }
+
+  private async _catalogEmbeddingModels(config: ResolvedConfig): Promise<ModelInfo[]> {
+    if (!config.adapter.listModels) return [];
+    try {
+      const models = await getOrCacheModelList<ModelInfo>(
+        'ai',
+        config.providerId,
+        config.version ?? 'v1',
+        config.creds,
+        () => config.adapter.listModels(config.creds),
+      );
+      return models ?? [];
+    } catch {
+      return [];
+    }
   }
 
   private _wrapEmbeddingModelWithBudget(

@@ -2,12 +2,10 @@ import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit 
 import { createHash, randomUUID } from 'crypto';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiRagRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-rag/ai-rag.repository';
-import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
 import { AIModelProvider } from '../ai-model.provider';
 import { AiSettingsManager } from '../ai-settings.manager';
-import { SCOPE_TO_CATEGORY } from '../defaults/default-categories';
 import { BudgetService } from './budget.service';
-import { BudgetExceeded } from './errors';
+import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { PgVectorStoreAdapter } from '../rag/pgvector.adapter';
@@ -21,6 +19,9 @@ export type VectorStoreKind = 'pgvector' | 'pgvector-remote' | 'qdrant' | 'pinec
 
 export interface RagSettings {
   enabled: boolean;
+  // Optional explicit embedding model id. When unset, the org's AI provider
+  // catalog supplies its default embedding model (never the chat model).
+  embeddingModel?: string;
   embeddingDimension?: number;
   chunkSize?: number;
   chunkOverlap?: number;
@@ -111,7 +112,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     private _aiSettingsManager: AiSettingsManager,
     private _pgVectorAdapter: PgVectorStoreAdapter,
     private _budget: BudgetService,
-    private _orgDefaultModels: OrgDefaultModelRepository,
     private _brands: BrandsService,
   ) {}
 
@@ -141,6 +141,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         : 'pgvector';
       result = {
         enabled: raw.enabled,
+        embeddingModel: typeof raw.embeddingModel === 'string' && raw.embeddingModel.trim()
+          ? raw.embeddingModel.trim()
+          : undefined,
         embeddingDimension: typeof raw.embeddingDimension === 'number' ? raw.embeddingDimension : undefined,
         chunkSize: typeof raw.chunkSize === 'number' ? raw.chunkSize : undefined,
         chunkOverlap: typeof raw.chunkOverlap === 'number' ? raw.chunkOverlap : undefined,
@@ -573,7 +576,26 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     userId?: string,
   ): Promise<number[][]> {
     try {
-      const model = await this._aiModelProvider.embeddingModel('utility', organizationId);
+      const rag = await this._getRagSettings();
+      const dimension = await this._getEmbeddingDimension();
+      let model: any;
+      try {
+        model = await this._aiModelProvider.embeddingModel('utility', organizationId, {
+          modelId: rag.embeddingModel,
+          dimension,
+        });
+      } catch (err) {
+        // No embedding capability is a supported configuration, not a failure:
+        // index the chunks text-only so lexical search still works. Transient
+        // provider failures keep flowing to the outer catch.
+        if (err instanceof CapabilityNotAvailable) {
+          this._logger.warn(
+            `Embeddings unavailable for organization ${organizationId}; indexing text-only: ${err.message}`,
+          );
+          return [];
+        }
+        throw err;
+      }
       if (!model) {
         this._logger.warn('No embedding model available, skipping embedding computation');
         return [];
@@ -595,11 +617,30 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
+      // The vector column has one fixed width. A provider whose catalog entry
+      // does not declare a dimension (hubs, custom endpoints) can still return
+      // vectors that the store rejects; drop them rather than failing the whole
+      // index job. The chunks themselves are still indexed for lexical search.
+      if (allEmbeddings.length > 0 && allEmbeddings[0].length !== dimension) {
+        this._logger.warn(
+          `Embedding dimension ${allEmbeddings[0].length} does not match the RAG vector store ` +
+            `dimension ${dimension} for organization ${organizationId}; indexing text-only.`,
+        );
+        return [];
+      }
+
       // §3.6/#25/#16 — spend-tag embedding usage. Backfill spend is recorded with
       // scope='backfill' (exempt from the interactive hard cap by BudgetService) and
       // attributed to the initiating admin (userId). Best-effort: a failed ledger write
       // must never fail indexing.
-      await this._recordEmbeddingSpend(chunks, organizationId, scope, userId, allEmbeddings.length);
+      await this._recordEmbeddingSpend(
+        chunks,
+        organizationId,
+        scope,
+        userId,
+        allEmbeddings.length,
+        (model as any)?.modelId,
+      );
 
       return allEmbeddings;
     } catch (err) {
@@ -614,6 +655,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     scope: string,
     userId: string | undefined,
     embeddedCount: number,
+    embeddingModelId?: string,
   ): Promise<void> {
     if (embeddedCount === 0) return;
     try {
@@ -626,7 +668,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         organizationId,
         userId,
         provider: cfg?.providerId,
-        model: cfg?.modelId ?? (rag.embeddingDimension ? `embedding-${rag.embeddingDimension}` : 'embedding'),
+        model:
+          embeddingModelId ??
+          cfg?.modelId ??
+          (rag.embeddingDimension ? `embedding-${rag.embeddingDimension}` : 'embedding'),
         scope,
         inputTokens: tokens,
         outputTokens: 0,
@@ -1732,16 +1777,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       ).updatedAt.toISOString()
       : null;
 
-    const utilityDefault = await this._orgDefaultModels.get(
+    const embedding = await this._aiModelProvider.resolveEmbeddingModel(
+      'utility',
       organizationId,
-      'ai',
-      SCOPE_TO_CATEGORY.utility,
+      {
+        modelId: rag.embeddingModel,
+        dimension: rag.embeddingDimension || DEFAULT_EMBEDDING_DIMENSION,
+      },
     );
-    const activeProvider = utilityDefault?.providerId || 'openai';
-    const activeModel =
-      (rag as any)?.embeddingModel ||
-      utilityDefault?.model ||
-      'text-embedding-3-small';
 
     return {
       enabled,
@@ -1749,7 +1792,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       organizationEnabled: org?.ragEnabled ?? null,
       indexedItems: new Set(entries.map((entry) => `${entry.sourceType}:${entry.sourceId}`)).size,
       lastIndexed,
-      embeddingModel: `${activeProvider}/${activeModel}`,
+      // The model the provider would actually use for embeddings (never the
+      // utility chat model). Empty when the provider cannot embed at the
+      // configured vector-store dimension — indexing stays text-only.
+      embeddingModel: embedding ? `${embedding.providerId}/${embedding.modelId}` : '',
       vectorStore: rag?.vectorStore || 'pgvector',
       failedJobs: deadLetters.length,
       failedSources: deadLetters.slice(0, 20).map((entry) => ({
