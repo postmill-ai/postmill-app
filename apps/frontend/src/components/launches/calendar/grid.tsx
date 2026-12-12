@@ -313,9 +313,13 @@ const CalendarColumn: FC<{
             'success'
           );
         }
-        if (item.group || item.interval || action === 'schedule') {
-          reloadCalendarView();
-        }
+        // Drop the optimistic date only after the server-authoritative data is
+        // back. Keeping it afterwards would mask a later date edit (or a
+        // re-undated draft) until the whole calendar provider remounted. Pass
+        // the date this drop set so a slower earlier drop cannot clear a newer
+        // override for the same post.
+        await reloadCalendarView();
+        clearDateOverride(item.id, targetDate.utc().toISOString());
       } catch {
         // Network error — useFetch does not throw for HTTP status, so this is a
         // genuine connection failure. Revert the optimistic move.

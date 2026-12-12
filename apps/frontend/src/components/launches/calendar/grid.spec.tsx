@@ -388,13 +388,19 @@ describe('CalendarColumn drag rollback', () => {
     );
   });
 
-  it('keeps the optimistic date after a successful request', async () => {
+  it('drops the optimistic date after the successful reload so later edits show', async () => {
     mocks.fetch.mockResolvedValue({ ok: true });
 
     await mocks.dropOptions.drop({ id: 'post-1', interval: false });
 
     expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
-    expect(mocks.clearDateOverride).not.toHaveBeenCalled();
     expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+    expect(mocks.clearDateOverride).toHaveBeenCalledWith(
+      'post-1',
+      mocks.changeDate.mock.calls[0][1].utc().toISOString()
+    );
+    expect(mocks.reloadCalendarView.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.clearDateOverride.mock.invocationCallOrder[0]
+    );
   });
 });
