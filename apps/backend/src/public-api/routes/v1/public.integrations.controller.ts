@@ -433,6 +433,25 @@ export class PublicIntegrationsController {
 
     const params = body.customParams || {};
     const prompt = typeof params.prompt === 'string' ? params.prompt : '';
+    const hasSourceUrl = (value: unknown): value is string =>
+      typeof value === 'string' && value.trim().length > 0;
+
+    // The source URL is not a provider param here: it decides which operation
+    // runs. Without it the media resolver falls back to text-to-video (or hands
+    // a source-less job to a video-to-video adapter), so reject before any
+    // provider is invoked or charged.
+    if (body.type === 'image-to-video' && !hasSourceUrl(params.imageUrl)) {
+      throw new HttpException(
+        { error: 'image-to-video requires a non-empty customParams.imageUrl.' },
+        400,
+      );
+    }
+    if (body.type === 'video-to-video' && !hasSourceUrl(params.videoUrl)) {
+      throw new HttpException(
+        { error: 'video-to-video requires a non-empty customParams.videoUrl.' },
+        400,
+      );
+    }
 
     let artifact: string;
     try {

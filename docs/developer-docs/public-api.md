@@ -113,6 +113,7 @@ Base: `/public/v1`
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
+- `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
 
 ## Integrations
 

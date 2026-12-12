@@ -293,6 +293,69 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     );
   });
 
+  it('routes an explicit image-to-video type with imageUrl to imageToVideo', async () => {
+    const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res).toEqual({
+      id: 'job-i2v',
+      status: 'pending',
+      artifactUrl: null,
+      provider: null,
+      error: null,
+    });
+    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      'https://cdn/frame.png',
+    );
+  });
+
+  it('rejects image-to-video without an imageUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'video-to-video',
+        output: 'horizontal',
+        customParams: { prompt: 'Restyle this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('treats a whitespace-only source URL as missing', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this', imageUrl: '   ' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+  });
+
   it('routes videoUrl to video-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ videoToVideo: 'job-v2v' });
     const res = await ctrl.generateVideo(org, {
