@@ -15,6 +15,7 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
 // explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
@@ -1185,8 +1186,9 @@ export class StorageService {
 
   /**
    * Return the set of public URL prefixes that storage objects for this org may
-   * have. Used by /files/save-media and /files/bulk/save to validate that a
-   * client-supplied path actually belongs to the org's storage.
+   * have. Used by /files/save-media, /files/bulk/save and the template-store
+   * preflight to validate that a client-supplied path actually belongs to the
+   * org's storage.
    *
    * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
    * shared platform base must be scoped to this org's directory here — a bare
@@ -1195,7 +1197,7 @@ export class StorageService {
    * the org.
    */
   async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
-    const prefixes: string[] = [];
+    const prefixes: string[] = [`/uploads/${orgId}/`];
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
       prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
@@ -1210,12 +1212,15 @@ export class StorageService {
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
+      // LOCAL config rows write beneath the frontend uploads prefix already
+      // added above; their publicUrl (when set) is not a storage key root.
+      if (config.type === StorageProviderType.LOCAL) continue;
+
       if (config.publicUrl) {
-        prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
+        prefixes.push(config.publicUrl.replace(/\/+$/, '') + '/');
         continue;
       }
       if (
-        config.type === StorageProviderType.LOCAL ||
         // R2/MediaLocker have no derivable public base: without a Public URL
         // their getFileUrl returns a relative path (R2) or an async presigned
         // GET (MediaLocker). Legacy rows may still lack one, so never invoke
@@ -1240,6 +1245,16 @@ export class StorageService {
     }
 
     return [...new Set(prefixes)];
+  }
+
+  /**
+   * True when a client-supplied path points at an object inside this org's
+   * storage namespace. Paths outside it must never be read, re-saved or
+   * deleted (cross-tenant data destruction guard).
+   */
+  async isOrgStoragePath(orgId: string, filePath: string): Promise<boolean> {
+    const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+    return isStoragePathWithinPrefixes(filePath, prefixes);
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId

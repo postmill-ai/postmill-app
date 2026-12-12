@@ -36,6 +36,7 @@ function makeRepo(modelOverrides: Record<string, any> = {}) {
 
 function makeStorageService(adapter: any) {
   return {
+    isOrgStoragePath: vi.fn().mockResolvedValue(true),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({ adapter, configId: null }),
   };

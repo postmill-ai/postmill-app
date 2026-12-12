@@ -53,8 +53,7 @@ function makeRepo(model = makeModel()) {
   return { fileRepo, model };
 }
 
-function makeService(
-  fileRepo: FileRepository,
+function makeServiceMocks(
   adapterOverrides: Record<string, unknown> = {}
 ) {
   const adapter = {
@@ -73,9 +72,18 @@ function makeService(
       configId: null,
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
+    isOrgStoragePath: vi.fn().mockResolvedValue(true),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
+  return { adapter, storageService };
+}
+
+function makeService(
+  fileRepo: FileRepository,
+  adapterOverrides: Record<string, unknown> = {}
+) {
+  const { storageService } = makeServiceMocks(adapterOverrides);
   return new FileService(fileRepo, storageService as any);
 }
 
@@ -366,6 +374,80 @@ describe('FileService — retention hard-purge', () => {
       })
     );
     warn.mockRestore();
+  });
+});
+
+describe('FileService — org storage namespace', () => {
+  it('rejects save-media paths outside the org namespace before reading', async () => {
+    const { fileRepo } = makeRepo();
+    const { storageService, adapter } = makeServiceMocks();
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/org-2/secret.png'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+  });
+
+  it('reads and sizes an object inside the org namespace', async () => {
+    const { fileRepo } = makeRepo();
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.readFile.mockResolvedValue(Buffer.from('own bytes'));
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/org-1/own.png'),
+    ).resolves.toEqual({ buffer: Buffer.from('own bytes'), fileSize: 9 });
+
+    expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
+    expect(adapter.readFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/own.png');
+  });
+
+  it('does not remove a stored object outside the owning org namespace', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-foreign',
+      folderId: null,
+      path: 'https://app.example.com/uploads/org-2/secret.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-foreign' });
+    const { storageService, adapter } = makeServiceMocks();
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-foreign')).resolves.toEqual({
+      id: 'file-foreign',
+    });
+
+    expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-foreign', organizationId: 'org-1' },
+    });
+  });
+
+  it('removes the stored object when the path belongs to the owning org', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-own',
+      folderId: null,
+      path: 'https://app.example.com/uploads/org-1/own.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-own' });
+    const { storageService, adapter } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-own')).resolves.toEqual({ id: 'file-own' });
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/own.png');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-own', organizationId: 'org-1' },
+    });
   });
 });
 

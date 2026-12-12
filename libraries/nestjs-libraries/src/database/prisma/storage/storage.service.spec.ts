@@ -2095,6 +2095,7 @@ describe('StorageService — operator-selected S3 base', () => {
   it('scopes platform upload URLs and the platform public URL to the org', async () => {
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
+      '/uploads/org-1/',
       'https://app.postmill.ai/uploads/org-1/',
       'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
@@ -2140,6 +2141,7 @@ describe('StorageService — operator-selected S3 base', () => {
     process.env.STORAGE_PROVIDER = 'local';
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
+      '/uploads/org-1/',
       'https://app.postmill.ai/uploads/org-1/',
       'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
@@ -2154,6 +2156,32 @@ describe('StorageService — operator-selected S3 base', () => {
         'https://app.postmill.ai/uploads/org-2/2026/01/15/secret.png'.startsWith(prefix),
       ),
     ).toBe(false);
+  });
+
+  it('never returns a shared root, including a LOCAL config publicUrl', async () => {
+    const service = makeStorageService(
+      makeRepo({
+        findByOrg: vi.fn().mockResolvedValue([
+          { ...localConfig, publicUrl: 'https://app.postmill.ai/uploads/' },
+        ]),
+      }),
+    );
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).not.toContain('https://app.postmill.ai/uploads/');
+    expect(prefixes).not.toContain('https://postmill.fsn1.your-objectstorage.com/');
+  });
+
+  it('rejects a path outside the org namespace', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.isOrgStoragePath('org-1', 'https://app.postmill.ai/uploads/org-2/secret.png'),
+    ).resolves.toBe(false);
+    await expect(
+      service.isOrgStoragePath('org-1', 'https://app.postmill.ai/uploads/org-1/mine.png'),
+    ).resolves.toBe(true);
   });
 
   it('reports only tenant-scoped platform usage for the base card', async () => {

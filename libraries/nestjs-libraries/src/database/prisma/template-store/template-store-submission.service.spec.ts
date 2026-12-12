@@ -101,6 +101,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
     resolveAdapterForFolder: vi.fn(async () => local),
     resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
     getAdapter: vi.fn(async () => bound),
+    getOrgStoragePublicPrefixes: vi.fn(async () => [
+      '/uploads/org-1/',
+      'https://app.postmill.ai/uploads/org-1/',
+    ]),
   };
   const files = {
     getFileById: vi.fn(async () => ({
@@ -1396,7 +1400,7 @@ describe('TemplateStoreSubmissionService preflight', () => {
         id: 'output-1', name: 'Story', formatId: 'story', width: 1080, height: 1920,
         children: [
           { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
-          { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+          { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/org-1/local.png' },
           { fileId: 'missing-3', src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { fontFamily: 'System Serif' },
         ],
@@ -1448,8 +1452,8 @@ describe('TemplateStoreSubmissionService preflight', () => {
       outputs: [{
         id: 'output-1', width: 1080, height: 1080,
         children: [
-          { src: 'https://app.postmill.ai/uploads/local.png' },
-          { src: 'https://app.postmill.ai/api/uploads/local-api.png' },
+          { src: 'https://app.postmill.ai/uploads/org-1/local.png' },
+          { src: 'https://app.postmill.ai/api/uploads/org-1/local-api.png' },
           { src: 'https://app.postmill.ai/download/local.png' },
           { src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
@@ -1486,6 +1490,35 @@ describe('TemplateStoreSubmissionService preflight', () => {
 
     const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
     expect(result.rights.externalHosts).toEqual(['app.postmill.ai', 'cdn.third-party.example']);
+  });
+
+  it("reports another org's upload URL as external during preflight", async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { fileId: 'file-1', src: 'https://app.postmill.ai/uploads/org-1/own.png' },
+          { fileId: 'file-2', src: 'https://app.postmill.ai/uploads/org-2/foreign.png' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'own.png', fileSize: 100, metadata: {},
+    });
+
+    const result = await f.service.preflight(
+      { id: 'org-1' } as any,
+      'design-1',
+      { jobReady: true },
+      vi.fn()
+    );
+
+    expect(result.rights.externalHosts).toEqual(['app.postmill.ai']);
   });
 
   it('limits rights.fontFamilies to bundled custom fonts even when the document uses other families', async () => {

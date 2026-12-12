@@ -30,6 +30,7 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
@@ -119,9 +120,24 @@ const isInstanceUploadUrl = (url: URL, origin: string | null) =>
   url.origin === origin &&
   /^\/(?:api\/)?uploads\//.test(url.pathname);
 
-const externalHosts = (doc: unknown) => {
+const externalHosts = (doc: unknown, localPrefixes: readonly string[]) => {
   const hosts = new Set<string>();
   const origin = instanceOrigin();
+  const isLocal = (entry: string) => {
+    try {
+      const url = new URL(entry);
+      if (!isInstanceUploadUrl(url, origin)) return false;
+      // The frontend uploads route can also appear as /api/uploads/...; treat
+      // the alias as the same org-scoped path, never as a host-agnostic local URL.
+      if (url.pathname.startsWith('/api/uploads/')) {
+        url.pathname = url.pathname.slice('/api'.length);
+        return isStoragePathWithinPrefixes(url.toString(), localPrefixes);
+      }
+    } catch {
+      return false;
+    }
+    return isStoragePathWithinPrefixes(entry, localPrefixes);
+  };
   const walk = (value: unknown) => {
     if (Array.isArray(value)) {
       for (const item of value) walk(item);
@@ -132,7 +148,7 @@ const externalHosts = (doc: unknown) => {
       if (typeof entry === 'string' && /^https?:\/\//i.test(entry)) {
         try {
           const url = new URL(entry);
-          if (!isInstanceUploadUrl(url, origin)) hosts.add(url.host);
+          if (!isLocal(entry)) hosts.add(url.host);
         } catch {
           continue;
         }
@@ -1134,10 +1150,11 @@ export class TemplateStoreSubmissionService {
     const doc = this._designerDocs.validate(design.doc);
     const documentFontFamilies = new Set(collectDocFontFamilies(doc));
     const required = doc.mode === 'video' ? doc.outputs.length : 0;
-    const [assets, customFonts, available] = await Promise.all([
+    const [assets, customFonts, available, localPrefixes] = await Promise.all([
       this.inspectAssets(org.id, doc),
       this._brands.getCustomFonts(org.id, doc.brandProfileId),
       doc.mode === 'video' ? getVideoExportAllowance() : Promise.resolve(0),
+      this._storage.getOrgStoragePublicPrefixes(org.id),
     ]);
     const bundledFontFamilies = [...new Set(
       customFonts
@@ -1160,7 +1177,7 @@ export class TemplateStoreSubmissionService {
         stock: assets.stock,
         customFonts: bundledFontFamilies.length > 0,
         fontFamilies: bundledFontFamilies,
-        externalHosts: externalHosts(doc),
+        externalHosts: externalHosts(doc, localPrefixes),
       },
       missingAssets: assets.missingAssets,
       videoExports: { required, available },

@@ -12,7 +12,14 @@ function makeController() {
     readFile: vi.fn(),
   };
   const storageService = {
-    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([
+      '/uploads/org-1/',
+      'https://app.example.com/uploads/org-1/',
+    ]),
+    isOrgStoragePath: vi.fn(async (orgId: string, filePath: string) => {
+      const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
+      return prefixes.some((prefix: string) => filePath.startsWith(prefix));
+    }),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
   };
   const fileService = {
@@ -25,8 +32,7 @@ function makeController() {
     discardUntrackedStorageObject: vi.fn().mockResolvedValue(true),
     bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),
     importFromPath: vi.fn(async (orgId: string, filePath: string, folderId?: string | null) => {
-      const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix: string) => filePath.startsWith(prefix))) {
+      if (!(await storageService.isOrgStoragePath(orgId, filePath))) {
         throw new HttpException('Invalid storage path', 400);
       }
       const resolvedAdapter = await storageService.resolveAdapterForFolder(folderId, orgId);
