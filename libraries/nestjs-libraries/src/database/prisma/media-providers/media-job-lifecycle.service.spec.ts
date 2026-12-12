@@ -74,12 +74,14 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
 
 function makeService() {
   const jobs = new Map<string, AIMediaJob>();
+  const createJob = async (data: Record<string, unknown>) => {
+    const job = makeJob({ ...(data as Partial<AIMediaJob>), id: 'created-1', artifactUrl: null });
+    jobs.set(job.id, job);
+    return job;
+  };
   const aiSettings = {
-    createMediaJob: vi.fn().mockImplementation(async (data: Record<string, unknown>) => {
-      const job = makeJob({ ...(data as Partial<AIMediaJob>), id: 'created-1', artifactUrl: null });
-      jobs.set(job.id, job);
-      return job;
-    }),
+    createMediaJob: vi.fn(createJob),
+    createMediaJobWithinVideoExportLimit: vi.fn(createJob),
     updateMediaJob: vi.fn().mockImplementation(async (_orgId: string, id: string, data: Partial<AIMediaJob>) => {
       const job = { ...(jobs.get(id) || makeJob({ id })), ...data };
       jobs.set(id, job as AIMediaJob);
@@ -200,6 +202,18 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(aiSettings.createMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'pending', provider: 'luma', operation: 'video' }),
       );
+    });
+
+    it('creates charged video exports through the atomic quota admission', async () => {
+      const { service, aiSettings } = makeService();
+      await service.createPendingJob({
+        organizationId: 'org-1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        creditType: 'video_export',
+      });
+      expect(aiSettings.createMediaJobWithinVideoExportLimit).toHaveBeenCalled();
+      expect(aiSettings.createMediaJob).not.toHaveBeenCalled();
     });
 
     it('stores the provider job reference under the pending:// scheme', async () => {

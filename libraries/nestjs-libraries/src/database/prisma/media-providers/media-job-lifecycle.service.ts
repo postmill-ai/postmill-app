@@ -167,7 +167,7 @@ export class MediaJobLifecycleService {
     version?: string | null;
     inputJson?: string | null;
   }): Promise<AIMediaJob> {
-    return this._aiSettings.createMediaJob({
+    const data = {
       organizationId: params.organizationId,
       userId: params.userId,
       provider: params.provider,
@@ -179,7 +179,16 @@ export class MediaJobLifecycleService {
       model: params.model,
       version: params.version ?? 'v1',
       inputJson: params.inputJson,
-    });
+    };
+
+    // Charged video exports are admitted atomically with their quota check. The
+    // controller's entitlement gate is only a pre-check; the pending row created
+    // here is the reservation that concurrent requests contend for.
+    if (params.creditType === 'video_export') {
+      return this._aiSettings.createMediaJobWithinVideoExportLimit(data);
+    }
+
+    return this._aiSettings.createMediaJob(data);
   }
 
   // Webhook completion URL (§11.2) — unguessable (HMAC token) and org-bound.

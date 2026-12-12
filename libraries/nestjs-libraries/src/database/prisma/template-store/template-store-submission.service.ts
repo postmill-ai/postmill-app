@@ -24,6 +24,7 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
@@ -440,6 +441,17 @@ export class TemplateStoreSubmissionService {
         }
         renders = reserved;
       } catch (error) {
+        // The pre-flight allowance callback passed, but a concurrent admission
+        // took the last slot before this job was reserved. Treat it like the
+        // pre-flight shortfall (resumable), not a hard enqueue failure.
+        if (error instanceof QuotaExceededException) {
+          await this._repository.transitionSubmission(submission.organizationId, submission.id, RENDER_RESERVATION_STATUSES, {
+            status: 'awaiting_credits',
+            errorCode: 'video_export_allowance',
+            errorMessage: 'Video-export allowance is unavailable. Resume after renewing the allowance.',
+          });
+          return false;
+        }
         await this.fail(submission, 'render_enqueue_failed', (error as Error).message || 'A video render could not be queued');
         return false;
       }

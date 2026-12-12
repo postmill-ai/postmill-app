@@ -31,7 +31,6 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 dayjs.extend(utc);
 
@@ -447,17 +446,14 @@ export class IntegrationService {
   }
 
   async enableChannel(org: string, totalChannels: number, id: string) {
-    const integrations = (
-      await this._integrationRepository.getIntegrationsList(org)
-    ).filter((f) => !f.disabled);
-    if (
-      billingEnabled() &&
-      integrations.length >= totalChannels
-    ) {
-      throw new Error('You have reached the maximum number of channels');
-    }
-
-    const result = await this._integrationRepository.enableChannel(org, id);
+    // The repository owns the admission decision: it re-counts enabled channels
+    // under a per-org advisory lock in the same transaction as the update, so a
+    // concurrent enable for the last free slot cannot overshoot the cap.
+    const result = await this._integrationRepository.enableChannel(
+      org,
+      id,
+      totalChannels
+    );
     await this._audited({
       organizationId: org,
       action: 'integration.enable',

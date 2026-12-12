@@ -590,6 +590,25 @@ export class AiSettingsService {
     return this._repository.createMediaJob(data);
   }
 
+  createMediaJobWithinVideoExportLimit(data: {
+    organizationId: string;
+    userId?: string;
+    provider: string;
+    operation: string;
+    status?: string;
+    artifactUrl?: string;
+    provenance?: string;
+    costUsd?: number;
+    creditType?: string;
+    error?: string;
+    folderId?: string | null;
+    model?: string | null;
+    version?: string | null;
+    inputJson?: string | null;
+  }) {
+    return this._repository.createMediaJobWithinVideoExportLimit(data);
+  }
+
   updateMediaJob(
     organizationId: string,
     id: string,

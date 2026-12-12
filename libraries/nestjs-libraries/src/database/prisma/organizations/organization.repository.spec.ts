@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
 const mockOrganization = {
   organization: {
@@ -60,6 +61,10 @@ describe('OrganizationRepository', () => {
       mockPrismaRepository(mockAppRole) as any,
       mockPrismaRepository({ $transaction: orgModel.$transaction }) as any
     );
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   });
 
   describe('markSetupCompleted', () => {
@@ -513,17 +518,53 @@ describe('OrganizationRepository', () => {
       ).rejects.toMatchObject({ status: 409 });
     });
 
-    it('deletes the user row when the membership write fails', async () => {
+    it('propagates a membership write failure so the transaction rolls back', async () => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
       userModel.findFirst.mockResolvedValue(null);
       userModel.create.mockResolvedValue({ id: 'u-1', email: 'new@example.com' });
-      userModel.delete.mockResolvedValue({});
       userOrgModel.create.mockRejectedValue(new Error('db gone'));
 
       await expect(
         repository.createTeamUser('org-1', 'new@example.com', 'secret123', 'member')
       ).rejects.toThrow('db gone');
-      expect(userModel.delete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+      // The transaction owns rollback now; an explicit compensating delete would
+      // double-count and could remove a user created by another request.
+      expect(userModel.delete).not.toHaveBeenCalled();
+    });
+
+    // KAN-1111: the controller entitlement gate runs before the repository, so
+    // two concurrent creates can both pass it. The repository must re-check the
+    // enabled-seat count under the same per-org lock the invite path uses.
+    it('rejects a direct create when the last seat was taken meanwhile', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'STARTER', extraTeamMembers: 0 },
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createTeamUser('org-1', 'new@example.com', 'secret123', 'member')
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('admits a direct create when the org still has an enabled seat', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'STARTER', extraTeamMembers: 0 },
+      });
+      userOrgModel.count.mockResolvedValue(0);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'new@example.com' });
+      userOrgModel.create.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        repository.createTeamUser('org-1', 'new@example.com', 'secret123', 'member')
+      ).resolves.toEqual({ id: 'u-1', email: 'new@example.com', role: 'member' });
     });
   });
 

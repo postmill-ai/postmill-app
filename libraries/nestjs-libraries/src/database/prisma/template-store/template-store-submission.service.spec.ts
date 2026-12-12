@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FormData } from 'undici';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { TemplateStoreSubmissionService, TEMPLATE_STORE_QUEUED_TIMEOUT_MS } from './template-store-submission.service';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
@@ -416,6 +417,21 @@ describe('TemplateStoreSubmissionService enqueue classification', () => {
 
     expect(f.submission.status).toBe('failed');
     expect(f.submission.errorCode).toBe('render_enqueue_failed');
+  });
+
+  it('treats a concurrent quota rejection as a resumable allowance shortfall', async () => {
+    const f = fixture();
+    const doc = { version: 17, mode: 'video', outputs: [{ id: 'output-1', durationMs: 1000, bitrateKbps: 100 }] };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Video', doc });
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+    f.video.enqueueRender.mockRejectedValue(new QuotaExceededException('video_exports'));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+      designId: 'design-1', name: 'Video', categories: ['coffee'], offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any, 'video', vi.fn().mockResolvedValue(undefined), f.jobsReady);
+
+    expect(f.submission.status).toBe('awaiting_credits');
+    expect(f.submission.errorCode).toBe('video_export_allowance');
   });
 });
 

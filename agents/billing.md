@@ -48,7 +48,7 @@ Effective limits merge in exactly one place: **`mergeEffectiveLimits(base, subsc
 (`libraries/nestjs-libraries/src/database/prisma/subscriptions/effective.limits.ts`) — base plan +
 each `ADDONS[type]` extra column + manual overrides (overrides win last, replacing base+add-ons).
 Channels are special: the persisted `totalChannels` column is the base, not `options.channel`.
-All four readers go through it: `PermissionsService` enforcement, the storage upload quota
+All readers go through it: `PermissionsService` enforcement, the storage upload quota
 (`storage.service.ts` `assertWithinQuota`), the channel-enable gate
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
 (`dashboard.service.ts`). Never re-implement the merge at a call site.
@@ -72,6 +72,26 @@ Per-section enforcement inside `check()`:
 - `VIDEO_EXPORTS` — `Credits` rows of type `video_export` since billing-month start **plus
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
   async render completes, so in-flight jobs count toward the cap).
+
+**Admission is atomic, not just gated.** `@CheckPolicies` is a cheap pre-check that runs
+before the controller. The authoritative re-check + write must share one transaction under
+a per-org Postgres advisory lock (`acquireQuotaLock` in
+`subscriptions/quota.lock.ts`), because two requests can both pass the guard for the last
+slot:
+
+- Direct `POST /settings/team/create-user` takes the invite-redemption lock
+  (`organization.repository.ts` `createTeamUser` → `_lockSeatAdmission`) and reuses
+  `_seatAvailable` to recount enabled seats before inserting the user + membership, so a
+  direct create and an invite acceptance cannot both take the last seat (KAN-1035).
+- `POST /integrations/enable` takes the **channels** lock and recounts enabled, non-deleted
+  channels before flipping `disabled` (`integration.repository.ts` `enableChannel`).
+- Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
+  `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
+  before inserting the pending `AIMediaJob`. That pending row is the reservation.
+
+All three throw the shared `QuotaExceededException` (HTTP 402, body `{section, action}`)
+when the re-check loses, so the client contract matches the guard. Billing-disabled
+self-host deployments skip the lock and the cap.
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription

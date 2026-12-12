@@ -6,6 +6,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { getBillingMonthStart } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import dayjs from 'dayjs';
@@ -23,20 +24,6 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 export type AppAbility = Ability<[AuthorizationActions, Sections]>;
 
 const BYTES_PER_GB = 1024 * 1024 * 1024;
-
-function getBillingMonthStart(createdAt: Date): dayjs.Dayjs {
-  const start = dayjs(createdAt);
-  const now = dayjs();
-  let current = start;
-  while (current.isBefore(now, 'month') || current.isBefore(now, 'day')) {
-    const next = current.add(1, 'month');
-    if (next.isAfter(now)) {
-      break;
-    }
-    current = next;
-  }
-  return current;
-}
 
 @Injectable()
 export class PermissionsService {
