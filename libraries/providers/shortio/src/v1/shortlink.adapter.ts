@@ -137,11 +137,17 @@ export class ShortioAdapter implements ShortLinkCapability {
     }
     const data = (await response.json()) as any;
     const links = Array.isArray(data) ? data : data.links || [];
-    return links.map((link: any) => ({
-      short: `https://${link.domain || this.defaultDomain}/${link.idString || link.path}`,
-      original: link.originalURL || '',
-      clicks: String(link.clicks || '0'),
-    }));
+    return links.map((link: any) => {
+      const canonical = link.secureShortURL || link.shortURL;
+      const short = typeof canonical === 'string' && /^https?:\/\//.test(canonical)
+        ? canonical
+        : `https://${this.resolveDomain(ctx)}/${link.path || link.idString}`;
+      return {
+        short,
+        original: link.originalURL || '',
+        clicks: String(link.clicks || '0'),
+      };
+    });
   }
 }
 
