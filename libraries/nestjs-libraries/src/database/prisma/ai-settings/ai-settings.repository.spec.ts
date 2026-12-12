@@ -19,6 +19,7 @@ describe('AiSettingsRepository', () => {
   let mockPromptLibraryItem: Record<string, ReturnType<typeof vi.fn>>;
   let mockContentIndex: Record<string, ReturnType<typeof vi.fn>>;
   let mockOrgProviderConfig: Record<string, ReturnType<typeof vi.fn>>;
+  let mockMediaJobQueryRaw: ReturnType<typeof vi.fn>;
 
   function makeRepoMock(modelName: string, methods: Record<string, ReturnType<typeof vi.fn>>) {
     const repo = new (PrismaRepository as any)();
@@ -88,13 +89,17 @@ describe('AiSettingsRepository', () => {
       delete: vi.fn().mockResolvedValue({}),
     };
 
+    const mediaJobRepo = makeRepoMock('aIMediaJob', mockMediaJob);
+    mockMediaJobQueryRaw = vi.fn().mockResolvedValue([]);
+    (mediaJobRepo as any).$queryRaw = mockMediaJobQueryRaw;
+
     repository = new AiSettingsRepository(
       makeRepoMock('aISystemSettings', mockSystemSettings),
       makeRepoMock('aISpendLog', mockSpendLog),
       makeRepoMock('aISettingsAudit', mockAudit),
       makeRepoMock('aIBrandProfile', mockBrandProfile),
       makeRepoMock('aIPromptTemplate', mockPromptTemplate),
-      makeRepoMock('aIMediaJob', mockMediaJob),
+      mediaJobRepo,
       makeRepoMock('aIPromptLibraryItem', mockPromptLibraryItem),
       makeRepoMock('aIContentIndex', mockContentIndex),
       makeRepoMock('aIOrgProviderConfig', mockOrgProviderConfig),
@@ -529,36 +534,70 @@ describe('AiSettingsRepository', () => {
   });
 
   describe('getPendingMediaJobs (fair sweep §6.2)', () => {
-    it('over-fetches oldest-first (limit*3) and passes through when the pool fits', async () => {
-      mockMediaJob.findMany.mockResolvedValue([{ id: 'a', organizationId: 'o1' }]);
+    it('ranks the full queue per organization instead of a fixed oldest-first pool', async () => {
+      mockMediaJobQueryRaw.mockResolvedValue([{ id: 'b0' }]);
+      mockMediaJob.findMany.mockResolvedValue([
+        { id: 'b0', organizationId: 'orgB', createdAt: new Date(2) },
+      ]);
 
-      const result = await repository.getPendingMediaJobs(10);
+      await repository.getPendingMediaJobs(10);
 
+      const [sql, perOrgCap, limit] = mockMediaJobQueryRaw.mock.calls[0];
+      // per-org cap = ceil(10/5); the LIMIT bounds the sweep, not the candidate scan.
+      expect(perOrgCap).toBe(2);
+      expect(limit).toBe(10);
+      expect(sql.join(' ')).toContain('ROW_NUMBER() OVER');
+      expect(sql.join(' ')).toContain('PARTITION BY "organizationId"');
+      expect(sql.join(' ')).toContain(`"status" IN ('pending', 'processing')`);
+      // The outer LIMIT bounds the sweep output; the ranking itself is per org over the
+      // whole eligible queue, so one org's backlog can never hide another org's row.
+      expect(sql.join(' ')).toContain('WHERE ranked."rowNumber" <= ');
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { status: { in: ['pending', 'processing'] } },
-        orderBy: { createdAt: 'asc' },
-        take: 30,
+        where: { id: { in: ['b0'] } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
-      expect(result).toHaveLength(1);
     });
 
-    it('caps a flooding org so other orgs are not starved from the window', async () => {
-      const pool = [
-        ...Array.from({ length: 25 }, (_, i) => ({ id: `a${i}`, organizationId: 'orgA' })),
-        ...Array.from({ length: 3 }, (_, i) => ({ id: `b${i}`, organizationId: 'orgB' })),
-        ...Array.from({ length: 2 }, (_, i) => ({ id: `c${i}`, organizationId: 'orgC' })),
-      ];
-      mockMediaJob.findMany.mockResolvedValue(pool);
+    it('caps a flooding org at ceil(limit/5) while admitting every other org', async () => {
+      const capped = Array.from({ length: 4 }, (_, i) => ({ id: `a${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(capped);
+      mockMediaJob.findMany
+        .mockResolvedValueOnce(capped.map((job) => ({ ...job, organizationId: 'orgA' })))
+        .mockResolvedValueOnce(
+          Array.from({ length: 16 }, (_, i) => ({ id: `a${i + 4}`, organizationId: 'orgA' }))
+        );
 
-      const selected = await repository.getPendingMediaJobs(10);
-      const countOf = (org: string) => selected.filter((j: any) => j.organizationId === org).length;
+      const selected = await repository.getPendingMediaJobs(20);
 
-      expect(selected).toHaveLength(10);
-      // per-org cap = ceil(10/5) = 2 → orgB and orgC get in despite orgA flooding the head;
-      // the leftover pass fills the remaining slots from orgA's overflow.
-      expect(countOf('orgB')).toBe(2);
-      expect(countOf('orgC')).toBe(2);
-      expect(countOf('orgA')).toBe(6);
+      // per-org cap = ceil(20/5) = 4 → orgA contributes 4 in the capped pass, then the
+      // leftover pass fills the remaining 16 slots oldest-first from the same org.
+      expect(selected).toHaveLength(20);
+      expect(mockMediaJob.findMany).toHaveBeenLastCalledWith({
+        where: {
+          status: { in: ['pending', 'processing'] },
+          id: { notIn: capped.map((job) => job.id) },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: 16,
+      });
+    });
+
+    it('skips the leftover query when the capped pass already fills the sweep', async () => {
+      const capped = Array.from({ length: 5 }, (_, i) => ({ id: `j${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(capped);
+      mockMediaJob.findMany.mockResolvedValue(capped.map((job) => ({ ...job })));
+
+      const selected = await repository.getPendingMediaJobs(5);
+
+      expect(selected).toHaveLength(5);
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns an empty selection without querying leftovers when the queue is empty', async () => {
+      const selected = await repository.getPendingMediaJobs(100);
+
+      expect(selected).toEqual([]);
+      expect(mockMediaJob.findMany).not.toHaveBeenCalled();
     });
   });
 

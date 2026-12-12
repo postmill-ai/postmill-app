@@ -400,7 +400,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting
-   and the user can retry.
+   and the user can retry. The sweep selects at most `ceil(limit/5)` jobs per organization
+   across the **whole** eligible queue (a DB-side `ROW_NUMBER() PARTITION BY
+   organizationId`), then fills any leftover slots oldest-first — no fixed oldest-first
+   candidate window, so one org's backlog can never push another org's poll-dependent jobs
+   out of the sweep.
 
 ## Podman worker path
 
