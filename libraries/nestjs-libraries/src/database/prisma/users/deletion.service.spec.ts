@@ -14,7 +14,7 @@ function makeTx() {
 }
 
 describe('DeletionService', () => {
-  it('deleteOrganization tears down then deletes the org row and audits', async () => {
+  it('deleteOrganization deletes the org row then writes the audit tombstone in the same transaction', async () => {
     const orgDelete = vi.fn().mockResolvedValue({ id: 'org-1' });
     const tx = new Proxy(
       {},
@@ -34,19 +34,51 @@ describe('DeletionService', () => {
     const prisma = {
       $transaction: vi.fn(async (cb: any) => cb(tx)),
     } as any;
-    const audit = { create: vi.fn().mockResolvedValue({}) } as any;
+    const audit = { createInTransaction: vi.fn().mockResolvedValue({}) } as any;
 
     const service = new DeletionService(prisma, audit);
     const result = await service.deleteOrganization('org-1', { userId: 'u-1' });
 
     expect(result).toEqual({ id: 'org-1' });
     expect(orgDelete).toHaveBeenCalledWith({ where: { id: 'org-1' } });
-    expect(audit.create).toHaveBeenCalledWith(
+    expect(audit.createInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
-        organizationId: 'org-1',
+        organizationId: null,
         action: 'organization.delete',
         entity: 'organization',
+        entityId: 'org-1',
+        userId: 'u-1',
       })
+    );
+    // The tombstone is written after the org row is deleted (and never
+    // references it), so the deleted-organization FK cannot fail.
+    expect(
+      audit.createInTransaction.mock.invocationCallOrder[0]
+    ).toBeGreaterThan(orgDelete.mock.invocationCallOrder[0]);
+  });
+
+  it('rejects the deletion when the audit tombstone cannot be written', async () => {
+    const orgDelete = vi.fn().mockResolvedValue({ id: 'org-1' });
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) =>
+          prop === 'organization'
+            ? { delete: orgDelete }
+            : { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      }
+    ) as any;
+    const prisma = {
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const audit = {
+      createInTransaction: vi.fn().mockRejectedValue(new Error('audit down')),
+    } as any;
+
+    const service = new DeletionService(prisma, audit);
+    await expect(service.deleteOrganization('org-1')).rejects.toThrow(
+      'audit down'
     );
   });
 
