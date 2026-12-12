@@ -56,7 +56,10 @@ const DEFAULT_POST_RETENTION_DAYS = 90;
 // pre-cutoff history). Chronological aging guarantees every week receiving newly
 // aged dailies has its weekly row (dated startOf('isoWeek')) inside the window,
 // so bounded delete+recreate stays correct and — with R1.7 latest-wins —
-// idempotent. Rows that miss the window after a >30-day sweep outage stay daily.
+// idempotent. The boundary week's week start can precede the floor; the
+// repository clears that week's stale below-floor rows for the replaced keys so
+// the weekly row is never dropped by skipDuplicates (KAN-1137). Rows that miss
+// the window after a >30-day sweep outage stay daily.
 const POST_ROLLUP_LOOKBACK_DAYS = 30;
 
 // Float env reader (for ANALYTICS_ANOMALY_Z) — invalid/≤0 falls back.

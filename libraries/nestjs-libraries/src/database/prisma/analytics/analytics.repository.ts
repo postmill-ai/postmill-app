@@ -854,6 +854,15 @@ export class AnalyticsRepository {
   // Atomic delete+create replacement for the per-post daily→weekly rollup (6.1),
   // mirroring replaceRolledUpSnapshots. The @@unique([postId, metric, date]) key
   // makes the createMany idempotent via skipDuplicates.
+  //
+  // KAN-1137: a bounded sweep dates each weekly row at its ISO week start, which
+  // can fall below `floor` for the boundary week. That week start may still hold
+  // an untouched daily row (below the floor, so the range delete never removes
+  // it); `skipDuplicates` would then discard the weekly replacement after the
+  // in-window daily rows were deleted, permanently losing the week's level.
+  // Delete the boundary week's stale below-floor rows for exactly the affected
+  // (postId, metric) keys in the same transaction, so the weekly level is always
+  // durably represented. Unrelated below-floor backlog is left untouched.
   replaceRolledUpPostSnapshots(
     orgId: string,
     floor: Date,
@@ -867,9 +876,25 @@ export class AnalyticsRepository {
       date: Date;
     }[],
   ) {
+    const boundaryWeekDeletes = weeklyRows
+      .filter((row) => row.date.getTime() < floor.getTime())
+      .map((row) => ({
+        postId: row.postId,
+        metric: row.metric,
+        // `date` is the week start; it can only precede `floor` within the
+        // boundary week itself (floor is Tuesday–Sunday of that same week).
+        date: { gte: row.date, lt: floor },
+      }));
+
     return this._prisma.$transaction([
       this._prisma.postAnalyticsSnapshot.deleteMany({
-        where: { organizationId: orgId, date: { gte: floor, lt: cutoff } },
+        where: {
+          organizationId: orgId,
+          OR: [
+            { date: { gte: floor, lt: cutoff } },
+            ...boundaryWeekDeletes,
+          ],
+        },
       }),
       this._prisma.postAnalyticsSnapshot.createMany({
         data: weeklyRows,

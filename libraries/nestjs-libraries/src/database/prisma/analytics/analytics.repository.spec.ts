@@ -506,3 +506,76 @@ describe('AnalyticsRepository — best-time post eligibility', () => {
     });
   });
 });
+
+describe('AnalyticsRepository — bounded post rollup boundary (KAN-1137)', () => {
+  const makeRepo = () => {
+    const deleteMany = vi.fn().mockResolvedValue({ count: 0 });
+    const createMany = vi.fn().mockResolvedValue({ count: 1 });
+    const $transaction = vi.fn(async (ops: any[]) => {
+      for (const op of ops) await op;
+      return [];
+    });
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._prisma = {
+      $transaction,
+      postAnalyticsSnapshot: { deleteMany, createMany },
+    };
+    return { repo, deleteMany, createMany, $transaction };
+  };
+
+  it('also deletes below-floor boundary-week rows for the keys being replaced', async () => {
+    const { repo, deleteMany, createMany } = makeRepo();
+    const floor = new Date('2026-12-02T00:00:00.000Z'); // Wednesday
+    const cutoff = new Date('2026-12-05T00:00:00.000Z'); // Saturday
+    const monday = new Date('2026-11-30T00:00:00.000Z'); // boundary week start
+    const weekly = {
+      organizationId: 'org1',
+      postId: 'p1',
+      integrationId: 'i1',
+      metric: 'likes',
+      value: 50,
+      date: monday,
+    };
+
+    await repo.replaceRolledUpPostSnapshots('org1', floor, cutoff, [weekly]);
+
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org1',
+        OR: [
+          { date: { gte: floor, lt: cutoff } },
+          // The boundary week start is below the floor; clear its stale daily
+          // rows so the weekly row cannot be discarded by skipDuplicates.
+          { postId: 'p1', metric: 'likes', date: { gte: monday, lt: floor } },
+        ],
+      },
+    });
+    expect(createMany).toHaveBeenCalledWith({
+      data: [weekly],
+      skipDuplicates: true,
+    });
+  });
+
+  it('adds no below-floor delete when every week start is inside the window', async () => {
+    const { repo, deleteMany } = makeRepo();
+    const floor = new Date('2026-11-30T00:00:00.000Z'); // Monday
+    const cutoff = new Date('2026-12-05T00:00:00.000Z');
+    const weekStart = new Date('2026-11-30T00:00:00.000Z');
+
+    await repo.replaceRolledUpPostSnapshots('org1', floor, cutoff, [
+      {
+        organizationId: 'org1',
+        postId: 'p1',
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 50,
+        date: weekStart,
+      },
+    ]);
+
+    expect(deleteMany.mock.calls[0][0].where).toEqual({
+      organizationId: 'org1',
+      OR: [{ date: { gte: floor, lt: cutoff } }],
+    });
+  });
+});
