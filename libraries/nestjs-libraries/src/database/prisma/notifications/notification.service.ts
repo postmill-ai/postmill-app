@@ -345,8 +345,8 @@ export class NotificationService {
   // funnels through here. A caller-built `html` payload is trusted markup and
   // already escaped by its builder, so it is used verbatim. The title stays raw:
   // EmailService escapes it where it becomes the `<h1>` heading and uses it
-  // verbatim as the plain-text subject/header. In-app, push, and comms keep the
-  // raw text (their renderers escape/plain-text it).
+  // verbatim as the plain-text subject/header. In-app, push, and comms get the
+  // raw title/message and are not escaped here.
   private async _sendNotificationEmail(
     to: string,
     title: string,
