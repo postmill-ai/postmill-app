@@ -1,7 +1,7 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
-import { Prisma } from '@prisma/client';
+import { Prisma, StorageProviderType } from '@prisma/client';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
 
@@ -994,14 +994,23 @@ export class FileRepository {
   }
 
   /**
-   * Folder ids whose bytes live on a BYO provider: every folder carrying a
-   * `storageProviderId` plus all of its descendants (nested folders inherit the
-   * provider through the ancestor walk in `resolveAdapterForFolderWithConfigId`).
+   * Folder ids whose bytes live on a BYO provider: every folder bound to an
+   * org-owned, non-LOCAL storage config, plus all of its descendants (nested
+   * folders inherit the provider through the ancestor walk in
+   * `resolveAdapterForFolderWithConfigId`).
+   *
+   * Folders bound to the LOCAL config or to a config that `findById(orgId, …)`
+   * cannot resolve (e.g. another org's) fall back to platform storage, so their
+   * bytes are hosted and must stay counted.
    */
   async #providerBackedFolderIds(org: string): Promise<string[]> {
     const folders = await this._fileFolder.model.fileFolder.findMany({
       where: { organizationId: org },
-      select: { id: true, parentId: true, storageProviderId: true },
+      select: {
+        id: true,
+        parentId: true,
+        storageProvider: { select: { type: true, organizationId: true } },
+      },
     });
     if (!folders.length) return [];
 
@@ -1015,7 +1024,11 @@ export class FileRepository {
 
     const providerBacked = new Set<string>();
     const queue = folders
-      .filter((folder) => !!folder.storageProviderId)
+      .filter(
+        (folder) =>
+          folder.storageProvider?.organizationId === org &&
+          folder.storageProvider.type !== StorageProviderType.LOCAL
+      )
       .map((folder) => folder.id);
     for (const folderId of queue) providerBacked.add(folderId);
 
