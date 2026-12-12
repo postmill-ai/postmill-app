@@ -10,9 +10,11 @@ on:
       - 'v[0-9]*.[0-9]*.[0-9]*'
 
 # NOTE (postmill-ai): repointed to postmill-ai, added packages:write,
-# and simplified to a single amd64 build (the target host is amd64-only) that pushes
-# both :<tag> and :latest directly. The previous multi-arch matrix + manifest job is
-# removed because the org has no arm64 runner and only amd64 is deployed.
+# and simplified to a single amd64 build (the target host is amd64-only). The image is
+# built and smoke-tested locally first; :<tag> and :latest are pushed only after those
+# checks pass, so a failed check never overwrites a published tag. The previous
+# multi-arch matrix + manifest job is removed because the org has no arm64 runner and
+# only amd64 is deployed.
 jobs:
   build-containers:
     runs-on: ubuntu-latest
@@ -49,36 +51,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Build and Push Image (amd64)
+      # Build into the local Docker daemon under a throwaway tag — nothing is published
+      # yet. The release/latest tags are pushed only after the smoke test below passes,
+      # so a broken image can never overwrite the tags users already pull.
+      - name: Build Image (amd64)
         env:
           CONTAINERVER: ${{ github.ref_name }}
           NEXT_PUBLIC_VERSION: ${{ github.ref_name }}
         run: |
           docker buildx build --platform linux/amd64 \
+            --load \
             -f Dockerfile \
-            -t ghcr.io/postmill-ai/postmill-app:${CONTAINERVER} \
-            -t ghcr.io/postmill-ai/postmill-app:latest \
-            --build-arg NEXT_PUBLIC_VERSION=${NEXT_PUBLIC_VERSION} \
-            --label org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY} \
-            --label org.opencontainers.image.version=${CONTAINERVER} \
-            --label org.opencontainers.image.revision=${GITHUB_SHA} \
+            -t postmill-app:release-candidate \
+            --build-arg NEXT_PUBLIC_VERSION="${NEXT_PUBLIC_VERSION}" \
+            --label org.opencontainers.image.source="https://github.com/${GITHUB_REPOSITORY}" \
+            --label org.opencontainers.image.version="${CONTAINERVER}" \
+            --label org.opencontainers.image.revision="${GITHUB_SHA}" \
             --pull \
             --no-cache \
             --provenance=false --sbom=false \
-            --push .
-
-      - name: Verify pushed image
-        run: |
-          docker buildx imagetools inspect ghcr.io/postmill-ai/postmill-app:${{ github.ref_name }}
+            .
 
       # imagetools inspect only reads registry metadata — it never starts the image, so a
       # container that cannot boot would publish green. The image has no CMD: its
       # ENTRYPOINT is docker/entrypoint.sh, which launches the backend main.js and
-      # `next start`. Assert those files actually exist in the image.
+      # `next start`. Assert those files actually exist in the locally built image,
+      # BEFORE any registry tag is pushed.
       - name: Smoke-test the image entrypoint
         run: |
-          IMAGE=ghcr.io/postmill-ai/postmill-app:${{ github.ref_name }}
-          docker pull "$IMAGE"
+          IMAGE=postmill-app:release-candidate
           docker run --rm --entrypoint bash "$IMAGE" -c '
             set -e
             test -f /app/docker/entrypoint.sh || { echo "FAIL: /app/docker/entrypoint.sh missing"; exit 1; }
@@ -88,6 +89,27 @@ jobs:
             test -x /app/node_modules/.bin/next || { echo "FAIL: /app/node_modules/.bin/next missing"; exit 1; }
             echo "OK: entrypoint, backend main.js and next binary present."
           '
+
+      # The image built and smoke-tested above is the exact one published here. Only after
+      # both checks pass do the user-facing tags move; a failed validation leaves the
+      # previously published :<tag> and :latest untouched.
+      - name: Push release tags
+        env:
+          CONTAINERVER: ${{ github.ref_name }}
+        run: |
+          SRC=postmill-app:release-candidate
+          for TAG in "${CONTAINERVER}" latest; do
+            docker tag "$SRC" "ghcr.io/postmill-ai/postmill-app:${TAG}"
+            docker push "ghcr.io/postmill-ai/postmill-app:${TAG}"
+          done
+
+      - name: Verify pushed image
+        env:
+          CONTAINERVER: ${{ github.ref_name }}
+        run: |
+          for TAG in "${CONTAINERVER}" latest; do
+            docker buildx imagetools inspect "ghcr.io/postmill-ai/postmill-app:${TAG}"
+          done
 
       # The release is the user-facing contract: notes + the exact image digest, plus the
       # image itself as a `docker save` tarball for air-gapped installs. GitHub caps a
