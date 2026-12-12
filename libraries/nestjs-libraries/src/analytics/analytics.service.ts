@@ -906,6 +906,7 @@ export class AnalyticsService {
       // newest complete day — it becomes the candidate for the detector AND for
       // alert-rule evaluation (both read the series' last point).
       const todayStart = dayjs().startOf('day');
+      const yesterdayStart = todayStart.subtract(1, 'day');
       const snapshots = loaded.filter((s) =>
         dayjs(s.date).isBefore(todayStart)
       );
@@ -918,7 +919,11 @@ export class AnalyticsService {
       // Group by (integrationId, metric).
       const groups = new Map<
         string,
-        { integrationId: string; metric: string; series: { date: Date; value: number }[] }
+        {
+          integrationId: string;
+          metric: string;
+          series: { date: Date; value: number; createdAt: Date }[];
+        }
       >();
       for (const s of snapshots) {
         const key = `${s.integrationId}::${s.metric}`;
@@ -927,7 +932,7 @@ export class AnalyticsService {
           g = { integrationId: s.integrationId, metric: s.metric, series: [] };
           groups.set(key, g);
         }
-        g.series.push({ date: s.date, value: s.value });
+        g.series.push({ date: s.date, value: s.value, createdAt: s.createdAt });
       }
 
       const cooldownFrom = dayjs()
@@ -975,8 +980,26 @@ export class AnalyticsService {
         };
       };
       const fired: FiredGroup[] = [];
+      const freshGroupKeys = new Set<string>();
 
       for (const g of groups.values()) {
+        const candidate = g.series[g.series.length - 1];
+
+        // Only test a NEW point. A channel that stopped producing snapshots
+        // leaves its last row at the head of this 35-day series forever; without
+        // this gate every sweep re-detects that same stale point and re-emits
+        // side effects once the cooldown expires. Yesterday is always fresh; an
+        // older provider-lagged day is fresh only when this sweep first wrote
+        // its row. Alert rules use the same gate via `freshGroupKeys`.
+        const isFreshCandidate =
+          dayjs(candidate.date).isSame(yesterdayStart, 'day') ||
+          (candidate.createdAt !== undefined &&
+            !dayjs(candidate.createdAt).isBefore(todayStart));
+        if (!isFreshCandidate) continue;
+
+        const groupKey = `${g.integrationId}::${g.metric}`;
+        freshGroupKeys.add(groupKey);
+
         const def = METRIC_REGISTRY[g.metric];
         const kind: MetricKind = def?.kind === 'stock' ? 'stock' : 'flow';
         const result = detectAnomaly(g.series, kind, {
@@ -988,7 +1011,7 @@ export class AnalyticsService {
         fired.push({
           integrationId: g.integrationId,
           metric: g.metric,
-          candidateDate: g.series[g.series.length - 1].date,
+          candidateDate: candidate.date,
           result,
         });
       }
@@ -1156,6 +1179,9 @@ export class AnalyticsService {
             if (rule.integrationId && rule.integrationId !== g.integrationId) {
               continue;
             }
+            if (!freshGroupKeys.has(`${g.integrationId}::${g.metric}`)) {
+              continue;
+            }
 
             const evaluated = this.evaluateAlertRule(rule, g.series);
             if (!evaluated) continue;
@@ -1217,24 +1243,42 @@ export class AnalyticsService {
 
       if (pending.length === 0) return;
 
-      // Notification cap: 3/org/day, highest |deviation| first. Non-notified
-      // anomalies still persist their rows.
+      // Notification cap: 3/org/day, highest |deviation| first. Cooldown-passing
+      // anomalies are stamped even when they fall outside the cap: they still
+      // reach the webhook channel, and cooldown must cover every delivery path.
       const notifiable = pending
         .filter((p) => p.canNotify)
-        .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation))
-        .slice(0, 3);
+        .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation));
+      const userNotifiable = notifiable.slice(0, 3);
       const now = new Date();
       for (const p of notifiable) p.row.notifiedAt = now;
 
+      const rowKey = (row: {
+        integrationId: string;
+        metric: string;
+        date: Date;
+      }) =>
+        `${row.integrationId}::${row.metric}::${dayjs(row.date).format('YYYY-MM-DD')}`;
+
       // M-05: persist anomalies and stamp rule lastFiredAt atomically inside a
       // repository $transaction so retries cannot re-notify without stamping.
+      // `created` contains ONLY rows this sweep actually inserted: a duplicate
+      // unique-key row must not dispatch a webhook or notification again.
+      let createdRows: {
+        integrationId: string;
+        metric: string;
+        date: Date;
+        direction: string;
+      }[];
       try {
-        await this.analyticsRepository.createAnomaliesAndStampRules(
-          pending.map((p) => p.row),
-          orgId,
-          Array.from(firedRuleIds),
-          now
-        );
+        const result =
+          await this.analyticsRepository.createAnomaliesAndStampRules(
+            pending.map((p) => p.row),
+            orgId,
+            Array.from(firedRuleIds),
+            now
+          );
+        createdRows = result?.created ?? [];
       } catch (err) {
         this.logger.warn('anomaly persistence + rule stamp transaction failed', {
           error: (err as Error)?.message,
@@ -1243,38 +1287,48 @@ export class AnalyticsService {
         return;
       }
 
-      // 6.8: dispatch an `analytics.anomaly_detected` webhook for the persisted
-      // batch so n8n/Zapier users can automate on spikes/drops. Guarded with the
-      // same error-swallowed posture as notifySnapshotComplete — a webhook
-      // failure must not skip the in-app notifications below. Only fires when at
-      // least one anomaly persisted (pending is non-empty here).
-      try {
-        await this._webhooksService.dispatchEvent(
-          orgId,
-          'analytics.anomaly_detected',
-          {
+      const createdKeys = new Set(createdRows.map(rowKey));
+      const createdNotifiable = notifiable.filter((p) =>
+        createdKeys.has(rowKey(p.row))
+      );
+      const createdForUsers = userNotifiable.filter((p) =>
+        createdKeys.has(rowKey(p.row))
+      );
+
+      // 6.8: dispatch an `analytics.anomaly_detected` webhook for anomalies this
+      // sweep newly persisted AND that pass cooldown, so n8n/Zapier users can
+      // automate on spikes/drops. Guarded with the same error-swallowed posture
+      // as notifySnapshotComplete — a webhook failure must not skip the in-app
+      // notifications below.
+      if (createdNotifiable.length > 0) {
+        try {
+          await this._webhooksService.dispatchEvent(
             orgId,
-            anomalies: pending.map((p) => ({
-              integrationId: p.row.integrationId,
-              integrationName: p.integrationName,
-              metric: p.row.metric,
-              direction: p.row.direction,
-              value: p.row.value,
-              baseline: p.row.baseline,
-              deviation: p.row.deviation,
-              date: p.row.date,
-              topPostId: p.row.topPostId ?? null,
-            })),
-            timestamp: new Date().toISOString(),
-          }
-        );
-      } catch (err) {
-        this.logger.warn('anomaly_detected webhook dispatch failed', {
-          error: (err as Error)?.message,
-        });
+            'analytics.anomaly_detected',
+            {
+              orgId,
+              anomalies: createdNotifiable.map((p) => ({
+                integrationId: p.row.integrationId,
+                integrationName: p.integrationName,
+                metric: p.row.metric,
+                direction: p.row.direction,
+                value: p.row.value,
+                baseline: p.row.baseline,
+                deviation: p.row.deviation,
+                date: p.row.date,
+                topPostId: p.row.topPostId ?? null,
+              })),
+              timestamp: new Date().toISOString(),
+            }
+          );
+        } catch (err) {
+          this.logger.warn('anomaly_detected webhook dispatch failed', {
+            error: (err as Error)?.message,
+          });
+        }
       }
 
-      for (const p of notifiable) {
+      for (const p of createdForUsers) {
         try {
           await this._notificationService.notifyAnalyticsAnomaly({
             orgId,

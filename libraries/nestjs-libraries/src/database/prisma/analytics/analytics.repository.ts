@@ -898,12 +898,23 @@ export class AnalyticsRepository {
     return this._analyticsSnapshot.model.analyticsSnapshot.findMany({
       where: { organizationId: orgId, date: { gte: from } },
       orderBy: { date: 'asc' },
-      select: { integrationId: true, metric: true, value: true, date: true },
+      select: {
+        integrationId: true,
+        metric: true,
+        value: true,
+        date: true,
+        // Freshness signal for anomaly detection: a lagged provider day is
+        // still new when its row was first written during this sweep.
+        createdAt: true,
+      },
     });
   }
 
-  // Cooldown check (4.3): most recent anomaly for this (integration, metric,
-  // direction) on/after `sinceDate` — null means "outside cooldown, may notify".
+  // Cooldown check (4.3): most recent DELIVERED anomaly for this (integration,
+  // metric, direction) on/after `sinceDate` — null means "outside cooldown,
+  // may notify". Cooldown must key off delivery time, not the metric date:
+  // otherwise an old candidate date falling out of the window makes the same
+  // anomaly notifiable again even though it was alerted seconds ago.
   getRecentAnomaly(
     orgId: string,
     integrationId: string,
@@ -914,8 +925,14 @@ export class AnalyticsRepository {
     return this._analyticsAnomaly.model.analyticsAnomaly.findFirst({
       // organizationId is defense-in-depth (integration ids are globally-unique
       // PKs), kept for consistency with every sibling org-scoped read.
-      where: { organizationId: orgId, integrationId, metric, direction, date: { gte: sinceDate } },
-      orderBy: { date: 'desc' },
+      where: {
+        organizationId: orgId,
+        integrationId,
+        metric,
+        direction,
+        notifiedAt: { gte: sinceDate },
+      },
+      orderBy: { notifiedAt: 'desc' },
     });
   }
 
@@ -1033,7 +1050,10 @@ export class AnalyticsRepository {
 
   // M-05: anomaly persistence and rule-last-fired stamping must be atomic so a
   // retry cannot re-notify without stamping (or stamp without persisting).
-  createAnomaliesAndStampRules(
+  // `createManyAndReturn` + skipDuplicates returns ONLY the rows that were
+  // actually inserted, so the caller can suppress side effects for anomalies
+  // that already existed (same @@unique([integrationId, metric, date]) key).
+  async createAnomaliesAndStampRules(
     rows: {
       organizationId: string;
       integrationId: string;
@@ -1050,20 +1070,42 @@ export class AnalyticsRepository {
     orgId: string,
     ruleIds: string[],
     lastFiredAt: Date,
-  ) {
+  ): Promise<{
+    created: {
+      integrationId: string;
+      metric: string;
+      date: Date;
+      direction: string;
+    }[];
+    stamped: { count: number };
+  }> {
     if (rows.length === 0 && ruleIds.length === 0) {
-      return Promise.resolve({ created: { count: 0 }, stamped: { count: 0 } });
+      return { created: [], stamped: { count: 0 } };
     }
-    return this._prisma.$transaction([
-      this._analyticsAnomaly.model.analyticsAnomaly.createMany({
+    if (rows.length === 0) {
+      const stamped = await this._prisma.analyticsAlertRule.updateMany({
+        where: { id: { in: ruleIds }, organizationId: orgId },
+        data: { lastFiredAt },
+      });
+      return { created: [], stamped };
+    }
+    const [created, stamped] = await this._prisma.$transaction([
+      this._analyticsAnomaly.model.analyticsAnomaly.createManyAndReturn({
         data: rows,
         skipDuplicates: true,
+        select: {
+          integrationId: true,
+          metric: true,
+          date: true,
+          direction: true,
+        },
       }),
       this._prisma.analyticsAlertRule.updateMany({
         where: { id: { in: ruleIds }, organizationId: orgId },
         data: { lastFiredAt },
       }),
     ]);
+    return { created, stamped };
   }
 
   // Org-scoped delete — deleteMany so a cross-org id deletes 0 rows.

@@ -506,3 +506,135 @@ describe('AnalyticsRepository — best-time post eligibility', () => {
     });
   });
 });
+
+describe('AnalyticsRepository — anomaly ledger hygiene (KAN-1146)', () => {
+  const makeAnomalyRepo = () => {
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const createManyAndReturn = vi.fn().mockResolvedValue([]);
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const $transaction = vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops));
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._analyticsAnomaly = {
+      model: { analyticsAnomaly: { findFirst, createManyAndReturn } },
+    };
+    (repo as any)._prisma = {
+      analyticsAlertRule: { updateMany },
+      $transaction,
+    };
+    return { repo, findFirst, createManyAndReturn, updateMany, $transaction };
+  };
+
+  it('getRecentAnomaly keys cooldown off delivery time, not the metric date', async () => {
+    const { repo, findFirst } = makeAnomalyRepo();
+    const since = new Date('2024-01-10T00:00:00.000Z');
+
+    await repo.getRecentAnomaly('org1', 'i1', 'impressions', 'spike', since);
+
+    const args = findFirst.mock.calls[0][0];
+    expect(args.where).toEqual({
+      organizationId: 'org1',
+      integrationId: 'i1',
+      metric: 'impressions',
+      direction: 'spike',
+      notifiedAt: { gte: since },
+    });
+    expect(args.where.date).toBeUndefined();
+    expect(args.orderBy).toEqual({ notifiedAt: 'desc' });
+  });
+
+  it('createAnomaliesAndStampRules returns only the rows actually inserted', async () => {
+    const {
+      repo,
+      createManyAndReturn,
+      updateMany,
+      $transaction,
+    } = makeAnomalyRepo();
+    const inserted = [
+      {
+        integrationId: 'i1',
+        metric: 'impressions',
+        date: new Date('2024-01-02'),
+        direction: 'spike',
+      },
+    ];
+    createManyAndReturn.mockResolvedValue(inserted);
+    const rows = [
+      {
+        organizationId: 'org1',
+        integrationId: 'i1',
+        metric: 'impressions',
+        date: new Date('2024-01-02'),
+        value: 900,
+        baseline: 100,
+        deviation: 8,
+        direction: 'spike',
+      },
+    ];
+    const now = new Date();
+
+    const result = await repo.createAnomaliesAndStampRules(
+      rows,
+      'org1',
+      ['rule-1'],
+      now,
+    );
+
+    expect(createManyAndReturn).toHaveBeenCalledWith({
+      data: rows,
+      skipDuplicates: true,
+      select: {
+        integrationId: true,
+        metric: true,
+        date: true,
+        direction: true,
+      },
+    });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['rule-1'] }, organizationId: 'org1' },
+      data: { lastFiredAt: now },
+    });
+    expect($transaction).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      created: inserted,
+      stamped: { count: 1 },
+    });
+  });
+
+  it('stamps rules without inserting when there are no anomaly rows', async () => {
+    const { repo, createManyAndReturn, updateMany, $transaction } =
+      makeAnomalyRepo();
+    const now = new Date();
+
+    const result = await repo.createAnomaliesAndStampRules(
+      [],
+      'org1',
+      ['rule-1'],
+      now,
+    );
+
+    expect(createManyAndReturn).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['rule-1'] }, organizationId: 'org1' },
+      data: { lastFiredAt: now },
+    });
+    expect($transaction).not.toHaveBeenCalled();
+    expect(result).toEqual({ created: [], stamped: { count: 1 } });
+  });
+
+  it('short-circuits when neither rows nor rules need persisting', async () => {
+    const { repo, createManyAndReturn, updateMany, $transaction } =
+      makeAnomalyRepo();
+
+    const result = await repo.createAnomaliesAndStampRules(
+      [],
+      'org1',
+      [],
+      new Date(),
+    );
+
+    expect(createManyAndReturn).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+    expect($transaction).not.toHaveBeenCalled();
+    expect(result).toEqual({ created: [], stamped: { count: 0 } });
+  });
+});

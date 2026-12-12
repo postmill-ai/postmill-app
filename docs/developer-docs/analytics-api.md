@@ -196,11 +196,11 @@ Analytics are collected by the Inngest `analytics-collection` cron function (`ap
 Anomaly detection (`AnalyticsActivity.detectAnomalies`):
 
 1. Loads ~35 days of channel snapshots.
-2. Per `(integration, metric)` series, tests the latest day against a trailing 28-day baseline (mean/σ).
+2. Per `(integration, metric)` series, tests the newest complete day (yesterday, or an older provider-lagged day first written by this sweep) against a trailing 28-day baseline (mean/σ). A persisted last point that never gets a newer snapshot is **stale** and is not re-tested.
 3. Flow metrics test the raw value; stock metrics are day-over-day differenced first.
 4. A point fires when both the z-test (`|z| ≥ ANALYTICS_ANOMALY_Z`) and an absolute per-kind floor pass.
-5. Fired points are persisted idempotently on `(integrationId, metric, date)`.
-6. Notifications are cooldown-deduped (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) and capped at **3 per org per day**, dispatched via `NotificationService.notifyAnalyticsAnomaly`.
+5. Fired points are persisted idempotently on `(integrationId, metric, date)`. Side effects dispatch only for rows this sweep actually inserted — a duplicate key is a no-op.
+6. Webhooks and in-app notifications are cooldown-deduped by **delivery time** (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) so an old metric date cannot re-open the window; in-app notifications are additionally capped at **3 per org per day** and dispatched via `NotificationService.notifyAnalyticsAnomaly`.
 7. Detection never throws; a failure logs and returns without failing the sweep.
 
 ### Backfill on connect
