@@ -188,7 +188,7 @@ jobs:
         run: node --test tools/db/schema-destructive-guard.test.mjs
 
       - name: Destructive schema guard (vs origin/main)
-        # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch
+        # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
         # variable ALLOW_DESTRUCTIVE_SCHEMA=true (Settings → Secrets and variables → Actions
         # → Variables) to acknowledge them. Unset (the default) keeps the guard enforcing.

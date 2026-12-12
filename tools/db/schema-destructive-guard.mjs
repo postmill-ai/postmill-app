@@ -10,6 +10,7 @@
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
+ *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
@@ -46,10 +47,11 @@ function readInput() {
 /**
  * Split `sql` on `delimiter` (',' or ';') at the top level only. Delimiters inside
  * parentheses (e.g. DECIMAL(10,2), VARCHAR(255)), quoted identifiers, string
- * literals, or comments do not split.
+ * literals, or comments do not split. Returns the start/end offsets so callers
+ * can slice a masked copy for parsing and the original text for reporting.
  */
-function splitTopLevel(sql, delimiter) {
-  const parts = [];
+function splitTopLevelSpans(sql, delimiter) {
+  const spans = [];
   let start = 0;
   let depth = 0;
   let quote = null;
@@ -103,60 +105,393 @@ function splitTopLevel(sql, delimiter) {
       continue;
     }
     if (char === delimiter && depth === 0) {
-      parts.push(sql.slice(start, i));
+      spans.push({ start, end: i });
       start = i + 1;
     }
   }
 
-  parts.push(sql.slice(start));
-  return parts;
+  spans.push({ start, end: sql.length });
+  return spans;
+}
+
+/**
+ * Replace the contents of SQL comments and quoted string literals/identifiers
+ * with spaces, preserving newlines so findings still report the original line.
+ * The DROP keyword checks must not match text that PostgreSQL treats as data
+ * (`SET DEFAULT 'DROP TABLE'`) or as a comment (`-- DROP TABLE`).
+ *
+ * Dollar-quoted bodies are left visible by default because a DO block or
+ * function body can execute a real DROP. Pass `maskDollarQuoted` when the text
+ * is only being scanned for keywords (e.g. the ADD COLUMN `DEFAULT` check);
+ * pass a `bodies` array to collect the inner offsets of every masked
+ * dollar-quoted body and single-quoted literal so the caller can scan them on
+ * their own (`DO '...'`, `EXECUTE '...'` and function bodies run at migration
+ * time).
+ */
+function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } = {}) {
+  const chars = sql.split('');
+  let quote = null;
+  let backslashEscapes = false;
+  let quoteStart = -1;
+  let inLineComment = false;
+  let blockCommentDepth = 0;
+
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (char === '\n') inLineComment = false;
+      else chars[i] = ' ';
+      continue;
+    }
+    if (blockCommentDepth > 0) {
+      // PostgreSQL block comments nest, so track the depth instead of closing
+      // on the first `*/`.
+      if (char === '/' && next === '*') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth++;
+      } else if (char === '*' && next === '/') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth--;
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (quote) {
+      if (backslashEscapes && char === '\\') {
+        // E'...' strings: a backslash escapes the next character (incl. a quote).
+        chars[i] = ' ';
+        if (next !== undefined && next !== '\n') chars[i + 1] = ' ';
+        i++;
+        continue;
+      }
+      if (char === quote) {
+        // Doubled quote = escaped quote inside the literal/identifier.
+        chars[i] = ' ';
+        if (next === quote) {
+          chars[i + 1] = ' ';
+          i++;
+        } else {
+          if (quote === "'") {
+            bodies?.push({
+              start: quoteStart + 1,
+              end: i,
+              escapes: backslashEscapes,
+              stringLiteral: true,
+            });
+          }
+          quote = null;
+        }
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+
+    if (char === '-' && next === '-') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      inLineComment = true;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      blockCommentDepth = 1;
+      continue;
+    }
+    if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+      // Dollar-quoted body ($$...$$ / $tag$...$tag$). Its text is kept visible
+      // to the DROP checks by default; `maskDollarQuoted` masks it instead for
+      // keyword-only scans. Either way, quotes and comment markers inside it
+      // must not open a masked region that hides SQL after the body.
+      const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+      dollarTag.lastIndex = i;
+      const tag = dollarTag.exec(sql);
+      if (tag) {
+        const end = sql.indexOf(tag[0], i + tag[0].length);
+        if (maskDollarQuoted) {
+          // Treat the body as data: mask it (including its quotes, comments,
+          // commas and semicolons) so keyword checks and clause splitting see
+          // only the SQL outside it.
+          const endExclusive = end === -1 ? sql.length : end + tag[0].length;
+          bodies?.push({
+            start: i + tag[0].length,
+            end: end === -1 ? sql.length : end,
+            stringLiteral: false,
+          });
+          for (let j = i; j < endExclusive; j++) {
+            if (chars[j] !== '\n') chars[j] = ' ';
+          }
+          i = endExclusive - 1;
+        } else {
+          // A DO block or function body can run a real DROP, so its text stays
+          // visible to the DROP checks, but quotes and comment markers inside it
+          // must not open a masked region that hides SQL after the body.
+          i = end === -1 ? sql.length : end + tag[0].length - 1;
+        }
+        continue;
+      }
+    }
+    if (char === "'" || char === '"') {
+      const escapes =
+        char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
+      // `U&'...'` is a Unicode escape string literal; account for its prefix so
+      // the literal can still be recognized as a code body after `DO`/`AS`.
+      const unicodeEscape =
+        char === "'" &&
+        sql[i - 1] === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
+      const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
+      if (char === "'" && !maskDollarQuoted && opensCodeBody(chars, prefixStart)) {
+        // `DO '...'` or a function body `AS '...'`: the literal is code that runs
+        // at migration time. Skip it WITHOUT masking, like a dollar-quoted body.
+        let j = i + 1;
+        while (j < sql.length) {
+          if (escapes && sql[j] === '\\') j += 2;
+          else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+          else if (sql[j] === "'") break;
+          else j++;
+        }
+        i = j;
+        continue;
+      }
+      chars[i] = ' ';
+      quote = char;
+      quoteStart = i;
+      backslashEscapes = escapes;
+    }
+  }
+
+  return chars.join('');
+}
+
+// The word that ends just before `index` in the masked text, skipping whitespace
+// (masked comments and quoted identifiers are whitespace by then).
+function wordBefore(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  let start = end;
+  while (start > 0 && /[A-Za-z0-9_]/.test(chars[start - 1])) start--;
+  return { word: chars.slice(start, end).join('').toUpperCase(), start };
+}
+
+// True when a string literal starting at `index` is a code body:
+// `DO '...'`, `DO LANGUAGE plpgsql '...'`, or `CREATE FUNCTION ... AS '...'`.
+function opensCodeBody(chars, index) {
+  let { word, start } = wordBefore(chars, index);
+  if (word === 'DO' || word === 'AS') return true;
+  if (word !== 'LANGUAGE') ({ word, start } = wordBefore(chars, start));
+  return word === 'LANGUAGE' && wordBefore(chars, start).word === 'DO';
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) {
+    if (text[i] === '\n') line++;
+  }
+  return line;
+}
+
+// PostgreSQL makes the `COLUMN` keyword optional for column operations on an
+// ALTER TABLE: `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`. When the keyword is
+// omitted, the next token must not be another object/action keyword (`DROP
+// TABLE`, `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, …) or the check
+// would mislabel an unrelated operation as a column change.
+const NON_COLUMN_OBJECT = new Set(
+  'TABLE CONSTRAINT INDEX VIEW SCHEMA TYPE SEQUENCE FUNCTION PROCEDURE TRIGGER RULE POLICY EXTENSION DOMAIN DATABASE ROLE USER TABLESPACE OWNED SERVER PUBLICATION SUBSCRIPTION COLLATION CONVERSION STATISTICS AGGREGATE OPERATOR CAST LANGUAGE ACCESS EVENT TRANSFORM MATERIALIZED FOREIGN PRIMARY UNIQUE CHECK EXCLUDE GENERATED ATTRIBUTE VALUE NOT DEFAULT EXPRESSION IDENTITY'.split(
+    ' '
+  )
+);
+
+// The next token at or after `index` in the original SQL, skipping whitespace
+// and comments: `"` for a quoted identifier, an upper-cased word, or the next
+// character. Reads the original text because masking blanks quoted identifiers,
+// which would make `ADD "y" "Enum" NOT NULL` look like `ADD NOT NULL`.
+function tokenAt(sql, index) {
+  let i = index;
+  for (;;) {
+    while (i < sql.length && /\s/.test(sql[i])) i++;
+    if (sql.startsWith('--', i)) {
+      const newline = sql.indexOf('\n', i);
+      i = newline === -1 ? sql.length : newline;
+    } else if (sql.startsWith('/*', i)) {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql.startsWith('/*', i) || sql.startsWith('*/', i)) {
+          depth += sql[i] === '/' ? 1 : -1;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+    } else break;
+  }
+  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 64));
+  return word ? { token: word[0].toUpperCase(), end: i + word[0].length } : { token: sql[i] ?? '', end: i + 1 };
+}
+
+// True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
+// `COLUMN`, or an optional `IF [NOT] EXISTS` and then a column name rather than
+// another object or action keyword.
+function isColumnTarget(sql, index) {
+  let { token, end } = tokenAt(sql, index);
+  if (token === 'COLUMN') return true;
+  if (token === 'IF') {
+    ({ token, end } = tokenAt(sql, end));
+    if (token === 'NOT') ({ token, end } = tokenAt(sql, end));
+    if (token !== 'EXISTS') return false;
+    ({ token } = tokenAt(sql, end));
+  }
+  return token === '"' || (/^[A-Z_]/.test(token) && !NON_COLUMN_OBJECT.has(token));
+}
+
+// True when the DROP at `index` of the masked text starts an ALTER TABLE action:
+// it directly follows the `ALTER TABLE [IF EXISTS] [ONLY] name` head of its
+// statement, or a comma inside one. A bare DROP anywhere else (`DROP ROUTINE`,
+// `-- drop stale rows` in a DO body) is not a column drop.
+function startsAlterTableAction(masked, index) {
+  const head = masked.slice(masked.lastIndexOf(';', index - 1) + 1, index);
+  const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/.exec(head);
+  if (!alterTable) return false;
+  const rest = head.slice(alterTable.index + alterTable[0].length);
+  return /,\s*$/.test(rest) || /^[\w$\s."*]*$/.test(rest);
+}
+
+// The first match of `pattern` in a clause whose keyword acts on a column.
+function columnOperation(clause, pattern, keywordLength, base, sql) {
+  for (const match of clause.matchAll(pattern)) {
+    if (isColumnTarget(sql, base + match.index + keywordLength)) return match;
+  }
+  return null;
 }
 
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
+  // Mask comments and quoted content so a DROP keyword inside them is not a
+  // finding, while real DROP statements (including Prisma's generated
+  // formatting) still match.
+  const masked = maskCommentsAndQuotes(sql);
+  const maskedUpper = masked.toUpperCase();
 
-  // ADD COLUMN ... NOT NULL without DEFAULT may span lines; normalise statements
-  // by splitting on ';' for the ADD COLUMN check while keeping per-line detection
-  // for the DROP checks (which are line-scoped in Prisma's generated SQL).
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const upper = line.toUpperCase();
-
-    if (/\bDROP\s+TABLE\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP TABLE', text: line.trim() });
-    }
-    if (/\bDROP\s+COLUMN\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP COLUMN', text: line.trim() });
-    }
-    if (/\bDROP\s+CONSTRAINT\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP CONSTRAINT', text: line.trim() });
+  // Scan the whole masked text rather than each line: a valid statement may put
+  // the DROP keyword and the object keyword on separate lines (`DROP\nTABLE`),
+  // which a per-line test never matches. Masking preserves newlines, so the
+  // reported line is still the line where the DROP starts. Deduplicate per line
+  // and kind to keep one finding per statement line.
+  const seen = new Set();
+  const dropPatterns = [
+    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`.
+    [
+      /\bDROP\b/g,
+      'DROP COLUMN',
+      (index) => startsAlterTableAction(maskedUpper, index) && isColumnTarget(sql, index + 4),
+    ],
+    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+  ];
+  for (const [pattern, kind, accept] of dropPatterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(maskedUpper))) {
+      if (accept && !accept(match.index)) continue;
+      const line = lineNumberAt(maskedUpper, match.index);
+      const key = `${line}:${kind}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      findings.push({ line, kind, text: lines[line - 1].trim() });
     }
   }
 
-  // ADD COLUMN ... NOT NULL without DEFAULT — evaluate per ADD COLUMN clause, not
-  // per statement: Prisma folds many clauses into one ALTER TABLE, and a
-  // `DROP NOT NULL` / `SET NOT NULL` on an ALTER COLUMN clause must not make an
-  // unrelated nullable ADD COLUMN look unsafe (and vice versa).
-  for (const stmt of splitTopLevel(sql, ';')) {
-    if (!/\bADD\s+COLUMN\b/i.test(stmt)) continue;
+  findClauseFindings(sql, findings);
 
-    for (const clause of splitTopLevel(stmt, ',')) {
-      const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
-      if (!addColumn) continue;
+  return findings;
+}
 
-      const definition = clause.slice(addColumn.index);
-      if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
-        findings.push({
-          line: null,
-          kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
-          text: definition.trim().replace(/\s+/g, ' '),
-        });
+// ADD COLUMN ... NOT NULL without DEFAULT and ALTER COLUMN ... SET NOT NULL —
+// evaluate per clause, not per statement: Prisma folds many changes into one
+// ALTER TABLE, so a nullable ADD COLUMN, a DROP NOT NULL, and a SET NOT NULL can
+// share a statement. Each unsafe clause is reported on its own.
+//
+// Parse a fully masked copy so keywords only match real SQL: a column named
+// "default", a 'default' string literal, a `-- no DEFAULT here` comment, or a
+// dollar-quoted body must not look like a default. Masking the copy before
+// splitting also prevents an E-string's backslash-escaped quote or a quote
+// inside a dollar-quoted body from swallowing the clauses after it. The mask
+// preserves offsets, so findings still quote the original SQL.
+function findClauseFindings(sql, findings) {
+  const bodies = [];
+  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, bodies });
+  for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
+    const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
+
+    for (const clauseSpan of splitTopLevelSpans(stmt, ',')) {
+      const clause = stmt.slice(clauseSpan.start, clauseSpan.end);
+      const originalText = (index) =>
+        sql
+          .slice(stmtSpan.start + clauseSpan.start + index, stmtSpan.start + clauseSpan.end)
+          .trim()
+          .replace(/\s+/g, ' ');
+
+      const base = stmtSpan.start + clauseSpan.start;
+      const addColumn = columnOperation(clause, /\bADD\b/gi, 3, base, sql);
+      if (addColumn) {
+        const definition = clause.slice(addColumn.index);
+        if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
+            text: originalText(addColumn.index),
+          });
+        }
+      }
+
+      const alterColumn = columnOperation(clause, /\bALTER\b/gi, 5, base, sql);
+      if (alterColumn) {
+        const definition = clause.slice(alterColumn.index);
+        if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ALTER COLUMN SET NOT NULL',
+            text: originalText(alterColumn.index),
+          });
+        }
       }
     }
   }
 
-  return findings;
+  // A DO block, function body or EXECUTE string runs its statements at
+  // migration time, so scan each dollar-quoted body and string literal on its
+  // own. A dollar-quoted body is already the literal code; a single-quoted
+  // literal needs its quote escapes undone first.
+  for (const body of bodies) {
+    const text = sql.slice(body.start, body.end);
+    const code = body.stringLiteral
+      ? body.escapes
+        ? unescapeE(text)
+        : text.replaceAll("''", "'")
+      : text;
+    findClauseFindings(code, findings);
+  }
+}
+
+// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
+function unescapeE(text) {
+  return text.replace(/\\(.)|''/gs, (match, c) =>
+    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
+  );
 }
 
 const sql = readInput();
