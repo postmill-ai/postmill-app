@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseSvgDocument, svgToPathElements } from './svg-import';
+import { pathBounds } from './path-geometry';
 
 /**
  * Dropping an SVG on the Designer used to produce a RASTER — uploaded, loaded
@@ -70,6 +71,108 @@ describe('parseSvgDocument', () => {
     ).shapes;
     expect(shape.fill).toBeUndefined();
   });
+
+  it('applies a transform on the shape itself', () => {
+    const [shape] = parseSvgDocument(
+      '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 50, minY: 20, maxX: 60, maxY: 30 });
+  });
+
+  it('composes a transform list in SVG order (scale first, then translate)', () => {
+    const [shape] = parseSvgDocument(
+      '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(10 0) scale(2)"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 10, minY: 0, maxX: 30, maxY: 20 });
+  });
+
+  it('applies ancestor group transforms, including nested groups', () => {
+    const svg = `<svg viewBox="0 0 100 100">
+      <g transform="translate(50 20)">
+        <g transform="scale(2)"><rect width="10" height="10"/></g>
+      </g>
+    </svg>`;
+    const [shape] = parseSvgDocument(svg).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 50, minY: 20, maxX: 70, maxY: 40 });
+  });
+
+  it('stops inheriting a group transform once the group closes', () => {
+    const svg = `<svg viewBox="0 0 100 100">
+      <g transform="translate(50 20)"><rect width="10" height="10"/></g>
+      <rect width="10" height="10"/>
+    </svg>`;
+    const shapes = parseSvgDocument(svg).shapes;
+    expect(pathBounds(shapes[1].nodes)).toEqual({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
+  });
+
+  it('rotates and scales the control handles with the anchors', () => {
+    const [shape] = parseSvgDocument(
+      '<svg viewBox="0 0 100 100"><rect width="10" height="20" transform="rotate(90)"/></svg>'
+    ).shapes;
+    const bounds = pathBounds(shape.nodes);
+    expect(bounds?.minX).toBeCloseTo(-20, 6);
+    expect(bounds?.maxX).toBeCloseTo(0, 6);
+    expect(bounds?.minY).toBeCloseTo(0, 6);
+    expect(bounds?.maxY).toBeCloseTo(10, 6);
+  });
+
+  it('discloses a transform it cannot represent instead of succeeding silently', () => {
+    const result = parseSvgDocument(
+      '<svg><rect width="9" height="9" transform="perspective(10)"/></svg>'
+    );
+    expect(result.shapes).toHaveLength(1);
+    expect(result.skipped).toContain('transform');
+  });
+
+  it('parses compact numbers delimited by sign and a second decimal point', () => {
+    const result = parseSvgDocument(
+      '<svg viewBox="0 0 100 100"><g transform="translate(50-20)"><rect width="10" height="10" transform="matrix(.5 0 0 .5-10-20) translate(.5.5)"/></g></svg>'
+    );
+    expect(result.skipped).toEqual([]);
+    const first = result.shapes[0].nodes[0];
+    expect(first.x).toBeCloseTo(40.25, 6);
+    expect(first.y).toBeCloseTo(-39.75, 6);
+  });
+
+  it('rejects a malformed transform list instead of partially applying it', () => {
+    for (const transform of ['translate(1 2) bogus', 'translate(1-)']) {
+      const result = parseSvgDocument(
+        `<svg><rect width="9" height="9" transform="${transform}"/></svg>`
+      );
+      expect(result.skipped).toEqual(['transform']);
+    }
+  });
+
+  it('parses a long malformed transform without quadratic rescanning', () => {
+    for (const raw of ['a('.repeat(20_000), 'a'.repeat(40_000)]) {
+      const started = performance.now();
+      const result = parseSvgDocument(
+        `<svg><rect width="9" height="9" transform="${raw}"/></svg>`
+      );
+      expect(result.skipped).toEqual(['transform']);
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it('carries a transform scale into stroke width', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="9" height="9" stroke-width="2" transform="scale(3)"/></svg>'
+    ).shapes;
+    expect(shape.strokeWidth).toBeCloseTo(6, 6);
+  });
+
+  it('discloses a stroke that a non-uniform transform would distort', () => {
+    const skippedFor = (transform: string): string[] =>
+      parseSvgDocument(
+        `<svg><rect width="9" height="9" stroke="#000" stroke-width="1" transform="${transform}"/></svg>`
+      ).skipped;
+    expect(skippedFor('scale(2 8)')).toEqual(['transform']);
+    expect(skippedFor('skewX(30)')).toEqual(['transform']);
+    expect(skippedFor('rotate(33) scale(3)')).toEqual([]);
+    expect(
+      parseSvgDocument('<svg><rect width="9" height="9" transform="scale(2 8)"/></svg>').skipped
+    ).toEqual([]);
+  });
 });
 
 describe('svgToPathElements', () => {
@@ -97,12 +200,24 @@ describe('svgToPathElements', () => {
     expect(elements[0].x).toBeCloseTo(100, 3);
   });
 
-  it(`falls back to the shapes own extent when there is no viewBox`, () => {
+  it('falls back to the shapes own extent when there is no viewBox', () => {
     const svg = '<svg><rect x="1000" y="1000" width="100" height="100"/></svg>';
     const { elements } = svgToPathElements(svg, box);
     expect(elements).toHaveLength(1);
     expect(elements[0].x).toBeCloseTo(100, 3);
     expect(elements[0].width).toBeCloseTo(200, 3);
+  });
+
+  it('keeps a transformed shape at its declared place in the fitted box', () => {
+    const svg =
+      '<svg viewBox="0 0 100 100"><g transform="translate(50 20)"><rect width="10" height="10"/></g></svg>';
+    const { elements } = svgToPathElements(svg, box);
+    expect(elements).toHaveLength(1);
+    // 2× fit, so the group's (50,20) origin lands at (200,140) inside the box.
+    expect(elements[0].x).toBeCloseTo(200, 3);
+    expect(elements[0].y).toBeCloseTo(140, 3);
+    expect(elements[0].width).toBeCloseTo(20, 3);
+    expect(elements[0].height).toBeCloseTo(20, 3);
   });
 
   it('returns nothing, and no crash, for a file with no shapes', () => {
