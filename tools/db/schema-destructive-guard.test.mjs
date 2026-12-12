@@ -74,12 +74,177 @@ test('does not split clauses on commas inside string defaults', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('ALTER COLUMN SET NOT NULL does not count as ADD COLUMN NOT NULL', () => {
-  const sql = 'ALTER TABLE "X" ADD COLUMN "a" TEXT, ALTER COLUMN "b" SET NOT NULL;';
+test('blocks ADD COLUMN NOT NULL when the added column itself is named "default"', () => {
+  // Prisma emits this for a required field named `default`. The quoted
+  // identifier must not be mistaken for the DEFAULT keyword.
+  const result = runGuard('ALTER TABLE "A" ADD COLUMN "default" BOOLEAN NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"default" BOOLEAN NOT NULL/);
+});
+
+test('ignores DEFAULT text inside a string literal or CHECK constraint', () => {
+  const sql = `ALTER TABLE "A" ADD COLUMN "b" TEXT NOT NULL CHECK ("b" <> 'default');`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('ignores DEFAULT text inside line and block comments', () => {
+  const sql =
+    'ALTER TABLE "A" ADD COLUMN "b" TEXT NOT NULL -- no DEFAULT here\n' +
+    ';\n' +
+    'ALTER TABLE "C" ADD COLUMN "d" TEXT NOT NULL /* DEFAULT */;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
+test('an E-string escape does not hide a later NOT NULL column', () => {
+  // Regression for the splitTopLevel quote state: the backslash-escaped quote
+  // used to leave the parser inside a string, swallowing the second clause.
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT E'it\\'s', ADD COLUMN "b" TEXT NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 1, result.stderr);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('a dollar-quoted body does not hide a later NOT NULL column', () => {
+  const sql =
+    `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT $$it's$$, ADD COLUMN "b" TEXT NOT NULL;\n` +
+    `ALTER TABLE "Y" ADD COLUMN "c" TEXT DEFAULT $tag$it's$tag$;\n` +
+    'ALTER TABLE "Z" ADD COLUMN "d" TEXT NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+  assert.match(result.stderr, /"d" TEXT NOT NULL/);
+});
+
+test('a real DEFAULT followed by a dollar-quoted literal still passes', () => {
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL DEFAULT $$it's$$;`;
 
   const result = runGuard(sql);
 
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks ADD COLUMN NOT NULL inside a DO block or function body', () => {
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE "Y" ADD COLUMN "b" TEXT NOT NULL; END $fn$ LANGUAGE plpgsql;\n` +
+    `DO $$ BEGIN ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL DEFAULT 'it''s'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"a" TEXT NOT NULL/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('still blocks NOT NULL changes run from a string literal', () => {
+  const sql =
+    `DO 'BEGIN ALTER TABLE "A" ADD COLUMN "a" TEXT NOT NULL; END';\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "B" ADD COLUMN "b" TEXT NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'ALTER TABLE "C" ALTER COLUMN "c" SET NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "D" ADD COLUMN "d" TEXT NOT NULL DEFAULT ''x'''; END $$;\n` +
+    `ALTER TABLE "E" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "f" TEXT CHECK ("f" <> 'default');`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[(ADD COLUMN NOT NULL \(no DEFAULT\)|ALTER COLUMN SET NOT NULL)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+  assert.match(result.stderr, /"a" TEXT NOT NULL/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+  assert.match(result.stderr, /"c" SET NOT NULL/);
+});
+
+test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
+  // The dollar-quoted body is literal code: its inner `''` must stay a SQL
+  // escape, not be decoded before the body is scanned.
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "d" TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "Y" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s'; ALTER TABLE "Y" ADD COLUMN "f" TEXT NOT NULL; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"d" TEXT NOT NULL/);
+  assert.match(result.stderr, /"f" TEXT NOT NULL/);
+});
+
+test('blocks ALTER COLUMN SET NOT NULL independently of ADD COLUMN', () => {
+  // Regression for KAN-1324: a nullable-to-required change fails at apply time
+  // when existing rows contain NULL, even when the same ALTER TABLE also contains
+  // a safe nullable ADD COLUMN.
+  const sql = 'ALTER TABLE "X" ADD COLUMN "a" TEXT, ALTER COLUMN "b" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"b" SET NOT NULL/);
+  assert.doesNotMatch(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('blocks a standalone ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "Post" ALTER COLUMN "integrationId" SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"integrationId" SET NOT NULL/);
+});
+
+test('reports every ALTER COLUMN SET NOT NULL clause', () => {
+  const sql = `ALTER TABLE "X" ALTER COLUMN "a" SET NOT NULL,
+ALTER COLUMN "b" SET NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
+test('allows ALTER COLUMN DROP NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not flag NOT NULL in CREATE TABLE', () => {
+  const result = runGuard('CREATE TABLE "X" ("id" TEXT NOT NULL);');
+
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" SET NOT NULL;', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
 });
 
 test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
