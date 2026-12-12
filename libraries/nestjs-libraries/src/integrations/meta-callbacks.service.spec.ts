@@ -247,6 +247,24 @@ describe('MetaCallbacksService', () => {
       expect(result.status.completedAt).toEqual(expect.any(String));
     });
 
+    it('includes soft-deleted channels so preserved imported snapshots are still purged', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([
+        integration({ providerIdentifier: 'threads', deletedAt: new Date() }),
+      ]);
+      integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }]);
+
+      const result = await service.requestDeletion('threads', 'th-1');
+
+      expect(integrationRepository.findByMetaUser).toHaveBeenCalledWith(
+        ['threads'],
+        'th-1',
+        { includeDeleted: true },
+      );
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.status).toMatchObject({ status: 'completed', channels: 1 });
+    });
+
     it('reports failed, keeps the channel for retry, and attempts every group when a deletion fails', async () => {
       integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
       integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }, { group: 'g2' }]);
