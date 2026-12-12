@@ -1419,7 +1419,11 @@ describe('StorageService — operator-selected S3 base', () => {
     const res = await service.migrate('r2-1', 'local-1', 'org-1');
 
     expect(res).toMatchObject({ migrated: 1, failed: 0 });
-    expect(hostedQuota).toHaveBeenCalledWith('org-1', 3);
+    expect(hostedQuota).toHaveBeenCalledTimes(1);
+    const quotaCall = hostedQuota.mock.calls[0] as unknown[];
+    expect(quotaCall.slice(0, 2)).toEqual(['org-1', 3]);
+    // The platform base has no destination config id to pass.
+    expect(quotaCall[2] ?? null).toBeNull();
   });
 });
 
