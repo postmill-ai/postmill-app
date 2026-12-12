@@ -10,6 +10,8 @@
  * `ellipse`, `line`, `polyline` and `polygon` become paths; gradients, filters,
  * clip paths, text and embedded images do not, and the caller is told how many
  * elements were skipped rather than being handed a silently wrong drawing.
+ * Shape and ancestor-group `transform` attributes are folded into the nodes;
+ * a transform the parser cannot represent is disclosed as skipped too.
  *
  * Parsing is done with regular expressions rather than a DOM: this module is
  * imported by the browser and by the server, and the server has no DOMParser.
@@ -38,17 +40,157 @@ export interface SvgImportResult {
   shapes: ImportedShape[];
   /** The source viewBox, or the width/height attributes, or null. */
   viewBox: { width: number; height: number } | null;
-  /** Tags that carry visible content this importer cannot express. */
+  /** Tags whose visible content cannot be expressed, or `transform` when one could not be applied. */
   skipped: string[];
 }
 
 /** Elements that draw something we deliberately do not translate. */
 const UNSUPPORTED = ['text', 'image', 'use', 'foreignObject', 'symbol'];
 
+/** Tags whose geometry `tagPathData` understands. */
+const SHAPE_TAGS = ['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'];
+
 const attr = (tag: string, name: string): string | undefined => {
   const match = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`).exec(tag);
   return match ? (match[1] ?? match[2]) : undefined;
 };
+
+/**
+ * An affine matrix in SVG's `matrix(a b c d e f)` order:
+ * `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+ */
+interface SvgMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+const IDENTITY: SvgMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+/** `m * n`, so a point handed through the result meets `n` first. */
+const multiply = (m: SvgMatrix, n: SvgMatrix): SvgMatrix => ({
+  a: m.a * n.a + m.c * n.b,
+  b: m.b * n.a + m.d * n.b,
+  c: m.a * n.c + m.c * n.d,
+  d: m.b * n.c + m.d * n.d,
+  e: m.a * n.e + m.c * n.f + m.e,
+  f: m.b * n.e + m.d * n.f + m.f,
+});
+
+const numericArgs = (raw: string): number[] | null => {
+  const tokens = raw.trim();
+  if (!tokens) return [];
+  const parts = tokens.split(/[\s,]+/);
+  if (parts.some((part) => part === '')) return null;
+  const values = parts.map((part) => Number(part));
+  return values.every((value) => Number.isFinite(value)) ? values : null;
+};
+
+/** One transform function → matrix, or null when its arguments are invalid. */
+const transformFunction = (name: string, args: number[]): SvgMatrix | null => {
+  switch (name.toLowerCase()) {
+    case 'matrix':
+      return args.length === 6
+        ? { a: args[0], b: args[1], c: args[2], d: args[3], e: args[4], f: args[5] }
+        : null;
+    case 'translate':
+      return args.length === 1 || args.length === 2
+        ? { ...IDENTITY, e: args[0], f: args[1] ?? 0 }
+        : null;
+    case 'scale':
+      return args.length === 1 || args.length === 2
+        ? { a: args[0], b: 0, c: 0, d: args[1] ?? args[0], e: 0, f: 0 }
+        : null;
+    case 'rotate': {
+      if (args.length !== 1 && args.length !== 3) return null;
+      const radians = (args[0] * Math.PI) / 180;
+      const rotation: SvgMatrix = {
+        a: Math.cos(radians),
+        b: Math.sin(radians),
+        c: -Math.sin(radians),
+        d: Math.cos(radians),
+        e: 0,
+        f: 0,
+      };
+      if (args.length === 1) return rotation;
+      // `rotate(a, cx, cy)` rotates about (cx, cy), per the SVG spec.
+      return multiply(
+        multiply({ ...IDENTITY, e: args[1], f: args[2] }, rotation),
+        { ...IDENTITY, e: -args[1], f: -args[2] }
+      );
+    }
+    case 'skewx':
+      return args.length === 1
+        ? { ...IDENTITY, c: Math.tan((args[0] * Math.PI) / 180) }
+        : null;
+    case 'skewy':
+      return args.length === 1
+        ? { ...IDENTITY, b: Math.tan((args[0] * Math.PI) / 180) }
+        : null;
+    default:
+      return null;
+  }
+};
+
+/**
+ * Parse a transform list (`translate(...) rotate(...)`) into one matrix.
+ *
+ * Functions compose in SVG's list order: `translate(...) scale(...)` scales a
+ * point first and translates it afterwards. Returns null when the list cannot
+ * be represented, so the caller can disclose it instead of pretending.
+ */
+const parseTransform = (raw: string | undefined): SvgMatrix | null => {
+  if (raw === undefined || !raw.trim() || raw.trim().toLowerCase() === 'none') {
+    return IDENTITY;
+  }
+  let matrix = IDENTITY;
+  const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  let consumed = 0;
+  let match: RegExpExecArray | null;
+  while ((match = fnRe.exec(raw)) !== null) {
+    if (raw.slice(consumed, match.index).replace(/[\s,]/g, '')) return null;
+    const args = numericArgs(match[2]);
+    if (!args) return null;
+    const next = transformFunction(match[1], args);
+    if (!next) return null;
+    matrix = multiply(matrix, next);
+    consumed = fnRe.lastIndex;
+  }
+  if (raw.slice(consumed).replace(/[\s,]/g, '')) return null;
+  return matrix;
+};
+
+/** Apply an affine matrix to anchors and their control handles. */
+const transformPathNodes = (
+  nodes: DesignerPathNode[],
+  m: SvgMatrix
+): DesignerPathNode[] => {
+  const point = (x: number, y: number) => ({
+    x: m.a * x + m.c * y + m.e,
+    y: m.b * x + m.d * y + m.f,
+  });
+  return nodes.map((n) => {
+    const anchor = point(n.x, n.y);
+    const out: DesignerPathNode = { x: anchor.x, y: anchor.y };
+    if (typeof n.inX === 'number' && typeof n.inY === 'number') {
+      const control = point(n.inX, n.inY);
+      out.inX = control.x;
+      out.inY = control.y;
+    }
+    if (typeof n.outX === 'number' && typeof n.outY === 'number') {
+      const control = point(n.outX, n.outY);
+      out.outX = control.x;
+      out.outY = control.y;
+    }
+    return out;
+  });
+};
+
+/** Uniform scale factor of a matrix, used to carry stroke width through it. */
+const matrixScale = (m: SvgMatrix): number => Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
 
 const numAttr = (tag: string, name: string, fallback = 0): number => {
   const raw = attr(tag, name);
@@ -132,7 +274,14 @@ const tagPathData = (name: string, tag: string): string => {
   }
 };
 
-/** Parse an SVG document into shapes, in the source's own coordinate space. */
+/**
+ * Parse an SVG document into shapes, in the source's own coordinate space.
+ *
+ * Shape `transform` attributes and those on ancestor `<g>` (or nested `<svg>`)
+ * elements are folded into the node geometry. The scanner keeps a stack of
+ * group matrices because this module also runs on the server, where there is no
+ * DOM/`DOMParser` to inherit transforms for us.
+ */
 export const parseSvgDocument = (svg: string): SvgImportResult => {
   const shapes: ImportedShape[] = [];
   const skipped: string[] = [];
@@ -152,29 +301,59 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     if (w > 0 && h > 0) viewBox = { width: w, height: h };
   }
 
-  const tagRe = /<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g;
+  const tagRe = /<(\/?)\s*([a-zA-Z][a-zA-Z0-9:_-]*)\b([^>]*)>/g;
+  const groups: { name: string; matrix: SvgMatrix }[] = [];
+  const currentMatrix = (): SvgMatrix =>
+    groups.length ? groups[groups.length - 1].matrix : IDENTITY;
+
   let match: RegExpExecArray | null;
   while ((match = tagRe.exec(svg)) !== null) {
-    const name = match[1].toLowerCase();
+    const closing = match[1] === '/';
+    const name = match[2].toLowerCase();
     const tag = match[0];
+
+    if (closing) {
+      // Drop the matching frame (and any malformed unclosed children with it).
+      const index = groups.map((group) => group.name).lastIndexOf(name);
+      if (index !== -1) groups.length = index;
+      continue;
+    }
 
     if (UNSUPPORTED.includes(name)) {
       if (!skipped.includes(name)) skipped.push(name);
       continue;
     }
 
-    const d = tagPathData(name, tag);
-    if (!d) continue;
+    const parsedTransform = parseTransform(attr(tag, 'transform'));
+    if (parsedTransform === null && !skipped.includes('transform')) {
+      // Never import an untransformed shape as an unqualified success.
+      skipped.push('transform');
+    }
+    const localMatrix = parsedTransform ?? IDENTITY;
+    const matrix = multiply(currentMatrix(), localMatrix);
 
-    for (const sub of parseSvgPathData(d)) {
-      shapes.push({
-        nodes: sub.nodes,
-        closed: sub.closed,
-        // SVG's initial fill is black; only an explicit `none` means unfilled.
-        fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
-        stroke: paint(tag, 'stroke'),
-        strokeWidth: attr(tag, 'stroke-width') ? numAttr(tag, 'stroke-width') : undefined,
-      });
+    const d = tagPathData(name, tag);
+    if (d) {
+      const strokeWidthRaw = attr(tag, 'stroke-width');
+      const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
+      for (const sub of parseSvgPathData(d)) {
+        shapes.push({
+          nodes: transformPathNodes(sub.nodes, matrix),
+          closed: sub.closed,
+          // SVG's initial fill is black; only an explicit `none` means unfilled.
+          fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
+          stroke: paint(tag, 'stroke'),
+          strokeWidth:
+            strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
+        });
+      }
+    }
+
+    // Only containers contribute a transform to their children. A sloppy,
+    // never-closed shape tag must not leak its transform onto later siblings.
+    const selfClosing = /\/\s*>$/.test(tag);
+    if (!SHAPE_TAGS.includes(name) && !selfClosing) {
+      groups.push({ name, matrix });
     }
   }
 
