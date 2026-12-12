@@ -18,6 +18,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { parseDataUrl } from '@postmill-ai/nestjs-libraries/upload/data.url';
 import { readValidatedImageSource } from '@postmill-ai/nestjs-libraries/media/image-source';
 import { compositeMagicGrabBackground } from '@postmill-ai/nestjs-libraries/media/magic-grab-composite';
@@ -732,7 +733,13 @@ export class AiMediaService {
     if (url.startsWith('data:image/')) return url;
     const res = await safeFetch(url);
     if (!res.ok) throw new Error(`Image download failed (${res.status})`);
-    const buffer = Buffer.from(await res.arrayBuffer());
+    // Provider results have no declared length we can trust, so stream with a
+    // running cap instead of buffering an arbitrarily large body first.
+    const buffer = await readResponseCapped(
+      res,
+      IMAGE_SOURCE_MAX_BYTES,
+      'Image exceeds the size limit'
+    );
     const mime = res.headers.get('content-type')?.split(';')[0] || 'image/png';
     return `data:${mime};base64,${buffer.toString('base64')}`;
   }
@@ -1740,9 +1747,20 @@ export class AiMediaService {
     if (!response.ok) throw new BadRequestException('A Magic Grab image could not be downloaded.');
     const declared = Number(response.headers.get('content-length'));
     if (declared > cap) throw new BadRequestException('A Magic Grab image is too large.');
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > cap) throw new BadRequestException('A Magic Grab image is too large.');
-    return buffer;
+    try {
+      // Stream with a running cap: content-length is advisory and absent on
+      // chunked bodies, so never buffer the whole response before rejecting.
+      return await readResponseCapped(
+        response,
+        cap,
+        'A Magic Grab image is too large.'
+      );
+    } catch (err) {
+      if ((err as Error)?.message === 'A Magic Grab image is too large.') {
+        throw new BadRequestException('A Magic Grab image is too large.');
+      }
+      throw err;
+    }
   }
 
   private async _prepareMagicGrabMask(maskUrl: string, orgId: string): Promise<string> {
