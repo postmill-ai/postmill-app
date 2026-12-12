@@ -10,6 +10,7 @@
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
+ *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
@@ -121,10 +122,11 @@ function splitTopLevelSpans(sql, delimiter) {
  *
  * Dollar-quoted bodies are left visible by default because a DO block or
  * function body can execute a real DROP. Pass `maskDollarQuoted` when the text
- * is only being scanned for keywords (e.g. the ADD COLUMN `DEFAULT` check),
- * where a body's contents are data and must not count as the keyword.
+ * is only being scanned for keywords (e.g. the ADD COLUMN `DEFAULT` check);
+ * pass a `dollarBodies` array to collect the masked bodies' inner offsets so
+ * the caller can scan them on their own.
  */
-function maskCommentsAndQuotes(sql, { maskDollarQuoted = false } = {}) {
+function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = null } = {}) {
   const chars = sql.split('');
   let quote = null;
   let backslashEscapes = false;
@@ -210,6 +212,7 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false } = {}) {
           // commas and semicolons) so keyword checks and clause splitting see
           // only the SQL outside it.
           const endExclusive = end === -1 ? sql.length : end + tag[0].length;
+          dollarBodies?.push({ start: i + tag[0].length, end: end === -1 ? sql.length : end });
           for (let j = i; j < endExclusive; j++) {
             if (chars[j] !== '\n') chars[j] = ' ';
           }
@@ -260,41 +263,67 @@ function findDestructive(sql) {
     }
   }
 
-  // ADD COLUMN ... NOT NULL without DEFAULT — evaluate per ADD COLUMN clause, not
-  // per statement: Prisma folds many clauses into one ALTER TABLE, and a
-  // `DROP NOT NULL` / `SET NOT NULL` on an ALTER COLUMN clause must not make an
-  // unrelated nullable ADD COLUMN look unsafe (and vice versa).
-  //
-  // Parse a fully masked copy so the DEFAULT keyword only matches real SQL: a
-  // column named "default", a 'default' string literal, a `-- no DEFAULT here`
-  // comment, or a dollar-quoted body must not look like a default. Masking the
-  // copy before splitting also prevents an E-string's backslash-escaped quote or
-  // a quote inside a dollar-quoted body from swallowing the clauses after it.
-  // The mask preserves offsets, so findings still quote the original SQL.
-  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true });
+  findClauseFindings(sql, findings);
+
+  return findings;
+}
+
+// ADD COLUMN ... NOT NULL without DEFAULT and ALTER COLUMN ... SET NOT NULL —
+// evaluate per clause, not per statement: Prisma folds many changes into one
+// ALTER TABLE, so a nullable ADD COLUMN, a DROP NOT NULL, and a SET NOT NULL can
+// share a statement. Each unsafe clause is reported on its own.
+//
+// Parse a fully masked copy so keywords only match real SQL: a column named
+// "default", a 'default' string literal, a `-- no DEFAULT here` comment, or a
+// dollar-quoted body must not look like a default. Masking the copy before
+// splitting also prevents an E-string's backslash-escaped quote or a quote
+// inside a dollar-quoted body from swallowing the clauses after it. The mask
+// preserves offsets, so findings still quote the original SQL.
+function findClauseFindings(sql, findings) {
+  const dollarBodies = [];
+  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, dollarBodies });
   for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
     const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
-    if (!/\bADD\s+COLUMN\b/i.test(stmt)) continue;
 
     for (const clauseSpan of splitTopLevelSpans(stmt, ',')) {
       const clause = stmt.slice(clauseSpan.start, clauseSpan.end);
-      const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
-      if (!addColumn) continue;
+      const originalText = (index) =>
+        sql
+          .slice(stmtSpan.start + clauseSpan.start + index, stmtSpan.start + clauseSpan.end)
+          .trim()
+          .replace(/\s+/g, ' ');
 
-      const definition = clause.slice(addColumn.index);
-      if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
-        const originalStart = stmtSpan.start + clauseSpan.start + addColumn.index;
-        const originalEnd = stmtSpan.start + clauseSpan.end;
-        findings.push({
-          line: null,
-          kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
-          text: sql.slice(originalStart, originalEnd).trim().replace(/\s+/g, ' '),
-        });
+      const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
+      if (addColumn) {
+        const definition = clause.slice(addColumn.index);
+        if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
+            text: originalText(addColumn.index),
+          });
+        }
+      }
+
+      const alterColumn = /\bALTER\s+COLUMN\b/i.exec(clause);
+      if (alterColumn) {
+        const definition = clause.slice(alterColumn.index);
+        if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ALTER COLUMN SET NOT NULL',
+            text: originalText(alterColumn.index),
+          });
+        }
       }
     }
   }
 
-  return findings;
+  // A DO block or function body runs its statements at migration time, so scan
+  // each dollar-quoted body on its own, the same way the DROP checks see it.
+  for (const body of dollarBodies) {
+    findClauseFindings(sql.slice(body.start, body.end), findings);
+  }
 }
 
 const sql = readInput();
