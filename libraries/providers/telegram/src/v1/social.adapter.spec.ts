@@ -204,6 +204,98 @@ describe('TelegramProvider.authenticate', () => {
 });
 
 
+describe('TelegramProvider.post media groups', () => {
+  const media = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      path: `https://cdn.example.com/${index}.jpg`,
+    }));
+
+  it('records every message id created by one album, including multiple groups', async () => {
+    const firstGroup = Array.from({ length: 10 }, (_, index) => ({
+      message_id: 101 + index,
+    }));
+    const secondGroup = [{ message_id: 111 }, { message_id: 112 }];
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValueOnce(firstGroup)
+      .mockResolvedValueOnce(secondGroup);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const result = await provider.post(
+      'chan',
+      '-1001',
+      [{ id: 'p1', message: 'album', media: media(12) } as any],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMediaGroup).toHaveBeenCalledTimes(2);
+    expect(result[0].postId).toBe(
+      [...firstGroup, ...secondGroup].map((message) => message.message_id).join(',')
+    );
+    expect(result[0].releaseURL).toBe('https://t.me/chan/101');
+  });
+
+  it('deletes every message in a compound release id', async () => {
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '101, 102,103' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(deleteMessage.mock.calls.map((call) => call[1])).toEqual([101, 102, 103]);
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('reports already_deleted only when every message is already gone', async () => {
+    const deleteMessage = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('ETELEGRAM: 400 Bad Request: message to delete not found')
+      );
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '101,102' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(deleteMessage).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+
+  it('fails the deletion when any album message cannot be removed', async () => {
+    const deleteMessage = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('ETELEGRAM: 400 Bad Request: not enough rights'));
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    await expect(
+      provider.deletePost(
+        'chat',
+        '-100123',
+        { id: 'post-1', releaseId: '101,102' },
+        {} as any,
+        { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+      )
+    ).rejects.toThrow('not enough rights');
+  });
+});
+
 describe('TelegramProvider.deletePost', () => {
   it('deletes the message from the connected chat', async () => {
     const deleteMessage = vi.fn().mockResolvedValue(true);
