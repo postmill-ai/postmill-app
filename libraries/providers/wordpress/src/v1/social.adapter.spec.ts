@@ -24,6 +24,36 @@ beforeEach(() => {
   } as any);
 });
 
+describe('WordpressProvider.createComment', () => {
+  it('posts a root comment with the post id and no parent field', async () => {
+    const provider = new WordpressProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({ id: 42 }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const token = encodeCallback({
+      domain: 'https://example.com',
+      username: 'admin',
+      password: 'secret',
+    });
+    const result = await provider.createComment(
+      'id',
+      token,
+      '123',
+      'hello',
+      { internalId: 'i', name: 'N', profile: 'p' } as any,
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://example.com/wp-json/wp/v2/comments'
+    );
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body).toEqual({ post: 123, content: 'hello' });
+    expect(result.platformCommentId).toBe('42');
+  });
+});
+
 describe('WordpressProvider.authenticate (S-10)', () => {
   it('accepts a valid HTTPS domain callback', async () => {
     const provider = new WordpressProvider();

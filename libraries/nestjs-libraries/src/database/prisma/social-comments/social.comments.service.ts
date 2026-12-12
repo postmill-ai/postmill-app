@@ -1215,15 +1215,29 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        this._commentTargetId(post),
-        token,
-        post.releaseId,
-        post.releaseId,
-        message,
-        post.integration,
-        clientInformation,
-      );
+      // A top-level comment belongs to the post, not to a comment. Providers
+      // with a dedicated root-comment operation use it; the rest treat the
+      // published post id as the reply target (valid on platforms whose reply
+      // endpoint accepts the post itself).
+      const targetId = this._commentTargetId(post);
+      const result = provider.createComment
+        ? await provider.createComment(
+            targetId,
+            token,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+          )
+        : await provider.replyToComment!(
+            targetId,
+            token,
+            post.releaseId,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+          );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
       // failed; surface it rather than persisting a bogus comment.
