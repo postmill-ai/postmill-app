@@ -3,6 +3,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.repository';
 import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
+import { linkRegex } from '@postmill-ai/helpers/utils/strip.links';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 
@@ -90,8 +91,7 @@ export class ShortLinkService {
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
-    const urls = mergeMessages.match(urlRegex);
+    const urls = mergeMessages.match(linkRegex());
     const ask = urls ? urls.some((url) => url.indexOf(domain) === -1) : false;
 
     return {
@@ -118,10 +118,9 @@ export class ShortLinkService {
         .replace(/&amp;/g, '&');
     });
 
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(text.match(urlRegex));
+        const urls = uniq(text.match(linkRegex()));
         if (!urls) return text;
 
         const replacementMap: Record<string, string> = {};
@@ -152,7 +151,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return text.replace(linkRegex(), (url) => replacementMap[url] ?? url);
       })
     );
   }
