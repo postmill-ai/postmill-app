@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Template reseed reports failure in its exit status:** `templates:reseed-formats` now exits nonzero when any matched template fails validation, backup/write, or preview regeneration, including when every match fails, while still processing the remaining templates and reporting per-template and aggregate results. A fully successful run still exits zero.
-
 ## [1.7.0] - 2026-12-09
 
 ### Added
