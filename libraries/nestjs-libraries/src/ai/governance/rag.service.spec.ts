@@ -157,6 +157,7 @@ const mockRepo = {
   findContentHash: vi.fn().mockResolvedValue(null),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
+  clearContentHash: vi.fn().mockResolvedValue(undefined),
   sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
@@ -282,6 +283,7 @@ describe('RagService', () => {
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
+    mockRepo.clearContentHash.mockResolvedValue(undefined);
     mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
@@ -1609,6 +1611,103 @@ describe('RagService', () => {
           ],
         }),
       });
+    });
+
+    it('clears the content hash when the upsert fails so the next run re-indexes', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantUpsert.mockRejectedValueOnce(new Error('store offline'));
+
+      const newContent = 'new content.';
+      const newHash = createHash('sha256').update(newContent).digest('hex');
+      let storedHash: string | null = 'old-hash';
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash ? { contentHash: storedHash } : null,
+      );
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        storedHash = params.contentHash;
+        return {
+          applied: true,
+          rows: params.chunks.map((chunk: string, i: number) => ({
+            id: params.rowIds[i],
+            chunkIndex: i,
+            chunk,
+          })),
+        };
+      });
+      mockRepo.clearContentHash.mockImplementationOnce(async () => {
+        storedHash = '';
+      });
+
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: newContent, title: '', description: '' },
+      ]);
+      const service = createService();
+      await expect(service.backfill('org-1')).rejects.toThrow('store offline');
+
+      expect(mockRepo.clearContentHash).toHaveBeenCalledWith(
+        'org-1',
+        'post',
+        'p1',
+        expect.any(Array),
+      );
+      expect(storedHash).toBe('');
+      expect(mockRepo.replaceSourceChunks.mock.calls[0][0].contentHash).toBe(newHash);
+
+      // The next run sees no committed hash, so backfill does not skip it.
+      mockQdrantUpsert.mockResolvedValueOnce(undefined);
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-indexes a revert to the previous content after a failed upsert', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantUpsert.mockRejectedValueOnce(new Error('store offline'));
+      const hashOf = (text: string) => createHash('sha256').update(text).digest('hex');
+      let storedHash: string | null = hashOf('Old content.');
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash === null ? null : { contentHash: storedHash },
+      );
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        storedHash = params.contentHash;
+        return {
+          applied: true,
+          rows: params.chunks.map((chunk: string, i: number) => ({
+            id: params.rowIds[i],
+            chunkIndex: i,
+            chunk,
+          })),
+        };
+      });
+      mockRepo.clearContentHash.mockImplementationOnce(async () => {
+        storedHash = '';
+      });
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      // The edit to "New content." reaches the local rows, then the store write fails.
+      await expect(
+        (service as any)._doIndex(
+          'org-1',
+          'post',
+          'p1',
+          ['New content.'],
+          hashOf('New content.'),
+          2n,
+        ),
+      ).rejects.toThrow('store offline');
+
+      // The local rows now hold "New content.", so reverting the post must not be
+      // skipped as unchanged.
+      vi.mocked(ioRedis.lpush).mockClear();
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        content: 'Old content.',
+      });
+      expect(ioRedis.lpush).toHaveBeenCalledWith('rag:index:queue', expect.any(String));
     });
 
     it('completes a stale retry when its own rows are still the stored generation', async () => {

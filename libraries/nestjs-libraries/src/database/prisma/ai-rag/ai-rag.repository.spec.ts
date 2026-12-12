@@ -31,6 +31,7 @@ describe('AiRagRepository', () => {
         findFirst: vi.fn().mockResolvedValue(null),
         findMany: vi.fn().mockResolvedValue([]),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         create: vi.fn(),
       },
       aIRagSourceVersion: {
@@ -133,6 +134,29 @@ describe('AiRagRepository', () => {
         repository.sourceRowsStillPresent('org-1', 'post', 'p1', []),
       ).resolves.toBe(false);
       expect(model.aIContentIndex.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('clearContentHash', () => {
+    it('updates only the failed generation rows for the org/source', async () => {
+      model.aIContentIndex.updateMany.mockResolvedValue({ count: 2 });
+
+      await repository.clearContentHash('org-1', 'post', 'p1', ['idx-0', 'idx-1']);
+
+      expect(model.aIContentIndex.updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          sourceType: 'post',
+          sourceId: 'p1',
+          id: { in: ['idx-0', 'idx-1'] },
+        },
+        data: { contentHash: '' },
+      });
+    });
+
+    it('does nothing for an empty generation', async () => {
+      await repository.clearContentHash('org-1', 'post', 'p1', []);
+      expect(model.aIContentIndex.updateMany).not.toHaveBeenCalled();
     });
   });
 

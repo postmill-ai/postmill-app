@@ -134,6 +134,26 @@ export class AiRagRepository {
   }
 
   /**
+   * Clears the content hash of one index generation after its external store
+   * write failed. The hash is the skip-gate marker, so leaving it on rows whose
+   * vectors never reached the external store would make the next save or
+   * backfill treat the source as indexed. Scoped to the generation's row ids:
+   * a newer replacement (or a delete) that landed in the meantime is untouched.
+   */
+  async clearContentHash(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    rowIds: string[],
+  ): Promise<void> {
+    if (rowIds.length === 0) return;
+    await this._aiContentIndex.model.aIContentIndex.updateMany({
+      where: { organizationId, sourceType, sourceId, id: { in: rowIds } },
+      data: { contentHash: '' },
+    });
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *
