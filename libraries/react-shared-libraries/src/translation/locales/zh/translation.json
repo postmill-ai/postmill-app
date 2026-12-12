@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "音频",
   "provider_capability_avatar": "头像",
   "provider_capability_create": "创建链接",
+  "provider_cannot_create_links": "无法创建链接",
   "provider_capability_expand": "展开链接",
   "provider_capability_statistics": "统计数据",
   "provider_capability_bulkStatistics": "批量统计",

@@ -199,6 +199,33 @@ describe('ShortlinksTab', () => {
       expect(await screen.findByText('Make Primary')).toBeDefined();
     });
 
+    it('does not offer Make Primary for a configured provider that cannot create links, and flags it', async () => {
+      mockConfigData = {
+        active: null,
+        providers: [
+          {
+            identifier: 'owly',
+            name: 'Ow.ly',
+            capabilities: { create: false, statistics: false, customDomain: false, expand: false, bulkStatistics: false },
+            credentialFields: [{ key: 'hootsuiteToken', label: 'Hootsuite Token', type: 'password', required: true }],
+            authType: 'apiKey',
+            setupNotes: 'Ow.ly creation and stats are not supported via public API.',
+            isActive: false,
+            isConfigured: true,
+            customDomain: '',
+            configs: [{ id: 'cfg-owly', name: '', accountFingerprint: '', isActive: false, customDomain: '', createdAt: '', updatedAt: '' }],
+          },
+        ],
+      };
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab />, { wrapper });
+
+      expect((await screen.findAllByText('Ow.ly')).length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText('Make Primary')).toBeNull();
+      expect(screen.getByText('Cannot create links')).toBeDefined();
+    });
+
     it('filters providers by search', async () => {
       const { ShortlinksTab } = await import('./shortlinks.tab');
       render(<ShortlinksTab />, { wrapper });

@@ -4563,6 +4563,7 @@
   "provider_capability_audio": "Audio",
   "provider_capability_avatar": "Avatar",
   "provider_capability_create": "Créer liens",
+  "provider_cannot_create_links": "Création de liens impossible",
   "provider_capability_expand": "Développer les liens",
   "provider_capability_statistics": "Stats",
   "provider_capability_bulkStatistics": "Statistiques groupées",

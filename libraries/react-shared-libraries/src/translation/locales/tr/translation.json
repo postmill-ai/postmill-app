@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "Ses",
   "provider_capability_avatar": "Avatar",
   "provider_capability_create": "Bağlantı oluştur",
+  "provider_cannot_create_links": "Bağlantı oluşturulamıyor",
   "provider_capability_expand": "Bağlantıları genişlet",
   "provider_capability_statistics": "İstatistikler",
   "provider_capability_bulkStatistics": "Toplu istatistikler",

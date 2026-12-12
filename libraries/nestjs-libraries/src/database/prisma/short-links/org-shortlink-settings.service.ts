@@ -392,6 +392,12 @@ export class OrgShortLinkSettingsService {
       throw new BadRequestException(`Unknown short-link provider: ${identifier}`);
     }
 
+    if (adapter.capabilities?.create !== true) {
+      throw new BadRequestException(
+        `Short-link provider "${identifier}" cannot create short links. Choose a provider that supports link creation.`
+      );
+    }
+
     const decrypted = this._decryptCredentials(config.credentials);
     if (!this._hasRequiredCredentials(adapter, decrypted)) {
       throw new BadRequestException(`Short-link provider "${identifier}" is not fully configured. Fill in all required credential fields first.`);

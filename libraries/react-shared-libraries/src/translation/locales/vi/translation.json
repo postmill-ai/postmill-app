@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "Âm thanh",
   "provider_capability_avatar": "Avatar",
   "provider_capability_create": "Tạo liên kết",
+  "provider_cannot_create_links": "Không thể tạo liên kết",
   "provider_capability_expand": "Mở rộng liên kết",
   "provider_capability_statistics": "Số liệu thống kê",
   "provider_capability_bulkStatistics": "Số liệu thống kê hàng loạt",

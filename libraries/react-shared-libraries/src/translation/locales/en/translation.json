@@ -4576,6 +4576,7 @@
   "provider_capability_audio": "Audio",
   "provider_capability_avatar": "Avatar",
   "provider_capability_create": "Create links",
+  "provider_cannot_create_links": "Cannot create links",
   "provider_capability_expand": "Expand links",
   "provider_capability_statistics": "Stats",
   "provider_capability_bulkStatistics": "Bulk stats",

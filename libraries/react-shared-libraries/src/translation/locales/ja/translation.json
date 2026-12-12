@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "オーディオ",
   "provider_capability_avatar": "アバター",
   "provider_capability_create": "リンクの作成",
+  "provider_cannot_create_links": "リンクを作成できません",
   "provider_capability_expand": "展開リンク",
   "provider_capability_statistics": "統計",
   "provider_capability_bulkStatistics": "一括統計",

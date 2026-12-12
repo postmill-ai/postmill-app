@@ -131,6 +131,8 @@ Controller: `apps/backend/src/api/routes/org-shortlink-settings.controller.ts` �
 
 OAuth server logic lives in `libraries/nestjs-libraries/src/short-linking/short-link-oauth.service.ts`. An `oauth2` adapter must read `clientId`/`clientSecret` from `ctx.extraConfig` (org-supplied, stored on `OrgShortLinkConfig.extraConfig`) — see `BitlyAdapter.oauth`.
 
+**Creation capability is enforced.** A provider whose `capabilities.create` is `false` cannot be activated as the org's shortening provider: `set-active` returns 400, the composer's `/posts/shortlink-providers` list omits it, and post conversion leaves URLs unchanged. Existing configs for such a provider stay visible in settings (so they can be edited or removed) but are flagged "Cannot create links" and cannot be made primary.
+
 ## 6. Frontend: no new code
 
 The settings surface is catalog-driven by the descriptor kit:
@@ -138,7 +140,7 @@ The settings surface is catalog-driven by the descriptor kit:
 - `apps/frontend/src/components/settings/shared/kit/descriptors/shortlinks.descriptor.ts` (`shortlinksDescriptor`) — maps `GET /settings/shortlinks/config` rows into `ProviderRow`s; capability chips keyed off `ShortLinkCapabilities`; `form.oauth: true` renders the OAuth block for `authType === 'oauth2'` providers; `customDomain` is a built-in extra field.
 - `apps/frontend/src/components/settings/shortlinks/shortlinks.tab.tsx` — renders `ProviderSettingsPanel` and wires `useOAuthReturn` (`storageKey: 'oauth_shortlink_provider'`, callback `/settings/shortlinks/config/${id}/oauth/callback`).
 
-A new provider with correct `manifest.credentialFields`/`capabilities`/`authType` shows up in `/settings/shortlinks` with configure, test, set-primary, remove, and (if `oauth2`) Connect-with-OAuth — no frontend changes.
+A new provider with correct `manifest.credentialFields`/`capabilities`/`authType` shows up in `/settings/shortlinks` with configure, test, remove, and (if `oauth2`) Connect-with-OAuth — no frontend changes. Set-primary appears only when the provider can create links (`capabilities.create`).
 
 ## 7. Legacy: shortlink icon PNGs
 
