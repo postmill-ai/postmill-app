@@ -110,6 +110,16 @@ describe('SellDesignForm', () => {
     });
   });
 
+  it('warns about rights-sensitive content when the only signal is an external host', () => {
+    renderForm({
+      ...preflight,
+      rights: { stock: false, customFonts: false, fontFamilies: [], externalHosts: ['cdn.third-party.example'] },
+    });
+    openReview();
+    expect(screen.getByText('External hosts').nextElementSibling?.textContent).toBe('cdn.third-party.example');
+    expect(screen.getByText(/Review includes rights-sensitive content/)).toBeTruthy();
+  });
+
   it('requires a category before advancing', () => {
     renderForm();
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));

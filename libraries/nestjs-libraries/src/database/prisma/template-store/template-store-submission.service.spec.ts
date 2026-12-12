@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FormData } from 'undici';
@@ -137,6 +137,10 @@ beforeEach(() => {
   inngestState.sent.length = 0;
   delete process.env.TEMPLATE_STORE_MAX_PART_BYTES;
   delete process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('TemplateStoreSubmissionService exact-byte intake', () => {
@@ -815,6 +819,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
 
 describe('TemplateStoreSubmissionService preflight', () => {
   it('returns output geometry, page counts, rights signals, external hosts and missing assets', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
     const f = fixture();
     const doc = {
       version: 17,
@@ -825,6 +830,7 @@ describe('TemplateStoreSubmissionService preflight', () => {
         children: [
           { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
           { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+          { fileId: 'missing-3', src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { fontFamily: 'System Serif' },
         ],
         pages: [{ children: [] }, { children: [] }],
@@ -857,13 +863,62 @@ describe('TemplateStoreSubmissionService preflight', () => {
         stock: true,
         customFonts: true,
         fontFamilies: ['Custom Sans'],
-        externalHosts: ['cdn.stock.example'],
+        externalHosts: ['cdn.stock.example', 'cdn.third-party.example'],
       },
-      missingAssets: ['missing-2'],
+      missingAssets: ['missing-2', 'missing-3'],
       videoExports: { required: 0, available: 0 },
     });
     expect(allowance).not.toHaveBeenCalled();
     expect(f.brands.getCustomFonts).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
+
+  it('treats upload paths as local only on this instance origin', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { src: 'https://app.postmill.ai/uploads/local.png' },
+          { src: 'https://app.postmill.ai/api/uploads/local-api.png' },
+          { src: 'https://app.postmill.ai/download/local.png' },
+          { src: 'https://cdn.third-party.example/uploads/photo.jpg' },
+          { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
+          { src: 'https://app.postmill.ai.evil.example/uploads/photo.jpg' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+
+    const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
+    expect(result.rights).toEqual({
+      stock: false,
+      customFonts: false,
+      fontFamilies: [],
+      externalHosts: ['app.postmill.ai', 'app.postmill.ai.evil.example', 'cdn.third-party.example'],
+    });
+  });
+
+  it('does not treat an absolute upload URL as local when the instance origin is unknown', async () => {
+    vi.stubEnv('FRONTEND_URL', '');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { src: 'https://app.postmill.ai/uploads/local.png' },
+          { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+
+    const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
+    expect(result.rights.externalHosts).toEqual(['app.postmill.ai', 'cdn.third-party.example']);
   });
 
   it('limits rights.fontFamilies to bundled custom fonts even when the document uses other families', async () => {
