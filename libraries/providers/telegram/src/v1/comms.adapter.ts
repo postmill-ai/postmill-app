@@ -49,6 +49,12 @@ export class TelegramCommsAdapter implements CommsCapability {
   }
 
   async sendDirectMessage(params: CommsSendParams): Promise<CommsSendResult> {
+    // Telegram user ids are positive; group, supergroup and channel ids are
+    // negative. A link claimed in a group before inbound was limited to
+    // private chats still carries the group id: never post there.
+    if (!/^\d+$/.test(params.externalUserId)) {
+      throw new Error('Telegram link is not a private chat; re-link from a DM');
+    }
     const text = params.link ? `${params.text}\n${params.link}` : params.text;
     const result = await this._api('sendMessage', {
       chat_id: params.externalUserId,

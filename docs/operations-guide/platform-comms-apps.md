@@ -130,7 +130,9 @@ one-time connect code from **Settings → Comms**, and sends it to the bot in a
 DM. Postmill links that Telegram user to the org member; agent chat and
 notifications land in the DM. The bot only reads private chats: messages in
 groups, supergroups and channels — including connect codes posted there — are
-ignored.
+ignored. If a link was claimed in a group before this restriction, delete it
+in **Settings → Comms** and re-link from a DM; Postmill will not deliver to the
+group.
 
 ## LINE
 
