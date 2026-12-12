@@ -843,14 +843,12 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         return [];
       }
 
-      const data = await client.v2.tweets(
-        tweets.map((p) => p.id),
-        {
-          'tweet.fields': ['public_metrics'],
-        }
+      const data = await this.fetchTweetMetrics(
+        client,
+        tweets.map((p) => p.id)
       );
 
-      const metrics = data.data.reduce(
+      const metrics = data.reduce(
         (all, current) => {
           all.impression_count =
             (all.impression_count || 0) +
@@ -895,6 +893,49 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  /**
+   * X's tweet lookup endpoint accepts at most 100 ids per request. Channel
+   * analytics can load up to X_ANALYTICS_MAX_PAGE_DEPTH * 100 tweets, so look
+   * the metrics up in chunks and merge them. Requests stay sequential so the
+   * client's existing per-request rate-limit handling still applies.
+   *
+   * A failed chunk is logged and skipped so the remaining chunks still
+   * contribute; if every chunk fails the error is rethrown to preserve the
+   * previous "analytics unavailable -> []" behaviour.
+   */
+  private async fetchTweetMetrics(
+    client: TwitterApi,
+    ids: string[]
+  ): Promise<TweetV2[]> {
+    const tweets: TweetV2[] = [];
+    let lastError: unknown;
+    let successfulChunks = 0;
+
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const chunk = ids.slice(offset, offset + 100);
+      try {
+        const response = await client.v2.tweets(chunk, {
+          'tweet.fields': ['public_metrics', 'created_at'],
+        });
+        tweets.push(...(response.data || []));
+        successfulChunks++;
+      } catch (err) {
+        lastError = err;
+        Logger.warn(
+          `X tweet lookup chunk ${Math.floor(offset / 100) + 1} failed for ${chunk.length} ids: ${
+            (err as Error)?.message || err
+          }`
+        );
+      }
+    }
+
+    if (successfulChunks === 0 && lastError) {
+      throw lastError;
+    }
+
+    return tweets;
   }
 
   async postAnalytics(

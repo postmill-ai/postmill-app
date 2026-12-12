@@ -109,10 +109,125 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(2);
-    expect(client.v2.tweets).toHaveBeenCalledWith(
-      expect.arrayContaining(['p0-0', 'p0-99', 'last-tweet']),
+    expect(client.v2.tweets).toHaveBeenCalledTimes(2);
+    expect(client.v2.tweets).toHaveBeenNthCalledWith(
+      1,
+      expect.arrayContaining(['p0-0', 'p0-99']),
       expect.anything()
     );
+    expect(client.v2.tweets).toHaveBeenNthCalledWith(
+      2,
+      ['last-tweet'],
+      expect.anything()
+    );
+  });
+
+  it('chunks tweet lookups into groups of 100 and merges every response', async () => {
+    delete process.env.X_ANALYTICS_MAX_PAGE_DEPTH;
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: 'tok-2' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p2-${j}` })),
+        },
+        meta: { next_token: undefined },
+      },
+    ];
+    const client = mockClient(pages);
+    client.v2.tweets.mockImplementation(async (ids: string[]) => ({
+      data: ids.map((id) => ({
+        id,
+        public_metrics: {
+          impression_count: 1,
+          bookmark_count: 1,
+          like_count: 1,
+          quote_count: 1,
+          reply_count: 1,
+          retweet_count: 1,
+        },
+      })),
+    }));
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(
+      client.v2.tweets.mock.calls.map(([ids]) => (ids as string[]).length)
+    ).toEqual([100, 100, 50]);
+    expect(result).toHaveLength(6);
+    for (const entry of result) {
+      const total = entry.data.reduce(
+        (sum, point) => sum + Number(point.total),
+        0
+      );
+      expect(total).toBe(250);
+    }
+  });
+
+  it('keeps metrics from successful chunks when one tweet lookup chunk fails', async () => {
+    delete process.env.X_ANALYTICS_MAX_PAGE_DEPTH;
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: undefined },
+      },
+    ];
+    const client = mockClient(pages);
+    client.v2.tweets
+      .mockRejectedValueOnce(new Error('rate limited'))
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: 'p1-0',
+            public_metrics: {
+              impression_count: 7,
+              bookmark_count: 0,
+              like_count: 0,
+              quote_count: 0,
+              reply_count: 0,
+              retweet_count: 0,
+            },
+          },
+        ],
+      });
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.tweets).toHaveBeenCalledTimes(2);
+    const impressions = result.find((entry) => entry.label === 'IMPRESSION');
+    expect(
+      impressions?.data.reduce((sum, point) => sum + Number(point.total), 0)
+    ).toBe(7);
   });
 
   it('uses the default max page depth when no env var is set', async () => {
