@@ -212,3 +212,8 @@ jobs:
 
       - name: Studio descriptor metadata drift gate
         run: node tools/codegen/generate-studio-descriptor-registry.mjs --check
+
+      - name: Replicate catalog metadata drift gate
+        # Offline mode never calls Replicate: it re-emits the committed fields from
+        # the allowlists so a hand-edit or a dropped model id fails CI.
+        run: node tools/codegen/snapshot-replicate-catalog.mjs --offline --check

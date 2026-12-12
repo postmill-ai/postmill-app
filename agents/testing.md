@@ -365,13 +365,14 @@ explicit authorization and no automatic retries.
 
 ### Generated-artifact drift gates
 
-Three artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
+Four artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
 fails if the committed copy disagrees with the code. Re-run the generator and commit its output —
 never hand-edit the artifact.
 
 | Gate | Workflow | Refresh with |
 |---|---|---|
 | Studio descriptor metadata + generated default-settings fields | `test.yml` — "Studio descriptor metadata drift gate" | `node tools/codegen/generate-studio-descriptor-registry.mjs` |
+| Replicate catalog metadata | `test.yml` — "Replicate catalog metadata drift gate" | `node tools/codegen/snapshot-replicate-catalog.mjs --offline` (tokenless/offline: preserves committed fields; a live run needs `REPLICATE_API_TOKEN`) |
 | Destructive schema diff | `test.yml` — "Destructive schema guard (vs origin/main)" | n/a — fix the migration, or set `ALLOW_DESTRUCTIVE_SCHEMA` |
 | `openapi.yml` | `boot-guard.yml` — "OpenAPI drift gate" | `pnpm run build:backend && pnpm run openapi:generate` |
 
