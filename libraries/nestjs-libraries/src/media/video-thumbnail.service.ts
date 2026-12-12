@@ -247,27 +247,43 @@ export class VideoThumbnailService {
    * Bounded backfill for one org: video files with no thumbnail, oldest
    * first. Small fixed concurrency — extraction spawns ffmpeg, so a wide
    * fan-out would stall the API process. Per-file failures are counted,
-   * never abort the run.
+   * never abort the run. Pages past rows that cannot produce a thumbnail so
+   * the first `limit` permanent failures cannot starve every later video.
    */
   async backfillOrgThumbnails(orgId: string, limit = 100) {
-    const rows = await this._fileService.findVideosWithoutThumbnail(orgId, limit);
-    const stats = { scanned: rows.length, generated: 0, reclassified: 0, failed: 0 };
-    const CONCURRENCY = 2;
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < rows.length) {
-        const row = rows[cursor++];
-        const out = await this.generateOutcomeForFile(orgId, row.id);
-        if (out.thumbnail) {
-          stats.generated++;
-        } else if (out.reclassified) {
-          stats.reclassified++;
-        } else {
-          stats.failed++;
+    const stats = { scanned: 0, generated: 0, reclassified: 0, failed: 0 };
+    const batchSize = 25;
+    let cursor: { createdAt: Date; id: string } | undefined;
+    while (stats.generated + stats.reclassified < limit) {
+      const rows = await this._fileService.findVideosWithoutThumbnail(
+        orgId,
+        batchSize,
+        cursor
+      );
+      if (!rows.length) break;
+      const last = rows[rows.length - 1];
+      cursor = { createdAt: last.createdAt, id: last.id };
+      stats.scanned += rows.length;
+
+      const CONCURRENCY = 2;
+      let index = 0;
+      const worker = async () => {
+        while (index < rows.length) {
+          const row = rows[index++];
+          const out = await this.generateOutcomeForFile(orgId, row.id);
+          if (out.thumbnail) {
+            stats.generated++;
+          } else if (out.reclassified) {
+            stats.reclassified++;
+          } else {
+            stats.failed++;
+          }
         }
-      }
-    };
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+      };
+      await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+      if (stats.generated + stats.reclassified >= limit) break;
+      if (rows.length < batchSize) break;
+    }
     return stats;
   }
 }
