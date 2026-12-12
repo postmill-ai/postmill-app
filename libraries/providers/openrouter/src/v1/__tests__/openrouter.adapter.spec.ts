@@ -15,6 +15,7 @@ vi.mock('@langchain/openai', () => ({
 }));
 
 import { ChatOpenAI } from '@langchain/openai';
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { OpenRouterAdapter } from '../ai.adapter';
 
 describe('OpenRouterAdapter', () => {
@@ -93,6 +94,44 @@ describe('OpenRouterAdapter', () => {
       const result = await adapter.validateCredentials({});
       expect(result.ok).toBe(false);
       expect(result.error).toBe('API key is required');
+    });
+
+    it('validates via the free key-metadata read, not paid inference', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'sk-or-test' });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://openrouter.ai/api/v1/key',
+        { headers: { Authorization: 'Bearer sk-or-test' } },
+      );
+      // 5.15: the SDK provider/model is never built, so no doGenerate ping runs.
+      expect(createOpenRouter).not.toHaveBeenCalled();
+    });
+
+    it('uses a custom baseURL for validation', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      await adapter.validateCredentials({
+        apiKey: 'sk-or-test',
+        baseURL: 'https://custom.openrouter.ai/api/v1/',
+      });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://custom.openrouter.ai/api/v1/key',
+        expect.any(Object),
+      );
+    });
+
+    it('maps 401/403 to a generic invalid-key message', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'bad-key' });
+      expect(result).toEqual({ ok: false, error: 'Invalid API key' });
+    });
+
+    it('returns cannot-validate without an injected safe fetch', async () => {
+      const result = await adapter.validateCredentials({ apiKey: 'sk-or-test' });
+      expect(result).toEqual({ ok: false, error: 'cannot validate' });
     });
   });
 

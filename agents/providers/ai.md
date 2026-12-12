@@ -168,6 +168,7 @@ Detail in `agents/providers/overview.md`; the AI-specific deltas:
 ## Testing
 
 - Package spec (`src/v1/__tests__/*.spec.ts`): `validateCredentials` ok/invalid/missing-key, `listModels` shape (static fallback and live-merge paths — mock the injected `SafeFetchPort`, never real HTTP), `createLanguageModel`/`createLangchainModel` return objects, optional model factories return the right type or `undefined`.
+- `validateCredentials` must never run inference. Use a free authenticated metadata/listing call over the injected `safeFetch` (`/models`, OpenRouter `/key`, Azure `/openai/models`) and treat any 2xx as success, so a valid key restricted from a specific hardcoded model still validates. A `doGenerate` "ping" burns provider quota outside Postmill's ledger on every Test/Save.
 - Kernel-side coverage is automatic once registered: `all-providers.conformance.spec.ts` (manifest validity, domain match, pure `create()`, required methods present), `kernel.metadata.spec.ts` (metadata shape), plus `openai-compatible.adapter.spec.ts` for the shared fast-path class itself.
 - Run: `vitest run --root libraries/providers/<id>` (each package also has `"test": "vitest run"`, so `pnpm --filter @postmill-ai/provider-<id> test` works); kernel gates via `vitest run --root libraries/providers/kernel`.
 
