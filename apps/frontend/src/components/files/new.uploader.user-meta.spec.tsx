@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   instances: [] as any[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
-  setLocked: vi.fn(),
+  pendingOperations: new Set<string>(),
+  locked: false,
   toast: vi.fn(),
 }));
 
@@ -108,7 +109,16 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
+      },
+    }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -211,7 +221,8 @@ const saveMediaBodies = () =>
 
 beforeEach(() => {
   h.instances = [];
-  h.setLocked.mockReset();
+  h.pendingOperations.clear();
+  h.locked = false;
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/files/limits') {
@@ -233,6 +244,16 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     const uppy = h.instances[0];
 
     await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 10,
+      });
+    });
+    expect(h.locked).toBe(true);
+
+    await act(async () => {
       await uppy.emit(
         'complete',
         transloaditComplete([{ id: 'file-1', name: 'a.png', userMeta: null }])
@@ -252,7 +273,7 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
     ]);
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.locked).toBe(false);
   });
 
   it('saves a result whose user_meta object is empty', async () => {

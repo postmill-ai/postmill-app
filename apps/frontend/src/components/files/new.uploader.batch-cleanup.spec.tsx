@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
   locked: false,
+  pendingOperations: new Set<string>(),
 }));
 
 vi.mock('@uppy/core', () => {
@@ -109,8 +110,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
       },
     }),
 }));
@@ -148,6 +154,7 @@ const renderUploader = () => {
 
 beforeEach(() => {
   h.instances = [];
+  h.pendingOperations.clear();
   h.locked = false;
   h.fetch = vi.fn(() =>
     Promise.resolve({

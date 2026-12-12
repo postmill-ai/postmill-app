@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: vi.fn(),
-  setLocked: vi.fn(),
+  pendingOperations: new Set<string>(),
+  locked: false,
   toast: vi.fn(),
 }));
 
@@ -92,7 +93,16 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
+      },
+    }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -138,6 +148,15 @@ const completeWithNoAssembly = async (transloadit: unknown) => {
   await act(async () => {});
   const uppy = h.instances[0];
   await act(async () => {
+    await uppy.emit('file-added', {
+      id: 'file-1',
+      name: 'a.png',
+      type: 'image/png',
+      size: 10,
+    });
+  });
+  expect(h.locked).toBe(true);
+  await act(async () => {
     await uppy.emit('complete', {
       successful: [
         {
@@ -157,7 +176,8 @@ beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
   h.fetch.mockReset();
-  h.setLocked.mockReset();
+  h.pendingOperations.clear();
+  h.locked = false;
   h.toast.mockReset();
   h.fetch.mockImplementation(async (url: string) => {
     if (url === '/files/limits') {
@@ -175,7 +195,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the plugin completes with an empty assembly list', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly([]);
 
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.locked).toBe(false);
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');
@@ -187,7 +207,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the completion has no transloadit field', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly(undefined);
 
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.locked).toBe(false);
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');

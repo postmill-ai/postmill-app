@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   toast: vi.fn(),
   locked: false,
+  pendingOperations: new Set<string>(),
   limits: {} as any,
   /** num_expected_upload_files of every POST to the Transloadit /assemblies endpoint. */
   assemblies: [] as string[],
@@ -65,8 +66,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
       },
     }),
 }));
@@ -106,6 +112,7 @@ const settle = async () => {
 
 beforeEach(() => {
   h.toast.mockReset();
+  h.pendingOperations.clear();
   h.locked = false;
   h.assemblies = [];
   h.failEmptyAssembly = null;

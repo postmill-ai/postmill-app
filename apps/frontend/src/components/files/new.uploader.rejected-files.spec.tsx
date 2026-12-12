@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   toast: vi.fn(),
   locked: false,
+  pendingOperations: new Set<string>(),
   limits: {} as any,
 }));
 
@@ -180,8 +181,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
       },
     }),
 }));
@@ -219,6 +225,7 @@ const flushLimits = async () => {
 beforeEach(() => {
   h.instances = [];
   h.toast.mockReset();
+  h.pendingOperations.clear();
   h.locked = false;
   h.limits = {
     maxBytes: 1024 * MB,

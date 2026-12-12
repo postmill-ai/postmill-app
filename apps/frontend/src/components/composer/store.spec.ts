@@ -172,6 +172,44 @@ describe('useLaunchStore', () => {
     });
   });
 
+  describe('pending operations (composer upload/generation lock)', () => {
+    it('stays locked until every operation has finished', () => {
+      const store = useLaunchStore;
+
+      store.getState().beginPendingOperation('upload-a');
+      store.getState().beginPendingOperation('upload-b');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      // A finishing must not release B.
+      store.getState().endPendingOperation('upload-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      store.getState().endPendingOperation('upload-b');
+      expect(store.getState().locked).toBe(false);
+      expect(store.getState().hasPendingOperations()).toBe(false);
+      expect(store.getState().pendingOperations).toEqual({});
+    });
+
+    it('counts overlapping work on the same operation and ignores extra releases', () => {
+      const store = useLaunchStore;
+
+      store.getState().beginPendingOperation('ai-image');
+      store.getState().beginPendingOperation('ai-image');
+      store.getState().endPendingOperation('ai-image');
+      expect(store.getState().locked).toBe(true);
+
+      store.getState().endPendingOperation('ai-image');
+      expect(store.getState().locked).toBe(false);
+
+      // A late/duplicate completion must not unlock anything else.
+      store.getState().beginPendingOperation('upload-b');
+      store.getState().endPendingOperation('ai-image');
+      expect(store.getState().locked).toBe(true);
+    });
+  });
+
   describe('thread item identity (client key, ids stay pinned to slots)', () => {
     const seed = () =>
       useLaunchStore.getState().setGlobalValue([

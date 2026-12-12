@@ -5,7 +5,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
-  setLocked: vi.fn(),
+  pendingOperations: new Set<string>(),
   toast: vi.fn(),
 }));
 
@@ -106,7 +106,14 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+      },
+    }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -191,7 +198,7 @@ const saveMediaBodies = () =>
 beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
-  h.setLocked.mockReset();
+  h.pendingOperations.clear();
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
