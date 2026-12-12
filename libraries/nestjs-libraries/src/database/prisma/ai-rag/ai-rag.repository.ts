@@ -114,23 +114,41 @@ export class AiRagRepository {
   }
 
   /**
-   * Reads the newest submitted version for a source (null when no submission has
-   * ever allocated one). Used after an external write to detect a newer job that
-   * was submitted while this one was running, so this job can drop its own points.
+   * Returns the source's current local chunk rows (empty when none). Used to
+   * complete a retried job whose local generation is still current after a newer
+   * submission was allocated but skipped, and to tell whether a job's local
+   * generation is still live after it writes to an external store.
    */
-  async getSourceVersion(
+  findSourceRows(
     organizationId: string,
     sourceType: string,
     sourceId: string,
-  ): Promise<bigint | null> {
-    const row = await this._raw.aIRagSourceVersion.findUnique({
-      where: {
-        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
-      },
-      select: { version: true },
-    });
-    if (!row || row.version === null || row.version === undefined) return null;
-    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  ): Promise<Array<{ id: string; chunkIndex: number; chunk: string | null; contentHash: string }>> {
+    return this._aiContentIndex.model.aIContentIndex.findMany({
+      where: { organizationId, sourceType, sourceId },
+      select: { id: true, chunkIndex: true, chunk: true, contentHash: true },
+      orderBy: { chunkIndex: 'asc' },
+    }) as any;
+  }
+
+  /**
+   * True when every given chunk row is still present for this org/source. A
+   * replacement deletes the previous generation in the same transaction, so a
+   * missing id means the job's local generation has been replaced or deleted.
+   */
+  async sourceRowsStillPresent(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    ids: string[],
+  ): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const rows = (await this._aiContentIndex.model.aIContentIndex.findMany({
+      where: { organizationId, sourceType, sourceId, id: { in: ids } },
+      select: { id: true },
+    })) as Array<{ id: string }>;
+    const present = new Set(rows.map((row) => row.id));
+    return ids.every((id) => present.has(id));
   }
 
   /**
@@ -161,7 +179,6 @@ export class AiRagRepository {
   }): Promise<{
     applied: boolean;
     rows: Array<{ id: string; chunkIndex: number; chunk: string }>;
-    previousIds: string[];
   }> {
     const {
       organizationId,
@@ -216,16 +233,9 @@ export class AiRagRepository {
         const incoming = BigInt(indexVersion);
         const current = typeof newest === 'bigint' ? newest : BigInt(newest);
         if (incoming < current) {
-          return { applied: false, rows: [], previousIds: [] };
+          return { applied: false, rows: [] };
         }
       }
-
-      // Capture the generation being replaced so external stores can prune it
-      // after the new batch has been written.
-      const previousRows = (await tx.aIContentIndex.findMany({
-        where: { organizationId, sourceType, sourceId },
-        select: { id: true },
-      })) as Array<{ id: string }>;
 
       await tx.aIContentIndex.deleteMany({
         where: { organizationId, sourceType, sourceId },
@@ -269,7 +279,7 @@ export class AiRagRepository {
         }
       }
 
-      return { applied: true, rows: indices, previousIds: previousRows.map((row) => row.id) };
+      return { applied: true, rows: indices };
     });
   }
 

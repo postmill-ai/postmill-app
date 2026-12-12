@@ -318,14 +318,31 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       formatVector: (arr) => this._formatVector(arr),
     });
 
+    let created = replacement.rows;
     if (!replacement.applied) {
-      this._logger.debug(
-        `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+      // A newer submission can allocate a version and then skip queueing because
+      // the content it saw matches what is stored. In that case this job's local
+      // generation is still the live one, and a retry after a failed external
+      // write must still complete its write and prune. Skip only when the stored
+      // content belongs to a different generation.
+      const current = await this._aiRagRepository.findSourceRows(
+        organizationId,
+        sourceType,
+        sourceId,
       );
-      return;
+      if (!current.length || current.some((row) => row.contentHash !== contentHash)) {
+        this._logger.debug(
+          `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+        );
+        return;
+      }
+      created = current.map((row) => ({
+        id: row.id,
+        chunkIndex: row.chunkIndex,
+        chunk: row.chunk ?? chunks[row.chunkIndex] ?? '',
+      }));
     }
 
-    const created = replacement.rows;
     const version = BigInt(indexVersion);
 
     if (useExternal && embeddings.length === created.length) {
@@ -355,6 +372,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
           sourceType,
           sourceId,
           version,
+          created.map((row) => row.id),
         );
       }
     }
@@ -387,24 +405,30 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }
 
   // After writing generation V, drop every older (and pre-versioning) point.
-  // If a newer submission has been allocated since, drop our own generation too;
-  // both deletes are filtered by org/source/version so retries are idempotent.
+  // Drop our own generation only when its local chunk rows no longer exist: a
+  // newer submission may have allocated a version without replacing them (an
+  // unchanged save skips queueing), and deleting then would leave a live source
+  // with no vectors. When a newer replacement did apply, the old ids are gone and
+  // the slow writer removes its own points. Both deletes are filtered by
+  // org/source/version so retries are idempotent.
   private async _pruneExternalSource(
     adapter: VectorStoreAdapter,
     organizationId: string,
     sourceType: string,
     sourceId: string,
     indexVersion: bigint,
+    generationRowIds: string[],
   ): Promise<void> {
     await adapter.removeSource(organizationId, sourceType, sourceId, {
       below: indexVersion,
     });
-    const newest = await this._aiRagRepository.getSourceVersion(
+    const stillCurrent = await this._aiRagRepository.sourceRowsStillPresent(
       organizationId,
       sourceType,
       sourceId,
+      generationRowIds,
     );
-    if (newest !== null && newest > indexVersion) {
+    if (!stillCurrent) {
       await adapter.removeSource(organizationId, sourceType, sourceId, {
         atOrBelow: indexVersion,
       });
@@ -933,8 +957,20 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       try {
         if (job.kind === 'delete-source') {
           // Removal jobs are idempotent and retried until the external store
-          // accepts the delete (or the deployment no longer uses one).
-          await this._removeSourceVectors(job.organizationId, job.sourceType, job.sourceId);
+          // accepts the delete (or the deployment no longer uses one). Jobs
+          // queued before versioning existed have no indexVersion and keep the
+          // unfiltered delete; newer jobs only remove points at or below the
+          // version allocated by deleteItem.
+          const deleteVersion =
+            job.indexVersion !== undefined && job.indexVersion !== null
+              ? BigInt(job.indexVersion)
+              : undefined;
+          await this._removeSourceVectors(
+            job.organizationId,
+            job.sourceType,
+            job.sourceId,
+            deleteVersion,
+          );
         } else {
           // Jobs queued before this fix have no captured version. Treat them as
           // the oldest possible submission (version 0) instead of allocating a
@@ -1201,6 +1237,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
     const storedSourceId = this._storedSourceId(sourceId, brandProfileId);
+
+    // Allocate a version before deleting the local rows. This invalidates any
+    // in-flight index job for the source, and the removal job carries the version
+    // so a retried delete cannot wipe a generation indexed after the delete.
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      storedSourceId,
+    );
+
     await this._aiRagRepository.deleteContentIndexEntries(
       organizationId,
       sourceType,
@@ -1212,19 +1258,30 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // Remove the source's external points through the durable RAG queue. The job
     // retries until the store accepts the delete instead of being dropped after
     // one best-effort call.
-    await this._enqueueSourceRemoval(organizationId, sourceType, storedSourceId);
+    await this._enqueueSourceRemoval(
+      organizationId,
+      sourceType,
+      storedSourceId,
+      indexVersion,
+    );
   }
 
   private async _removeSourceVectors(
     organizationId: string,
     sourceType: string,
     sourceId: string,
+    atOrBelow?: bigint,
   ): Promise<void> {
     // strictExternal: if a remote store is configured, an unreachable one must
     // surface as a failed remove (and a retry), never a silent local fallback.
     const store = await this._resolveStore(true);
     if (store.kind === 'external') {
-      await store.adapter.removeSource(organizationId, sourceType, sourceId);
+      await store.adapter.removeSource(
+        organizationId,
+        sourceType,
+        sourceId,
+        atOrBelow !== undefined ? { atOrBelow } : undefined,
+      );
     }
   }
 
@@ -1232,12 +1289,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     organizationId: string,
     sourceType: string,
     sourceId: string,
+    indexVersion: bigint,
   ): Promise<void> {
     const job = JSON.stringify({
       kind: 'delete-source',
       organizationId,
       sourceType,
       sourceId,
+      indexVersion: indexVersion.toString(),
     });
     try {
       await ioRedis.lpush(this._QUEUE_KEY, job);
@@ -1249,7 +1308,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         `[RAG] removal queue unavailable for ${sourceType}:${sourceId}, attempting inline: ${(err as Error).message}`,
       );
       try {
-        await this._removeSourceVectors(organizationId, sourceType, sourceId);
+        await this._removeSourceVectors(organizationId, sourceType, sourceId, indexVersion);
       } catch (inlineErr) {
         this._logger.error(
           `[RAG] failed to remove external vectors for ${sourceType}:${sourceId}: ${(inlineErr as Error).message}`,

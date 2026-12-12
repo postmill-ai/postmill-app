@@ -67,6 +67,32 @@ class RecordingVectorStoreAdapter implements VectorStoreAdapter {
   }
 }
 
+function createExternalService(repository: AiRagRepository, adapter: VectorStoreAdapter) {
+  const embeddingModel = {
+    doEmbed: async ({ values }: { values: string[] }) => ({
+      embeddings: values.map(() => [0.1, 0.2, 0.3]),
+    }),
+  };
+  // Object.create avoids RagService's constructor, which opens the worker Redis
+  // client; these specs only exercise _doIndex's DB + external-store coordination.
+  const service = Object.create(RagService.prototype) as any;
+  Object.assign(service, {
+    _aiRagRepository: repository,
+    _aiModelProvider: {
+      embeddingModel: async () => embeddingModel,
+      resolveConfigForScope: async () => ({}),
+    },
+    _aiSettingsManager: {
+      getSettings: async () => ({ ragSettings: { enabled: true, vectorStore: 'qdrant' } }),
+    },
+    _budget: { recordSpend: async () => undefined },
+    _ragSettingsCache: null,
+    _logger: { debug() {}, log() {}, warn() {}, error() {} },
+    _resolveStore: async () => ({ kind: 'external', adapter }),
+  });
+  return service;
+}
+
 describe('AiRagRepository index ordering (integration)', () => {
   it('never lets an older job replace content committed by a newer job', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
@@ -111,7 +137,7 @@ describe('AiRagRepository index ordering (integration)', () => {
         pgvectorAvailable: false,
         formatVector,
       });
-      expect(stale).toEqual({ applied: false, rows: [], previousIds: [] });
+      expect(stale).toEqual({ applied: false, rows: [] });
 
       expect(await repository.findContentHash(organizationId, sourceType, sourceId))
         .toEqual({ contentHash: 'new-hash' });
@@ -233,7 +259,7 @@ describe('AiRagRepository index ordering (integration)', () => {
         pgvectorAvailable: false,
         formatVector,
       });
-      expect(staleLegacy).toEqual({ applied: false, rows: [], previousIds: [] });
+      expect(staleLegacy).toEqual({ applied: false, rows: [] });
       expect(await repository.findContentHash(organizationId, sourceType, sourceId))
         .toEqual({ contentHash: 'new-hash' });
     } finally {
@@ -360,6 +386,155 @@ describe('AiRagRepository index ordering (integration)', () => {
       });
     } finally {
       releaseSlowWrite();
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps the live generation when an unchanged re-save allocates a newer version mid-write', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-order-org-${suffix}`;
+    const sourceType = 'text';
+    const sourceId = 'unchanged-resave-source';
+    const adapter = new RecordingVectorStoreAdapter();
+    let gatedVersion: number | undefined;
+    let releaseWrite!: () => void;
+    let writeEntered!: () => void;
+    const waitForWrite = new Promise<void>((resolve) => {
+      writeEntered = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const baseUpsert = adapter.upsertBatch.bind(adapter);
+    adapter.upsertBatch = async (org, points) => {
+      if (points[0]?.indexVersion === gatedVersion) {
+        writeEntered();
+        await release;
+      }
+      await baseUpsert(org, points);
+    };
+    const service = createExternalService(repository, adapter);
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'RAG ordering org' } });
+      const liveVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      gatedVersion = Number(liveVersion);
+
+      const indexing = (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Live content.'],
+        'live-hash',
+        liveVersion,
+      );
+      // The job has committed its local replacement and is paused before writing
+      // its external points.
+      await waitForWrite;
+
+      // An unchanged re-save allocates a newer version before the hash check and
+      // then queues nothing, so the live job's local rows are still current.
+      const skippedVersion = await repository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      );
+      expect(skippedVersion).toBeGreaterThan(liveVersion);
+      releaseWrite();
+      await indexing;
+
+      const points = Array.from(adapter.points.values()).map((entry) => entry.point);
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({
+        text: 'Live content.',
+        sourceId,
+        indexVersion: Number(liveVersion),
+      });
+    } finally {
+      releaseWrite();
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('completes a stale retry whose content is still the stored generation', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-order-org-${suffix}`;
+    const sourceType = 'text';
+    const sourceId = 'failed-retry-source';
+    const adapter = new RecordingVectorStoreAdapter();
+    let failingVersion: number | undefined;
+    let failed = false;
+    const baseUpsert = adapter.upsertBatch.bind(adapter);
+    adapter.upsertBatch = async (org, points) => {
+      await baseUpsert(org, points);
+      if (points[0]?.indexVersion === failingVersion && !failed) {
+        failed = true;
+        throw new Error('partial write');
+      }
+    };
+    const service = createExternalService(repository, adapter);
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'RAG ordering org' } });
+      const oldVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Old content.'],
+        'old-hash',
+        oldVersion,
+      );
+
+      const liveVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      failingVersion = Number(liveVersion);
+      await expect(
+        (service as any)._doIndex(
+          organizationId,
+          sourceType,
+          sourceId,
+          ['Stored content.'],
+          'stored-hash',
+          liveVersion,
+        ),
+      ).rejects.toThrow('partial write');
+
+      // An unchanged re-save allocates the next version and is skipped, so the
+      // retry is stale by version but still owns the live local rows.
+      const skippedVersion = await repository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      );
+      expect(skippedVersion).toBeGreaterThan(liveVersion);
+
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Stored content.'],
+        'stored-hash',
+        liveVersion,
+      );
+
+      const points = Array.from(adapter.points.values()).map((entry) => entry.point);
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({
+        text: 'Stored content.',
+        sourceId,
+        indexVersion: Number(liveVersion),
+      });
+    } finally {
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await prisma.$disconnect();
     }

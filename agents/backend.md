@@ -237,11 +237,14 @@ Invariants:
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
   External vector stores persist and filter brand metadata natively. Each point carries its
   submission `indexVersion`; after a successful write the service deletes older (and pre-versioning)
-  points for the same org + source by version filter, then re-reads `AIRagSourceVersion` and deletes
-  its own generation if a newer submission exists. Prune failures throw so the worker retries, and
-  retries reuse stable point ids, so concurrent or failed workers converge on the newest generation.
-  Deleting a Knowledge item enqueues a source-removal job on the RAG queue; removal failures are
-  requeued, never dropped. Brand backfills include only
+  points for the same org + source by version filter. It deletes its own generation only when its
+  local chunk-row ids no longer exist, because a newer submission can allocate a version and then
+  skip the write for unchanged content. A job rejected as stale whose content is still the stored
+  generation completes its external write and prune, so a failed upsert retry converges. Prune
+  failures throw so the worker retries, and retries reuse stable point ids, so concurrent or failed
+  workers converge on the newest generation. Deleting a Knowledge item allocates a version and
+  enqueues a source-removal job that only removes points at or below that version; removal failures
+  are requeued, never dropped. Brand backfills include only
   posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
