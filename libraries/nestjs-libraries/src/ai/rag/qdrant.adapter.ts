@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { validate as isUuid, v5 as uuidv5 } from 'uuid';
 import { VectorStoreAdapter, RagHit, VectorStorePoint } from './vector-store.adapter';
+
+// Qdrant accepts only unsigned integers or UUID strings as point ids, while
+// AIContentIndex.id (the id callers hand us) is a cuid. Derive a stable UUIDv5
+// from the chunk id instead; the original cuid stays in the payload's chunkId.
+const QDRANT_POINT_NAME_PREFIX = 'https://postmill.ai/rag/chunk/';
 
 interface QdrantConfig {
   url: string;
@@ -56,6 +62,12 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
       }));
   }
 
+  private _pointId(id: string): string {
+    // Already-valid UUIDs (e.g. from a caller that derives its own stable point
+    // ids) pass through unchanged; only non-UUID chunk ids need derivation.
+    return isUuid(id) ? id : uuidv5(`${QDRANT_POINT_NAME_PREFIX}${id}`, uuidv5.URL);
+  }
+
   async upsertBatch(
     organizationId: string,
     points: VectorStorePoint[],
@@ -64,10 +76,11 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     const client = await this._getClient();
     await client.upsertBatch(
       points.map((p) => ({
-        id: p.id,
+        id: this._pointId(p.id),
         vector: p.vector,
         payload: {
           organizationId,
+          chunkId: p.id,
           text: p.text,
           sourceType: p.sourceType,
           sourceId: p.sourceId,
