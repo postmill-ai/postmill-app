@@ -31,6 +31,17 @@ dayjs.extend(utc);
 export const STALE_PUBLISHING_REVIEW_MESSAGE =
   'Publish outcome unknown: the publish run ended after claiming this post. Verify the channel before rescheduling.';
 
+// KAN-1084: automatic recovery is age-bounded in both directions. A QUEUE row
+// older than the 2-day window is not dispatched automatically (the user may have
+// re-posted it by hand already), and a PUBLISHING row past the same window can no
+// longer be re-queued safely. Both become retryable ERROR rows instead of staying
+// misleadingly nonterminal forever.
+export const AGED_OUT_QUEUE_ERROR =
+  'This post missed its scheduled time by more than 2 days and was not published automatically. Verify the channel, then retry this post.';
+
+export const AGED_OUT_PUBLISHING_ERROR =
+  'Publishing was interrupted and could not be recovered automatically after 2 days. Verify the channel, then retry this post.';
+
 export interface StalePublishingFlag {
   id: string;
   organizationId: string;
@@ -888,6 +899,67 @@ export class PostsRepository {
       where: { id, organizationId: orgId, deletedAt: null },
       select: { state: true, pausedAt: true },
     });
+  }
+
+  // KAN-1084: QUEUE rows older than the finder's 2-day window are not recovered
+  // automatically. Surface them as a retryable failure so the user (who may have
+  // re-posted by hand already) decides whether to publish; never dispatch an
+  // unexpected months-old post on the first sweep after an outage or upgrade.
+  async flagAgedOutQueueAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'QUEUE',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        parentPostId: null,
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      },
+    });
+    return count;
+  }
+
+  // KAN-1084: older PUBLISHING rows fall outside recoverStalePublishing's 2-day
+  // floor. They may already have been accepted by the provider, so putting them
+  // back on the automatic publish path would risk a double post. Mark them ERROR
+  // with an actionable message so they stop being misleadingly nonterminal and
+  // the normal Retry path (ERROR only) can reschedule them.
+  //
+  // Staleness is also measured from updatedAt, not only publishDate: the finder
+  // dispatches an overdue row with `postNow: true`, and the claim flips it to
+  // PUBLISHING without changing publishDate. A recovered run can queue behind
+  // per-organization concurrency for a while, so publishDate alone would flag a
+  // live run at the next sweep. `updatedAt` is bumped by the claim and by every
+  // later write, so only rows untouched for the same 3-hour grace the recovery
+  // uses are treated as orphaned.
+  async flagAgedOutPublishingAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'PUBLISHING',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+        updatedAt: {
+          lt: dayjs.utc().subtract(3, 'hour').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_PUBLISHING_ERROR,
+      },
+    });
+    return count;
   }
 
   // 0.7 follow-up: recover posts orphaned in PUBLISHING by a terminal Inngest run

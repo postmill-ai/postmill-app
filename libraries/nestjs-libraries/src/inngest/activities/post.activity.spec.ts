@@ -100,6 +100,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
     };
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
+        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
           flagged: [],
@@ -129,8 +131,20 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
 });
 
 describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 follow-up)', () => {
-  it('recovers stale PUBLISHING posts BEFORE querying for missing QUEUE posts', async () => {
+  it('flags aged-out rows, then recovers stale PUBLISHING posts, BEFORE querying for missing QUEUE posts', async () => {
     const order: string[] = [];
+    const flagAgedOutQueueAsError = vi
+      .fn()
+      .mockImplementation(async () => {
+        order.push('flag-queue');
+        return 1;
+      });
+    const flagAgedOutPublishingAsError = vi
+      .fn()
+      .mockImplementation(async () => {
+        order.push('flag-publishing');
+        return 1;
+      });
     const recoverStalePublishing = vi
       .fn()
       .mockImplementation(async () => {
@@ -145,6 +159,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
       });
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError,
+        flagAgedOutPublishingAsError,
         recoverStalePublishing,
         searchForMissingThreeHoursPosts,
       },
@@ -152,11 +168,14 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
 
     await activity.searchForMissingThreeHoursPosts();
 
-    // Recovery must run first so a post orphaned in PUBLISHING is back to QUEUE by
-    // the time the finder queries (finder matches QUEUE only), and is recovered this
-    // same sweep rather than sitting stuck for another hour.
+    // Aged-out rows become retryable ERROR first, then the remaining stale
+    // PUBLISHING rows are reset so the finder can recover them this same sweep
+    // (finder matches QUEUE only). A queued row older than the window is never
+    // dispatched by the finder that runs last.
+    expect(flagAgedOutQueueAsError).toHaveBeenCalledTimes(1);
+    expect(flagAgedOutPublishingAsError).toHaveBeenCalledTimes(1);
     expect(recoverStalePublishing).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['recover', 'find']);
+    expect(order).toEqual(['flag-queue', 'flag-publishing', 'recover', 'find']);
   });
 
   it('cancels lingering runs and notifies the user for rows whose publish outcome is unknown (KAN-948)', async () => {
@@ -164,6 +183,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
     const dispatchEvent = vi.fn().mockResolvedValue(undefined);
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
+        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
           flagged: [

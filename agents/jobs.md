@@ -45,7 +45,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-collection` | `TZ=UTC 0 2 * * *` | 1 | Daily sweep: fans out `analytics/sync-org` per org, then prunes email logs. |
 | `analytics-sync-org`* | event | 5 | *(event-triggered, listed below)* |
 | `comments-collection` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comments/sync-org` per org; function-wide `rateLimit: { limit: 1, period: '${intervalMinutes}m' }` discards redundant cron runs. Sleeping does not hold a concurrency slot and must not be used as a sweep throttle. |
-| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events; also recovers stale `PUBLISHING` rows (reset never-attempted rows to QUEUE, flag attempted or unstamped rows ERROR — see §3.5). |
+| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. Only QUEUE posts under 2 days overdue are dispatched; older ones are flagged retryable `ERROR` (KAN-1084). Also recovers stale `PUBLISHING` rows: never-attempted rows within the 2-day floor reset to QUEUE, attempted/unstamped rows and rows older than 2 days that have not been updated for 3 h are flagged `ERROR` — see §3.5. |
 | `media-jobs-poll` | `TZ=UTC * * * * *` (minutely) | 1 | Polls pending media-generation jobs; fans out `media/poll-job` per job. Also drives template-store submission recovery by re-dispatching `template-store/submit`. Selling requires working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`); there is no Nest inline cron fallback. |
 | `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). |
 | `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`). |
@@ -134,7 +134,7 @@ Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 `comments-collection`, `media-jobs-poll`, `missing-post-finder`, `campaign-tag-purge`,
 `retention-purge`, `payments-expire-canceled`, `payments-renewal-reminders`.
 
-### 3.5 Stale `PUBLISHING` recovery (KAN-948)
+### 3.5 Stale `QUEUE` and `PUBLISHING` recovery (KAN-948, KAN-1084)
 
 `claimForPublish` writes `state: PUBLISHING`, `publishClaimedAt` and `publishRunId` in one
 atomic update. When the run reaches the provider, `markPublishAttempt` stamps
@@ -146,10 +146,10 @@ run died — the run may have called the provider and then lost `update-post` an
 (a long DB outage), so re-queueing would publish twice.
 
 `PostsRepository.recoverStalePublishing()` (called by `PostActivity
-.searchForMissingThreeHoursPosts` before the QUEUE finder) uses the same 2-day `publishDate`
-floor as the finder, but measures staleness from `publishClaimedAt` (`null` or older than
-3 h), not `publishDate`: a recovery-enqueued run already has an old publish date and must not
-be flagged while it is still live. It partitions stale rows:
+.searchForMissingThreeHoursPosts` before the QUEUE finder) keeps a 2-day `publishDate` floor,
+as does the QUEUE finder, but measures staleness from `publishClaimedAt` (`null` or older
+than 3 h), not `publishDate`: a recovery-enqueued run already has an old publish date and
+must not be flagged while it is still live. It partitions stale rows:
 
 - **claimed but never attempted** (`publishClaimedAt` set, `publishAttemptedAt` null) — the
   run died before reaching the provider (for example in `get-posts-list`, a pause check or a
@@ -164,6 +164,24 @@ be flagged while it is still live. It partitions stale rows:
 
 A stale release id is **not** evidence: `updatePost` writes `state: PUBLISHED` and the release
 id together, so a `PUBLISHING` row with a release id holds one from an earlier cycle.
+
+**Aged out (KAN-1084).** Two passes run before `recoverStalePublishing`, so neither the finder
+nor the reset can leave a row nonterminal forever:
+
+- `flagAgedOutQueueAsError` — eligible QUEUE rows whose `publishDate` is more than 2 days
+  overdue move to `ERROR` with `AGED_OUT_QUEUE_ERROR` ("missed its scheduled time"). They are
+  **not** dispatched, so a months-old post is never published unexpectedly on the first sweep
+  after an outage or upgrade. There is no `post/cancel`, no notification burst, and `Retry`
+  (which accepts `ERROR`) reschedules them when the user chooses.
+- `flagAgedOutPublishingAsError` — PUBLISHING rows past `recoverStalePublishing`'s 2-day
+  `publishDate` floor move to `ERROR` with `AGED_OUT_PUBLISHING_ERROR`, but only when
+  `updatedAt` is also older than 3 h. The claim bumps `updatedAt` without changing an old
+  `publishDate`, so the guard prevents flagging a recovered run that is still queued behind
+  per-organization concurrency. No `post/cancel`, no notification; `Retry` is the recovery.
+
+**Upgrade behavior.** The first hourly sweep after deploying will move existing eligible QUEUE
+and PUBLISHING rows more than 2 days overdue to `ERROR`. They are retryable, but they are not
+published automatically; review the channel and retry only the posts that should still go out.
 
 Do not "simplify" this back to an unconditional `PUBLISHING → QUEUE` update: that was the
 double-publish bug. The flagging pass removes rows from `PUBLISHING`, and the reset write
