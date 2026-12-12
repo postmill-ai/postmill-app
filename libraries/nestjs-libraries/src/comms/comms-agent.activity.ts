@@ -105,7 +105,7 @@ export class CommsAgentActivity {
       return { text: ACCESS_REVOKED_REPLY, threadId };
     }
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       this._logger.warn(`Comms agent reply skipped for ${orgId}: budget exceeded`);
       return { text: BUDGET_REPLY, threadId };
@@ -207,7 +207,7 @@ export class CommsAgentActivity {
       return { ok: false, error: 'your access to this workspace is no longer active' };
     }
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       return { ok: false, error: 'the AI budget for this workspace is exhausted' };
     }
