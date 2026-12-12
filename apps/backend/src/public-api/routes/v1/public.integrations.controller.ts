@@ -556,15 +556,19 @@ export class PublicIntegrationsController {
           org.id,
           prompt,
           params.imageUrl as string,
+          { orientation: body.output },
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
         artifact = await this._aiDefaults.videoToVideo(
           org.id,
           prompt,
           params.videoUrl as string,
+          { orientation: body.output },
         );
       } else if (body.type === 'text-to-video') {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, {
+          orientation: body.output,
+        });
       } else {
         // VideoDto's @IsIn already 400s unknown types at the HTTP boundary.
         // Keep the rejection here too so non-HTTP/direct callers can never

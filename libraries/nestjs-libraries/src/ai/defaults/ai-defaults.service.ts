@@ -371,9 +371,16 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
   }
 
-  async textToVideo(orgId: string, prompt: string) {
+  async textToVideo(
+    orgId: string,
+    prompt: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ) {
     await this._requireMedia(orgId, 'text-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId });
+    return this._aiMediaService.generateVideo(prompt, {
+      orgId,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
   }
 
   async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
@@ -414,17 +421,32 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
   }
 
-  async imageToVideo(orgId: string, prompt: string, imageUrl: string) {
+  async imageToVideo(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ) {
     await this._requireMedia(orgId, 'image-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateVideo(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
   }
 
-  async videoToVideo(orgId: string, prompt: string, videoUrl: string) {
+  async videoToVideo(
+    orgId: string,
+    prompt: string,
+    videoUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ) {
     await this._requireMedia(orgId, 'video-to-video');
     return this._aiMediaService.generateVideo(prompt, {
       orgId,
       sourceUrl: videoUrl,
       category: 'video-to-video',
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
     });
   }
 
