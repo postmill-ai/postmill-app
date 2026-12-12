@@ -72,6 +72,12 @@ function buildComment(id: string, overrides?: Record<string, any>): Record<strin
   };
 }
 
+// CommentItem's depth is expressed as margin-inline-start on the row two levels
+// above the rendered content (content → body column → comment row).
+function commentRowFor(content: string): HTMLElement {
+  return screen.getByText(content).parentElement?.parentElement as HTMLElement;
+}
+
 describe('CommentThread', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -221,6 +227,108 @@ describe('CommentThread', () => {
     );
     expect(screen.getByText('Parent')).toBeTruthy();
     expect(screen.getByText('Child reply')).toBeTruthy();
+  });
+
+  it('renders replies whose parent is not in the loaded page', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent-on-another-page',
+            platformCommentId: 'pc-child',
+            content: 'Reply without its parent',
+          }),
+          buildComment('top', { content: 'Unrelated top-level comment' }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Reply without its parent')).toBeTruthy();
+    expect(screen.getByText('Unrelated top-level comment')).toBeTruthy();
+    expect(commentRowFor('Reply without its parent').style.marginInlineStart).toBe('');
+  });
+
+  it('keeps replies of an orphaned reply visible under it', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('orphan', {
+            parentPlatformCommentId: 'pc-missing',
+            platformCommentId: 'pc-orphan',
+            content: 'Orphaned parent reply',
+          }),
+          buildComment('grandchild', {
+            parentPlatformCommentId: 'pc-orphan',
+            platformCommentId: 'pc-grandchild',
+            content: 'Nested under the orphan',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Orphaned parent reply')).toBeTruthy();
+    expect(screen.getByText('Nested under the orphan')).toBeTruthy();
+    expect(commentRowFor('Orphaned parent reply').style.marginInlineStart).toBe('');
+    expect(commentRowFor('Nested under the orphan').style.marginInlineStart).toBe('20px');
+  });
+
+  it('nests a reply under its parent when a later page loads that parent', async () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent',
+            platformCommentId: 'pc-child',
+            content: 'Reply waiting for its parent',
+          }),
+        ],
+        nextCursor: '2024-01-01T12:00:00.000Z',
+        nextCursorId: 'child',
+      },
+    });
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        comments: [
+          buildComment('parent', {
+            platformCommentId: 'pc-parent',
+            content: 'Parent from a later page',
+          }),
+        ],
+        nextCursor: undefined,
+      }),
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('');
+
+    fireEvent.click(screen.getByText('Load more replies'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Parent from a later page')).toBeTruthy();
+    });
+    expect(screen.getByText('Reply waiting for its parent')).toBeTruthy();
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('20px');
   });
 
   it('renders author name and username for top-level comment', () => {
