@@ -442,7 +442,8 @@ describe('runPostPublish handler', () => {
       expect.anything(),
       expect.anything(),
       'hi',
-      expect.objectContaining({ firstComment: 'hi' })
+      expect.objectContaining({ firstComment: 'hi' }),
+      expect.any(String)
     );
   });
 
@@ -523,6 +524,56 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe('2026-07-15T00:00:00.000Z');
     expect(payload.id).toBe(
       `post_post-1_repeat_0_${Date.parse('2026-07-15T00:00:00.000Z')}`
+    );
+  });
+
+  it('KAN-1472 — repeat occurrences pass the occurrence date, not the row publishDate, to every publish step', async () => {
+    const publishDate = '2026-07-01T00:00:00.000Z';
+    const occurrenceDate = '2026-07-08T00:00:00.000Z';
+    const root = rootPost({
+      publishDate,
+      settings: JSON.stringify({ firstComment: 'hi' }),
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 0,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate,
+      }),
+    });
+
+    expect(activity.postSocial).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postComment).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postFirstComment).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'hi',
+      expect.objectContaining({ firstComment: 'hi' }),
+      occurrenceDate
     );
   });
 

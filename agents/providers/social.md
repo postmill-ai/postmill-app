@@ -58,6 +58,7 @@ export type PostDetails<T = any> = {
   media?: MediaContent[];        // { type: 'image'|'video', path, alt?, thumbnail?, thumbnailTimestamp? }
   poll?: PollDetails;            // { options: string[], duration: number /* hours */ }
   firstComment?: string;
+  publishedAt?: string;          // stable ISO publish time for this occurrence; derive signed/hashed ids from it
 };
 
 export type PostResponse = {
@@ -69,6 +70,8 @@ export type PostResponse = {
 ```
 
 `postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`).
+
+`publishedAt` is the stable publish time for the current occurrence (for a repeat post, the occurrence's time, not the original row's `publishDate`). A provider whose platform id is derived from the payload (Nostr signs `created_at` into the event id) must build it from `publishedAt` rather than the wall clock: an Inngest retry then re-sends the identical event, so relays/APIs that already accepted the first attempt dedupe it instead of creating a duplicate.
 
 ## 3. Package layout and module export
 
