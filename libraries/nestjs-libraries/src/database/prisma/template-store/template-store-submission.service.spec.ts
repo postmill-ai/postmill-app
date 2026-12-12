@@ -45,6 +45,8 @@ function fixture(overrides: Record<string, unknown> = {}) {
     mode: 'image',
     status: 'ready',
     storeTemplateId: null,
+    storeOrigin: 'https://templates.postmill.ai',
+    storeAccountId: 'store-account-1',
     archivePath: 'archive.pdesign',
     archiveSha256: sha256(archive),
     archiveBytes: archive.length,
@@ -57,7 +59,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   const repository = {
-    findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', scopes: 'profile:read templates:publish' })),
+    findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
     stalledQueuedSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
@@ -257,6 +259,139 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
   });
 });
 
+
+describe('TemplateStoreSubmissionService destination binding', () => {
+  const imageDoc = { version: 17, mode: 'image', outputs: [{ id: 'output-1', width: 1080, height: 1080, children: [] }] };
+  const createBody = {
+    designId: 'design-1', name: 'Launch', categories: ['coffee'],
+    offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+  } as any;
+
+  it('records the creating store origin and seller account on a new submission', async () => {
+    const f = fixture();
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: imageDoc });
+    f.designerDocs.validate.mockReturnValue(imageDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, createBody, 'image', undefined, f.jobsReady);
+
+    expect(f.repository.createSubmission).toHaveBeenCalledWith(expect.objectContaining({
+      storeOrigin: 'https://templates.postmill.ai',
+      storeAccountId: 'store-account-1',
+    }));
+  });
+
+  it('refuses to upload retained artifacts when the seller account changed', async () => {
+    const f = fixture();
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.local.readFile).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('refuses to upload retained artifacts when the store origin changed', async () => {
+    const f = fixture({ storeOrigin: 'https://old-store.example.com' });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('replays the stable idempotency key after the same account reconnects', async () => {
+    const f = fixture();
+    f.store.request
+      .mockRejectedValueOnce(new BadRequestException({ error: 'pairing_repair_required' }))
+      .mockResolvedValueOnce(response(202, { id: 'store-template-1', status: 'submitted' }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.errorCode).toBe('pairing_repair_required');
+    await f.service.processOne(f.submission.id);
+
+    expect(f.store.request.mock.calls.map((call) => call[2].headers['idempotency-key'])).toEqual(['stable-key', 'stable-key']);
+    expect(f.store.request.mock.calls.map((call) => call[3])).toEqual([
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
+    ]);
+  });
+
+  it('does not enrich an accepted submission through a different seller account', async () => {
+    const f = fixture({ storeTemplateId: 'store-1', status: 'live' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationMismatch).toBe(true);
+    expect(result.storeOrigin).toBe('https://templates.postmill.ai');
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(f.submission.status).toBe('live');
+  });
+
+  it('enriches an accepted submission only through its bound seller account', async () => {
+    const f = fixture({ storeTemplateId: 'store-1', status: 'live' });
+    f.store.request.mockResolvedValue(response(200, { status: 'live', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.store.request).toHaveBeenCalledWith(
+      'org-1',
+      '/templates/store-1',
+      {},
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' }
+    );
+  });
+
+  it('refuses an uncertain-upload resume under a different seller account', async () => {
+    const f = fixture({ status: 'uncertain' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(f.submission.status).toBe('uncertain');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+  });
+
+  it('resumes a destination-mismatch submission after the original account reconnects', async () => {
+    const f = fixture({ status: 'ready', errorCode: 'destination_mismatch' });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(f.repository.transitionSubmission).toHaveBeenCalledWith(
+      'org-1', f.submission.id, ['ready'],
+      { nextAttemptAt: null, errorCode: null, errorMessage: null }
+    );
+  });
+
+  it('does not spend video-export work on a different seller account', async () => {
+    const f = fixture({ status: 'awaiting_credits', mode: 'video' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+    const allowance = vi.fn(async () => undefined);
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+});
 
 describe('TemplateStoreSubmissionService reviewed recovery', () => {
   it.each([429, 502, 503])('keeps artifacts and replays after HTTP %s without extending expiry', async (status) => {
@@ -724,6 +859,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
         method: 'POST',
         headers: { 'idempotency-key': 'stable-key' },
       }),
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
     );
   });
 

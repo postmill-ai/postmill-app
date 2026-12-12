@@ -127,6 +127,8 @@ export class TemplateStoreRepository {
     sellerAgreementVersion: string;
     idempotencyKey: string;
     mode: string;
+    storeOrigin: string;
+    storeAccountId: string;
     renders: object[];
     expiresAt: Date;
   }) {

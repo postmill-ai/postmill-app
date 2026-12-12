@@ -287,6 +287,47 @@ describe('TemplateStoreService pairing', () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
+  it('refuses to send a request when the current pairing no longer matches the expected destination', async () => {
+    const { service } = makeService();
+    await expect(service.request(org.id, '/templates/terms', {}, {
+      storeOrigin: pairing.storeOrigin,
+      storeAccountId: 'different-account',
+    })).rejects.toMatchObject({ response: { error: 'destination_mismatch' } });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('sends a request when the current pairing still matches the expected destination', async () => {
+    const { service } = makeService();
+    mocks.fetch.mockResolvedValue(response({ terms: [] }));
+
+    const result = await service.request(org.id, '/templates/terms', {}, {
+      storeOrigin: pairing.storeOrigin,
+      storeAccountId: pairing.storeAccountId,
+    });
+
+    expect(result.status).toBe(200);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects when a refreshed token comes from a different pairing row', async () => {
+    const { service, repository } = makeService();
+    repository.findPairing
+      .mockResolvedValueOnce({ ...pairing, accessTokenExpiresAt: new Date(Date.now() + 10_000) })
+      .mockResolvedValue({
+        ...pairing,
+        storeAccountId: 'other-account',
+        accessTokenEnc: 'v2:other-access',
+        rotationVersion: pairing.rotationVersion + 1,
+      });
+
+    await expect(service.request(org.id, '/templates/terms', {}, {
+      storeOrigin: pairing.storeOrigin,
+      storeAccountId: pairing.storeAccountId,
+    })).rejects.toMatchObject({ response: { error: 'destination_mismatch' } });
+
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     [429, null],
     [502, 'refresh_unknown'],

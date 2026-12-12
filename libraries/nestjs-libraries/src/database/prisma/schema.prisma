@@ -1423,6 +1423,8 @@ model TemplateStoreSubmission {
   mode                  String
   status                String       @default("queued")
   storeTemplateId       String?
+  storeOrigin           String?
+  storeAccountId        String?
   archivePath           String?
   archiveSha256         String?
   archiveBytes          Int          @default(0)

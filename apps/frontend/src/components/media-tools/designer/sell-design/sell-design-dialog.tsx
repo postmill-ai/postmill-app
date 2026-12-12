@@ -12,6 +12,8 @@ import { useTemplateStorePairing } from '@postmill-ai/frontend/components/settin
 import { SellDesignForm } from './sell-design-form';
 import {
   isActionableSubmission,
+  isDestinationMismatch,
+  isInProgressStatus,
   SellDesignSubmission,
   useSellDesignLatest,
   useSellDesignOptions,
@@ -68,6 +70,7 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   artifact_invalid: t('sell_error_artifact_invalid', 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.'),
   submission_expired: t('sell_error_submission_expired', 'The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.'),
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
+  destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
 } as Record<string, string>)[errorCode || ''];
 
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
@@ -141,6 +144,11 @@ export const ResultView = ({
       <div className={`text-[12px] font-[650] ${selected.tone}`}>{statusLabel(status, t)}</div>
       <h2 className="mt-[10px] text-[26px] leading-[1.2] font-[700] tracking-[-0.025em] text-textColor">{selected.title}</h2>
       <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{selected.description}</p>
+      {submission.destinationMismatch && (
+        <div role="alert" className="mt-[16px] w-full rounded-[6px] border border-priorityMedium/40 bg-priorityMedium/5 px-[12px] py-[9px] text-[12px] leading-[1.6] text-newTableText">
+          {t('sell_destination_mismatch_notice', 'This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.')}
+        </div>
+      )}
       {actionError && <div role="alert" className="mt-[16px] w-full rounded-[6px] bg-dangerText/10 px-[12px] py-[9px] text-[12px] text-dangerText">{actionError}</div>}
       <div className="mt-[24px] flex flex-wrap gap-[10px]">
         {status === 'live' && <a href={liveUrl} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] bg-btnPrimary px-[18px] text-[13px] text-white">{t('sell_view_live', 'View live listing')}</a>}
@@ -190,7 +198,12 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const replaceSubmission = polledSubmission.replace;
   const storeOrigin = statusData?.storeOrigin || submission?.storeOrigin || 'https://templates.postmill.ai';
   const canManage = !permissions.isResolved || permissions.hasPermission('organization', 'update');
-  const waitingForUser = !!submission && (['awaiting_credits', 'uncertain'].includes(submission.status) || submission.errorCode === 'pairing_repair_required');
+  const waitingForUser = !!submission && (
+    ['awaiting_credits', 'uncertain'].includes(submission.status)
+    || submission.errorCode === 'pairing_repair_required'
+    || submission.errorCode === 'destination_mismatch'
+    || (submission.destinationMismatch === true && isInProgressStatus(submission.status))
+  );
 
   useEffect(() => {
     if (pairing.result?.paired) void mutateStatus();
@@ -243,9 +256,11 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
         const code = body?.error || body?.code;
         throw new Error(code === 'pairing_repair_required'
           ? t('sell_resume_pairing_error', 'Reconnect Postmill Templates in Settings, then resume this submission.')
-          : code === 'video_export_allowance'
-            ? t('sell_resume_credits_error', 'Video-export allowance is still unavailable. Renew the allowance before resuming.')
-            : body?.message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
+          : code === 'destination_mismatch'
+            ? t('sell_resume_destination_error', 'This submission belongs to a different store account. Reconnect that account in Settings, then resume this submission.')
+            : code === 'video_export_allowance'
+              ? t('sell_resume_credits_error', 'Video-export allowance is still unavailable. Renew the allowance before resuming.')
+              : body?.message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
       }
       adopt(body as SellDesignSubmission);
     } catch (cause) {
@@ -422,9 +437,9 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               <div className="text-[12px] font-[650] text-btnPrimaryAccent">{t('sell_progress_step', 'Submission in progress')}</div>
               <div className="mt-[8px] text-[12px] font-[600] text-newTableText">{statusLabel(submission.status, t)}</div>
               <h2 className="mt-[10px] text-[25px] font-[700] tracking-[-0.02em] text-textColor">
-                {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
+                {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : isDestinationMismatch(submission) ? t('sell_destination_mismatch_title', 'This submission belongs to another store account') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
               </h2>
-              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.')}</p>
+              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || (isDestinationMismatch(submission) ? t('sell_destination_mismatch_notice', 'This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.') : t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.'))}</p>
               <div className="mt-[22px] flex flex-col gap-[10px]">
                 {renders.map((render, index) => (
                   <div key={render.outputId} className="flex items-center justify-between gap-[12px] border-b border-newTableBorder pb-[8px] text-[12px]"><span className="text-textColor">{outputName(render.outputId, index)}</span><span className="text-newTableText">{renderStatusLabel(render.status, t)}</span></div>
@@ -446,7 +461,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               )}
               {actionError && <div role="alert" className="mt-[16px] rounded-[6px] bg-dangerText/10 px-[12px] py-[9px] text-[12px] text-dangerText">{actionError}</div>}
               <div className="mt-[22px] flex flex-wrap gap-[10px]">
-                {waitingForUser && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
+                {waitingForUser && !submission.storeTemplateId && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
                 <Button secondary onClick={onClose}>{isActionableSubmission(submission) ? t('sell_close_continue', 'Close and continue in background') : t('close', 'Close')}</Button>
               </div>
             </div>

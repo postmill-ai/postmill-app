@@ -1121,7 +1121,11 @@ have explicit UI; no store callback or second seller dashboard is invented.
 The `.pdesign` archive is a path on the submission row
 in org local storage (no File row). The manifest contains `exportedAt`, so a retry must never rebuild it:
 store the archive, ordered renders, exact metadata JSON, idempotency key and SHA-256 values before the
-first upload, then reread and hash-check those same objects after an uncertain response.
+first upload, then reread and hash-check those same objects after an uncertain response. The row also
+stores the `storeOrigin` and `storeAccountId` current at creation; every upload, resume and status
+enrichment is compared with the live pairing, and a mismatch parks retained work as
+`destination_mismatch` instead of sending it to the new store/account. Same-account reconnection is the
+one safe replay path and reuses the stable idempotency key.
 
 Submission video renders complete through the existing `completeJobWithBuffer` path with
 `metadata.internal: 'design-submission'`, `notify: false`, and no thumbnail/poster. They keep the media
