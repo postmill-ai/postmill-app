@@ -3155,6 +3155,7 @@
   "studio_generic_error": "Đã xảy ra lỗi khi tải studio.",
   "studio_hit_a_snag": "Studio này gặp trục trặc",
   "try_different_keyword": "Hãy thử một từ khóa khác hoặc một trong các tìm kiếm phổ biến sau.",
+  "upload_target_removed": "Bài đăng mà tệp tải lên này thuộc về đã bị xóa, vì vậy tệp đính kèm không được thêm vào bài đăng khác.",
   "upload_failed": "Tải lên thất bại",
   "uploaded_n_files": "Đã tải lên {{count}} tệp",
   "uploading_ellipsis": "Đang tải lên…",

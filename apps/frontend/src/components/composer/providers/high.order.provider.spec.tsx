@@ -353,7 +353,7 @@ describe('withProvider selection lifecycle', () => {
       useLaunchStore.getState().setCurrent(channel.id);
       useLaunchStore.getState().setDate(initialDate);
       useLaunchStore.getState().setGlobalValue([
-        { id: 'post-1', content: 'Main post', delay: 0, media: [] },
+        { id: 'post-1', key: 'post-1-key', content: 'Main post', delay: 0, media: [] },
       ]);
     });
 
@@ -407,7 +407,7 @@ describe('withProvider inline settings and validation', () => {
     useLaunchStore.getState().setDummy(true);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
     useLaunchStore.getState().setGlobalValue([
-      { id: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
+      { id: 'post-1', key: 'post-1-key', content: '<p>Shared text</p>', delay: 0, media: [] },
     ]);
     useLaunchStore.getState().setCurrent(dribbble.id);
   });
@@ -573,7 +573,7 @@ describe('withProvider Designer format media', () => {
     useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'post' });
     useLaunchStore.getState().addOrRemoveSelectedIntegration(facebook, { post_type: 'post' });
     useLaunchStore.getState().setGlobalValue([
-      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-1', key: 'value-key-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
     ]);
     const attachmentKey = designAttachmentKey('value-1', 'file-ig');
     useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog as any);
@@ -604,7 +604,7 @@ describe('withProvider Designer format media', () => {
     useLaunchStore.getState().setAllIntegrations([instagram]);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'story' });
     useLaunchStore.getState().setGlobalValue([
-      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-1', key: 'value-key-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
     ]);
     useLaunchStore.getState().setDesignAttachment(
       designAttachmentKey('value-1', 'file-ig'),

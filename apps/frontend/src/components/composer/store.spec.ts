@@ -74,7 +74,13 @@ describe('useLaunchStore', () => {
       const store = useLaunchStore;
       const int = integration('a');
       const value = [
-        { id: 'post-1', content: 'Existing post', delay: 0, media: [] },
+        {
+          id: 'post-1',
+          key: 'post-key-1',
+          content: 'Existing post',
+          delay: 0,
+          media: [],
+        },
       ];
 
       store.getState().setAllIntegrations([int]);
@@ -131,21 +137,109 @@ describe('useLaunchStore', () => {
     });
   });
 
-  describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
-    it('keeps ids pinned to slot position while content shifts up', () => {
-      const store = useLaunchStore;
-      store.getState().setGlobalValue([
-        { id: 'id-1', content: 'A', delay: 0, media: [] },
-        { id: 'id-2', content: 'B', delay: 0, media: [] },
-        { id: 'id-3', content: 'C', delay: 0, media: [] },
+  describe('thread item identity (client key, ids stay pinned to slots)', () => {
+    const seed = () =>
+      useLaunchStore.getState().setGlobalValue([
+        { id: 'id-1', key: 'key-1', content: 'A', delay: 0, media: [] },
+        { id: 'id-2', key: 'key-2', content: 'B', delay: 0, media: [] },
+        { id: 'id-3', key: 'key-3', content: 'C', delay: 0, media: [] },
       ]);
+
+    it('keeps ids pinned to their slots when reordering, moving the key with the content', () => {
+      const store = useLaunchStore;
+      seed();
+
+      store.getState().changeOrderGlobal(0, 'down');
+
+      const global = store.getState().global;
+      expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2', 'id-3']);
+      expect(global.map((g) => g.key)).toEqual(['key-2', 'key-1', 'key-3']);
+      expect(global.map((g) => g.content)).toEqual(['B', 'A', 'C']);
+    });
+
+    it('attaches an upload to the key it started with after a reorder', () => {
+      const store = useLaunchStore;
+      seed();
+      // Upload starts for A (slot 0), then A moves down to slot 1.
+      store.getState().changeOrderGlobal(0, 'down');
+
+      const attached = store
+        .getState()
+        .appendGlobalValueMedia('key-1', [{ id: 'media-1', path: '/m' }]);
+
+      expect(attached).toBe(true);
+      const global = store.getState().global;
+      expect(global[1]).toMatchObject({ id: 'id-2', key: 'key-1', content: 'A' });
+      expect(global[1].media).toEqual([{ id: 'media-1', path: '/m' }]);
+      // The item now occupying the upload's original slot never receives it.
+      expect(global[0]).toMatchObject({ id: 'id-1', key: 'key-2', content: 'B' });
+      expect(global[0].media).toEqual([]);
+    });
+
+    it('keeps ids pinned to slot position while content shifts up on delete', () => {
+      const store = useLaunchStore;
+      seed();
 
       store.getState().deleteGlobalValue(1); // delete middle (B)
 
       const global = store.getState().global;
       expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2']);
-      // Content shifted up onto the surviving ids — the deliberate behavior.
+      // Content (and its key) shifted up onto the surviving ids.
       expect(global.map((g) => g.content)).toEqual(['A', 'C']);
+      expect(global.map((g) => g.key)).toEqual(['key-1', 'key-3']);
+    });
+
+    it('does not attach media when the keyed item was deleted', () => {
+      const store = useLaunchStore;
+      seed();
+      store.getState().deleteGlobalValue(0); // delete A while its upload runs
+
+      const attached = store
+        .getState()
+        .appendGlobalValueMedia('key-1', [{ id: 'media-1', path: '/m' }]);
+
+      expect(attached).toBe(false);
+      expect(store.getState().global.flatMap((g) => g.media)).toEqual([]);
+    });
+
+    it('keeps per-channel keys through reorder, delete and upload', () => {
+      const store = useLaunchStore;
+      const int = integration('a');
+      store.getState().setAllIntegrations([int]);
+      store.getState().addInternalValue(0, int.id, [
+        { id: 'int-1', key: 'int-key-1', content: 'A', delay: 0, media: [] },
+        { id: 'int-2', key: 'int-key-2', content: 'B', delay: 0, media: [] },
+      ]);
+
+      store.getState().changeOrderInternal(int.id, 1, 'up');
+      expect(
+        store.getState().internal[0].integrationValue.map((v) => v.id)
+      ).toEqual(['int-1', 'int-2']);
+      expect(
+        store.getState().internal[0].integrationValue.map((v) => v.key)
+      ).toEqual(['int-key-2', 'int-key-1']);
+
+      expect(
+        store
+          .getState()
+          .appendInternalValueMedia(int.id, 'int-key-1', [
+            { id: 'media-1', path: '/m' },
+          ])
+      ).toBe(true);
+      expect(
+        store.getState().internal[0].integrationValue.find(
+          (v) => v.key === 'int-key-1'
+        )?.media
+      ).toEqual([{ id: 'media-1', path: '/m' }]);
+
+      store.getState().deleteInternalValue(int.id, 1); // delete A's content
+      expect(
+        store
+          .getState()
+          .appendInternalValueMedia(int.id, 'int-key-1', [
+            { id: 'media-2', path: '/m2' },
+          ])
+      ).toBe(false);
     });
   });
 });
@@ -173,7 +267,7 @@ describe('useLaunchStore Designer assignments', () => {
   it('freezes the effective matched media only when entering explicit channel editing', () => {
     const channel = { ...integration('facebook-channel'), identifier: 'facebook' };
     useLaunchStore.getState().setGlobalValue([
-      { id: 'value-1', content: 'Shared', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-1', key: 'value-key-1', content: 'Shared', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
     ]);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
     useLaunchStore.getState().setDesignAttachment(
@@ -193,7 +287,7 @@ describe('useLaunchStore Designer assignments', () => {
   it('clears catalogs and manual selections when the source media is removed', () => {
     const attachmentKey = designAttachmentKey('value-1', 'file-ig');
     useLaunchStore.getState().setGlobalValue([
-      { id: 'value-1', content: '', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-1', key: 'value-key-1', content: '', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
     ]);
     useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog as any);
     useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'channel-1', 'fb');

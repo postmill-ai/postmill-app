@@ -3155,6 +3155,7 @@
   "studio_generic_error": "Beim Laden des Studios ist etwas schiefgelaufen.",
   "studio_hit_a_snag": "Dieses Studio ist auf ein Problem gestoßen",
   "try_different_keyword": "Versuche ein anderes Stichwort oder eine dieser beliebten Suchen.",
+  "upload_target_removed": "Der Beitrag, zu dem dieser Upload gehörte, wurde entfernt, daher wurde der Anhang keinem anderen Beitrag hinzugefügt.",
   "upload_failed": "Upload fehlgeschlagen",
   "uploaded_n_files": "{{count}} Datei hochgeladen",
   "uploading_ellipsis": "Wird hochgeladen…",

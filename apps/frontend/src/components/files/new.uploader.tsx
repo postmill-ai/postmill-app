@@ -260,6 +260,21 @@ export function useUppyUploader(props: {
   tRef.current = t;
 
   const uppyRef = useRef<Uppy | null>(null);
+  // Set while the owning component is unmounted (thread item deleted, channel
+  // switched, composer closed). Cancels any in-flight upload and makes late
+  // Uppy callbacks no-ops instead of appending media somewhere else.
+  const disposedRef = useRef(false);
+
+  useEffect(() => {
+    // Reset on setup so React StrictMode's mount/cleanup/remount cycle does not
+    // leave the instance permanently disposed.
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+      uppyRef.current?.cancelAll();
+      setLockedRef.current(false);
+    };
+  }, []);
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -378,6 +393,7 @@ export function useUppyUploader(props: {
       });
     });
     uppy.on('error', () => {
+      if (disposedRef.current) return;
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
@@ -386,6 +402,7 @@ export function useUppyUploader(props: {
       callbacksRef.current.onEnd();
     });
     uppy.on('upload-start', () => {
+      if (disposedRef.current) return;
       callbacksRef.current.onStart();
     });
     uppy.on('upload-retry', (file) => {
@@ -413,6 +430,10 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
+      // The owning editor can be gone by the time a slow upload finishes
+      // (deleted item, channel switch, composer close). Never deliver media to
+      // a store entry that no longer represents this upload.
+      if (disposedRef.current) return;
       removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
       callbacksRef.current.onEnd();
@@ -461,6 +482,7 @@ export function useUppyUploader(props: {
           })
           .map((p) => p.file);
 
+        if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
         for (const savedFile of loadAllMedia) {
@@ -470,6 +492,7 @@ export function useUppyUploader(props: {
         return;
       }
 
+      if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));

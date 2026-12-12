@@ -219,6 +219,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
       const values = (posts[0]?.value || []).map((v: any) => ({
         id: makeId(10),
+        key: makeId(10),
         content:
           (v.content || '').indexOf('<p>') > -1
             ? v.content
@@ -233,7 +234,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValue(
         values.length
           ? values
-          : [{ content: '', id: makeId(10), delay: 0, media: [] }]
+          : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }]
       );
       setCurrent('global');
       onClose();
@@ -251,7 +252,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   const insertSignature = useCallback(
     (sig: SignatureItem) => {
       if (!useLaunchStore.getState().global.length) {
-        setGlobalValue([{ content: '', id: makeId(10), delay: 0, media: [] }]);
+        setGlobalValue([
+          { content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] },
+        ]);
       }
       const current = useLaunchStore.getState().global[0];
       const prefix = current?.content ? '\n\n' : '';

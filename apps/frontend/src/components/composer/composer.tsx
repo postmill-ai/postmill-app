@@ -143,6 +143,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
                     .map((line) => `<p>${line}</p>`)
                     .join(''),
             id: post.id,
+            key: makeId(10),
             // @ts-ignore
             media: post.image as any[],
           }))
@@ -247,7 +248,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       .filter((s) => s.picture?.id)
       .map((s) => ({ id: s.picture.id, path: s.picture.path }));
 
-    addGlobalValue(0, [{ content, id: makeId(10), media, delay: 0 }]);
+    addGlobalValue(0, [
+      { content, id: makeId(10), key: makeId(10), media, delay: 0 },
+    ]);
 
     matching.forEach((s) =>
       fetch(`/signatures/${s.id}/track-usage`, { method: 'POST' }).catch(
@@ -291,11 +294,13 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .map((line: string) => `<p>${line}</p>`)
                       .join(''),
               id: makeId(10),
+              key: makeId(10),
               media: p.image || [],
             }))
           : props.set?.posts?.length
           ? props.set.posts[0].value.map((p: any) => ({
               id: makeId(10),
+              key: makeId(10),
               content:
                 p.content.indexOf('<p>') > -1
                   ? p.content
@@ -318,6 +323,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .map((line: string) => `<p>${line}</p>`)
                       .join(''),
               id: post.id,
+              key: makeId(10),
               media: post.image as unknown as any[],
               delay: post.delay,
             }))
@@ -325,6 +331,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               {
                 content: '',
                 id: makeId(10),
+                key: makeId(10),
                 media: [],
               },
             ]

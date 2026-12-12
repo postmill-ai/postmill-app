@@ -3182,6 +3182,7 @@
   "studio_generic_error": "Er is iets misgegaan bij het laden van de studio.",
   "studio_hit_a_snag": "Deze studio liep tegen een probleem aan",
   "try_different_keyword": "Probeer een ander trefwoord of een van deze populaire zoekopdrachten.",
+  "upload_target_removed": "De post waar deze upload bij hoorde is verwijderd, dus de bijlage is niet aan een andere post toegevoegd.",
   "upload_failed": "Uploaden mislukt",
   "uploaded_n_files": "{{count}} bestand geüpload",
   "uploading_ellipsis": "Uploaden…",
