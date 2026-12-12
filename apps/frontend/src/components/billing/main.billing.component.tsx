@@ -462,10 +462,7 @@ export const MainBillingComponent: FC<{
         monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY';
       // A deferred downgrade keeps the vendor's current billing cycle, so refuse
       // a simultaneous period change instead of silently dropping the choice.
-      if (
-        isDowngrade &&
-        normalizePeriod(subscription?.period) !== selectedPeriod
-      ) {
+      if (isDowngrade && period !== selectedPeriod) {
         toast.show(
           t(
             'billing_downgrade_change_period',
@@ -578,7 +575,7 @@ export const MainBillingComponent: FC<{
       }
       setLoading(false);
     },
-    [dub, fetch, monthlyOrYearly, mutate, subscription, t, toast, track, user, utm]
+    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, user, utm]
   );
 
   if (user?.isLifetime) {
