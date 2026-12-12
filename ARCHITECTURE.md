@@ -124,8 +124,8 @@ Deep tour of the libraries: `agents/libraries.md`.
     `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
-    runs **before** listen; fatal-missing secrets exit non-zero in production or under
-    `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses the exit).
+    runs **before** listen; fatal-missing secrets exit non-zero in production or when
+    `CONFIG_CHECK_STRICT` is `true`/`1` (`NOT_SECURED` never bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
     `CollaborationGateway.initialize(server, jwtAuthFn)`.
 
