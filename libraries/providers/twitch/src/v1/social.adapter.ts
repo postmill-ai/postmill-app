@@ -13,6 +13,12 @@ import { TwitchDto } from '@postmill-ai/provider-kernel';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Twitch announcements are not chat messages and never return a message id.
+// Store the app's explicit "missing" release marker instead of inventing an id
+// that a later thread item could try to reply to.
+const ANNOUNCEMENT_RELEASE_ID = 'missing';
+
 export class TwitchProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 1;
   identifier = 'twitch';
@@ -281,7 +287,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
       return [
         {
           id: firstPost.id,
-          postId: makeId(10), // Announcements don't return a message ID
+          postId: ANNOUNCEMENT_RELEASE_ID,
           releaseURL: `https://twitch.tv/${integration.profile || integration.providerIdentifier}`,
           status: result.success ? 'posted' : 'error',
         },
@@ -328,20 +334,25 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
       return [
         {
           id: commentPost.id,
-          postId: makeId(10),
+          postId: ANNOUNCEMENT_RELEASE_ID,
           releaseURL: `https://twitch.tv/${integration.profile || integration.providerIdentifier}`,
           status: result.success ? 'posted' : 'error',
         },
       ];
     }
 
-    // Regular chat message with reply
+    // Regular chat message with reply. An announcement has no platform id, so
+    // the item that follows one is a plain message rather than a reply to the
+    // "missing" marker.
+    const replyToMessageId = lastCommentId || postId;
     const result = await this.sendChatMessage(
       id,
       accessToken,
       commentPost.message,
       clientId,
-      lastCommentId || postId
+      replyToMessageId === ANNOUNCEMENT_RELEASE_ID
+        ? undefined
+        : replyToMessageId
     );
 
     return [
