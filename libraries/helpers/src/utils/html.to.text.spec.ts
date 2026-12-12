@@ -6,8 +6,29 @@ describe('decodeHtmlEntities', () => {
     expect(decodeHtmlEntities('&gt;&amp;&#39;&#x27;')).toBe(">&''");
   });
 
+  it('decodes every named entity, not just the common handful', () => {
+    expect(decodeHtmlEntities('caf&eacute; &mdash; &copy; &ThickSpace;')).toBe(
+      'café — © \u205f\u200a'
+    );
+  });
+
+  it('decodes decimal and hex numeric references', () => {
+    expect(decodeHtmlEntities('&#8212; &#x2014; &#X2014;')).toBe('— — —');
+  });
+
+  it('decodes exactly once so escaped markup stays literal text', () => {
+    expect(decodeHtmlEntities('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
+    expect(decodeHtmlEntities('&amp;lt;script&amp;gt;')).toBe(
+      '&lt;script&gt;'
+    );
+  });
+
   it('leaves unknown entities intact', () => {
     expect(decodeHtmlEntities('&unknown;')).toBe('&unknown;');
+  });
+
+  it('leaves entities without a semicolon intact', () => {
+    expect(decodeHtmlEntities('a &amp b &copy')).toBe('a &amp b &copy');
   });
 });
 
@@ -38,6 +59,16 @@ describe('htmlToText', () => {
       '<script>'
     );
     expect(htmlToText('<<i>b</i>>x')).toBe('b>x');
+  });
+
+  it('decodes all named and numeric entities after stripping tags', () => {
+    expect(htmlToText('caf&eacute; &mdash; &#8212; &#x2014;')).toBe(
+      'café — — —'
+    );
+  });
+
+  it('never double-decodes escaped markup', () => {
+    expect(htmlToText('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
   });
 
   it('returns empty string for null/undefined', () => {

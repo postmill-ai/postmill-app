@@ -1230,6 +1230,9 @@ importers:
       dotenv:
         specifier: ^16.5.0
         version: 16.6.1
+      entities:
+        specifier: ^4.5.0
+        version: 4.5.0
       evp_bytestokey:
         specifier: ^1.0.3
         version: 1.0.3
