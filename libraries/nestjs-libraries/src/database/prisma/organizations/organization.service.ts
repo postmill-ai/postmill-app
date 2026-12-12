@@ -239,6 +239,16 @@ export class OrganizationService {
           HttpStatus.FORBIDDEN
         );
       }
+
+      // Only an actual owner (or a superadmin) may change another owner's
+      // role. The pure legacy path already enforces this through its level
+      // guard; an explicit roleId must apply the same actor-versus-target rule.
+      if (roleId && !actor.isSuperAdmin && !isOwner(myRole)) {
+        throw new HttpException(
+          "Only an owner can change another owner's role",
+          HttpStatus.FORBIDDEN
+        );
+      }
     }
 
     return this._organizationRepository.changeTeamMemberRole(

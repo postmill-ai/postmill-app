@@ -39,6 +39,7 @@ import { OrganizationService } from './organization.service';
 
 const ownerActor = { id: 'u-owner', isSuperAdmin: false } as any;
 const adminActor = { id: 'u-admin', isSuperAdmin: false } as any;
+const superAdminActor = { id: 'u-sa', isSuperAdmin: true } as any;
 
 // The org attached to the request carries the caller's membership row.
 const orgAs = (roleId: string) =>
@@ -267,6 +268,50 @@ describe('OrganizationService', () => {
         service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin')
       ).rejects.toThrow('Cannot remove the last owner');
       expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('403s when a non-owner admin demotes another owner through an explicit roleId', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.changeTeamMemberRole(orgAs('role-admin'), adminActor, 'u-target', 'USER', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith(
+        'org-1',
+        'u-target',
+        'USER',
+        'role-admin'
+      );
+    });
+
+    it('lets a non-owner superadmin demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-admin'), superAdminActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith('org-1', 'u-target', 'USER', 'role-admin');
     });
 
     it('keeps the level guard on the pure legacy role-string path', async () => {
