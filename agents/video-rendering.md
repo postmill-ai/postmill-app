@@ -253,7 +253,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      job still `pending` checks for a live runner via the progress key: fresh progress →
      skip; no/stale progress (`LIVE_RUNNER_PROGRESS_WINDOW_MS`, 60 s) → the holder
      crashed, so the stale claim + progress keys are deleted and the job re-dispatched
-     instead of failed. The payload key must
+     instead of failed. Because `processing` is written only after the claim is won, the
+     marker stores its acquisition time and a claim younger than the same 60 s window
+     also counts as live — a duplicate that loses the race in that window reads
+     `pending` and must not break the winner's claim. The payload key must
      survive the render — the `render-frame` route serves it to headless Chromium —
      so it is only `DEL`eted (with the claim key) in `finally` after the encode
      concludes, and only by the claim winner. Merge payloads have no route reader and
@@ -396,7 +399,24 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    renders (past `STALE_RENDER_MS`, so jobs merely queued behind the concurrency cap are
    left alone), fans out `media/poll-job` events for external-provider jobs, and — when
    Inngest is disabled — renders inline under a host semaphore holding the same 3-cap
-   with a per-job timeout. Local renders stuck in `processing` (a crashed runner never
+   with a per-job timeout. Before the sweep it reclaims rows stranded in the transient
+   `landing` completion state: if the interrupted completion already wrote a File (looked
+   up by its `mediaJobId` metadata), the job is finalized from that artifact instead of
+   re-rendering, its `video_export` credit is recorded once under the same completion
+   compare-and-set (local renders only; template previews stay free), and a Designer
+   export's stored poster choice (custom path + timestamp)
+   is re-applied; a design render with no stored artifact is reset to `pending` so it is
+   re-enqueued from its Redis payload, whose re-dispatch breaks the crashed runner's stale
+   claim; a merge render with no stored artifact is failed with a clear "interrupted while
+   saving" message because its payload was consumed by GETDEL and cannot be re-rendered
+   (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
+   since the File may exist); other providers return to `processing` for the poll path.
+   The live completion finalizes from `landing` or from any non-completed state the
+   sweep may have moved a slow upload to (`pending`, `processing`, `failed`), so a slow
+   run still lands its finished output; a run that loses to a sweep that already
+   completed the row skips its notification and its `video_export` charge — exactly one
+   path owns the completion and bills for it. Local renders stuck in
+   `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting

@@ -257,6 +257,29 @@ export class FileRepository {
     });
   }
 
+  // Crash-recovery lookup: generated media carries the owning AIMediaJob id in its
+  // metadata (`mediaJobId`), so a completion that stored its artifact but crashed
+  // before marking the job completed can reuse the File instead of re-rendering.
+  // `source` separates the primary artifact from its thumbnail.
+  findGeneratedMediaByJobId(
+    org: string,
+    mediaJobId: string,
+    source: string,
+  ) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: mediaJobId } },
+          { metadata: { path: ['source'], equals: source } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  }
+
   getFileById(org: string, id: string) {
     return this._file.model.file.findUnique({
       where: {

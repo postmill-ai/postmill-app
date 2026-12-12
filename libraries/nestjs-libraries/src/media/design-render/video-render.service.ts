@@ -8,6 +8,7 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
+import { NO_CREDIT } from './render-credit';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
 import {
   renderPayloadKey,
@@ -48,12 +49,9 @@ export const TEMPLATE_PREVIEW_SCALE = 0.5;
 
 /**
  * Credit sentinel for renders that must never consume a `video_export`
- * credit (template previews). Distinct from NULL on purpose: merge jobs run
- * with a NULL creditType and ARE charged — a null-means-free rule would
- * silently unmeter them. The VIDEO_EXPORTS in-flight gate counts only
- * `creditType: 'video_export'` rows, so 'none' jobs never hold a slot either.
+ * credit (template previews). See ./render-credit for the full rationale.
  */
-export const NO_CREDIT = 'none';
+export { NO_CREDIT };
 
 /**
  * Per-frame wall-clock budget per megapixel for scaling the render timeout. The
@@ -385,20 +383,25 @@ export class VideoRenderService {
     return readRenderProgress(jobId);
   }
 
-  async processVideoRender(jobId: string) {
+  /**
+   * Returns true only when this invocation performed the terminal completion
+   * transition. The caller (`processRenderJob`) charges the `video_export` credit
+   * only in that case: if the stale-landing sweep recovered the artifact first,
+   * this run returns false and must neither notify nor charge again.
+   */
+  async processVideoRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.provider !== 'chromium-ffmpeg' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     let workDir: string | undefined;
     let claimed = false;
+    let completionOwned = false;
 
     try {
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
-
       // Read the payload WITHOUT deleting it: the render-frame route serves this
       // key to headless Chromium (possibly repeatedly) while the encode runs, so a
       // GETDEL here 404s the frame page and the render times out waiting for
@@ -409,15 +412,20 @@ export class VideoRenderService {
       const raw = await ioRedis.get(renderPayloadKey(jobId));
       claimed =
         raw != null &&
-        (await ioRedis.set(claimKey(jobId), '1', 'EX', RENDER_PAYLOAD_TTL_SECONDS, 'NX')) !==
-          null;
+        (await ioRedis.set(
+          claimKey(jobId),
+          String(Date.now()),
+          'EX',
+          RENDER_PAYLOAD_TTL_SECONDS,
+          'NX',
+        )) !== null;
       if (!raw || !claimed) {
         const current = await this._aiSettings.getMediaJobById(orgId, jobId);
         if (current && current.status !== 'pending') {
           this.logger.log(
             `Render ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         if (!raw) {
           throw new Error(`No pending composition found for job ${jobId}`);
@@ -426,13 +434,24 @@ export class VideoRenderService {
         // runner owns it (fresh progress) or the holder crashed without
         // rendering. A live runner → skip the duplicate; a stale claim →
         // break it and re-dispatch rather than failing a job nothing is
-        // rendering.
+        // rendering. The marker stores its acquisition time because the
+        // runner now writes `processing` only after winning the claim: a
+        // duplicate can lose the race in that window, read `pending`, and must
+        // not mistake the just-taken claim for a crashed one.
         const progress = await readRenderProgress(jobId);
-        if (progress && Date.now() - progress.updatedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS) {
+        const claimStartedAt = Number(await ioRedis.get(claimKey(jobId)));
+        const claimIsFresh =
+          Number.isFinite(claimStartedAt) &&
+          claimStartedAt > 0 &&
+          Date.now() - claimStartedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS;
+        if (
+          (progress && Date.now() - progress.updatedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS) ||
+          claimIsFresh
+        ) {
           this.logger.log(
             `Render ${jobId} claim held by a live runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         this.logger.warn(
           `Render ${jobId}: breaking a stale claim with no live runner and re-dispatching`,
@@ -440,8 +459,13 @@ export class VideoRenderService {
         await ioRedis.del(claimKey(jobId), renderProgressKey(jobId));
         await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'pending' });
         await this.dispatch(jobId, 'design');
-        return;
+        return false;
       }
+      // Write `processing` only after the payload exists and this runner owns the
+      // claim. Writing it first made the duplicate check above read the runner's
+      // own write, so a lost payload looked like a live duplicate and the job was
+      // left stuck in `processing` instead of failing with the clear message.
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
       // Re-store the payload for the render's duration: the headless page loads
       // the composition from `GET /media/designs/render-frame/:jobId` (token-
       // gated), which reads this same key — GETDEL alone left it 404ing. The
@@ -588,7 +612,7 @@ export class VideoRenderService {
         }
       }
 
-      const ok = isInternal
+      const completion = isInternal
         ? await this._lifecycle.completeJobWithBuffer(
             job,
             videoBuffer,
@@ -620,22 +644,31 @@ export class VideoRenderService {
             },
           );
 
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store artifact');
       }
+      completionOwned = completion === 'completed';
 
       if (isTemplatePreview) {
         await this.linkTemplatePreview(orgId, jobId, input.templateId);
       }
+      return completionOwned;
     } catch (err) {
       this.logger.error(
         `Video render failed: ${jobId}: ${(err as Error).message}`,
       );
       Sentry.captureException(err, { tags: { subsystem: 'video-render' } });
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') {
+        // The sweep recovered the artifact while this run was finishing; never
+        // overwrite the completed row (or charge/notify again).
+        return false;
+      }
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error: (err as Error).message.slice(0, 1000),
       });
+      return false;
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
@@ -651,15 +684,17 @@ export class VideoRenderService {
     }
   }
 
-  async processMergeRender(jobId: string) {
+  /** See `processVideoRender`: true only when this run finalized the job. */
+  async processMergeRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.model !== 'local/ffmpeg-merge' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
+    let completionOwned = false;
 
     try {
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
@@ -672,7 +707,7 @@ export class VideoRenderService {
           this.logger.log(
             `Merge ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
@@ -707,7 +742,7 @@ export class VideoRenderService {
       }
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
@@ -715,16 +750,21 @@ export class VideoRenderService {
         undefined,
         input.folderId ?? undefined,
       );
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
+      completionOwned = completion === 'completed';
+      return completionOwned;
     } catch (err) {
       this.logger.error(`Merge render failed: ${jobId}: ${(err as Error).message}`);
       Sentry.captureException(err, { tags: { subsystem: 'video-render', op: 'merge' } });
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') return false;
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error: (err as Error).message.slice(0, 1000),
       });
+      return false;
     } finally {
       this.cleanupWorkDir(workDir);
     }

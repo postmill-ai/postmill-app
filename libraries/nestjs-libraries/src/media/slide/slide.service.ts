@@ -115,13 +115,13 @@ export class SlideService {
       });
 
       const buffer = fs.readFileSync(videoPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
         { provider: frameDefault.providerId, model: frameDefault.model, prompt },
       );
-      if (!ok) throw new Error('Failed to store slide video');
+      if (completion === 'failed') throw new Error('Failed to store slide video');
 
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;

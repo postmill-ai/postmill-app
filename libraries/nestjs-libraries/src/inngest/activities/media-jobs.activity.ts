@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, isLocalRenderJob } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -53,11 +53,7 @@ export class MediaJobsActivity {
   /** Grace on top of a render's own wall-clock budget before a stuck `processing` job is declared dead. */
   private static readonly STUCK_PROCESSING_GRACE_MS = 60_000;
 
-  /** True for the two local-compute render kinds (design timeline render + clip merge). */
-  private isLocalRender(job: { provider: string; model?: string | null }): boolean {
-    return job.provider === 'chromium-ffmpeg' || job.model === 'local/ffmpeg-merge';
-  }
-
+  /** True once a still-pending local render has waited past STALE_RENDER_MS. */
   private isStaleRender(job: { updatedAt?: Date | string | null; createdAt?: Date | string | null }): boolean {
     const ts = job.updatedAt ?? job.createdAt;
     if (!ts) return true;
@@ -140,10 +136,11 @@ export class MediaJobsActivity {
       return;
     }
 
+    let completionOwned = false;
     if (job.model === 'local/ffmpeg-merge') {
-      await this._videoRenderService.processMergeRender(jobId);
+      completionOwned = (await this._videoRenderService.processMergeRender(jobId)) === true;
     } else if (job.provider === 'chromium-ffmpeg') {
-      await this._videoRenderService.processVideoRender(jobId);
+      completionOwned = (await this._videoRenderService.processVideoRender(jobId)) === true;
     }
 
     const after = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
@@ -164,12 +161,15 @@ export class MediaJobsActivity {
     // abort a multi-second/minute render and roll the charge back — the render would complete
     // but never be metered (leaving the VIDEO_EXPORTS gate permanently bypassable). A failed
     // render never reaches this line (we threw above), so there is nothing to roll back.
-    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, so a
-    // completed job is charged exactly once.
+    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, and the
+    // terminal `landing → completed` compare-and-set means only the path that performed that
+    // transition charges. If the stale-landing sweep recovered this artifact while the live
+    // render was finishing, the render reports `completionOwned === false` and the sweep's
+    // recovery charge is the only one.
     // `creditType: 'none'` (NO_CREDIT — template animated previews) is never charged. The
     // sentinel exists because merge jobs run with a NULL creditType and ARE charged: a
     // null-means-free rule would silently unmeter them.
-    if (after.creditType !== NO_CREDIT) {
+    if (completionOwned && after.creditType !== NO_CREDIT) {
       await this._subscriptionService.recordCredit(org, 'video_export');
     }
   }
@@ -202,7 +202,7 @@ export class MediaJobsActivity {
           } else if (this.isStaleRender(job)) {
             exportJobs.push(job);
           }
-        } else if (this.isLocalRender(job)) {
+        } else if (isLocalRenderJob(job)) {
           if (job.status === 'processing') {
             stuckJobs.push(job);
           } else if (this.isStaleRender(job)) {

@@ -376,6 +376,10 @@ export class FileService {
     return this._fileRepository.saveGeneratedMedia(org, data);
   }
 
+  findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
+    return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
+  }
+
   // ── Folder Operations ────────────────────────────────────────
 
   async createFolder(org: string, data: {

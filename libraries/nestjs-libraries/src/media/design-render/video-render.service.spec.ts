@@ -66,7 +66,7 @@ describe('VideoRenderService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       }),
-      completeJobWithBuffer: vi.fn().mockResolvedValue(true),
+      completeJobWithBuffer: vi.fn().mockResolvedValue('completed'),
     } as any;
 
     aiSettings = {
@@ -317,7 +317,7 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(ioRedis.get)).toHaveBeenCalledWith('video-render:payload:job-1');
     expect(vi.mocked(ioRedis.set)).toHaveBeenCalledWith(
       'video-render:claim:job-1',
-      '1',
+      expect.stringMatching(/^\d+$/),
       'EX',
       24 * 60 * 60,
       'NX',
@@ -490,12 +490,46 @@ describe('VideoRenderService', () => {
     );
   });
 
-  it('fails the job when no payload is found in Redis (genuinely missing, still pending)', async () => {
+  it('fails a pending job with a clear message when the payload expired (does not read its own processing write)', async () => {
     vi.mocked(ioRedis.get).mockResolvedValueOnce(null);
-    // getMediaJobById keeps returning a 'pending' job → treated as a genuine missing payload.
+    // Mirror the real write order: the status read observes what this runner has
+    // actually written. Before the KAN-1451 ordering fix the runner wrote
+    // `processing` first, re-read it here, and skipped as a duplicate — leaving
+    // the job stuck in processing forever.
+    const state = { status: 'pending' };
+    vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }) as any,
+    );
+    vi.mocked(aiSettings.getMediaJobById).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+        }) as any,
+    );
+    vi.mocked(aiSettings.updateMediaJob).mockImplementation(async (_org, _id, data: any) => {
+      if (data?.status) state.status = data.status;
+      return undefined as any;
+    });
 
     await service.processVideoRender('job-1');
 
+    // No premature `processing` write; the missing payload wins the race.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'processing' }),
+    );
     expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
       orgId,
       'job-1',
@@ -553,6 +587,8 @@ describe('VideoRenderService', () => {
     await service.processVideoRender('job-1');
 
     expect(encoder.encode).not.toHaveBeenCalled();
+    // The duplicate delivery must not change the winner's status at all.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
       orgId,
       'job-1',
@@ -568,7 +604,9 @@ describe('VideoRenderService', () => {
       // Payload read — still present.
       .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
       // Progress read — nothing reported, so no live runner holds the claim.
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce(null)
+      // Legacy claim marker ('1'):
+      .mockResolvedValueOnce('1');
     // The claim SET NX loses: a stale marker from a crashed runner is held.
     vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
     // getMediaJobById keeps its default 'pending' mock.
@@ -598,6 +636,80 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
   });
 
+  it('resumes a design render reset from a stale landing row and renders exactly once', async () => {
+    const composition = videoOutput(3000);
+    const payload = JSON.stringify({ organizationId: orgId, composition });
+    vi.mocked(ioRedis.get).mockResolvedValue(payload);
+    vi.mocked(ioRedis.set)
+      // First delivery: the crashed runner's claim marker is still held.
+      .mockResolvedValueOnce(null)
+      // Re-dispatched delivery: the stale claim was broken, so this runner wins.
+      .mockResolvedValueOnce('OK');
+    // The status read reflects exactly what this runner has written so far.
+    const state = { status: 'pending' };
+    vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }) as any,
+    );
+    vi.mocked(aiSettings.getMediaJobById).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+        }) as any,
+    );
+    vi.mocked(aiSettings.updateMediaJob).mockImplementation(async (_org, _id, data: any) => {
+      if (data?.status) state.status = data.status;
+      return undefined as any;
+    });
+    vi.mocked(lifecycle.completeJobWithBuffer).mockImplementation(async () => {
+      state.status = 'completed';
+      return 'completed';
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-resume-'));
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('resumed-video'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+    });
+    inngestClient.enabled = true;
+
+    // The sweep reset the stranded row to pending; its first re-dispatch must
+    // break the dead claim instead of stopping on its own `processing` write.
+    await service.processVideoRender('job-1');
+    expect(encoder.encode).not.toHaveBeenCalled();
+    expect(state.status).toBe('pending');
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(orgId, 'job-1', {
+      status: 'pending',
+    });
+    expect(inngestClient.send).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'media/render', data: { jobId: 'job-1', op: 'design' } }),
+    );
+
+    // The re-dispatched runner wins the claim and renders the job exactly once.
+    await service.processVideoRender('job-1');
+    expect(encoder.encode).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('completed');
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
   it('skips the duplicate when the claim holder is a live runner (fresh progress)', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get)
@@ -619,6 +731,28 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({ status: 'failed' }),
     );
+  });
+
+  it('skips a duplicate that loses a fresh claim before the winner writes processing', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get)
+      // Payload read — still present.
+      .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
+      // No progress yet: the winner has not captured a frame.
+      .mockResolvedValueOnce(null)
+      // The winner took the claim 50 ms ago and has not written `processing` yet.
+      .mockResolvedValueOnce(String(Date.now() - 50));
+    vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+    inngestClient.enabled = true;
+
+    await service.processVideoRender('job-1');
+
+    expect(encoder.encode).not.toHaveBeenCalled();
+    // A fresh claim belongs to a live runner: never delete its keys, rewrite the
+    // status, or dispatch a second render alongside it.
+    expect(vi.mocked(ioRedis.del)).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
   });
 
   it('files a plain export into the folderId carried by the payload', async () => {
@@ -704,6 +838,35 @@ describe('VideoRenderService', () => {
     );
 
     encoder.cleanup(tmpDir);
+  });
+
+  it('reports a lost completion when the stale-landing sweep finalized the artifact first', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+    vi.mocked(ioRedis.set).mockResolvedValueOnce('OK');
+    vi.mocked(lifecycle.completeJobWithBuffer).mockResolvedValueOnce('lost');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-lost-'));
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('v'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+    });
+
+    const completionOwned = await service.processVideoRender('job-1');
+
+    expect(completionOwned).toBe(false);
+    // The sweep owns the terminal state: never overwrite it as failed.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('does not double-render or spuriously fail a job when two runners race the claim', async () => {
