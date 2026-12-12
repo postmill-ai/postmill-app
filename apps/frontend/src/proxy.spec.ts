@@ -103,4 +103,21 @@ describe('proxy template-store callback', () => {
     expect(location.pathname).toBe('/auth');
     expect(location.searchParams.get('provider')).toBe('GITHUB');
   });
+
+  it.each([
+    ['/settings?error=access_denied&state=login', 'GITHUB'],
+    ['/integrations/social/youtube?error=access_denied&state=login', 'GOOGLE'],
+  ])(
+    'routes the provider denial at %s to /auth with provider=%s',
+    async (target, expectedProvider) => {
+      const response = await proxy(
+        new NextRequest(`https://app.example.com${target}`)
+      );
+      const location = new URL(response.headers.get('location')!);
+
+      expect(location.pathname).toBe('/auth');
+      expect(location.searchParams.get('error')).toBe('access_denied');
+      expect(location.searchParams.get('provider')).toBe(expectedProvider);
+    }
+  );
 });

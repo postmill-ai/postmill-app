@@ -29,7 +29,7 @@ describe('Apple SSO callback route handler', () => {
     expect(location.searchParams.get('provider')).toBe('APPLE');
   });
 
-  it('redirects an Apple error (user cancelled) to /auth?error=', async () => {
+  it('redirects an Apple error (user cancelled) to /auth?error= with provider=APPLE', async () => {
     const res = await POST(
       applePost(
         'https://app.example.com/auth/callback/apple',
@@ -41,10 +41,11 @@ describe('Apple SSO callback route handler', () => {
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe('/auth');
     expect(location.searchParams.get('error')).toBe('user_cancelled_authorize');
+    expect(location.searchParams.get('provider')).toBe('APPLE');
     expect(location.searchParams.get('code')).toBeNull();
   });
 
-  it('redirects to /auth?error=missing_code when neither code nor error is posted', async () => {
+  it('redirects to /auth?error=missing_code with provider=APPLE when neither code nor error is posted', async () => {
     const res = await POST(
       applePost('https://app.example.com/auth/callback/apple', 'state=login')
     );
@@ -52,6 +53,7 @@ describe('Apple SSO callback route handler', () => {
     expect(res.status).toBe(302);
     const location = new URL(res.headers.get('location')!);
     expect(location.searchParams.get('error')).toBe('missing_code');
+    expect(location.searchParams.get('provider')).toBe('APPLE');
   });
 
   it('GET is 405', async () => {

@@ -194,4 +194,75 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(close).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
   });
+
+  it('on a provider denial in a popup: skips the exchange, reports cancellation to the opener and closes', async () => {
+    searchParams = new URLSearchParams('provider=GITHUB&error=access_denied&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    // No code exchange, and no fall-through to the local signup form.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(screen.queryByPlaceholderText('Password')).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)!)).toMatchObject({
+      action: 'error',
+      message: expect.stringContaining('Sign-in was cancelled'),
+    });
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('on a provider denial in the user\'s own tab: shows cancellation with a way back, no close', async () => {
+    markSsoFullPage();
+    searchParams = new URLSearchParams('provider=APPLE&error=user_cancelled_authorize&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    expect(screen.getByText('Back to login')).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('shows an error outcome for an Apple-style error callback without a provider', async () => {
+    searchParams = new URLSearchParams('error=user_cancelled_authorize');
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    expect(screen.queryByPlaceholderText('Company')).toBeNull();
+  });
+
+  it('does not spin forever when a provider callback has neither code nor error', async () => {
+    searchParams = new URLSearchParams('provider=GOOGLE&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/incomplete/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('uses error_description for non-cancellation provider failures', async () => {
+    searchParams = new URLSearchParams(
+      'provider=GITHUB&error=server_error&error_description=Something%20broke'
+    );
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText('Something broke')).toBeTruthy();
+  });
 });
