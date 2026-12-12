@@ -16,6 +16,7 @@ import {
   ORG_EXPORT_SCHEMA_V1,
   type OrgPortabilityManifest,
 } from './org-portability.types';
+import { orgPortabilityDomainNames } from './org-portability.domains';
 import { extractOrgArchive, readOrgArchiveManifest, readOrgDomainRows, validateOrgArchive } from './org-import-archive';
 
 const passphrase = 'import validation passphrase';
@@ -34,6 +35,7 @@ const makeArchive = async (options: {
   missingAsset?: boolean;
   unexpectedAsset?: boolean;
   fontWithoutSource?: boolean;
+  legacyPairingDomain?: boolean;
 } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'org-import-validation-'));
   dirs.push(dir);
@@ -44,6 +46,8 @@ const makeArchive = async (options: {
   const sha256 = createHash('sha256').update(body).digest('hex');
   const domainBody = Buffer.from('{"id":"org-1"}\n');
   const domainHash = createHash('sha256').update(domainBody).digest('hex');
+  const pairingBody = Buffer.from('{"id":"pairing-1","organizationId":"org-1"}\n');
+  const pairingHash = createHash('sha256').update(pairingBody).digest('hex');
   const core: Omit<OrgPortabilityManifest, 'integrity'> = {
     schema: (options.schema || ORG_EXPORT_SCHEMA) as typeof ORG_EXPORT_SCHEMA,
     appVersion: 'v1.4.0',
@@ -51,10 +55,14 @@ const makeArchive = async (options: {
     source: { organizationId: 'org-1', name: 'Example' },
     counts: {
       organization: options.domainCount ?? 1,
+      ...(options.legacyPairingDomain ? { TemplateStorePairing: 1 } : {}),
       assets: options.missingAsset ? 0 : 1,
       ...(options.missingAsset ? { missingAssets: 1 } : {}),
     },
-    domains: { organization: options.tamperDomainHash ? domainHash.replace(/^./, '0') : domainHash },
+    domains: {
+      organization: options.tamperDomainHash ? domainHash.replace(/^./, '0') : domainHash,
+      ...(options.legacyPairingDomain ? { TemplateStorePairing: pairingHash } : {}),
+    },
     assets: {
       'file-1': options.missingAsset ? {
         fileId: 'file-1', sha256: '', size: String(body.length), mime: 'application/octet-stream', missing: true,
@@ -73,6 +81,11 @@ const makeArchive = async (options: {
   await writer.addNdjson('domains/organization.ndjson', (async function* () {
     yield { id: 'org-1' };
   })());
+  if (options.legacyPairingDomain) {
+    await writer.addNdjson('domains/TemplateStorePairing.ndjson', (async function* () {
+      yield { id: 'pairing-1', organizationId: 'org-1' };
+    })());
+  }
   if (!options.missingAsset) {
     await writer.addAsset(`assets/${sha256}`, Readable.from([options.tamperAsset ? Buffer.from('xxxxxxxxxxx') : body]), () => undefined);
   }
@@ -105,6 +118,13 @@ describe('validateOrgArchive', () => {
     const file = await makeArchive({ schema: ORG_EXPORT_SCHEMA_V1 });
     const result = await validateOrgArchive(file, passphrase);
     expect(result.manifest.schema).toBe(ORG_EXPORT_SCHEMA_V1);
+  });
+
+  it('accepts pre-exclusion archives that still contain a Template Store pairing without importing it', async () => {
+    const file = await makeArchive({ legacyPairingDomain: true });
+    const result = await validateOrgArchive(file, passphrase);
+    expect(result.domainCounts).toMatchObject({ organization: 1, TemplateStorePairing: 1 });
+    expect(orgPortabilityDomainNames()).not.toContain('TemplateStorePairing');
   });
 
   it('rejects a wrong passphrase, asset tampering and domain tampering', async () => {
