@@ -195,7 +195,9 @@ describe('InstagramProvider', () => {
       const insightCalls = undiciFetch.mock.calls.filter(([url]) =>
         (url as string).includes('/insights')
       );
-      expect(insightCalls.length).toBe(2);
+      // One follower_count/reach series request plus one total_value request
+      // per day in the 30-day window (today inclusive).
+      expect(insightCalls.length).toBe(32);
       expect(insightCalls.every(([url]) => (url as string).startsWith('https://'))).toBe(true);
     });
 

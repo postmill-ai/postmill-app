@@ -150,6 +150,7 @@ describe('XProvider analytics pagination', () => {
     client.v2.tweets.mockImplementation(async (ids: string[]) => ({
       data: ids.map((id) => ({
         id,
+        created_at: new Date().toISOString(),
         public_metrics: {
           impression_count: 1,
           bookmark_count: 1,
@@ -180,7 +181,7 @@ describe('XProvider analytics pagination', () => {
     }
   });
 
-  it('keeps metrics from successful chunks when one tweet lookup chunk fails', async () => {
+  it('returns no analytics when the first tweet lookup chunk fails', async () => {
     delete process.env.X_ANALYTICS_MAX_PAGE_DEPTH;
     const provider = new XProvider();
 
@@ -199,23 +200,7 @@ describe('XProvider analytics pagination', () => {
       },
     ];
     const client = mockClient(pages);
-    client.v2.tweets
-      .mockRejectedValueOnce(new Error('rate limited'))
-      .mockResolvedValueOnce({
-        data: [
-          {
-            id: 'p1-0',
-            public_metrics: {
-              impression_count: 7,
-              bookmark_count: 0,
-              like_count: 0,
-              quote_count: 0,
-              reply_count: 0,
-              retweet_count: 0,
-            },
-          },
-        ],
-      });
+    client.v2.tweets.mockRejectedValueOnce(new Error('rate limited'));
 
     const result = await provider.analytics('user-1', 'token:secret', 7, {
       client_id: 'app-key',
@@ -223,11 +208,8 @@ describe('XProvider analytics pagination', () => {
       instanceUrl: 'https://example.com',
     });
 
-    expect(client.v2.tweets).toHaveBeenCalledTimes(2);
-    const impressions = result.find((entry) => entry.label === 'IMPRESSION');
-    expect(
-      impressions?.data.reduce((sum, point) => sum + Number(point.total), 0)
-    ).toBe(7);
+    expect(client.v2.tweets).toHaveBeenCalledTimes(1);
+    expect(result).toEqual([]);
   });
 
   it('uses the default max page depth when no env var is set', async () => {

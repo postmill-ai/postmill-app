@@ -29,10 +29,11 @@ describe('createAnalyticsBackfill', () => {
     createAnalyticsBackfill(analyticsActivity as any);
   });
 
-  it('registers an analytics/backfill event handler', () => {
+  it('registers an analytics/backfill event handler with a concurrency cap', () => {
     expect(inngest.createFunction).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'analytics-backfill',
+        concurrency: 10,
         triggers: [analyticsBackfillEvent],
       }),
       expect.any(Function)

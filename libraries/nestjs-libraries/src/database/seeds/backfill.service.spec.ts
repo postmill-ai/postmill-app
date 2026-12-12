@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
@@ -420,5 +421,99 @@ describe('BackfillService — fal Kling default models', () => {
     for (const [args] of tx.orgDefaultModel.updateMany.mock.calls) {
       expect(Object.keys(args.data)).toEqual(['model']);
     }
+  });
+});
+
+describe('BackfillService — channel analytics attribution backfill', () => {
+  const originalUseInngest = process.env.USE_INNGEST;
+
+  beforeEach(() => {
+    process.env.USE_INNGEST = 'true';
+  });
+
+  afterEach(() => {
+    if (originalUseInngest === undefined) {
+      delete process.env.USE_INNGEST;
+    } else {
+      process.env.USE_INNGEST = originalUseInngest;
+    }
+    vi.restoreAllMocks();
+  });
+
+  function makeAttributionService(integrations: Array<{ id: string; organizationId: string }>) {
+    const tx = makeTx();
+    const findMany = vi.fn().mockResolvedValue(integrations);
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      integration: { findMany },
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+    return {
+      service: new BackfillService(prisma as never, ledger as never),
+      findMany,
+      ledger,
+    };
+  }
+
+  it('enqueues one 90-day backfill per affected integration and marks it applied', async () => {
+    const send = vi
+      .spyOn(inngest, 'send')
+      .mockResolvedValue({ ids: [] } as never);
+    const { service, findMany, ledger } = makeAttributionService([
+      { id: 'int-x', organizationId: 'org-1' },
+      { id: 'int-tt', organizationId: 'org-2' },
+    ]);
+
+    await service.backfill();
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          type: 'social',
+          providerIdentifier: {
+            in: expect.arrayContaining([
+              'x',
+              'instagram',
+              'instagram-standalone',
+              'threads',
+              'tiktok',
+            ]),
+          },
+          deletedAt: null,
+        }),
+      })
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(1, {
+      id: 'analytics-attribution-backfill:int-x',
+      name: 'analytics/backfill',
+      data: { integrationId: 'int-x', organizationId: 'org-1' },
+    });
+    expect(send).toHaveBeenNthCalledWith(2, {
+      id: 'analytics-attribution-backfill:int-tt',
+      name: 'analytics/backfill',
+      data: { integrationId: 'int-tt', organizationId: 'org-2' },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:channel analytics attribution backfill'
+    );
+  });
+
+  it('does not enqueue again once the marker is applied', async () => {
+    const send = vi
+      .spyOn(inngest, 'send')
+      .mockResolvedValue({ ids: [] } as never);
+    const { service, findMany, ledger } = makeAttributionService([]);
+    ledger.wasApplied.mockImplementation(async (key: string) =>
+      key === 'backfill:channel analytics attribution backfill'
+    );
+
+    await service.backfill();
+
+    expect(findMany).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });
