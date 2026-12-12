@@ -436,21 +436,16 @@ describe('BackfillService — fal Kling default models', () => {
 describe('BackfillService — LOCAL storage mount repair (KAN-1442)', () => {
   it('detaches folders bound to LOCAL configs and clears the bogus mounted flag', async () => {
     const tx = makeTx();
-    tx.storageProviderConfig.findMany.mockImplementation(
-      async (args: { where?: { type?: string } }) =>
-        args?.where?.type === 'LOCAL'
-          ? [{ id: 'local-1', organizationId: 'org-1' }]
-          : []
-    );
 
     await makeService(tx).backfill();
 
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.fileFolder.updateMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org-1', storageProviderId: 'local-1' },
+      where: { storageProvider: { is: { type: 'LOCAL' } } },
       data: { storageProviderId: null },
     });
     expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
-      where: { type: 'LOCAL' },
+      where: { type: 'LOCAL', mounted: true },
       data: { mounted: false },
     });
   });

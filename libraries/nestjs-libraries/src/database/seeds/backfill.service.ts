@@ -303,23 +303,13 @@ export class BackfillService {
    * refuses LOCAL, so this only repairs rows written before that guard.
    */
   private async detachLocalStorageMounts(tx: Prisma.TransactionClient) {
-    const localConfigs = await tx.storageProviderConfig.findMany({
-      where: { type: StorageProviderType.LOCAL },
-      select: { id: true, organizationId: true },
+    await tx.fileFolder.updateMany({
+      where: { storageProvider: { is: { type: StorageProviderType.LOCAL } } },
+      data: { storageProviderId: null },
     });
 
-    for (const config of localConfigs) {
-      await tx.fileFolder.updateMany({
-        where: {
-          organizationId: config.organizationId,
-          storageProviderId: config.id,
-        },
-        data: { storageProviderId: null },
-      });
-    }
-
     await tx.storageProviderConfig.updateMany({
-      where: { type: StorageProviderType.LOCAL },
+      where: { type: StorageProviderType.LOCAL, mounted: true },
       data: { mounted: false },
     });
   }
