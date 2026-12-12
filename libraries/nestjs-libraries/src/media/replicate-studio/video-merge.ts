@@ -5,6 +5,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { throwIfAborted } from '@postmill-ai/nestjs-libraries/media/design-render/render-deadline';
 import type { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 
 const execFileAsync = promisify(execFile);
@@ -103,6 +104,7 @@ async function trimClip(
   trimEnd: number | undefined,
   workDir: string,
   clipIdx: number,
+  signal?: AbortSignal,
 ): Promise<Buffer> {
   const inputPath = join(workDir, `trim_in_${clipIdx}.mp4`);
   const outputPath = join(workDir, `trim_out_${clipIdx}.mp4`);
@@ -118,7 +120,7 @@ async function trimClip(
   args.push('-c', 'copy', outputPath);
 
   try {
-    await execFileAsync('ffmpeg', args);
+    await execFileAsync('ffmpeg', args, { signal });
     return await readFile(outputPath);
   } finally {
     try {
@@ -134,7 +136,7 @@ async function trimClip(
   }
 }
 
-async function getVideoDuration(filePath: string): Promise<number> {
+async function getVideoDuration(filePath: string, signal?: AbortSignal): Promise<number> {
   const probe = async (extraArgs: string[]): Promise<number | undefined> => {
     const result = await execFileAsync('ffprobe', [
       '-v',
@@ -143,7 +145,7 @@ async function getVideoDuration(filePath: string): Promise<number> {
       '-of',
       'default=noprint_wrappers=1:nokey=1',
       filePath,
-    ]);
+    ], { signal });
     const parsed = parseFloat(execFileStdout(result).trim());
     if (!Number.isNaN(parsed) && parsed > 0) {
       return parsed;
@@ -183,7 +185,7 @@ async function getVideoDuration(filePath: string): Promise<number> {
  * streams". Unprobeable inputs resolve true so ffmpeg surfaces the real error
  * instead of silently muting a clip that may have audio.
  */
-async function hasAudioStream(filePath: string): Promise<boolean> {
+async function hasAudioStream(filePath: string, signal?: AbortSignal): Promise<boolean> {
   try {
     const result = await execFileAsync('ffprobe', [
       '-v',
@@ -195,7 +197,7 @@ async function hasAudioStream(filePath: string): Promise<boolean> {
       '-of',
       'csv=p=0',
       filePath,
-    ]);
+    ], { signal });
     return execFileStdout(result).trim().length > 0;
   } catch {
     return true;
@@ -219,7 +221,9 @@ export async function mergeLocalFiles(
   transitions: Transition[],
   workDir: string,
   outputPath: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   if (inputs.length === 0) {
     throw new Error('At least one clip is required');
   }
@@ -229,9 +233,17 @@ export async function mergeLocalFiles(
 
   const tempFiles: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
+    throwIfAborted(signal);
     let buffer = await readFile(inputs[i].path);
     if (inputs[i].trimStart !== undefined || inputs[i].trimEnd !== undefined) {
-      buffer = await trimClip(buffer, inputs[i].trimStart, inputs[i].trimEnd, workDir, i);
+      buffer = await trimClip(
+        buffer,
+        inputs[i].trimStart,
+        inputs[i].trimEnd,
+        workDir,
+        i,
+        signal,
+      );
     }
     const tempPath = join(workDir, `clip_${i}.mp4`);
     await writeFile(tempPath, buffer);
@@ -239,7 +251,9 @@ export async function mergeLocalFiles(
   }
 
   if (tempFiles.length === 1) {
-    await execFileAsync('ffmpeg', ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath]);
+    await execFileAsync('ffmpeg', ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath], {
+      signal,
+    });
     return;
   }
 
@@ -251,8 +265,9 @@ export async function mergeLocalFiles(
   const durations: number[] = [];
   const audioStreams: boolean[] = [];
   for (const tf of tempFiles) {
-    durations.push(await getVideoDuration(tf));
-    audioStreams.push(await hasAudioStream(tf));
+    throwIfAborted(signal);
+    durations.push(await getVideoDuration(tf, signal));
+    audioStreams.push(await hasAudioStream(tf, signal));
   }
 
   const filterParts: string[] = [];
@@ -326,7 +341,7 @@ export async function mergeLocalFiles(
     '-c:a',
     'aac',
     outputPath,
-  ]);
+  ], { signal });
 }
 
 /**
@@ -393,6 +408,7 @@ export async function mergeClips(
   orgId: string,
   storageService: StorageService,
   resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
+  signal?: AbortSignal,
 ): Promise<Buffer> {
   const tmpDir = await mkdtemp(join(tmpdir(), 'replicate-merge-'));
   try {
@@ -404,7 +420,7 @@ export async function mergeClips(
       tmpDir,
     );
     const outputPath = join(tmpDir, 'merged.mp4');
-    await mergeLocalFiles(inputs, transitions, tmpDir, outputPath);
+    await mergeLocalFiles(inputs, transitions, tmpDir, outputPath, signal);
     return await readFile(outputPath);
   } finally {
     try {
