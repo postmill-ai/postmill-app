@@ -239,8 +239,10 @@ Invariants:
   submission `indexVersion`; after a successful write the service deletes older (and pre-versioning)
   points for the same org + source by version filter. It deletes its own generation only when its
   local chunk-row ids no longer exist, because a newer submission can allocate a version and then
-  skip the write for unchanged content. A job rejected as stale whose content is still the stored
-  generation completes its external write and prune, so a failed upsert retry converges. Prune
+  skip the write for unchanged content. Local chunk-row ids are derived from
+  org + source + version + chunk (the same ids as the external points), so a job
+  rejected as stale whose own rows are still the stored generation completes its
+  external write and prune, and a failed upsert retry converges. Prune
   failures throw so the worker retries, and retries reuse stable point ids, so concurrent or failed
   workers converge on the newest generation. Deleting a Knowledge item allocates a version and
   enqueues a source-removal job that only removes points at or below that version; removal failures

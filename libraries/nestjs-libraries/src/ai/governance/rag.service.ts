@@ -305,6 +305,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
     }
 
+    // Derive the local chunk-row ids from the same tuple as the external point
+    // ids, so a job can recognise its own generation. Content hashes are not
+    // enough: a newer generation can legitimately carry the same content.
+    const version = BigInt(indexVersion);
+    const rowIds = chunks.map((_, i) =>
+      this._externalPointId(organizationId, sourceType, sourceId, version, i),
+    );
+
     const replacement = await this._aiRagRepository.replaceSourceChunks({
       organizationId,
       sourceType,
@@ -315,6 +323,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings,
       pgvectorAvailable,
       brandProfileId,
+      rowIds,
       formatVector: (arr) => this._formatVector(arr),
     });
 
@@ -323,35 +332,36 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       // A newer submission can allocate a version and then skip queueing because
       // the content it saw matches what is stored. In that case this job's local
       // generation is still the live one, and a retry after a failed external
-      // write must still complete its write and prune. Skip only when the stored
-      // content belongs to a different generation.
-      const current = await this._aiRagRepository.findSourceRows(
+      // write must still complete its write and prune. Skip only when this job's
+      // own rows are no longer the stored generation: a newer generation with the
+      // same content must not be mistaken for this one.
+      const stillOwn = await this._aiRagRepository.sourceRowsStillPresent(
         organizationId,
         sourceType,
         sourceId,
+        rowIds,
       );
-      if (!current.length || current.some((row) => row.contentHash !== contentHash)) {
+      if (!stillOwn) {
         this._logger.debug(
           `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
         );
         return;
       }
-      created = current.map((row) => ({
-        id: row.id,
-        chunkIndex: row.chunkIndex,
-        chunk: row.chunk ?? chunks[row.chunkIndex] ?? '',
+      created = rowIds.map((id, chunkIndex) => ({
+        id,
+        chunkIndex,
+        chunk: chunks[chunkIndex],
       }));
     }
-
-    const version = BigInt(indexVersion);
 
     if (useExternal && embeddings.length === created.length) {
       const points = created
         .map((idx, i) => ({
           // Deterministic per (org, source, version, chunk) so a retry of the
           // same job overwrites any partially written attempt instead of
-          // leaving duplicate points behind.
-          id: this._externalPointId(organizationId, sourceType, sourceId, version, idx.chunkIndex),
+          // leaving duplicate points behind. These are also the local row ids,
+          // so the self-removal check can identify this job's own generation.
+          id: idx.id,
           vector: embeddings[i],
           text: idx.chunk,
           sourceType,
