@@ -238,6 +238,27 @@ describe('handleWebhook pipeline', () => {
     expect(paymentEventRepository.record).not.toHaveBeenCalled();
   });
 
+  it('keeps a dunning webhook retryable when live verification is down, then applies grace on redelivery', async () => {
+    const { service, capability, paymentEventRepository, notificationService } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_dun',
+      eventType: 'invoice.payment_failed',
+      events: [{ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' }],
+    });
+    capability.fetchSubscriptionState.mockRejectedValueOnce(new Error('api down'));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+
+    // Vendor redelivery, now that the live status is readable.
+    capability.fetchSubscriptionState.mockResolvedValueOnce(state({ status: 'past_due' }));
+    await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe', expect.any(Date));
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org-1', category: 'budget' }));
+    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_dun', 'invoice.payment_failed', 'stripe');
+  });
+
   it('returns the adapter ackBody verbatim when one is given', async () => {
     const { service, capability } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_a', eventType: 'ping', events: [], ackBody: { pong: true } });
@@ -737,11 +758,20 @@ describe('dunning grace (F5)', () => {
     expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
-  it('opens no window when the live status cannot be verified or there is no subscription ref', async () => {
-    const { service, capability, paymentEventRepository } = build();
+  it('a verification outage stays retryable and opens no window or notification', async () => {
+    const { service, capability, paymentEventRepository, notificationService } = build();
     capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
-    expect(await service.applyEvent('stripe', { type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true });
+    await expect(
+      service.applyEvent('stripe', { type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })
+    ).rejects.toThrow('api down');
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('skips the guard when the event carries no subscription ref to verify', async () => {
+    const { service, capability, paymentEventRepository } = build();
     expect(await service.applyEvent('stripe', { type: 'payment.failed', customerRef: 'cus_1' })).toEqual({ ok: true });
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
     expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
   });
 

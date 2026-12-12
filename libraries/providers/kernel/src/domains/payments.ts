@@ -354,7 +354,12 @@ export interface PaymentsCapability {
     customerRef: string;
     providerSubscriptionRef: string;
   }): Promise<boolean>;
-  /** Live vendor state, used to guard dunning transitions against out-of-order webhooks. */
+  /**
+   * Live vendor state, used to guard dunning transitions against out-of-order
+   * webhooks. `null` means the vendor definitively has no such subscription;
+   * a lookup or verification outage MUST reject so the webhook stays retryable
+   * rather than being acknowledged as a successful no-op.
+   */
   fetchSubscriptionState?(input: {
     customerRef: string;
     providerSubscriptionRef?: string;
