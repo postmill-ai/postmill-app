@@ -8,6 +8,10 @@ import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/provide
 import { ProviderKernel, DEFAULT_VERSION } from '@postmill-ai/provider-kernel';
 import { validateBrandProfileData } from './brand-profile.schema';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 export interface OrgAiBudget {
   monthlyCap: number | null;
@@ -25,6 +29,26 @@ const toOrgAiBudget = (row: {
   dailyCap: row.aiBudgetDailyCap,
   alertThresholdPct: row.aiBudgetAlertThresholdPct,
 });
+
+const roundUsd = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+const reconcileUsdCents = (values: number[], total: number) => {
+  if (!values.length) return [];
+
+  const targetCents = Math.round((total + Number.EPSILON) * 100);
+  const exactCents = values.map((value) => Math.max(0, value) * 100);
+  const cents = exactCents.map(Math.floor);
+  const order = exactCents
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  let remainder = targetCents - cents.reduce((sum, value) => sum + value, 0);
+
+  for (let i = 0; remainder > 0; i++, remainder--) {
+    cents[order[i % order.length].index]++;
+  }
+
+  return cents.map((value) => value / 100);
+};
 
 @Injectable()
 export class AiSettingsService {
@@ -246,9 +270,9 @@ export class AiSettingsService {
   }
 
   async getUsageSummary(organizationId: string) {
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const now = dayjs.utc();
+    const startOfMonth = now.startOf('month').toDate();
+    const startOfDay = now.startOf('day').toDate();
 
     const [summary, monthSummary, daySummary, providerConfigs, orgBudget] = await Promise.all([
       this.getSpendSummary(organizationId),
@@ -258,25 +282,18 @@ export class AiSettingsService {
       this.getOrgBudget(organizationId),
     ]);
 
-    const totalSpend = summary.reduce(
-      (acc: number, s: any) => acc + (s._sum?.costUsd || 0),
-      0,
-    );
-    const monthlySpend = monthSummary.reduce(
-      (acc: number, s: any) => acc + (s._sum?.costUsd || 0),
-      0,
-    );
-    const dailySpend = daySummary.reduce(
-      (acc: number, s: any) => acc + (s._sum?.costUsd || 0),
-      0,
-    );
+    const sumSpend = (rows: any[]) =>
+      rows.reduce((acc: number, row: any) => acc + (row._sum?.costUsd || 0), 0);
+    const totalSpend = roundUsd(sumSpend(summary));
+    const monthlySpendRaw = sumSpend(monthSummary);
+    const monthlySpend = roundUsd(monthlySpendRaw);
+    const dailySpend = roundUsd(sumSpend(daySummary));
 
-    // Build scope-level summary (getSpendSummary now groups by scope + provider).
     const scopeMap = new Map<
       string,
       { costUsd: number; inputTokens: number; outputTokens: number }
     >();
-    for (const row of summary) {
+    for (const row of monthSummary) {
       const current = scopeMap.get(row.scope) ?? {
         costUsd: 0,
         inputTokens: 0,
@@ -287,12 +304,15 @@ export class AiSettingsService {
       current.outputTokens += row._sum?.outputTokens || 0;
       scopeMap.set(row.scope, current);
     }
-    const byScope = Array.from(scopeMap.entries()).map(([scope, sums]) => ({
+    const scopeCosts = reconcileUsdCents(
+      Array.from(scopeMap.values(), (sums) => sums.costUsd),
+      monthlySpendRaw,
+    );
+    const byScope = Array.from(scopeMap.entries()).map(([scope, sums], index) => ({
       scope,
-      _sum: sums,
+      _sum: { ...sums, costUsd: scopeCosts[index] },
     }));
 
-    // Build provider-level summary using active provider configs as the cap source.
     const providerMonthMap = new Map<
       string,
       { costUsd: number; inputTokens: number; outputTokens: number }
@@ -325,22 +345,49 @@ export class AiSettingsService {
       providerDayMap.set(row.provider, current);
     }
 
-    const activeConfigs = (providerConfigs ?? []).filter((c: any) => c.isActive);
-    const byProvider = activeConfigs.map((config: any) => {
-      const monthly = providerMonthMap.get(config.identifier)?.costUsd ?? 0;
-      const daily = providerDayMap.get(config.identifier)?.costUsd ?? 0;
-      const monthlyCap = config.budgetMonthlyCap ?? null;
-      const dailyCap = config.budgetDailyCap ?? null;
+    const activeConfigs = (providerConfigs ?? []).filter((config: any) => config.isActive);
+    const activeProviders = new Set(activeConfigs.map((config: any) => config.identifier));
+    const removedMonthly = Array.from(providerMonthMap.entries())
+      .filter(([provider]) => !activeProviders.has(provider))
+      .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
+    const removedDaily = Array.from(providerDayMap.entries())
+      .filter(([provider]) => !activeProviders.has(provider))
+      .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
+    const providerRows = [
+      ...activeConfigs.map((config: any) => ({
+        provider: config.identifier as string,
+        monthlySpendRaw: providerMonthMap.get(config.identifier)?.costUsd ?? 0,
+        dailySpendRaw: providerDayMap.get(config.identifier)?.costUsd ?? 0,
+        monthlyCap: config.budgetMonthlyCap ?? null,
+        dailyCap: config.budgetDailyCap ?? null,
+      })),
+      ...(removedMonthly > 0 || removedDaily > 0
+        ? [{
+            provider: '__other__',
+            monthlySpendRaw: removedMonthly,
+            dailySpendRaw: removedDaily,
+            monthlyCap: null,
+            dailyCap: null,
+          }]
+        : []),
+    ];
+    const providerCosts = reconcileUsdCents(
+      providerRows.map((row) => row.monthlySpendRaw),
+      monthlySpendRaw,
+    );
+    const byProvider = providerRows.map((row, index) => {
+      const monthly = providerCosts[index];
+      const daily = roundUsd(row.dailySpendRaw);
       return {
-        provider: config.identifier,
+        provider: row.provider,
         monthlySpendUsd: monthly,
         dailySpendUsd: daily,
-        monthlyCap,
-        dailyCap,
+        monthlyCap: row.monthlyCap,
+        dailyCap: row.dailyCap,
         remainingMonthly:
-          monthlyCap != null ? Math.max(0, monthlyCap - monthly) : null,
+          row.monthlyCap != null ? Math.max(0, row.monthlyCap - monthly) : null,
         remainingDaily:
-          dailyCap != null ? Math.max(0, dailyCap - daily) : null,
+          row.dailyCap != null ? Math.max(0, row.dailyCap - daily) : null,
       };
     });
 

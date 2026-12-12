@@ -76,4 +76,13 @@ describe('DashboardHeader', () => {
     rerender(<DashboardHeader sections={[]} showBriefButton />);
     expect(screen.getByLabelText('Daily brief')).toBeTruthy();
   });
+
+  it('keeps the settings control grouped with the design action when actions wrap', () => {
+    render(<DashboardHeader sections={[]} showBriefButton />);
+
+    const group = screen.getByTestId('customize').parentElement;
+    expect(group).not.toBeNull();
+    expect(group!.classList.contains('shrink-0')).toBe(true);
+    expect(group!.contains(screen.getByLabelText('New design'))).toBe(true);
+  });
 });

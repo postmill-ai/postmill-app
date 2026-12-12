@@ -264,6 +264,69 @@ describe('OrgShortLinkSettingsService', () => {
     });
   });
 
+  describe('getCollectionConfigs', () => {
+    it('returns every stored config with decrypted credentials', async () => {
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', {
+          credentials: `encrypted:${JSON.stringify({ accessToken: 'bitly-token' })}`,
+          customDomain: 'bit.ly.my',
+          isActive: false,
+        }),
+        {
+          ...dbConfig('rebrandly', {
+            credentials: `encrypted:${JSON.stringify({ apiKey: 'rebrandly-key' })}`,
+            isActive: true,
+          }),
+          version: 'v2',
+        },
+      ]);
+
+      const result = await service.getCollectionConfigs(orgId);
+
+      expect(result).toEqual([
+        {
+          identifier: 'bitly',
+          version: 'v1',
+          credentials: { accessToken: 'bitly-token' },
+          customDomain: 'bit.ly.my',
+          isActive: false,
+        },
+        {
+          identifier: 'rebrandly',
+          version: 'v2',
+          credentials: { apiKey: 'rebrandly-key' },
+          customDomain: undefined,
+          isActive: true,
+        },
+      ]);
+    });
+
+    it('returns an empty list when the org has no stored configs', async () => {
+      (repository.getByOrg as any).mockResolvedValue([]);
+
+      await expect(service.getCollectionConfigs(orgId)).resolves.toEqual([]);
+    });
+
+    it('falls back to v1 and empty credentials for incomplete rows', async () => {
+      (repository.getByOrg as any).mockResolvedValue([
+        {
+          ...dbConfig('bitly', { credentials: null }),
+          version: null,
+        },
+      ]);
+
+      await expect(service.getCollectionConfigs(orgId)).resolves.toEqual([
+        {
+          identifier: 'bitly',
+          version: 'v1',
+          credentials: {},
+          customDomain: undefined,
+          isActive: false,
+        },
+      ]);
+    });
+  });
+
   describe('upsert', () => {
     it('encrypts credentials before passing to repository', async () => {
       await service.upsert(orgId, 'bitly', {

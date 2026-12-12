@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MastodonProvider } from './mastodon-base';
+
+describe('MastodonProvider.listPublishedPosts', () => {
+  it('paginates to the requested bound and normalizes statuses and media', async () => {
+    const provider = new MastodonProvider();
+    const firstPage = Array.from({ length: 40 }, (_, index) => ({
+      id: `status-${index}`,
+      url: `https://mastodon.example/status/${index}`,
+      content: '<p>Hello</p>',
+      created_at: '2026-02-15T12:00:00.000Z',
+      media_attachments: [],
+    }));
+    const secondPage = [
+      {
+        id: 'with-video',
+        url: 'https://mastodon.example/status/with-video',
+        content: '<p>Video</p>',
+        created_at: '2026-02-15T11:00:00.000Z',
+        media_attachments: [{
+          type: 'video',
+          url: 'https://cdn.example.com/video.mp4',
+          preview_url: 'https://cdn.example.com/poster.jpg',
+          description: 'demo',
+        }],
+      },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        id: `more-${index}`,
+        url: `https://mastodon.example/status/more-${index}`,
+        content: '<p>More</p>',
+        created_at: '2026-02-15T10:00:00.000Z',
+        media_attachments: [],
+      })),
+      {
+        id: 'reply',
+        url: 'https://mastodon.example/status/reply',
+        content: '<p>Reply</p>',
+        created_at: '2026-02-15T09:00:00.000Z',
+        in_reply_to_id: 'parent',
+        media_attachments: [],
+      },
+      {
+        id: 'old',
+        url: 'https://mastodon.example/status/old',
+        content: '<p>Old</p>',
+        created_at: '2026-01-01T00:00:00.000Z',
+        media_attachments: [],
+      },
+    ];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ json: async () => firstPage })
+      .mockResolvedValueOnce({ json: async () => secondPage });
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'account-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50,
+      {} as any,
+      { client_id: '', client_secret: '', instanceUrl: 'https://mastodon.example' }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain('limit=40');
+    expect(fetchMock.mock.calls[0][0]).toContain('exclude_replies=true');
+    expect(fetchMock.mock.calls[1][0]).toContain('limit=10');
+    expect(fetchMock.mock.calls[1][0]).toContain('max_id=status-39');
+    expect(result).toHaveLength(48);
+    expect(result[0].text).toBe('Hello');
+    expect(result[40]).toEqual({
+      id: 'with-video',
+      url: 'https://mastodon.example/status/with-video',
+      text: 'Video',
+      publishedAt: '2026-02-15T11:00:00.000Z',
+      media: [{
+        type: 'video',
+        path: 'https://cdn.example.com/video.mp4',
+        alt: 'demo',
+        thumbnail: 'https://cdn.example.com/poster.jpg',
+      }],
+    });
+  });
+});

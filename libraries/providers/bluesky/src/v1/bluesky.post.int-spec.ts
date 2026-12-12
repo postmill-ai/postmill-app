@@ -2,11 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 
 // F3 — Social-adapter posting contract test (Bluesky).
 //
-// Bluesky posts through the `@atproto/api` SDK (BskyAgent.post), NOT SocialAbstract.fetch,
-// so the URL/host/method/auth-header are abstracted inside the SDK and can't be observed
-// from a recording fetch. We therefore mock the SDK and assert the strongest available
-// contract: login happens against the credentialed service, the SDK post() call carries
-// the message text, and the returned releaseURL points at bsky.app.
+// Bluesky posts through the `@atproto/api` SDK (BskyAgent.post) with the
+// SocialAbstract transport injected. We mock the SDK and assert that login uses
+// the credentialed service and controlled transport, post() carries the message
+// text, and the returned releaseURL points at bsky.app.
 
 const h = vi.hoisted(() => ({
   postArgs: [] as any[],
@@ -69,7 +68,10 @@ describe('bluesky provider post() contract', () => {
     );
 
     // Agent constructed against the decrypted service host.
-    expect(h.agentOpts[0]).toEqual({ service: 'https://bsky.social' });
+    expect(h.agentOpts[0]).toEqual({
+      service: 'https://bsky.social',
+      fetch: expect.any(Function),
+    });
     expect(h.loginArgs[0]).toMatchObject({ identifier: 'me.bsky.social' });
 
     // The SDK post call carries the content.
