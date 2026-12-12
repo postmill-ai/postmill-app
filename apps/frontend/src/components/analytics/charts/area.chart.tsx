@@ -3,6 +3,7 @@
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
 interface AreaChartProps {
   data: { date: string; value: number }[];
@@ -100,5 +101,31 @@ export const AreaChart: FC<AreaChartProps> = ({
     };
   }, [data, color, height, format, bgColor, textColor, tableText, borderColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  const formatValue = (value: number) => {
+    if (format === 'percent') return value.toFixed(1) + '%';
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = data.map((point) => ({
+    label: point.date,
+    values: [formatValue(point.value)],
+  }));
+
+  return (
+    <>
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={`Area chart with ${data.length} data points`}
+        style={{ width: '100%', height: '100%' }}
+      />
+      <ChartDataTable
+        caption="Area chart data by date"
+        labelHeader="Date"
+        columns={['Value']}
+        rows={tableRows}
+        showToggle={false}
+      />
+    </>
+  );
 };

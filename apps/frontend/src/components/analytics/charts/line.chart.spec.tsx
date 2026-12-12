@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -178,5 +178,63 @@ describe('LineChart', () => {
     expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
       'Dec 9, 2026'
     );
+  });
+
+  it('exposes the plotted values in an accessible table', () => {
+    const { container } = render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+      />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Line chart with 2 data points');
+    expect(screen.getByRole('table', { name: 'Line chart data by date' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 1, 2026' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 2, 2026' })).toBeTruthy();
+  });
+
+  it('tabulates both periods when a comparison series is present', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 2 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 1 }]}
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'This period' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Previous period' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
+  });
+
+  it('drills into a point with the keyboard and announces the selection', () => {
+    const onPointClick = vi.fn();
+    const { container } = render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+        onPointClick={onPointClick}
+      />
+    );
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement;
+    expect(canvas.tabIndex).toBe(0);
+
+    fireEvent.focus(canvas);
+    expect(screen.getByRole('status').textContent).toContain(
+      'Jun 1, 2026: 1'
+    );
+    fireEvent.keyDown(canvas, { key: 'ArrowRight' });
+    expect(screen.getByRole('status').textContent).toContain(
+      'Jun 2, 2026: 2'
+    );
+    fireEvent.keyDown(canvas, { key: 'Enter' });
+    expect(onPointClick).toHaveBeenCalledWith('2026-06-02');
   });
 });

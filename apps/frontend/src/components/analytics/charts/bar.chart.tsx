@@ -3,6 +3,8 @@
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
+import { useChartKeyboard } from './use-chart-keyboard';
 
 interface BarChartProps {
   labels: string[];
@@ -43,6 +45,32 @@ export const BarChart: FC<BarChartProps> = ({
   useEffect(() => {
     onBarClickRef.current = onBarClick;
   }, [onBarClick]);
+
+  const formatValue = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return '—';
+    if (format === 'percent') return value.toFixed(1) + '%';
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = labels.map((label, index) => ({
+    label,
+    values: [formatValue(values[index])],
+  }));
+
+  const chartItems = labels.map((label, index) => ({
+    label,
+    value: values[index],
+    index,
+  }));
+
+  const keyboard = useChartKeyboard({
+    items: chartItems,
+    describe: (item) =>
+      `${item.label}: ${formatValue(item.value)}. Press Enter to open details.`,
+    onActivate: onBarClick
+      ? (item) => onBarClickRef.current?.(item.index)
+      : undefined,
+  });
 
   useEffect(() => {
     if (!ref.current) return;
@@ -145,5 +173,34 @@ export const BarChart: FC<BarChartProps> = ({
     };
   }, [labels, values, color, height, format, countFormat, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <>
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={
+          onBarClick
+            ? `Bar chart with ${labels.length} bars. Use arrow keys to move between bars and press Enter to open details.`
+            : `Bar chart with ${labels.length} bars`
+        }
+        tabIndex={onBarClick ? 0 : undefined}
+        onFocus={onBarClick ? keyboard.onFocus : undefined}
+        onKeyDown={onBarClick ? keyboard.onKeyDown : undefined}
+        className={
+          onBarClick
+            ? 'rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60'
+            : undefined
+        }
+        style={{ width: '100%', height: '100%' }}
+      />
+      {onBarClick && keyboard.liveRegion}
+      <ChartDataTable
+        caption="Bar chart data by category"
+        labelHeader="Category"
+        columns={['Value']}
+        rows={tableRows}
+        showToggle={false}
+      />
+    </>
+  );
 };

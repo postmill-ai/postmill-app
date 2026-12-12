@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 
 const instances: { config: any }[] = [];
 vi.mock('chart.js/auto', () => ({
@@ -81,5 +81,38 @@ describe('BarChart', () => {
     expect(config.data.labels).toEqual(['Instagram', 'Facebook', 'LinkedIn']);
     expect(config.options.scales.x.ticks.autoSkip).toBe(false);
     expect(config.options.scales.x.ticks.maxRotation).toBe(45);
+  });
+
+  it('exposes bar values in an accessible table', () => {
+    const { container } = render(
+      <BarChart labels={['Instagram', 'Facebook']} values={[10, 1200]} />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Bar chart with 2 bars');
+    expect(screen.getByRole('table', { name: 'Bar chart data by category' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Instagram' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '10' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1,200' })).toBeTruthy();
+  });
+
+  it('drills into a bar with the keyboard', () => {
+    const onBarClick = vi.fn();
+    const { container } = render(
+      <BarChart
+        labels={['Instagram', 'Facebook']}
+        values={[10, 20]}
+        onBarClick={onBarClick}
+      />
+    );
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement;
+    expect(canvas.tabIndex).toBe(0);
+
+    fireEvent.focus(canvas);
+    fireEvent.keyDown(canvas, { key: 'End' });
+    expect(screen.getByRole('status').textContent).toContain('Facebook: 20');
+    fireEvent.keyDown(canvas, { key: ' ' });
+    expect(onBarClick).toHaveBeenCalledWith(1);
   });
 });

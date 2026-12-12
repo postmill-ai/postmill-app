@@ -381,6 +381,39 @@ describe('OverviewTab', () => {
     expect(onSelectMetric).toHaveBeenCalledWith('impressions');
   });
 
+  it('drills into a chart day with the keyboard', () => {
+    const onSelectDate = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectDate={onSelectDate}
+      />
+    );
+    const chart = screen.getByRole('img', { name: /^Line chart with 2 data points/ });
+    expect(chart.tabIndex).toBe(0);
+    fireEvent.focus(chart);
+    fireEvent.keyDown(chart, { key: 'Enter' });
+    expect(onSelectDate).toHaveBeenCalledWith('2024-01-01', 'impressions');
+  });
+
+  it('drills into a channel bar with the keyboard', () => {
+    const onSelectChannel = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectChannel={onSelectChannel}
+      />
+    );
+    const [platformBar] = screen.getAllByRole('img', { name: /^Bar chart/ });
+    fireEvent.focus(platformBar);
+    fireEvent.keyDown(platformBar, { key: 'Enter' });
+    expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
   it('closes metric detail panel via onSelectMetric', () => {
     const onSelectMetric = vi.fn();
     mockUseMetricDrill.mockReturnValue({

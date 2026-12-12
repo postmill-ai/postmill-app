@@ -1,0 +1,54 @@
+import React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+
+const instances: { config: any }[] = [];
+vi.mock('chart.js/auto', () => ({
+  default: class {
+    config: any;
+    constructor(_el: unknown, config: any) {
+      this.config = config;
+      instances.push(this);
+    }
+    destroy() {}
+  },
+}));
+
+import { AreaChart } from './area.chart';
+
+const gradient = { addColorStop: vi.fn() };
+
+describe('AreaChart', () => {
+  beforeEach(() => {
+    instances.length = 0;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      createLinearGradient: vi.fn(() => gradient),
+    })) as any;
+  });
+
+  it('exposes every daily value in an accessible table', () => {
+    const { container } = render(
+      <AreaChart
+        data={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+      />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Area chart with 2 data points');
+    expect(screen.getByRole('table', { name: 'Area chart data by date' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: '2026-06-01' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
+  });
+
+  it('formats percent values in the table', () => {
+    render(
+      <AreaChart data={[{ date: '2026-06-01', value: 12.34 }]} format="percent" />
+    );
+    expect(screen.getByRole('cell', { name: '12.3%' })).toBeTruthy();
+  });
+});
