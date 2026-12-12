@@ -122,9 +122,7 @@ export class CampaignReportService {
     const integrationIds = [
       ...new Set([
         ...posts.map((post) => post.integrationId).filter(Boolean),
-        ...allItems
-          .filter((item) => item.entityType === 'INTEGRATION')
-          .map((item) => item.entityId),
+        ...(itemInventory.channel || []).map((item) => item.id),
       ]),
     ];
     const goalWindow = resolveCampaignGoalWindow(

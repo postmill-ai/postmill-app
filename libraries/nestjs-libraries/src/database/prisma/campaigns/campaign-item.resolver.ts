@@ -5,7 +5,9 @@ import { ResolvedItem } from './campaign-entity.types';
 
 // Resolves a batch of entity ids (of one type) to their display fields. A
 // repository (touches Prisma directly across several models) — one findMany per
-// type, so no N+1. Missing ids (deleted source rows) are simply absent from the map.
+// type, so no N+1. Missing ids and soft-deleted sources are simply absent from
+// the map (integration/file/signature carry `deletedAt`; the other five types
+// are hard-deleted).
 @Injectable()
 export class CampaignItemResolverRepository {
   constructor(
@@ -31,7 +33,7 @@ export class CampaignItemResolverRepository {
     switch (entityType) {
       case 'INTEGRATION': {
         const rows = await this._integration.model.integration.findMany({
-          where,
+          where: { ...where, deletedAt: null },
           select: { id: true, name: true, picture: true, providerIdentifier: true },
         });
         rows.forEach((r) =>
@@ -89,7 +91,7 @@ export class CampaignItemResolverRepository {
       }
       case 'FILE': {
         const rows = await this._file.model.file.findMany({
-          where,
+          where: { ...where, deletedAt: null },
           select: { id: true, name: true, thumbnail: true, path: true, type: true },
         });
         rows.forEach((r) =>
@@ -107,7 +109,7 @@ export class CampaignItemResolverRepository {
       }
       case 'SIGNATURES': {
         const rows = await this._signatures.model.signatures.findMany({
-          where,
+          where: { ...where, deletedAt: null },
           select: { id: true, name: true, content: true },
         });
         rows.forEach((r) => {

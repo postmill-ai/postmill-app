@@ -325,12 +325,22 @@ export class CampaignsService {
       const taggedItems = hasFollowerGoal
         ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
         : [];
+      const taggedIntegrationIds = taggedItems
+        .filter((item) => item.entityType === 'INTEGRATION')
+        .map((item) => item.entityId);
+      // Resolve tagged channels through the shared resolver so a soft-deleted
+      // channel drops out here exactly as it does on the dashboard and report.
+      const resolvedTaggedIntegrationIds = taggedIntegrationIds.length
+        ? await this._campaignItemResolver.resolveBatch(
+            organizationId,
+            'INTEGRATION',
+            taggedIntegrationIds,
+          )
+        : new Map<string, unknown>();
       const integrationIds = [
         ...new Set([
           ...campaignPosts.map((post) => post.integrationId),
-          ...taggedItems
-            .filter((item) => item.entityType === 'INTEGRATION')
-            .map((item) => item.entityId),
+          ...resolvedTaggedIntegrationIds.keys(),
         ]),
       ];
       const goalWindow = resolveCampaignGoalWindow(
