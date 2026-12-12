@@ -224,6 +224,17 @@ describe('CommentInbox empty states', () => {
     expect((priority as HTMLInputElement).checked).toBe(true);
   });
 
+  it('shows a visible focus indicator on the high-priority switch', () => {
+    render(<CommentInbox />);
+
+    const checkbox = screen.getByRole('checkbox', { name: 'High priority first' });
+    const track = checkbox.parentElement?.querySelector('div');
+
+    expect(track?.className).toContain('peer-focus-visible:ring-2');
+    expect(track?.className).toContain('peer-focus-visible:ring-btnPrimary');
+    expect(track?.className).not.toContain('peer-focus:outline-hidden');
+  });
+
   it('does not treat priority sorting alone as a filter', () => {
     render(<CommentInbox />);
 
