@@ -20,7 +20,7 @@ import type {
  * package's permission model.
  */
 
-export type MediaMcpRole = Extract<Role, 'admin' | 'operator' | 'viewer'>;
+export type MediaMcpRole = Extract<Role, 'admin' | 'viewer'>;
 
 export interface MediaMcpPrincipal {
   userId: string;
@@ -38,7 +38,6 @@ export interface MediaMcpPrincipal {
  */
 export const MEDIA_MCP_ROLE_PERMISSIONS: Record<MediaMcpRole, readonly string[]> = {
   admin: ['pipeline:run', 'pipeline:define', 'artifact:read', 'cost:read'],
-  operator: ['pipeline:run', 'pipeline:define', 'artifact:read', 'cost:read'],
   viewer: ['artifact:read', 'cost:read'],
 };
 
@@ -65,15 +64,15 @@ export const MEDIA_MCP_RATE_LIMIT: RateLimitConfig = {
 
 /**
  * Map a Postmill organization role onto the pinned package's role vocabulary.
- * Custom roles (and members) fall back to `viewer` — least privilege.
+ * Custom roles (and members) fall back to `viewer` — least privilege. Postmill
+ * has no system `operator` role, and custom-role keys are free text, so a
+ * custom role named `operator` must not be treated as privileged.
  */
 export function mediaRoleForPostmillRole(postmillRole?: string | null): MediaMcpRole {
   switch (postmillRole) {
     case 'owner':
     case 'admin':
       return 'admin';
-    case 'operator':
-      return 'operator';
     default:
       return 'viewer';
   }
