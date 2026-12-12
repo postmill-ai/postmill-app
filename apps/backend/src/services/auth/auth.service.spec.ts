@@ -49,6 +49,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
 }));
 
 import { AuthService } from './auth.service';
+import { wrapcastAuthModule } from '@postmill-ai/provider-wrapcast';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -1472,6 +1473,29 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.getUser).not.toHaveBeenCalled();
       expect(usersService.getUserByProvider).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns an undecodable Farcaster callback into a 400, not a 500 (KAN-1522)', async () => {
+      const originalKey = process.env.NEYNAR_SECRET_KEY;
+      process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+      try {
+        providerManager.getProvider.mockReturnValue(
+          wrapcastAuthModule.create({ extras: {} } as never)
+        );
+
+        await expect(
+          service.checkExists('FARCASTER', 'bnVsbA==')
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.checkExists('FARCASTER', '%%%')
+        ).rejects.toMatchObject({ status: 400 });
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      } finally {
+        if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+        else process.env.NEYNAR_SECRET_KEY = originalKey;
+      }
     });
 
     it('checkExists refuses an empty provider identity before any account lookup', async () => {

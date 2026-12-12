@@ -49,6 +49,14 @@ describe('wrapcastAuthModule (Farcaster)', () => {
       );
     });
 
+    it('fails closed for an approved signer response with no fid (KAN-1522)', async () => {
+      lookupSigner.mockResolvedValue({ status: 'approved' });
+
+      await expect(makeCapability().getUser('signer-uuid')).resolves.toBe(
+        false
+      );
+    });
+
     it('returns the Farcaster identity for an approved signer', async () => {
       lookupSigner.mockResolvedValue({
         status: 'approved',
@@ -69,7 +77,9 @@ describe('wrapcastAuthModule (Farcaster)', () => {
       lookupSigner.mockResolvedValue({ status: 'approved', fid: 123 });
 
       await expect(
-        makeCapability().getToken(encodedCode({ signer_uuid: 'signer-uuid' }))
+        makeCapability().getToken(
+          encodedCode({ fid: 123, signer_uuid: 'signer-uuid' })
+        )
       ).resolves.toBe('signer-uuid');
     });
 
@@ -77,8 +87,53 @@ describe('wrapcastAuthModule (Farcaster)', () => {
       lookupSigner.mockResolvedValue({ status: 'revoked', fid: 123 });
 
       await expect(
+        makeCapability().getToken(
+          encodedCode({ fid: 123, signer_uuid: 'signer-uuid' })
+        )
+      ).resolves.toBe('');
+    });
+
+    it('fails closed for a base64 payload that decodes to JSON null (KAN-1522)', async () => {
+      await expect(
+        makeCapability().getToken(Buffer.from('null').toString('base64'))
+      ).resolves.toBe('');
+      expect(lookupSigner).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for invalid base64 or JSON (KAN-1522)', async () => {
+      await expect(makeCapability().getToken('%%%')).resolves.toBe('');
+      await expect(
+        makeCapability().getToken(Buffer.from('not json').toString('base64'))
+      ).resolves.toBe('');
+      expect(lookupSigner).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for JSON primitives instead of an object (KAN-1522)', async () => {
+      for (const payload of [123, 'string', [], true]) {
+        await expect(
+          makeCapability().getToken(encodedCode(payload as never))
+        ).resolves.toBe('');
+      }
+      expect(lookupSigner).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for a payload object with no fid (KAN-1522)', async () => {
+      await expect(
         makeCapability().getToken(encodedCode({ signer_uuid: 'signer-uuid' }))
       ).resolves.toBe('');
+      expect(lookupSigner).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for a payload object with no signer_uuid (KAN-1522)', async () => {
+      await expect(
+        makeCapability().getToken(encodedCode({ fid: 123 }))
+      ).resolves.toBe('');
+      await expect(
+        makeCapability().getToken(
+          encodedCode({ fid: 123, signer_uuid: '   ' })
+        )
+      ).resolves.toBe('');
+      expect(lookupSigner).not.toHaveBeenCalled();
     });
   });
 });
