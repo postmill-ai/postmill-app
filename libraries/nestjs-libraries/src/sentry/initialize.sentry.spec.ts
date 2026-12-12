@@ -88,4 +88,42 @@ describe('initializeSentry callbacks', () => {
     expect(scrubbed!.data!.url).not.toContain('oauth-state');
     expect(scrubbed!.data!.url).toContain('[REDACTED]');
   });
+
+  it('redacts OAuth query secrets from transaction trace and span data', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSendTransaction!(
+      {
+        type: 'transaction',
+        contexts: {
+          trace: {
+            data: {
+              'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+              'http.query': 'code=abc&state=def&keep=visible',
+              url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'http.url':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+            },
+          },
+        },
+        spans: [
+          {
+            data: {
+              'http.target': '/auth/callback?code=abc&state=def',
+              'http.query': 'code=abc&state=def&keep=visible',
+              url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'http.url':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+            },
+          },
+        ],
+      },
+      {}
+    );
+
+    const serialized = JSON.stringify(scrubbed);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('[REDACTED]');
+    expect(serialized).toContain('keep=visible');
+  });
 });

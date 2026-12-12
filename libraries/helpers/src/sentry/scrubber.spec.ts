@@ -170,6 +170,69 @@ describe('shared Sentry scrubber', () => {
     }
   );
 
+  it('redacts OAuth query secrets from transaction trace and span data', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: {
+        trace: {
+          data: {
+            'http.method': 'GET',
+            'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+            'http.query': '?code=abc&state=def&keep=visible',
+            url: 'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+            'http.url':
+              'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+          },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: {
+            'http.method': 'GET',
+            'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+            'http.query': 'code=abc&state=def&keep=visible',
+            url: 'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+            'http.url':
+              'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+          },
+        },
+        {
+          span_id: 'span-2',
+          data: { 'http.method': 'POST', 'http.status_code': 302 },
+        },
+      ],
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('[REDACTED]');
+    expect(serialized).toContain('keep=visible');
+    expect(event.contexts.trace.data['http.method']).toBe('GET');
+    expect(event.contexts.trace.data['http.query']).toBe(
+      '?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[0].data['http.target']).toBe(
+      '/auth/callback?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[1]).toEqual({
+      span_id: 'span-2',
+      data: { 'http.method': 'POST', 'http.status_code': 302 },
+    });
+  });
+
+  it('keeps non-secret transaction trace and span data untouched', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: { trace: { data: { 'http.target': '/posts?page=2' } } },
+      spans: [{ data: { 'http.query': 'page=2&sort=new' } }],
+    });
+
+    expect(event.contexts.trace.data['http.target']).toBe('/posts?page=2');
+    expect(event.spans[0].data['http.query']).toBe('page=2&sort=new');
+  });
+
   it('drops Inngest request bodies', () => {
     const event = scrubEvent({
       request: {
