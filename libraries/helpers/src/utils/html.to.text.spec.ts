@@ -32,6 +32,34 @@ describe('htmlToText', () => {
     ).toBe('@user');
   });
 
+  it('preserves anchor labels when asked, falling back to the href', () => {
+    expect(
+      htmlToText(
+        '<p>See <a href="https://example.com/post">the post</a></p>',
+        { preserveAnchorText: true }
+      )
+    ).toBe('See the post');
+    expect(
+      htmlToText('<a href="https://example.com/post"></a>', {
+        preserveAnchorText: true,
+      })
+    ).toBe('https://example.com/post');
+  });
+
+  it('drops script and style bodies along with their tags', () => {
+    expect(
+      htmlToText('<p>hi</p><script>alert(1)</script><style>p{color:red}</style>')
+    ).toBe('hi');
+  });
+
+  it('keeps single WordPress line breaks and smiley alt text', () => {
+    expect(
+      htmlToText(
+        '<p>one<br />\ntwo <img src="x.png" alt=":)" class="wp-smiley" /></p>\n<p>three <img src="a.png" alt="photo"></p>\n'
+      )
+    ).toBe('one\ntwo :)\n\nthree');
+  });
+
   it('strips nested/split tag fragments to a fixpoint', () => {
     // A single-pass strip would turn "<scr<b>ipt>" into "<script>".
     expect(htmlToText('a<scr<b>ipt>alert(1)</scr</b>ipt>b')).not.toContain(

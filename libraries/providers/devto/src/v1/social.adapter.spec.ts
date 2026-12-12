@@ -74,3 +74,56 @@ describe('DevToProvider.authenticate (S-19)', () => {
     expect(result).toBe('Invalid credentials');
   });
 });
+
+describe('DevToProvider.fetchComments', () => {
+  it('converts HTML comment bodies to readable plain text', async () => {
+    const provider = new DevToProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => [
+        {
+          id_code: 'comment-1',
+          user: { user_id: 1, name: 'Ada', username: 'ada' },
+          body_html:
+            '<p>Hello <strong>world</strong></p><p>Second &amp; last</p>',
+          created_at: '2026-01-01T00:00:00Z',
+          reactions: { sum: 3 },
+        },
+      ],
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Hello world\nSecond & last');
+    expect(result.comments[0].content).not.toContain('<');
+  });
+
+  it('falls back to body_text when body_html is absent', async () => {
+    const provider = new DevToProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => [
+        {
+          id_code: 'comment-1',
+          user: { user_id: 1, name: 'Ada', username: 'ada' },
+          body_text: 'Plain body',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Plain body');
+  });
+});

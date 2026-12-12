@@ -123,3 +123,41 @@ describe('WordpressProvider.authenticate (S-10)', () => {
     expect(result).toBe('Invalid credentials');
   });
 });
+
+describe('WordpressProvider.fetchComments', () => {
+  it('converts rendered HTML comment bodies to readable plain text', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => [
+        {
+          id: 11,
+          parent: 0,
+          author_name: 'Ada',
+          content: {
+            rendered:
+              '<p>Hello <strong>world</strong></p>\n<p>Line &amp; two, <a href="https://example.com/full">read more</a></p>\n',
+          },
+          date: '2026-01-01T00:00:00Z',
+        },
+      ],
+      headers: { get: () => '1' },
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      encodeCallback({
+        domain: 'https://example.com',
+        username: 'admin',
+        password: 'secret',
+      }),
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe(
+      'Hello world\n\nLine & two, read more'
+    );
+    expect(result.comments[0].content).not.toContain('<');
+  });
+});

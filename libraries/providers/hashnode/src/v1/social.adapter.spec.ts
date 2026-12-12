@@ -101,4 +101,80 @@ describe('HashnodeProvider.fetchComments', () => {
       provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
+
+  it('converts HTML comment bodies to readable plain text', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    author: { id: 'u1', name: 'Ada', username: 'ada' },
+                    content: {
+                      html: '<p>Hello <em>there</em></p><p>Line &amp; two</p>',
+                      markdown: 'Hello *there*\n\nLine & two',
+                    },
+                    createdAt: '2026-01-01T00:00:00Z',
+                    totalReactions: 2,
+                    replyCount: 0,
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Hello there\nLine & two');
+    expect(result.comments[0].content).not.toContain('<');
+  });
+
+  it('falls back to markdown when HTML is absent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    author: { id: 'u1', name: 'Ada' },
+                    content: { markdown: 'Markdown **body**' },
+                    createdAt: '2026-01-01T00:00:00Z',
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      }),
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Markdown **body**');
+  });
 });

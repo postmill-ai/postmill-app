@@ -193,6 +193,8 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
+`SocialCommentDTO.content` is plain text: the inbox and post-detail thread render it as a text child and feed it to comment drafting/classification. Providers that return comment HTML (WordPress `content.rendered`, Dev.to `body_html`, Hashnode `content.html`, Mastodon status HTML) must run it through `htmlToText` from `@postmill-ai/helpers/utils/html.to.text` before returning the DTO, keeping the provider's textual content and line breaks.
+
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
 ## 8. Outbound HTTP and error semantics

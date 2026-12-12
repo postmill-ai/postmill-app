@@ -14,6 +14,7 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 import { metadata as providerMetadata } from './metadata';
 export class HashnodeProvider extends SocialAbstract implements SocialProvider {
@@ -133,7 +134,11 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           username: node.author?.username,
           picture: node.author?.profilePicture,
         },
-        content: node.content?.html || node.content?.markdown || '',
+        // Hashnode exposes both rendered HTML and markdown; the plain-text inbox
+        // and post thread must not show raw tags, so prefer HTML converted to text.
+        content: node.content?.html
+          ? htmlToText(node.content.html, { preserveAnchorText: true })
+          : node.content?.markdown || '',
         createdAt: node.createdAt,
         likeCount: node.totalReactions,
         replyCount: node.replyCount,
