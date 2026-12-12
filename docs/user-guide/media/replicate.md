@@ -137,6 +137,9 @@ The merge editor combines up to 6 clips into one MP4:
 3. Pick a transition and duration for each gap between clips.
 4. Select a save folder and click **Merge**.
 
+Clips do not need an audio track. When a clip has no audio, the merge fills that clip with
+silence, so you can combine video-only screen recordings with narrated clips in one video.
+
 The job runs server-side via ffmpeg. When it completes, the merged video appears in the selected
 Files folder and can be opened directly from the result panel.
 

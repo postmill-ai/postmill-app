@@ -517,6 +517,10 @@ pipeline. `NEXT_PUBLIC_BACKEND_URL` / `FRONTEND_URL` feed `baseUrl()`.
   served to the in-container Chromium by request interception from `/work/assets`
   (token-gated `render-asset` route as fallback) — never hand the container a remote
   clip URL to stream.
+- `mergeLocalFiles` probes each clip for an audio stream before building the filtergraph.
+  A video-only clip is fed through generated `anullsrc` silence; never reference `[i:a]`
+  unconditionally — ffmpeg aborts the whole merge with “Stream specifier ':a' … matches
+  no streams”.
 - `VIDEO_RENDER_NETWORK=host` weakens container network isolation; treat as a security
   decision, not a convenience flag.
 - When touching the container contract (`render-job-spec.ts`, worker CLI), rebuild the

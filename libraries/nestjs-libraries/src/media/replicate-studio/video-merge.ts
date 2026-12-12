@@ -140,6 +140,42 @@ async function getVideoDuration(filePath: string): Promise<number> {
   throw new Error(`Could not determine duration for ${filePath}`);
 }
 
+/**
+ * `util.promisify(execFile)` resolves with `{ stdout, stderr }`; the unit-test
+ * double replaces `execFile` with a bare callback function, for which
+ * `promisify` resolves with stdout directly. Normalize both shapes.
+ */
+function probeStdout(result: unknown): string {
+  if (typeof result === 'string') return result;
+  const stdout = (result as { stdout?: unknown } | null)?.stdout;
+  return typeof stdout === 'string' ? stdout : '';
+}
+
+/**
+ * Probe a local clip for an audio stream. A clip without one must not be
+ * referenced as `[i:a]`: ffmpeg aborts with "Stream specifier ':a' matches no
+ * streams". Unprobeable inputs resolve true so ffmpeg surfaces the real error
+ * instead of silently muting a clip that may have audio.
+ */
+async function hasAudioStream(filePath: string): Promise<boolean> {
+  try {
+    const result = await execFileAsync('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      'a',
+      '-show_entries',
+      'stream=index',
+      '-of',
+      'csv=p=0',
+      filePath,
+    ]);
+    return probeStdout(result).trim().length > 0;
+  } catch {
+    return true;
+  }
+}
+
 export interface LocalMergeInput {
   /** Absolute (or workdir-relative, resolved by caller) path to a raw clip file. */
   path: string;
@@ -187,13 +223,28 @@ export async function mergeLocalFiles(
   }
 
   const durations: number[] = [];
+  const audioStreams: boolean[] = [];
   for (const tf of tempFiles) {
     durations.push(await getVideoDuration(tf));
+    audioStreams.push(await hasAudioStream(tf));
   }
 
   const filterParts: string[] = [];
+  // A source with no audio track gets generated silence of the same duration,
+  // so acrossfade can mix silent and audible clips without referencing a
+  // nonexistent stream.
+  for (let i = 0; i < tempFiles.length; i++) {
+    if (!audioStreams[i]) {
+      filterParts.push(
+        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}];`,
+      );
+    }
+  }
+
+  const audioInput = (i: number): string => (audioStreams[i] ? `[${i}:a]` : `[sil${i}]`);
+
   let lastVideo = '[0:v]';
-  let lastAudio = '[0:a]';
+  let lastAudio = audioInput(0);
 
   for (let i = 1; i < tempFiles.length; i++) {
     const transIdx = i - 1;
@@ -219,7 +270,7 @@ export async function mergeLocalFiles(
     filterParts.push(
       `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut};`,
     );
-    filterParts.push(`${lastAudio}[${i}:a]acrossfade=d=${duration}${audOut};`);
+    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut};`);
 
     lastVideo = vidOut;
     lastAudio = audOut;
