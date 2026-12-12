@@ -96,24 +96,6 @@ export class RetentionRepository {
     return total;
   }
 
-  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
-    let total = 0;
-    for (let i = 0; i < RetentionRepository.MAX_BATCHES; i++) {
-      const rows = await this._prisma.file.findMany({
-        where: { deletedAt: { not: null, lt: cutoff } },
-        select: { id: true },
-        take: RetentionRepository.BATCH,
-      });
-      if (!rows.length) break;
-      const r = await this._prisma.file.deleteMany({
-        where: { id: { in: rows.map((f) => f.id) } },
-      });
-      total += r.count;
-      if (rows.length < RetentionRepository.BATCH) break;
-    }
-    return total;
-  }
-
   /**
    * Design versions whose parent design has been soft-deleted past the
    * retention window (the row survives the design's deletedAt because the FK

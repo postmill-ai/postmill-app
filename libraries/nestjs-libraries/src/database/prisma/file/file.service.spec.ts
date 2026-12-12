@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { FileService } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -17,6 +17,7 @@ function makeModel() {
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
@@ -107,6 +108,147 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
     });
+  });
+});
+
+describe('FileService — retention hard-purge', () => {
+  const cutoff = new Date('2026-09-01T00:00:00Z');
+
+  function makePurgeService(
+    removeFile: ReturnType<typeof vi.fn>,
+    resolveAdapterForFolder = vi.fn().mockResolvedValue({ removeFile })
+  ) {
+    const { fileRepo, model } = makeRepo();
+    const storageService = { resolveAdapterForFolder };
+    const service = new FileService(fileRepo, storageService as any);
+    return { service, model, resolveAdapterForFolder };
+  }
+
+  it('removes each storage object before hard-deleting the expired row', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFolder } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: 'folder-1',
+          path: 'org-1/a.png',
+        },
+        {
+          id: 'f2',
+          organizationId: 'org-2',
+          folderId: null,
+          path: 'https://cdn.example.com/b.png',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
+
+    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(1, 'folder-1', 'org-1');
+    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(2, null, 'org-2');
+    expect(removeFile).toHaveBeenNthCalledWith(1, 'org-1/a.png');
+    expect(removeFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/b.png');
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: 'f2',
+        organizationId: 'org-2',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('keeps the row when the storage delete fails so the next sweep can retry', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('storage down'))
+      .mockResolvedValueOnce(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        { id: 'f2', organizationId: 'org-1', folderId: null, path: 'b.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f2',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('treats an already-missing storage object as a successful purge', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a row restored before the destructive write', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+  });
+
+  it('advances the id cursor past a full page that failed to purge', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const removeFile = vi.fn().mockRejectedValue(new Error('storage down'));
+    const { service, model } = makePurgeService(removeFile);
+    const fullPage = Array.from({ length: 500 }, (_, i) => ({
+      id: `f-${String(i).padStart(3, '0')}`,
+      organizationId: 'org-1',
+      folderId: null,
+      path: `p-${i}.png`,
+    }));
+    model.file.findMany
+      .mockResolvedValueOnce(fullPage)
+      .mockResolvedValueOnce([]);
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(model.file.findMany).toHaveBeenCalledTimes(2);
+    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: {
+          deletedAt: { not: null, lt: cutoff },
+          id: { gt: 'f-499' },
+        },
+      })
+    );
+    warn.mockRestore();
   });
 });
 

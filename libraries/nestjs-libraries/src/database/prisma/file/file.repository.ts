@@ -427,6 +427,49 @@ export class FileRepository {
     });
   }
 
+  /**
+   * One page of expired trashed rows for the retention sweep, ordered by id so
+   * a cursor keeps making progress even when every row on a page fails to
+   * purge and therefore survives for the next run.
+   */
+  findExpiredTrashedFiles(
+    cutoff: Date,
+    afterId: string | undefined,
+    take: number
+  ) {
+    return this._file.model.file.findMany({
+      where: {
+        deletedAt: { not: null, lt: cutoff },
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        folderId: true,
+        path: true,
+      },
+      orderBy: { id: 'asc' },
+      take,
+    });
+  }
+
+  /**
+   * Hard-delete an expired trashed row after its storage object is gone.
+   * The predicate is re-asserted so a file restored between the candidate read
+   * and this write is not destroyed; returns the number of rows actually
+   * deleted (0 when it was restored or already purged).
+   */
+  async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
+    const r = await this._file.model.file.deleteMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+    return r.count;
+  }
+
   saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     return this._file.model.file.update({
       where: {
