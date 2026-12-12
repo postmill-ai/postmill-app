@@ -184,6 +184,7 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       disconnectChannel: vi.fn(),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
       getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
     };
@@ -209,6 +210,62 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
     // attempts: 0, 1, 2 → MAX_REFRESH_RETRIES(2)+1 = 3 provider calls, then 502.
     expect(search).toHaveBeenCalledTimes(3);
     expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards the channel-bound config credentials to a Discord tool', async () => {
+    const integration = {
+      id: 'int-1',
+      providerIdentifier: 'discord',
+      token: 'tok',
+      internalId: 'guild-1',
+      providerConfigId: 'cfg-2',
+    };
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+    const channels = vi.fn().mockResolvedValue([]);
+    const provider = { identifier: 'discord', channels };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(clientInformation),
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({
+        discord: [{ methodName: 'channels' }],
+      }),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      {}, // refreshIntegrationService
+      {}, {}, {}
+    );
+
+    const result = await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'channels',
+      data: {},
+    });
+
+    expect(integrationManager.requireClientInformation).toHaveBeenCalledWith(
+      'discord',
+      'org-1',
+      'cfg-2'
+    );
+    expect(channels).toHaveBeenCalledWith(
+      'tok',
+      {},
+      'guild-1',
+      integration,
+      clientInformation
+    );
+    expect(result).toEqual({ output: [] });
   });
 });
 
@@ -476,6 +533,7 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
 
   const make = (unchecked: any = undefined) => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(unchecked),
     };

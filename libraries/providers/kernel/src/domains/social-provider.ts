@@ -59,7 +59,8 @@ export interface IAuthenticator {
     id: string,
     accessToken: string,
     name: string,
-    integration?: Integration
+    integration?: Integration,
+    clientInformation?: ClientInformation
   ): Promise<{ name: string }>;
   changeProfilePicture?(
     id: string,
@@ -316,7 +317,8 @@ export interface SocialProvider
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) => Promise<
     | { id: string; label: string; image: string; doNotCache?: boolean }[]
     | { none: true }

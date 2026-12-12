@@ -62,17 +62,24 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       expect(fetchComments).toHaveBeenCalledTimes(1);
     });
 
-    it('forwards the integration row to changeNickname so providers can read org credentials', async () => {
+    it('forwards the integration row and resolved credentials to changeNickname', async () => {
       const changeNickname = vi.fn(async () => ({ name: 'New Name' }));
       const provider = baseProvider({ changeNickname });
       const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
       const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+      const clientInformation = {
+        client_id: 'second-id',
+        client_secret: 'second-secret',
+        instanceUrl: '',
+        token: 'second-bot-token',
+      };
 
       const result = await adapter.changeNickname!(
         'guild-123',
         'tok',
         'New Name',
-        integration
+        integration,
+        clientInformation
       );
 
       expect(result).toEqual({ name: 'New Name' });
@@ -80,7 +87,37 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
         'guild-123',
         'tok',
         'New Name',
-        integration
+        integration,
+        clientInformation
+      );
+    });
+
+    it('forwards the integration row and resolved credentials to mention', async () => {
+      const mention = vi.fn(async () => []);
+      const provider = baseProvider({ mention });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+      const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+      const clientInformation = {
+        client_id: 'second-id',
+        client_secret: 'second-secret',
+        instanceUrl: '',
+        token: 'second-bot-token',
+      };
+
+      await adapter.mention!(
+        'tok',
+        { query: 'test' },
+        'guild-123',
+        integration,
+        clientInformation
+      );
+
+      expect(mention).toHaveBeenCalledWith(
+        'tok',
+        { query: 'test' },
+        'guild-123',
+        integration,
+        clientInformation
       );
     });
 

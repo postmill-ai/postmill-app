@@ -127,7 +127,8 @@ export interface SocialAuthenticator {
     id: string,
     accessToken: string,
     name: string,
-    integration?: Integration
+    integration?: Integration,
+    clientInformation?: SocialClientInformation
   ): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
@@ -175,7 +176,7 @@ export interface SocialCapability extends SocialAuthenticator, SocialMediaIntegr
   oneTimeToken?: boolean;
   isBetweenSteps: boolean;
   externalUrl?(url: string): Promise<{ client_id: string; client_secret: string }>;
-  mention?(token: string, data: { query: string }, id: string, integration: any): Promise<SocialMentionResult[] | { none: true }>;
+  mention?(token: string, data: { query: string }, id: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialMentionResult[] | { none: true }>;
   mentionFormat?(idOrHandle: string, name: string): string;
   fetchPageInformation?(accessToken: string, data: any): Promise<SocialPageInformationResult>;
 }

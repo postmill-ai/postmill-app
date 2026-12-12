@@ -15,7 +15,6 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
@@ -185,10 +184,17 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   }
 
   @Tool({ description: 'Channels', dataSchema: [] })
-  async channels(accessToken: string, params: any, id: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async channels(
+    accessToken: string,
+    params: any,
+    id: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Resolve the bot token from the channel's bound config, exactly like
+    // posting does. Orgs can have several named Discord apps; the primary one
+    // is not necessarily the bot installed in this guild.
+    const botToken = clientInformation?.token || '';
     const list = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/channels`, {
         headers: {
@@ -383,10 +389,15 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
-  async changeNickname(id: string, accessToken: string, name: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async changeNickname(
+    id: string,
+    accessToken: string,
+    name: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Rename the bot bound to this channel, not the org's primary Discord app.
+    const botToken = clientInformation?.token || '';
     const response = await this.fetch(
       `https://discord.com/api/guilds/${id}/members/@me`,
       {
@@ -417,9 +428,12 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
-    const botToken = getOrgCredential(integration.organizationId, 'discord', 'token') || '';
+    // Role/member search must run as the bot bound to this channel, matching
+    // posting; the org's primary app may not even be in the guild.
+    const botToken = clientInformation?.token || '';
     const allRoles = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/roles`, {
         headers: {

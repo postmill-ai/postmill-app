@@ -1210,6 +1210,81 @@ describe('IntegrationManager', () => {
     });
   });
 
+  describe('callTool', () => {
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'discord',
+      internalId: 'guild-1',
+      token: 'acct-token',
+      providerConfigId: 'cfg-second',
+    } as any;
+    let repo: { getIntegrationById: ReturnType<typeof vi.fn> };
+
+    const makeManager = () =>
+      new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        repo as any,
+        {} as any
+      );
+
+    const boundConfigClientInfo = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+
+    beforeEach(() => {
+      repo = { getIntegrationById: vi.fn().mockResolvedValue(integration) };
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      mockOrgPcm.getConfigById.mockResolvedValue({ version: 'v1' } as any);
+      mockOrgPcm.getClientInfoById.mockResolvedValue(boundConfigClientInfo);
+    });
+
+    afterEach(() => {
+      const discord = providerById.get('discord') as any;
+      delete discord.channels;
+      delete discord.mention;
+    });
+
+    it('resolves the channel-bound config and forwards its bot token to a tool', async () => {
+      const channels = vi.fn().mockResolvedValue([]);
+      (providerById.get('discord') as any).channels = channels;
+      setToolMetadata('discord', [
+        { description: 'Channels', dataSchema: [], methodName: 'channels' },
+      ]);
+
+      await makeManager().callTool('org-1', 'int-1', 'channels', {});
+
+      expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith('org-1', 'cfg-second');
+      expect(channels).toHaveBeenCalledWith(
+        'acct-token',
+        {},
+        'guild-1',
+        integration,
+        expect.objectContaining({ token: 'second-bot-token' })
+      );
+    });
+
+    it('forwards the channel-bound credentials to the mention helper', async () => {
+      const mention = vi.fn().mockResolvedValue([]);
+      (providerById.get('discord') as any).mention = mention;
+
+      await makeManager().callTool('org-1', 'int-1', 'mention', { query: 'test' });
+
+      expect(mention).toHaveBeenCalledWith(
+        'acct-token',
+        { query: 'test' },
+        'guild-1',
+        integration,
+        expect.objectContaining({ token: 'second-bot-token' })
+      );
+    });
+  });
+
   describe('isProviderEnabled', () => {
     it('returns true when the provider is env-enabled', async () => {
       stubEnvApp('x');

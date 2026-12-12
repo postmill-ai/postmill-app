@@ -133,6 +133,29 @@ describe('OrgProviderConfigManager', () => {
       expect(info?.configId).toBe('fb-config-789');
       expect(info?.client_id).toBe('app-123');
     });
+
+    it('returns the named Discord bot token, not the org primary config token', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-primary',
+          identifier: 'discord',
+          name: 'Primary Bot',
+          additionalConfig: JSON.stringify({ botToken: 'primary-bot-token' }),
+        }),
+        makeConfig({
+          id: 'cfg-second',
+          identifier: 'discord',
+          name: 'Second Bot',
+          additionalConfig: JSON.stringify({ botToken: 'second-bot-token' }),
+        }),
+      ]);
+
+      const primary = await manager.getClientInfo('org-1', 'discord');
+      const second = await manager.getClientInfoById('org-1', 'cfg-second');
+
+      expect(primary?.token).toBe('primary-bot-token');
+      expect(second?.token).toBe('second-bot-token');
+    });
   });
 
   describe('getOrgCredential cache population', () => {
