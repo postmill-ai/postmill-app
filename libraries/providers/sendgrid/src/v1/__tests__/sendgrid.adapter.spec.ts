@@ -258,11 +258,12 @@ describe('SendGridAdapter', () => {
     ]);
   });
 
-  it('maps bounce event to bounced', () => {
+  it('maps a hard bounce event to bounced', () => {
     const rawBody = Buffer.from(
       JSON.stringify([
         {
           event: 'bounce',
+          type: 'bounce',
           sg_message_id: 'msg-bad.filter-1',
           email: 'bounce@example.com',
           timestamp: 1700000000,
@@ -272,6 +273,23 @@ describe('SendGridAdapter', () => {
 
     const events = adapter.parseWebhook!(rawBody, {});
     expect(events[0].status).toBe('bounced');
+  });
+
+  it('ignores blocked (temporary) bounce events', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify([
+        {
+          event: 'bounce',
+          type: 'blocked',
+          sg_message_id: 'msg-blocked.filter-1',
+          email: 'blocked@example.com',
+          timestamp: 1700000000,
+        },
+      ]),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([]);
   });
 
   it('maps dropped event to failed', () => {

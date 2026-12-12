@@ -65,6 +65,17 @@ export class PostmarkAdapter implements EmailCapability {
     const status = statusMap[type];
     if (!status) return [];
 
+    // Postmark sends soft/transient bounces as `Bounce` records too. Only
+    // hard bounces (invalid mailbox/address) are terminal; ignore the rest
+    // so temporary failures do not suppress the address from later campaigns.
+    if (
+      type === 'Bounce' &&
+      payload.Type !== 'HardBounce' &&
+      payload.Type !== 'BadEmailAddress'
+    ) {
+      return [];
+    }
+
     return [{
       providerMessageId: payload.MessageID,
       recipient: payload.Recipient,
