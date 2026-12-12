@@ -1503,10 +1503,14 @@ describe('AnalyticsService', () => {
 
     it('campaign percent drill carries the series post set: two-post day 2 = 0.7', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
-      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+      const rows = [
         { postId: 'p1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.9, date: d(2026, 1, 1) },
         { postId: 'p2', integrationId: 'i2', metric: 'upvote_ratio', value: 0.5, date: d(2026, 1, 2) },
-      ]);
+      ];
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockImplementation(
+        async (_org: string, _ids: string[], from: Date, to: Date) =>
+          rows.filter((row) => row.date >= from && row.date <= to)
+      );
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
       (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
 
@@ -1529,10 +1533,14 @@ describe('AnalyticsService', () => {
 
     it('campaign percent drill on a day with no rows equals the carried mean', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
-      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+      const rows = [
         { postId: 'p1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.9, date: d(2026, 1, 1) },
         { postId: 'p2', integrationId: 'i1', metric: 'upvote_ratio', value: 0.5, date: d(2026, 1, 1) },
-      ]);
+      ];
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockImplementation(
+        async (_org: string, _ids: string[], from: Date, to: Date) =>
+          rows.filter((row) => row.date >= from && row.date <= to)
+      );
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
       (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
 
