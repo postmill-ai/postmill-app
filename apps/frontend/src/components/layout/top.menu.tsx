@@ -6,6 +6,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { MenuItem } from '@postmill-ai/frontend/components/new-layout/menu-item';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { visibleSettingsNav } from '@postmill-ai/frontend/components/settings/settings-nav.config';
 import { CampaignsIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface MenuItemInterface {
@@ -18,10 +19,19 @@ interface MenuItemInterface {
 }
 
 export const useMenuItem = () => {
-  const { isGeneral } = useVariables();
+  const { isGeneral, billingEnabled } = useVariables();
   const t = useT();
   const permissions = usePermissions();
   const user = useUser();
+
+  // Any section the role can open makes Settings reachable. This keeps Channels
+  // available to Editors (channels:manage, no settings:read) while still hiding
+  // the entry from roles with no accessible settings section at all.
+  const canSeeSettings =
+    visibleSettingsNav(
+      { user, permissions, isGeneral, billingEnabled, showLogout: true },
+      t
+    ).length > 0;
 
   const firstMenu = [
     {
@@ -236,12 +246,10 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/settings',
-      // R5: hidden for members whose role lacks settings:read. Shown
+      // Hidden only when the role cannot open any settings section. Shown
       // optimistically while permissions load (no flash for allowed users);
-      // the /settings route guard + backend 403s backstop denied members.
-      hide:
-        permissions.isResolved &&
-        !permissions.hasPermission('settings', 'read'),
+      // the /settings layout guard + backend 403s backstop denied members.
+      hide: permissions.isResolved && !canSeeSettings,
     },
   ] satisfies MenuItemInterface[] as MenuItemInterface[];
 

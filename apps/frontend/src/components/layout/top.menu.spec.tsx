@@ -112,13 +112,23 @@ describe('TopMenu', () => {
       expect(screen.getByTitle('Settings')).toBeDefined();
     });
 
-    it('hides Settings for members lacking settings:read', () => {
+    it('shows Settings for an Editor that can manage channels', () => {
+      mockPermissions.hasPermission = (resource, action) =>
+        resource === 'channels' && action === 'manage';
+      mockPermissions.isOwner = false;
+      mockPermissions.isAdmin = false;
+      mockPermissions.role = 'editor';
+      render(<TopMenu />);
+      expect(screen.getByTitle('Settings')).toBeDefined();
+    });
+
+    it('keeps Settings for members without org permissions (self-scoped Approved Apps)', () => {
       mockPermissions.hasPermission = () => false;
       mockPermissions.isOwner = false;
       mockPermissions.isAdmin = false;
       mockPermissions.role = 'viewer';
       render(<TopMenu />);
-      expect(screen.queryByTitle('Settings')).toBeNull();
+      expect(screen.getByTitle('Settings')).toBeDefined();
     });
 
     it('shows Settings optimistically while permissions load (no flash)', () => {

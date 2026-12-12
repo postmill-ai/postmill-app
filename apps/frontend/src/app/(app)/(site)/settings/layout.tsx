@@ -24,6 +24,8 @@ import {
   settingsNavLabel,
 } from '@postmill-ai/frontend/components/settings/settings-nav-label';
 import {
+  SETTINGS_NAV,
+  canAccessSettingsItem,
   visibleSettingsNav,
   type SettingsNavItem,
 } from '@postmill-ai/frontend/components/settings/settings-nav.config';
@@ -56,14 +58,27 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
 
   const showLogout = !url.get('onboarding') || user?.tier?.current === 'STARTER';
 
-  // R5: members whose role lacks settings:read get a no-access state.
-  const settingsDenied =
-    permissions.isResolved && !permissions.hasPermission('settings', 'read');
-
   const items = useMemo(
     () => visibleSettingsNav({ user, permissions, isGeneral, billingEnabled, showLogout }, t),
     [user, permissions, isGeneral, billingEnabled, showLogout, t]
   );
+
+  // Gate each section by its own permission instead of requiring settings:read
+  // for the whole shell. A role can legitimately hold channels:manage (Editors)
+  // without any settings permission; it must still be able to open Channels.
+  // The requested section is looked up in the full nav (not just `items`) so a
+  // deep link to a section the role cannot open gets the no-access state.
+  const requestedItem = SETTINGS_NAV.find(
+    (item) => item.href !== '/campaigns' && pathname.startsWith(item.href)
+  );
+  const settingsDenied =
+    permissions.isResolved &&
+    (items.length === 0 ||
+      (requestedItem !== undefined &&
+        !canAccessSettingsItem(
+          { user, permissions, isGeneral, billingEnabled, showLogout },
+          requestedItem
+        )));
 
   useEffect(() => {
     const frame = requestAnimationFrame(updateNavOverflow);

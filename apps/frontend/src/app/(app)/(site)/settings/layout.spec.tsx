@@ -5,6 +5,14 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 let collapsed = false;
 let scrollHeight = 640;
 let clientHeight = 320;
+let mockHasPermission: (resource: string, action: string) => boolean = () => true;
+let mockPathname = '/settings/channels';
+let mockUserTier: Record<string, unknown> = {
+  team_members: 5,
+  campaigns: true,
+  api: true,
+  webhooks: true,
+};
 
 vi.mock('next/link', () => ({
   default: ({ children, href, ...rest }: any) => (
@@ -14,7 +22,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 vi.mock('next/navigation', () => ({
-  usePathname: () => '/settings/channels',
+  usePathname: () => mockPathname,
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
   useSearchParams: () => ({ get: () => null }),
 }));
@@ -25,19 +33,13 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       : fallback,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({
-    tier: {
-      team_members: 5,
-      campaigns: true,
-      api: true,
-      webhooks: true,
-    },
-  }),
+  useUser: () => ({ tier: mockUserTier }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     role: 'owner',
-    hasPermission: () => true,
+    hasPermission: (resource: string, action: string) =>
+      mockHasPermission(resource, action),
     isResolved: true,
   }),
 }));
@@ -64,6 +66,14 @@ beforeEach(() => {
   collapsed = false;
   scrollHeight = 640;
   clientHeight = 320;
+  mockPathname = '/settings/channels';
+  mockUserTier = {
+    team_members: 5,
+    campaigns: true,
+    api: true,
+    webhooks: true,
+  };
+  mockHasPermission = () => true;
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function () {
     return this.getAttribute('data-testid') === 'settings-nav-scroll'
       ? scrollHeight
@@ -173,5 +183,76 @@ describe('SettingsLayout navigation overflow', () => {
 
     links.at(-1)?.focus();
     expect(document.activeElement).toBe(links.at(-1));
+  });
+});
+
+describe('SettingsLayout per-tab permissions', () => {
+  it('opens Channels for an Editor with channels:manage but no settings:read', () => {
+    mockHasPermission = (resource, action) =>
+      resource === 'channels' && action === 'manage';
+
+    renderLayout();
+
+    expect(screen.getByText('Settings content')).toBeTruthy();
+    expect(screen.queryByText('No access to settings')).toBeNull();
+    expect(
+      screen
+        .getAllByRole('link')
+        .some((link) => link.getAttribute('href') === '/settings/channels')
+    ).toBe(true);
+  });
+
+  it('shows no access to Channels for a Viewer with only settings:read', () => {
+    mockHasPermission = (resource, action) =>
+      resource === 'settings' && action === 'read';
+
+    renderLayout();
+
+    expect(screen.getByText('No access to settings')).toBeTruthy();
+    expect(screen.queryByText('Settings content')).toBeNull();
+  });
+
+  it('shows no access to AI for a role that can manage AI config but not read settings', () => {
+    mockPathname = '/settings/ai/llm-providers';
+    mockHasPermission = (resource, action) =>
+      resource === 'ai-config' && action === 'manage';
+
+    renderLayout();
+
+    expect(screen.getByText('No access to settings')).toBeTruthy();
+    expect(screen.queryByText('Settings content')).toBeNull();
+  });
+});
+
+describe('SettingsLayout role-only deep-link denial', () => {
+  const viewerRoutes = [
+    '/settings/ai/llm-providers',
+    '/settings/shortlinks',
+    '/settings/content/ai-media',
+    '/settings/webhooks',
+    '/settings/autopost',
+    '/settings/templates',
+    '/settings/developers',
+  ];
+
+  it.each(viewerRoutes)('opens %s for a Viewer with every read grant', (route) => {
+    mockPathname = route;
+    mockHasPermission = (_resource, action) => action === 'read';
+
+    renderLayout();
+
+    expect(screen.getByText('Settings content')).toBeTruthy();
+    expect(screen.queryByText('No access to settings')).toBeNull();
+  });
+
+  it('lets the page-level tier gate handle /settings/webhooks without the tier', () => {
+    mockPathname = '/settings/webhooks';
+    mockUserTier = { team_members: 5, campaigns: true, api: true };
+    mockHasPermission = () => true;
+
+    renderLayout();
+
+    expect(screen.getByText('Settings content')).toBeTruthy();
+    expect(screen.queryByText('No access to settings')).toBeNull();
   });
 });

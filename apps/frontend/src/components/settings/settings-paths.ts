@@ -25,4 +25,6 @@ export const LEGACY_TAB_TO_PATH: Record<string, string> = {
   signatures: '/settings/content/signatures',
 };
 
-export const SETTINGS_DEFAULT_PATH = '/settings/channels';
+// The landing page lists only the sections the role can open, so a denied
+// section's SettingsGate can safely bounce here (Channels is not universal).
+export const SETTINGS_DEFAULT_PATH = '/settings';
