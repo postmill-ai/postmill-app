@@ -203,7 +203,7 @@ describe('CommsInboundService', () => {
       expect(gate.getPending).not.toHaveBeenCalled();
       expect(links.setExternalChannelId).not.toHaveBeenCalled();
       expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ text: expect.stringContaining('disabled') }),
+        expect.objectContaining({ text: expect.stringContaining('no longer active') }),
       );
     });
   });

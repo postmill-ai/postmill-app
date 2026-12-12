@@ -55,7 +55,7 @@ const ERROR_REPLY =
 // Membership can be revoked after a link was claimed. The link row outlives
 // the membership, so every agent turn re-checks it instead of trusting the
 // row's agentChatEnabled flag.
-const ACCESS_REVOKED_REPLY =
+export const ACCESS_REVOKED_REPLY =
   'Your access to this workspace is no longer active. Ask an admin to restore your membership.';
 
 /**
