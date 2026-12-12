@@ -1,11 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import dns from 'node:dns/promises';
 import { isAllowedPrivateIp, isBlockedIp, isSafePublicHttpsUrl } from './webhook.url.validator';
+
+vi.mock('node:dns/promises', () => ({ default: { lookup: vi.fn() } }));
 
 describe('SSRF IP blocking', () => {
   const original = process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
 
   beforeEach(() => {
     delete process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+    vi.mocked(dns.lookup).mockReset();
   });
 
   afterEach(() => {
@@ -27,6 +31,67 @@ describe('SSRF IP blocking', () => {
   it('allows ordinary public IPs', () => {
     expect(isBlockedIp('1.1.1.1')).toBe(false);
     expect(isBlockedIp('8.8.8.8')).toBe(false);
+  });
+
+  it('blocks IPv4-mapped IPv6 addresses in dotted and hexadecimal spellings', () => {
+    expect(isBlockedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isBlockedIp('::ffff:7f00:1')).toBe(true);
+    expect(isBlockedIp('::ffff:10.1.2.3')).toBe(true);
+    expect(isBlockedIp('::ffff:a01:203')).toBe(true);
+    expect(isBlockedIp('::ffff:169.254.169.254')).toBe(true);
+    expect(isBlockedIp('::ffff:a9fe:a9fe')).toBe(true);
+    expect(isBlockedIp('::ffff:192.168.1.1')).toBe(true);
+    expect(isBlockedIp('::ffff:c0a8:101')).toBe(true);
+    expect(isBlockedIp('0:0:0:0:0:ffff:7f00:1')).toBe(true);
+    expect(isBlockedIp('::ffff:8.8.8.8')).toBe(false);
+    expect(isBlockedIp('::ffff:808:808')).toBe(false);
+  });
+
+  it('blocks non-canonical spellings of blocked IPv6 ranges', () => {
+    expect(isBlockedIp('0:0:0:0:0:0:0:1')).toBe(true);
+    expect(isBlockedIp('fe80:0:0:0:0:0:0:1')).toBe(true);
+    expect(isBlockedIp('fd00:0:0:0:0:0:0:1')).toBe(true);
+  });
+
+  it('rejects URL spellings that normalize to blocked IPv4-mapped IPv6', async () => {
+    await expect(
+      isSafePublicHttpsUrl('https://[::ffff:127.0.0.1]/secret.mp4')
+    ).resolves.toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[::ffff:7f00:1]/secret.mp4')
+    ).resolves.toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[0:0:0:0:0:ffff:7f00:1]/secret.mp4')
+    ).resolves.toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[::ffff:8.8.8.8]/secret.mp4')
+    ).resolves.toBe(true);
+  });
+
+  it('rejects DNS results that are blocked IPv4-mapped IPv6 addresses', async () => {
+    vi.mocked(dns.lookup).mockResolvedValueOnce([
+      { address: '::ffff:7f00:1', family: 6 },
+    ] as any);
+    await expect(
+      isSafePublicHttpsUrl('https://media.example/secret.mp4')
+    ).resolves.toBe(false);
+
+    vi.mocked(dns.lookup).mockResolvedValueOnce([
+      { address: '::ffff:808:808', family: 6 },
+    ] as any);
+    await expect(
+      isSafePublicHttpsUrl('https://media.example/secret.mp4')
+    ).resolves.toBe(true);
+  });
+
+  it('blocks NAT64 well-known-prefix addresses that embed a blocked IPv4', async () => {
+    expect(isBlockedIp('64:ff9b::7f00:1')).toBe(true);
+    expect(isBlockedIp('64:ff9b::10.0.0.1')).toBe(true);
+    expect(isBlockedIp('64:FF9B:0:0:0:0:A9FE:A9FE')).toBe(true);
+    expect(isBlockedIp('64:ff9b::808:808')).toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[64:ff9b::127.0.0.1]/secret.mp4')
+    ).resolves.toBe(false);
   });
 
   it('does not allowlist anything when env is unset', () => {
@@ -51,6 +116,8 @@ describe('SSRF IP blocking', () => {
   it('matches an allowlisted IPv4 CIDR via its IPv4-mapped IPv6 form', () => {
     process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '10.0.0.0/8';
     expect(isBlockedIp('::ffff:10.0.0.5')).toBe(false);
+    expect(isBlockedIp('::ffff:a00:5')).toBe(false);
+    expect(isBlockedIp('::ffff:ac10:1')).toBe(true);
   });
 
   it('supports IPv6 CIDRs', () => {
