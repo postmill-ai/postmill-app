@@ -5,7 +5,10 @@ import {
   cookieName,
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
-import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import {
+  getLanguageDirection,
+  normalizeSupportedLanguage,
+} from '@postmill-ai/helpers/translation/languages';
 import i18next from 'i18next';
 import { FC, useEffect } from 'react';
 
@@ -21,9 +24,7 @@ export const ChangeDir: FC = () => {
     fallbackLng;
 
   useEffect(() => {
-    const rtlLanguages = ['ar'];
-    const dir = rtlLanguages.includes(language) ? 'rtl' : 'ltr';
-    document.documentElement.setAttribute('dir', dir);
+    document.documentElement.setAttribute('dir', getLanguageDirection(language));
     document.documentElement.setAttribute('lang', language);
   }, [language]);
 
