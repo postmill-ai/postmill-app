@@ -1,9 +1,55 @@
 import { Agent } from 'undici';
 import dns from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import net from 'node:net';
 import { isBlockedIp } from './webhook.url.validator';
 
 export type SafeFetchIpFamily = 4 | 6;
+
+/**
+ * DNS-pinned lookup shared by `ssrfSafeDispatcher` and non-undici clients (the
+ * AWS S3 SDK's Node https.Agent). Every literal/resolved IP is checked with
+ * `isBlockedIp` and the socket connects to that same set, so a hostname cannot
+ * rebind between validation and connection.
+ */
+export function createSsrfSafeLookup(
+  ipFamily?: SafeFetchIpFamily,
+): LookupFunction {
+  return (hostname, options, callback) => {
+    if (net.isIP(hostname)) {
+      const family = net.isIP(hostname);
+      if (isBlockedIp(hostname)) {
+        return callback(new Error('Blocked IP'), '', 0);
+      }
+      return options && (options as any).all
+        ? callback(null, [{ address: hostname, family }] as any, family)
+        : callback(null, hostname, family);
+    }
+
+    dns.lookup(
+      hostname,
+      { ...options, ...(ipFamily ? { family: ipFamily } : {}) },
+      (err, address: any, family: any) => {
+        if (err) return callback(err, '', 0);
+        if (Array.isArray(address)) {
+          for (const entry of address) {
+            if (isBlockedIp(entry.address)) {
+              return callback(new Error('Blocked IP'), '', 0);
+            }
+          }
+          return callback(null, address as any, 0);
+        }
+        if (isBlockedIp(address)) {
+          return callback(new Error('Blocked IP'), '', 0);
+        }
+        callback(null, address, family);
+      },
+    );
+  };
+}
+
+/** Default (unpinned-family) lookup used by the shared dispatcher. */
+export const ssrfSafeLookup: LookupFunction = createSsrfSafeLookup();
 
 function createSsrfSafeDispatcher(ipFamily?: SafeFetchIpFamily): Agent {
   // Pins DNS resolution: every resolved IP is checked with `isBlockedIp` and
@@ -15,37 +61,10 @@ function createSsrfSafeDispatcher(ipFamily?: SafeFetchIpFamily): Agent {
     connect: {
       timeout: 10_000,
       autoSelectFamily: true,
-      lookup(hostname, options, callback) {
-        if (net.isIP(hostname)) {
-          const family = net.isIP(hostname);
-          if (isBlockedIp(hostname)) {
-            return callback(new Error('Blocked IP'), '', 0);
-          }
-          return options && (options as any).all
-            ? callback(null, [{ address: hostname, family }] as any, family)
-            : callback(null, hostname, family);
-        }
-
-        dns.lookup(
-          hostname,
-          { ...options, ...(ipFamily ? { family: ipFamily } : {}) },
-          (err, address: any, family: any) => {
-            if (err) return callback(err, '', 0);
-            if (Array.isArray(address)) {
-              for (const entry of address) {
-                if (isBlockedIp(entry.address)) {
-                  return callback(new Error('Blocked IP'), '', 0);
-                }
-              }
-              return callback(null, address as any, 0);
-            }
-            if (isBlockedIp(address)) {
-              return callback(new Error('Blocked IP'), '', 0);
-            }
-            callback(null, address, family);
-          },
-        );
-      },
+      lookup:
+        ipFamily === undefined
+          ? ssrfSafeLookup
+          : createSsrfSafeLookup(ipFamily),
     },
   });
 }

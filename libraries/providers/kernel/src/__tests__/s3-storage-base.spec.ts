@@ -58,8 +58,24 @@ describe('S3StorageBase', () => {
     bucket = 'bucket',
     endpoint?: string,
     publicUrl?: string,
+    ssrfSafeLookup?: any,
   ) =>
-    new S3StorageBase(logger, fetchStub, 'S3', region, creds, bucket, endpoint, publicUrl);
+    new S3StorageBase(
+      logger,
+      fetchStub,
+      'S3',
+      region,
+      creds,
+      bucket,
+      endpoint,
+      publicUrl,
+      ssrfSafeLookup,
+    );
+
+  const safeLookup = ((hostname: string, _options: any, callback: any) => {
+    if (hostname === '127.0.0.1') return callback(new Error('Blocked IP'), '', 0);
+    callback(null, '93.184.215.14', 4);
+  }) as any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -177,6 +193,31 @@ describe('S3StorageBase', () => {
       s3ClientConfigs.length = 0;
       make('us-east-1', 'bucket');
       expect(s3ClientConfigs[0].forcePathStyle).toBe(false);
+    });
+
+    it('routes SDK requests through the injected DNS-pinned SSRF lookup', async () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com', undefined, safeLookup);
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.httpsAgent.options.lookup).toBe(safeLookup);
+      expect((await config.httpAgentProvider()).options.lookup).toBe(safeLookup);
+    });
+
+    it('rejects a blocked literal-IP endpoint before issuing an SDK request', () => {
+      s3ClientConfigs.length = 0;
+      expect(() =>
+        make('us-east-1', 'bucket', 'https://127.0.0.1:9000', undefined, safeLookup),
+      ).toThrow('blocked address');
+      expect(s3ClientConfigs).toHaveLength(0);
+    });
+
+    it('leaves the SDK transport untouched without an injected lookup (platform/tests)', () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com');
+      expect(s3ClientConfigs[0].requestHandler).toBeUndefined();
     });
   });
 

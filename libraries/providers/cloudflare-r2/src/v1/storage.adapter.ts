@@ -20,6 +20,7 @@ import {
   ProviderModule,
   ProviderRuntimeContext,
   SafeFetchPort,
+  SsrfSafeLookup,
   StorageCapability,
   StorageFileEntry,
   CredentialField,
@@ -29,6 +30,7 @@ import {
   fromFile,
   DetectedFileType,
   detectTextDocument,
+  ssrfSafeS3RequestOptions,
   storedArtifactFile,
   UploadValidationError,
 } from '@postmill-ai/provider-kernel';
@@ -106,6 +108,7 @@ export class R2Storage implements StorageCapability {
     private bucket: string,
     private endpoint?: string,
     private publicUrl?: string,
+    ssrfSafeLookup?: SsrfSafeLookup,
   ) {
     this.client = new S3Client({
       region: 'auto',
@@ -115,6 +118,9 @@ export class R2Storage implements StorageCapability {
         secretAccessKey: credentials.secretAccessKey,
       },
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      ...(ssrfSafeLookup
+        ? ssrfSafeS3RequestOptions(endpoint, ssrfSafeLookup)
+        : {}),
     });
   }
 
@@ -522,6 +528,7 @@ class CloudflareR2StorageCapability implements StorageCapability {
         extras.bucket,
         extras.endpoint || undefined,
         extras.publicUrl || undefined,
+        this.ctx.ssrfSafeLookup,
       );
     }
     return this.adapter;
