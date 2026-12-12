@@ -197,7 +197,7 @@ async function start() {
   const port = process.env.PORT || 3000;
 
   // Fail-fast config validation BEFORE accepting traffic (A1). In production (or when
-  // CONFIG_CHECK_STRICT is set) a fatal-missing secret exits non-zero before listen.
+  // CONFIG_CHECK_STRICT is true or 1) a fatal-missing secret exits non-zero before listen.
   checkConfiguration();
 
   // Multi-replica websocket hazard (A4): the collaboration gateway holds a live Y.Doc
@@ -265,7 +265,7 @@ function checkConfiguration() {
   checker.check();
 
   // Fail-fast (A1): refuse to boot on a fatal-missing secret in production, or anywhere
-  // CONFIG_CHECK_STRICT is set. NOT_SECURED never bypasses the exit, so a stray
+  // CONFIG_CHECK_STRICT is true or 1. NOT_SECURED never bypasses the exit, so a stray
   // production NOT_SECURED cannot make a broken deployment listen.
   if (checker.hasFatalIssues()) {
     const failFast = shouldFailFastOnFatalConfiguration(process.env);
