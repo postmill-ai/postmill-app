@@ -141,6 +141,12 @@ interface AddMediaToTimelineOptions {
   durationMs?: number;
   sticker?: boolean;
   at?: { x: number; y: number };
+  /**
+   * Checked after async metadata probing and before the clip is inserted.
+   * A render can finish after the user switched designs; returning false makes
+   * the landing a no-op so the artifact never leaks into another document.
+   */
+  isStillValid?: () => boolean;
 }
 
 export const timelineMediaTypeForPick = (
@@ -233,7 +239,7 @@ export function probeVideoMetadata(
     let resolved = false;
     let succeeded = false;
     const probe = document.createElement('video');
-    const timeout = window.setTimeout(() => fail(), 5000);
+    const timeout = globalThis.setTimeout(() => fail(), 5000);
     const readMetadata = (): VideoMetadata => ({
       durationMs: Math.max(1000, Math.round((probe.duration || 10) * 1000)),
       width: probe.videoWidth || undefined,
@@ -242,7 +248,7 @@ export function probeVideoMetadata(
     const fail = () => {
       if (resolved || succeeded) return;
       resolved = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       resolve({ durationMs: 10000, probeFailed: true });
     };
 
@@ -250,7 +256,7 @@ export function probeVideoMetadata(
     probe.onloadedmetadata = () => {
       if (succeeded) return;
       succeeded = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       const metadata = readMetadata();
       if (resolved) onLateSuccess?.(metadata);
       else {
@@ -272,14 +278,14 @@ export function probeAudioMetadata(
     let resolved = false;
     let succeeded = false;
     const probe = document.createElement('audio');
-    const timeout = window.setTimeout(() => fail(), 5000);
+    const timeout = globalThis.setTimeout(() => fail(), 5000);
     const readMetadata = (): VideoMetadata => ({
       durationMs: Math.max(1000, Math.round((probe.duration || 10) * 1000)),
     });
     const fail = () => {
       if (resolved || succeeded) return;
       resolved = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       resolve({ durationMs: 10000, probeFailed: true });
     };
 
@@ -287,7 +293,7 @@ export function probeAudioMetadata(
     probe.onloadedmetadata = () => {
       if (succeeded) return;
       succeeded = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       const metadata = readMetadata();
       if (resolved) onLateSuccess?.(metadata);
       else {
@@ -653,6 +659,7 @@ export function addMediaToTimeline(
     let landedClipId: string | undefined;
 
     const correctLateMetadata = (metadata: VideoMetadata) => {
+      if (options.isStillValid && !options.isStillValid()) return;
       if (!landedSnapshot || !landedTrackId || !landedClipId) return;
       const cur = store.getState();
       const curVo = cur.doc.outputs[out] as VideoOutput | undefined;
@@ -698,6 +705,10 @@ export function addMediaToTimeline(
           : probeVideoMetadata(url, correctLateMetadata);
 
     probe.then(({ durationMs: probedDurationMs, width: probedWidth, height: probedHeight, probeFailed }) => {
+      if (options.isStillValid && !options.isStillValid()) {
+        resolve(null);
+        return;
+      }
       const durationMs = knownDurationMs ?? probedDurationMs;
       const natW = hasKnownDimensions ? knownWidth : probedWidth;
       const natH = hasKnownDimensions ? knownHeight : probedHeight;

@@ -24,7 +24,18 @@ import {
 } from './segment-regenerate';
 import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
+import {
+  planTimelineReattach,
+  type TimelineDesignTarget,
+  type TimelineJobRow,
+} from './timeline-job-reattach';
 import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import {
+  beginClipMediaOperation,
+  clipAt,
+  clipMediaOperationIsLatest,
+  clipMediaSourceMatches,
+} from './clip-media';
 import { postTextToSpeech } from './text-to-speech';
 import { readErrorMessage } from './read-error-message';
 import { clipEdgeUpdate, planTrackDrop, resolveClipPlacement } from './clip-geometry';
@@ -124,19 +135,6 @@ const TRACK_COLORS: Record<VideoTrack['type'], string> = {
   caption: '#22C55E',
   audio: '#DC2626',
   sticker: '#9333EA',
-};
-
-// Media-job operation → timeline clip type, for the mount-time re-attach of
-// in-flight generations (see the reattachRef effect below). Image / stt /
-// design-export jobs are skipped — they don't land as timeline clips here.
-const TIMELINE_JOB_TYPE: Record<string, 'video' | 'audio'> = {
-  video: 'video',
-  avatar: 'video',
-  slide: 'video',
-  caption: 'video',
-  'video-bg': 'video',
-  'video-upscale': 'video',
-  audio: 'audio',
 };
 
 const formatTime = (ms: number): string => {
@@ -866,6 +864,7 @@ interface AiVideoDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
   selectedImageSrc?: string;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -879,7 +878,7 @@ interface AiVideoDialogProps {
   onCharacterReferencesChange?: (references: CharacterReference[]) => void;
 }
 
-export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult, onGenerateVoiceover, outputWidth, outputHeight, initialCharacterReferences = [], onCharacterReferencesChange }) => {
+export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selectedImageSrc, designId, onResult, onGenerateVoiceover, outputWidth, outputHeight, initialCharacterReferences = [], onCharacterReferencesChange }) => {
   const t = useT();
   const modals = useModals();
   const [prompt, setPrompt] = useState('');
@@ -936,6 +935,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         body: JSON.stringify({
           prompt,
           imageUrl: useImage ? selectedImageSrc : undefined,
+          ...(designId ? { designId } : {}),
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('video_generation_failed', 'Video generation failed')));
@@ -947,7 +947,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, voiceoverReady, useImage, selectedImageSrc, onResult, addVoiceover, toaster, modals, t]);
+  }, [fetch, prompt, voiceoverReady, useImage, selectedImageSrc, designId, onResult, addVoiceover, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -966,7 +966,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         placeholder={t('describe_the_video_you_want_to_generate', 'Describe the video you want to generate...')}
         className="w-full bg-newBgColor border border-studioBorder rounded-sm p-2 text-[12px] text-textColor placeholder:text-textColor/40 outline-hidden min-h-[80px]"
       />
-      <p className="text-[10px] text-textColor/50">
+      <p className="text-[10px] text-newTableText">
         {t(
           'designer_video_text_baked_hint',
           "Text rendered inside a generated video is baked into the video — it can't be edited as text afterwards."
@@ -1079,6 +1079,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
 interface MusicDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -1087,7 +1088,7 @@ interface MusicDialogProps {
   ) => Promise<number | false>;
 }
 
-export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) => {
+export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, designId, onResult }) => {
   const t = useT();
   const modals = useModals();
   const [prompt, setPrompt] = useState('');
@@ -1107,7 +1108,7 @@ export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) 
       const res = await fetch('/media/generate-music', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, ...(designId ? { designId } : {}) }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('music_generation_failed', 'Music generation failed')));
       const data = await res.json();
@@ -1117,7 +1118,7 @@ export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) 
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, onResult, toaster, modals, t]);
+  }, [fetch, prompt, designId, onResult, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -1170,6 +1171,7 @@ interface AvatarDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
   selectedImageSrc?: string;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -1178,7 +1180,7 @@ interface AvatarDialogProps {
   ) => Promise<number | false>;
 }
 
-export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult }) => {
+export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, designId, onResult }) => {
   const t = useT();
   const modals = useModals();
   const [script, setScript] = useState('');
@@ -1204,7 +1206,7 @@ export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedIm
       const res = await fetch('/media/generate-avatar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ script, imageUrl }),
+        body: JSON.stringify({ script, imageUrl, ...(designId ? { designId } : {}) }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('avatar_generation_failed', 'Avatar generation failed')));
       const data = await res.json();
@@ -1214,7 +1216,7 @@ export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedIm
     } finally {
       setLoading(false);
     }
-  }, [fetch, script, imageUrl, onResult, toaster, modals, t]);
+  }, [fetch, script, imageUrl, designId, onResult, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -1298,11 +1300,12 @@ interface SlideshowDialogProps {
   ) => Promise<number | false>;
   // Current video output's canvas — drives the generated frames' aspect and
   // the server-side per-slide normalization. Absent = legacy server behavior.
+  designId?: string | null;
   outputWidth?: number;
   outputHeight?: number;
 }
 
-export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onResult, outputWidth, outputHeight }) => {
+export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, designId, onResult, outputWidth, outputHeight }) => {
   const t = useT();
   const modals = useModals();
   const [prompt, setPrompt] = useState('');
@@ -1333,6 +1336,7 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
         body: JSON.stringify({
           prompt,
           imageUrls: imageUrls.length ? imageUrls : undefined,
+          ...(designId ? { designId } : {}),
           fitMode,
           ...(hasCanvas
             ? {
@@ -1351,7 +1355,7 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, imageUrls, fitMode, hasCanvas, outputWidth, outputHeight, onResult, toaster, modals, t]);
+  }, [fetch, prompt, imageUrls, designId, fitMode, hasCanvas, outputWidth, outputHeight, onResult, toaster, modals, t]);
 
   return (
     <div className="flex flex-col gap-3 min-w-[280px]">
@@ -1481,6 +1485,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const videoAvatarAvailable = toolAvailable('video-avatar');
   const imageSlideAvailable = toolAvailable('image-slide');
   const doc = store((s) => s.doc);
+  const currentDesignId = store((s) => s.designId);
   const currentOutput = store((s) => s.currentOutput);
   // No root playheadMs subscription: the preview engine ticks per rAF, and a
   // subscription here reconciled the whole timeline at 60fps. The playhead is
@@ -2404,7 +2409,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
               endMs: m.origEnd,
             });
           }
-          state.pushHistory();
+          state.pushHistory('move_clip');
           toaster.show(
             translate('no_room_on_track_clip_overlaps', 'No room on that track — clip overlaps'),
             'warning'
@@ -2491,7 +2496,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           }
         }
       }
-      state.pushHistory();
+      state.pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
 
     // A lost pointerup (pointercancel, lost capture, or window blur) ends the
@@ -2502,7 +2507,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       setDragging(null);
       setDragOverTrackId(null);
       setDragOverNewTrack(false);
-      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory();
+      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
     const handlePointerCancel = (e: PointerEvent) => handleCancel(e.pointerId);
     const handleBlur = () => handleCancel();
@@ -2528,7 +2533,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     setDragOverTrackId(null);
     setDragOverNewTrack(false);
     if (dragMovedRef.current) {
-      store.getState().pushHistory();
+      store.getState().pushHistory('edit_clip_timing');
       dragMovedRef.current = false;
     }
   }, [currentOutput, isVideo, store]);
@@ -3393,6 +3398,18 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     fileId?: string,
     details?: Pick<CompactStudioResult, 'fileType' | 'metadata'>
   ) => {
+    // Capture the design that initiated this job. A long render can outlive a
+    // design switch, and the landing callback must never write A's artifact
+    // into B. `designSession` distinguishes reloads/switches even when the id
+    // is still null (an unsaved design that autosaves mid-render keeps the
+    // same session and is allowed to land).
+    const originDesignId = store.getState().designId;
+    const originDesignSession = store.getState().designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
     // Generated clips land at the playhead. Seek/select the result so it is
     // visibly on the canvas instead of looking like nothing happened.
     const landAndReveal = async (
@@ -3401,6 +3418,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       fileType?: string | null,
       metadata?: CompactStudioResult['metadata']
     ): Promise<number | false> => {
+      if (!stillSameDesign()) return false;
       // A legacy or provider-specific video-operation job can complete with an
       // image artifact — land it as an image clip, not a video clip that can't
       // decode. addImageClipToTimeline places at the playhead and selects the
@@ -3429,6 +3447,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         width: metadata?.dimensions?.width,
         height: metadata?.dimensions?.height,
         durationMs: metadata?.durationMs,
+        isStillValid: stillSameDesign,
       });
       if (landed?.probeFailed) {
         toaster.show(
@@ -3492,34 +3511,125 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     return landAndReveal(outcome.url, outcome.fileId ?? undefined, outcome.fileType, outcome.metadata);
   }, [fetch, store, toaster, translate]);
 
+  // Resume a target-based transform (upscale / background removal /
+  // video-to-video / segment regenerate) into the clip it originally belonged
+  // to. This never inserts: a missing target means the job is ignored.
+  const resumeTargetJob = useCallback(async (
+    jobId: string,
+    target: TimelineDesignTarget,
+  ) => {
+    const originDesignId = store.getState().designId;
+    const originDesignSession = store.getState().designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
+    // A resumed transform must not overwrite media the user replaced after the
+    // reload, nor an older job landing after a newer one on the same clip. Use
+    // the same operation/source guards as the live transform path.
+    const before = clipAt(store, target);
+    if (!before?.src) return;
+    const operation = beginClipMediaOperation(store, target);
+    const resultIsCurrent = () =>
+      stillSameDesign() &&
+      clipMediaOperationIsLatest(store, target, operation) &&
+      clipMediaSourceMatches(before, clipAt(store, target));
+    let outcome: JobPollOutcome;
+    try {
+      outcome = await pollMediaJobArtifact({
+        jobId,
+        fetch,
+        isMounted: () => mountedRef.current,
+        messages: {
+          checkFailed: translate('failed_to_check_job_status', 'Failed to check job status'),
+          noArtifact: translate('job_completed_but_no_artifact', 'Job completed but no artifact'),
+          generationFailed: translate('generation_failed', 'Generation failed'),
+        },
+      });
+    } catch (e) {
+      if (mountedRef.current && stillSameDesign()) {
+        toaster.show((e as Error).message, 'warning');
+      }
+      return;
+    }
+    if (outcome.kind !== 'completed' || !mountedRef.current || !resultIsCurrent()) {
+      return;
+    }
+    const current = store.getState();
+    const output = current.doc.outputs[target.outputIndex] as VideoOutput | undefined;
+    const clip = output?.tracks
+      .find((track) => track.id === target.trackId)
+      ?.clips.find((candidate) => candidate.id === target.clipId);
+    if (!clip) return;
+
+    let endMs: number | undefined;
+    if (target.kind === 'segment') {
+      const { durationMs } = await probeVideoMetadata(outcome.url);
+      // The probe is async — re-check the design and the clip's source before
+      // touching the store.
+      if (!mountedRef.current || !resultIsCurrent()) return;
+      endMs = clip.startMs + durationMs;
+      if (endMs > (output?.durationMs ?? 0)) {
+        current.setVideoDuration(target.outputIndex, endMs);
+      }
+    }
+    const updated = current.updateClipSilent(
+      target.outputIndex,
+      target.trackId,
+      target.clipId,
+      {
+        src: outcome.url,
+        fileId: undefined,
+        ...(endMs !== undefined ? { trimInMs: 0, endMs } : {}),
+      }
+    );
+    if (updated) current.pushHistory();
+  }, [fetch, store, toaster, translate]);
+
   // In-flight generations used to be lost on a designer remount: the server
   // lifecycle finished them (the artifact surfaced in Files later) but the
   // timeline never re-attached its poll loop, so the user only saw the error
-  // toast. On mount, adopt the org's still-running video/audio jobs and drive
-  // each through the same landOrPoll path a fresh generate uses.
-  const reattachRef = useRef(false);
+  // toast. On mount (and on design switch), adopt only the still-running jobs
+  // owned by THIS design: inserts land at the playhead, target transforms
+  // resume into their original clip. Org-scoped jobs without a design id are
+  // deliberately ignored.
+  const reattachedDesignRef = useRef<string | null>(null);
   useEffect(() => {
-    if (reattachRef.current || !isVideo) return;
-    reattachRef.current = true;
+    if (!isVideo || !currentDesignId) return;
+    if (reattachedDesignRef.current === currentDesignId) return;
+    reattachedDesignRef.current = currentDesignId;
     (async () => {
-      let jobs: Array<{ id: string; operation: string; status: string }>;
-      try {
-        const res = await fetch('/dashboard/media-jobs');
-        if (!res.ok) return;
+      const load = async (status: 'pending' | 'processing'): Promise<TimelineJobRow[]> => {
+        const res = await fetch(
+          `/dashboard/media-jobs?designId=${encodeURIComponent(currentDesignId)}&status=${status}&limit=100`
+        );
+        if (!res.ok) return [];
         const data = await res.json();
-        jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+        return Array.isArray(data?.jobs) ? (data.jobs as TimelineJobRow[]) : [];
+      };
+      let jobs: TimelineJobRow[];
+      try {
+        const [pending, processing] = await Promise.all([
+          load('pending'),
+          load('processing'),
+        ]);
+        jobs = [...pending, ...processing];
       } catch {
         return;
       }
       if (!mountedRef.current) return;
-      for (const job of jobs) {
-        if (job.status !== 'pending' && job.status !== 'processing') continue;
-        const type = TIMELINE_JOB_TYPE[job.operation];
-        if (!type) continue;
-        void landOrPoll(type, job.id);
+      // The user may have switched designs while the list was loading.
+      if (store.getState().designId !== currentDesignId) return;
+      for (const plan of planTimelineReattach(jobs, currentDesignId)) {
+        if (plan.mode === 'insert') {
+          void landOrPoll(plan.type, plan.jobId);
+        } else {
+          void resumeTargetJob(plan.jobId, plan.target);
+        }
       }
     })();
-  }, [isVideo, fetch, landOrPoll]);
+  }, [isVideo, currentDesignId, fetch, store, landOrPoll, resumeTargetJob]);
 
   const runClipTransform = useCallback(async (
     endpoint: string,
@@ -3561,6 +3671,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     prompt: string
   ) => {
     const state = store.getState();
+    const originDesignId = state.designId;
+    const originDesignSession = state.designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
     const vo = state.doc.outputs[menu.outputIndex] as VideoOutput;
     const track = vo.tracks.find((t) => t.id === menu.trackId);
     const clip = track?.clips.find((c) => c.id === menu.clipId);
@@ -3601,6 +3718,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     }
 
     const finish = async (artifactUrl: string) => {
+      if (!stillSameDesign()) return;
       // Whole-clip window: identical to the existing whole-clip transform (src
       // swap only, timing untouched).
       if (wholeClip) {
@@ -3619,7 +3737,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       const middle = curVo.tracks
         .find((t) => t.id === menu.trackId)
         ?.clips.find((c) => c.id === targetClipId);
-      if (!middle || !mountedRef.current) return;
+      if (!middle || !mountedRef.current || !stillSameDesign()) return;
       const endMs = middle.startMs + durationMs;
       if (endMs > curVo.durationMs) {
         cur.setVideoDuration(menu.outputIndex, endMs);
@@ -3638,11 +3756,22 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(
-            wholeClip
+          body: JSON.stringify({
+            ...(wholeClip
               ? { videoUrl: clip.src, prompt }
-              : { videoUrl: clip.src, prompt, trimStartMs: trim.trimStartMs, trimEndMs: trim.trimEndMs }
-          ),
+              : { videoUrl: clip.src, prompt, trimStartMs: trim.trimStartMs, trimEndMs: trim.trimEndMs }),
+            ...(state.designId
+              ? {
+                  designId: state.designId,
+                  designTarget: {
+                    kind: wholeClip ? 'clip' : 'segment',
+                    outputIndex: menu.outputIndex,
+                    trackId: menu.trackId,
+                    clipId: targetClipId,
+                  },
+                }
+              : {}),
+          }),
         }
       );
       if (!res.ok) throw new Error(translate('transform_failed', 'Transform failed'));
@@ -3707,6 +3836,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fetch={fetch}
           toaster={toaster}
           selectedImageSrc={selectedImageSrc}
+          designId={currentDesignId}
           onResult={landOrPoll}
           onGenerateVoiceover={generateVoiceover}
           outputWidth={vo?.width}
@@ -3716,7 +3846,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         />
       ),
     });
-  }, [modals, store, fetch, toaster, selectedImageSrc, landOrPoll, generateVoiceover, translate, vo?.width, vo?.height]);
+  }, [modals, store, fetch, toaster, selectedImageSrc, currentDesignId, landOrPoll, generateVoiceover, translate, vo?.width, vo?.height]);
 
   const handleGenerateMusic = useCallback(() => {
     modals.openModal({
@@ -3725,11 +3855,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         <MusicDialog
           fetch={fetch}
           toaster={toaster}
+          designId={currentDesignId}
           onResult={landOrPoll}
         />
       ),
     });
-  }, [modals, fetch, toaster, landOrPoll, translate]);
+  }, [modals, fetch, toaster, currentDesignId, landOrPoll, translate]);
 
   const handleGenerateAvatar = useCallback(() => {
     modals.openModal({
@@ -3739,11 +3870,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fetch={fetch}
           toaster={toaster}
           selectedImageSrc={selectedImageSrc}
+          designId={currentDesignId}
           onResult={landOrPoll}
         />
       ),
     });
-  }, [modals, fetch, toaster, selectedImageSrc, landOrPoll, translate]);
+  }, [modals, fetch, toaster, selectedImageSrc, currentDesignId, landOrPoll, translate]);
 
   const handleGenerateSlideshow = useCallback(() => {
     modals.openModal({
@@ -3752,13 +3884,14 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         <SlideshowDialog
           fetch={fetch}
           toaster={toaster}
+          designId={currentDesignId}
           onResult={landOrPoll}
           outputWidth={vo?.width}
           outputHeight={vo?.height}
         />
       ),
     });
-  }, [modals, fetch, toaster, landOrPoll, translate, vo?.width, vo?.height]);
+  }, [modals, fetch, toaster, currentDesignId, landOrPoll, translate, vo?.width, vo?.height]);
 
   /**
    * Open a dialog the Tools menu asked for.
@@ -3791,6 +3924,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const allTracksCollapsed = vo.tracks.length > 0 && vo.tracks.every(
     (track) => collapsedTrackIdSet.has(track.id)
   );
+  // Keep the transition popover inside the viewport when its handle sits near
+  // the bottom of a tall timeline; the popover grows further once a transition
+  // with duration/direction controls is selected.
+  const transitionPopoverTop = transitionPopover
+    ? Math.min(transitionPopover.y + 8, Math.max(8, window.innerHeight - 320))
+    : 0;
 
   return (
     <div
@@ -4465,11 +4604,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           <div
             role="dialog"
             aria-label={translate('transition', 'Transition')}
-            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px]"
+            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px] overflow-y-auto"
             style={{
               left: transitionPopover.x,
-              top: transitionPopover.y + 8,
+              top: transitionPopoverTop,
               transform: 'translateX(-50%)',
+              maxHeight: `calc(100vh - ${transitionPopoverTop}px - 8px)`,
             }}
           >
             <div className="text-[11px] font-medium text-textColor/60 mb-1.5 px-1">{translate('transition', 'Transition')}</div>

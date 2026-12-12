@@ -3,6 +3,11 @@ import { NotFoundException } from '@nestjs/common';
 import { WatchlistService } from './watchlist.service';
 
 const mockSafeFetch = vi.hoisted(() => vi.fn());
+const integrationManager = {
+  getSocialProviderName: vi.fn((provider: string) =>
+    provider === 'x' ? 'X' : 'Unavailable platform'
+  ),
+};
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: mockSafeFetch,
 }));
@@ -19,7 +24,7 @@ describe('WatchlistService.getSeries (6.3 competitor overlay)', () => {
       setLastError: vi.fn(),
       disableWithError: vi.fn(),
     };
-    service = new WatchlistService(repo as any);
+    service = new WatchlistService(repo as any, integrationManager as any);
   });
 
   it('renders the seeded metric series (oldest-first, YYYY-MM-DD)', async () => {
@@ -35,7 +40,7 @@ describe('WatchlistService.getSeries (6.3 competitor overlay)', () => {
 
     expect(repo.findByIdForOrg).toHaveBeenCalledWith('w1', 'org1');
     expect(repo.getMetricSeries).toHaveBeenCalledWith('w1', 'followers');
-    expect(result).toMatchObject({ id: 'w1', provider: 'x', handle: 'competitor', metric: 'followers' });
+    expect(result).toMatchObject({ id: 'w1', provider: 'x', providerName: 'X', handle: 'competitor', metric: 'followers' });
     expect(result.series).toEqual([
       { date: '2024-01-01', value: 100 },
       { date: '2024-01-02', value: 120 },
@@ -75,7 +80,7 @@ describe('WatchlistService.probeAndRecord public metrics', () => {
       setLastError: vi.fn(),
       disableWithError: vi.fn(),
     };
-    service = new WatchlistService(repo);
+    service = new WatchlistService(repo, integrationManager as any);
   });
 
   const probe = async (provider: string, body: string) => {

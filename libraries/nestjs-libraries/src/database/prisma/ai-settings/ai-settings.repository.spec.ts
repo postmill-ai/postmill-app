@@ -593,6 +593,16 @@ describe('AiSettingsRepository', () => {
       });
     });
 
+    it('filters by design id so a timeline only sees its own jobs', async () => {
+      await repository.getMediaJobs('org1', 100, { designId: 'design-1' });
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org1', designId: 'design-1' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 100,
+      });
+    });
+
     it("matches both spellings of finished when filtering by 'completed'", async () => {
       await repository.getMediaJobs('org1', 10, { status: 'completed' });
 

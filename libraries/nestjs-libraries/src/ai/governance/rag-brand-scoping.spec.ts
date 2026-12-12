@@ -94,6 +94,19 @@ describe('RAG organization and Brand Kit scoping', () => {
     await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ enabled: true, indexedItems: 1 });
   });
 
+  it('counts learned items rather than their stored chunks', async () => {
+    repository.getOrgContentIndexEntries.mockResolvedValue([
+      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'A', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'B', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+      { sourceType: 'post', sourceId: 'source-2', brandProfileId: 'brand-1', chunk: 'C', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+    ]);
+    const service = createService();
+
+    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ indexedItems: 2 });
+    await expect(service.getItems('org-1', { brandProfileId: 'brand-1' })).resolves.toMatchObject({ total: 2 });
+    expect(repository.getOrgContentIndexEntries).toHaveBeenCalledWith('org-1', 'brand-1', false);
+  });
+
   it('keeps identical source ids independent across Brand Kits', async () => {
     repository.getOrgRagEnabled.mockResolvedValue({ ragEnabled: true });
     const service = createService();

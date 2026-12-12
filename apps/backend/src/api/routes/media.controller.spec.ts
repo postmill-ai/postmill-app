@@ -157,6 +157,26 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(res).toEqual({ id: 'job-t2v', status: 'pending' });
     });
 
+    it('generate-video forwards designer timeline ownership to the job', async () => {
+      const { controller, aiDefaults } = build();
+      const designTarget = {
+        kind: 'clip' as const,
+        outputIndex: 0,
+        trackId: 'track-1',
+        clipId: 'clip-1',
+      };
+      await controller.generateVideo(org, {
+        prompt: 'a rocket launch',
+        designId: 'design-1',
+        designTarget,
+      } as any);
+
+      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch', {
+        designId: 'design-1',
+        designTarget,
+      });
+    });
+
     it('generate-video does not pad an image-to-video prompt with output aspect prose', async () => {
       const { controller, aiDefaults } = build();
       const res = await controller.generateVideo(org, {

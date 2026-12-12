@@ -1,6 +1,7 @@
 import { IsArray, IsIn, IsInt, IsOptional, IsString, IsUrl, Max, Min, ValidateIf } from 'class-validator';
+import { TimelineMediaContextDto } from '@postmill-ai/nestjs-libraries/dtos/ai/timeline-media-context.dto';
 
-export class GenerateSlideDto {
+export class GenerateSlideDto extends TimelineMediaContextDto {
   // Optional when imageUrls are supplied — the controller substitutes a
   // default topic so images-only slideshows can be generated.
   @IsOptional()

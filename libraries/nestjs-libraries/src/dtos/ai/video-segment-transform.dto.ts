@@ -1,6 +1,7 @@
 import { IsNotEmpty, IsNumber, IsString, IsUrl, Min } from 'class-validator';
+import { TimelineMediaContextDto } from '@postmill-ai/nestjs-libraries/dtos/ai/timeline-media-context.dto';
 
-export class VideoSegmentTransformDto {
+export class VideoSegmentTransformDto extends TimelineMediaContextDto {
   @IsString()
   @IsUrl()
   videoUrl: string;

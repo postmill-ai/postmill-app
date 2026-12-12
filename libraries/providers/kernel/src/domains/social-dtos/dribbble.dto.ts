@@ -12,7 +12,7 @@ export class DribbbleDto {
   __type?: string;
 
   @IsString()
-  @IsDefined()
+  @IsDefined({ message: 'Title is required' })
   @MinLength(1, {
     message: 'Title is required',
   })

@@ -20,7 +20,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useFormatting } from '@postmill-ai/frontend/components/launches/helpers/use.formatting';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { FirstCommentField } from '@postmill-ai/frontend/components/composer/providers/shared/first-comment.field';
 const RenderRedditComponent: FC<{
   type: string;
@@ -38,7 +38,7 @@ const RenderRedditComponent: FC<{
   switch (type) {
     case 'self':
       return (
-        <SafeContent
+        <SocialTextContent
           className="whitespace-pre-wrap text-[14px]"
           content={firstPost?.content || ''}
         />
@@ -140,7 +140,7 @@ const RedditPreview: FC = (props) => {
                       <div className="text-[14px] font-[600]">
                         {integration?.name}
                       </div>
-                      <SafeContent
+                      <SocialTextContent
                         className="whitespace-pre-wrap"
                         content={p.text}
                       />

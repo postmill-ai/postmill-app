@@ -10,6 +10,7 @@ import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/medi
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
 import { aspectBucketForDimensions, SlideAspect, SlideFitMode } from './slide-aspect';
+import type { TimelineMediaContext } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 import { encodeImageSequenceToMp4 } from './image-sequence-encoder';
 
 function getFfmpegPath(): string {
@@ -44,6 +45,9 @@ export interface SlideGenerationOptions {
   // Defaults to 'cover' when a target canvas is supplied: social canvases
   // almost always want the frame filled, cropping the overflow.
   fitMode?: SlideFitMode;
+  // Designer timeline ownership (optional; absent for direct studio calls).
+  designId?: string;
+  designTarget?: TimelineMediaContext['designTarget'];
 }
 
 @Injectable()
@@ -89,6 +93,8 @@ export class SlideService {
       model: frameDefault.model,
       version: frameDefault.version,
       inputJson: JSON.stringify({ prompt, slideCount: slides.length }),
+      designId: options.designId,
+      designTarget: options.designTarget,
     });
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-slide-'));

@@ -37,7 +37,7 @@ export class GetFilesQueryDto {
   tag?: string;
 
   @IsOptional()
-  @IsIn(['name', 'size', 'type', 'createdAt'])
+  @IsIn(['name', 'size', 'type', 'createdAt', 'lastUsedAt', 'usageCount'])
   sort?: string;
 
   @IsOptional()

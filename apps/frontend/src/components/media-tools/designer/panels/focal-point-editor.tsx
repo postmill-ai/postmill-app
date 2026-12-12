@@ -13,7 +13,9 @@ import { detectFocalPoint } from '../reflow';
 import { trySetPointerCapture } from '../pointer-capture';
 import {
   containPreviewRect,
-  focalPointForSourcePoint,
+  effectiveFocalPoint,
+  focalPatchForPosition,
+  focalPatchForSourcePoint,
   focalThumbnailImageStyle,
   sourcePointForFocalPoint,
   sourcePointForPreviewPointer,
@@ -41,7 +43,6 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   const doc = store((s: any) => s.doc);
   const currentOutput = store((s: any) => s.currentOutput);
   const currentPage = store((s: any) => s.currentPage);
-  const updateElements = store((s: any) => s.updateElements);
   const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const loaded = useLoadedImage(element.src);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -59,9 +60,10 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     return width > 0 && height > 0 ? { width, height } : null;
   }, [loaded, element.naturalWidth, element.naturalHeight]);
 
-  const focalPoint = element.focalPoint || DEFAULT_FOCAL;
+  const focalPoint = source ? effectiveFocalPoint(element, source) : element.focalPoint || DEFAULT_FOCAL;
   const isCover = element.fitMode === 'cover';
-  const interactive = isCover && !element.crop && !!source;
+  const focalEditable = isCover || !element.fitMode || !!element.crop;
+  const interactive = focalEditable && !!source;
 
   useEffect(() => {
     const node = previewRef.current;
@@ -102,19 +104,19 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     () => source ? containPreviewRect(viewport, source) : { x: 0, y: 0, width: 0, height: 0 },
     [viewport, source]
   );
-  const imageRect = element.fitMode === 'fill'
+  const imageRect = element.fitMode === 'fill' && !element.crop
     ? { x: 0, y: 0, width: viewport.width, height: viewport.height }
     : sourceRect;
 
   const cropFrame = useMemo(() => {
-    if (!source || !isCover) return null;
+    if (!source || !focalEditable) return null;
     const crop = computeMediaDraw({
       sourceWidth: source.width,
       sourceHeight: source.height,
       targetWidth: element.width,
       targetHeight: element.height,
       crop: element.crop,
-      fitMode: element.fitMode,
+      fitMode: element.fitMode || 'cover',
       focalPoint: element.focalPoint,
     }).source;
     return {
@@ -123,7 +125,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
       width: (crop.width / source.width) * sourceRect.width,
       height: (crop.height / source.height) * sourceRect.height,
     };
-  }, [source, isCover, element.width, element.height, element.crop, element.fitMode, element.focalPoint, sourceRect]);
+  }, [source, focalEditable, element.width, element.height, element.crop, element.fitMode, element.focalPoint, sourceRect]);
 
   const marker = useMemo(() => {
     if (!source || !cropFrame) return null;
@@ -140,6 +142,35 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     };
   }, [source, cropFrame, element, focalPoint, sourceRect]);
 
+  const applyFocal = useCallback((
+    value: PreviewPoint,
+    options: { sourcePoint?: boolean; targetIds?: string[]; commit?: boolean } = {}
+  ) => {
+    const state = store.getState();
+    const output = state.doc.outputs[state.currentOutput];
+    if (!output || !('children' in output)) return { accepted: false, focalPoint: undefined };
+    const children = pageChildren(output, state.currentPage);
+    let accepted = false;
+    let primaryFocal: PreviewPoint | undefined;
+    for (const id of options.targetIds || ids) {
+      const target = children.find((child) => child.id === id) || (id === element.id ? element : undefined);
+      if (!target || target.type !== 'image') continue;
+      const targetSource = target.id === element.id || target.src === element.src
+        ? source
+        : target.naturalWidth && target.naturalHeight
+          ? { width: target.naturalWidth, height: target.naturalHeight }
+          : null;
+      if (!targetSource) continue;
+      const patch = options.sourcePoint
+        ? focalPatchForSourcePoint(value, targetSource, target)
+        : focalPatchForPosition(value, targetSource, target);
+      accepted = updateElementsSilent([target.id], patch) || accepted;
+      if (target.id === element.id) primaryFocal = patch.focalPoint;
+    }
+    if (accepted && options.commit !== false) store.getState().pushHistory();
+    return { accepted, focalPoint: primaryFocal };
+  }, [store, ids, element, source, updateElementsSilent]);
+
   const updateFromPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!source) return;
     const currentTarget = event.currentTarget;
@@ -152,10 +183,9 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
       x: event.clientX - rect.left,
       y: event.clientY - rect.top,
     }, currentSourceRect, view);
-    const next = focalPointForSourcePoint(sourcePoint, source, element);
-    const accepted = updateElementsSilent(ids, { focalPoint: next });
-    if (accepted) dragEndRef.current = next;
-  }, [source, view, element, ids, updateElementsSilent]);
+    const result = applyFocal(sourcePoint, { sourcePoint: true, commit: false });
+    if (result.accepted && result.focalPoint) dragEndRef.current = result.focalPoint;
+  }, [source, view, applyFocal]);
 
   const finishDrag = useCallback((pointerId: number) => {
     if (pointerIdRef.current !== pointerId) return;
@@ -166,7 +196,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     }
   }, [store]);
 
-  const setFocal = (next: PreviewPoint) => updateElements(ids, { focalPoint: next });
+  const setFocal = (next: PreviewPoint) => applyFocal(next);
   const zoomAtCenter = (factor: number) => setView((current) => zoomFocalPreview(
     current,
     { x: viewport.width / 2, y: viewport.height / 2 },
@@ -178,7 +208,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     setDetecting(true);
     try {
       const next = await detectFocalPoint(element.src, fetch);
-      updateElements([element.id], { focalPoint: next });
+      applyFocal(next, { sourcePoint: !!element.crop, targetIds: [element.id] });
     } catch {
       toaster.show(t('designer_subject_detection_failed', 'Subject detection failed; using center fallback'), 'warning');
     } finally {
@@ -203,7 +233,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-textColor/50">{t('designer_label_focal_point', 'Focal point')}</span>
+        <span className="text-[11px] text-newTableText">{t('designer_label_focal_point', 'Focal point')}</span>
         {interactive && (
           <button
             type="button"
@@ -328,17 +358,11 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
         )}
       </div>
 
-      {!isCover && (
+      {!focalEditable && (
         <p className="text-[10px] text-newTableText">
           {t('designer_focal_cover_hint', 'Focal point applies when the image is cropped (Cover).')}
         </p>
       )}
-      {isCover && element.crop && (
-        <p className="text-[10px] text-newTableText">
-          {t('designer_focal_explicit_crop_hint', 'Reset the explicit Crop below to adjust the focal point.')}
-        </p>
-      )}
-
       {interactive && (
         <>
           <div className="grid grid-cols-[auto_1fr] gap-2 items-center">
@@ -376,7 +400,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
                 max={100}
                 step={1}
                 value={Math.round(focalPoint.x * 100)}
-                onChange={(x) => updateElementsSilent(ids, { focalPoint: { x: x / 100, y: focalPoint.y } })}
+                onChange={(x) => applyFocal({ x: x / 100, y: focalPoint.y }, { commit: false })}
                 onCommit={() => store.getState().pushHistory()}
               />
               <Stepper
@@ -386,7 +410,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
                 max={100}
                 step={1}
                 value={Math.round(focalPoint.y * 100)}
-                onChange={(y) => updateElementsSilent(ids, { focalPoint: { x: focalPoint.x, y: y / 100 } })}
+                onChange={(y) => applyFocal({ x: focalPoint.x, y: y / 100 }, { commit: false })}
                 onCommit={() => store.getState().pushHistory()}
               />
             </div>
@@ -405,7 +429,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
 
       {source && formats.length > 0 && (
         <div className="space-y-1.5 pt-1">
-          <div className="text-[10px] text-textColor/50">{t('designer_format_crops', 'Format crops')}</div>
+          <div className="text-[10px] text-newTableText">{t('designer_format_crops', 'Format crops')}</div>
           <div className="grid grid-cols-3 gap-2">
             {formats.map(({ output, element: formatElement, index }: { output: DesignerOutput; element: DesignerElement; index: number }) => {
               const style = focalThumbnailImageStyle(formatElement, source);
