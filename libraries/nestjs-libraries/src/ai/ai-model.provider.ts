@@ -413,11 +413,6 @@ export class AIModelProvider {
           orgId,
         });
         if (fallbackAdapter) {
-          if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
-            throw primaryErr;
-          }
-          attemptedFallbackProvider = globalSettings.fallbackProvider;
-
           const fallbackModel = fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
           const fallbackConfig: ResolvedConfig = {
             adapter: fallbackAdapter,
@@ -426,33 +421,47 @@ export class AIModelProvider {
             providerId: globalSettings.fallbackProvider,
             defaultSurface: SURFACE_DEFAULTS[scope],
           };
-          try {
-            const result = await fn(fallbackConfig);
-            this._circuitBreaker.recordSuccess(globalSettings.fallbackProvider);
-            return result;
-          } catch (fallbackErrRaw) {
-            const fallbackErr = toProviderError(
-              fallbackErrRaw,
-              globalSettings.fallbackProvider,
-              fallbackAdapter,
-              fallbackRef.version,
+          // Fail closed: the fallback is a platform setting, so an org that has
+          // never configured that provider has no credentials for it. Calling
+          // the adapter with {} would let SDKs such as OpenAI/Anthropic read a
+          // deployment env key, breaking BYOK isolation.
+          if (!this._hasRequiredCredentials(fallbackConfig)) {
+            this._logger.warn(
+              `Skipping AI fallback provider "${globalSettings.fallbackProvider}" for scope "${scope}": ` +
+              `the organization has not configured its required credentials.`,
             );
-            if (!isGovernanceError(fallbackErr)) {
-              this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
+          } else if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
+            throw primaryErr;
+          } else {
+            attemptedFallbackProvider = globalSettings.fallbackProvider;
+            try {
+              const result = await fn(fallbackConfig);
+              this._circuitBreaker.recordSuccess(globalSettings.fallbackProvider);
+              return result;
+            } catch (fallbackErrRaw) {
+              const fallbackErr = toProviderError(
+                fallbackErrRaw,
+                globalSettings.fallbackProvider,
+                fallbackAdapter,
+                fallbackRef.version,
+              );
+              if (!isGovernanceError(fallbackErr)) {
+                this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
+              }
+              if (isGovernanceError(primaryErr)) {
+                throw primaryErr;
+              }
+              const combined =
+                `AI provider call failed for scope "${scope}" ` +
+                `(primary: ${(primaryErr as Error).message}; ` +
+                `fallback: ${(fallbackErr as Error).message})`;
+              // Keep the primary's classification so the response is still the
+              // provider's failure (502 + kind), with both attempts in the text.
+              if (primaryErr instanceof ProviderUpstreamError) {
+                throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
+              }
+              throw new Error(combined);
             }
-            if (isGovernanceError(primaryErr)) {
-              throw primaryErr;
-            }
-            const combined =
-              `AI provider call failed for scope "${scope}" ` +
-              `(primary: ${(primaryErr as Error).message}; ` +
-              `fallback: ${(fallbackErr as Error).message})`;
-            // Keep the primary's classification so the response is still the
-            // provider's failure (502 + kind), with both attempts in the text.
-            if (primaryErr instanceof ProviderUpstreamError) {
-              throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
-            }
-            throw new Error(combined);
           }
         }
       }
@@ -589,12 +598,28 @@ export class AIModelProvider {
                 (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
                 SURFACE_DEFAULTS[scope].imageModel ||
                 imageModelId;
-              imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
-              if (imageModel) {
-                this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
-                return {
-                  generate: this._createImageGenerator(imageModel, span, scope, orgId, fallbackRef.providerId, fallbackModelId, fallbackAdapter.name),
-                };
+              const fallbackConfig: ResolvedConfig = {
+                adapter: fallbackAdapter,
+                modelId: fallbackModelId,
+                creds: fallbackCreds,
+                providerId: fallbackImageProvider,
+                defaultSurface: SURFACE_DEFAULTS[scope],
+              };
+              // Same fail-closed rule as text fallback: no org credentials means
+              // no SDK call, never the deployment's env key.
+              if (!this._hasRequiredCredentials(fallbackConfig)) {
+                this._logger.warn(
+                  `Skipping AI fallback image provider "${fallbackImageProvider}" for scope "${scope}": ` +
+                  `the organization has not configured its required credentials.`,
+                );
+              } else {
+                imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
+                if (imageModel) {
+                  this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
+                  return {
+                    generate: this._createImageGenerator(imageModel, span, scope, orgId, fallbackRef.providerId, fallbackModelId, fallbackAdapter.name),
+                  };
+                }
               }
             }
           }

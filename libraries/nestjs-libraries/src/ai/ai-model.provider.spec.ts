@@ -526,6 +526,52 @@ describe('AIModelProvider', () => {
       );
     });
 
+    it('does not construct an unconfigured fallback image model, even with OPENAI_API_KEY in the environment', async () => {
+      const createFallbackImageModel = vi.fn();
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      // The org has never configured OpenAI, so the platform fallback must not
+      // be built with empty credentials and pick up the deployment env key.
+      mockGetByIdentifier.mockResolvedValue(null);
+      const prev = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-deployment-env';
+      try {
+        await expect(provider.imageModel('utility', 'org-123')).rejects.toThrow(
+          'Image generation is not available',
+        );
+      } finally {
+        if (prev === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prev;
+      }
+
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+    });
+
     it('normalizes an upstream failure from the fallback image provider', async () => {
       const upstreamError: any = new Error('No credits');
       upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
@@ -978,6 +1024,37 @@ describe('AIModelProvider', () => {
         expect.any(Object),
       );
     });
+
+    it.each([
+      ['no provider config', null],
+      [
+        'an incomplete provider config',
+        { credentials: { baseURL: 'https://api.openai.com/v1' }, defaultModel: 'gpt-4o-mini' },
+      ],
+    ])(
+      'fails closed without calling the fallback when the org has %s, even with OPENAI_API_KEY set',
+      async (_label, fallbackOrgConfig) => {
+        const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
+        mockGetActiveProvider.mockResolvedValue({
+          identifier: 'gateway',
+          defaultModel: 'openai/gpt-4o',
+          credentials: { apiKey: 'gw-key' },
+        });
+        mockGetByIdentifier.mockResolvedValue(fallbackOrgConfig);
+        const prev = process.env.OPENAI_API_KEY;
+        process.env.OPENAI_API_KEY = 'sk-deployment-env';
+        try {
+          await expect(
+            provider.generateText('utility', 'Hello world', { orgId: 'org-123' }),
+          ).rejects.toThrow('gateway down');
+        } finally {
+          if (prev === undefined) delete process.env.OPENAI_API_KEY;
+          else process.env.OPENAI_API_KEY = prev;
+        }
+
+        expect(createOpenaiLanguageModel).not.toHaveBeenCalled();
+      },
+    );
 
     it('reuses the active provider credentials when the active provider IS the fallback', async () => {
       const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
