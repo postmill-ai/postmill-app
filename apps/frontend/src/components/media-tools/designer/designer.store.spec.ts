@@ -2607,18 +2607,133 @@ describe('multi-page outputs (doc v8)', () => {
     expect(store.getState().currentPage).toBe(1);
   });
 
-  it('reorderPage moves page 1 into the extras', () => {
+  it('reorderPage moves page 1 into the extras and tracks the viewed page', () => {
     const store = createDesignerStore();
     addTextEl(store, 'First');
     store.getState().addPage('Second');
 
     store.getState().reorderPage(0, 1);
     const out = store.getState().doc.outputs[0] as any;
+    // Page 1 ("First") travelled into the extras; the empty page 2 now holds
+    // the base slot.
     expect(out.children).toHaveLength(0);
+    expect(out.pages).toHaveLength(1);
     expect(out.pages[0].children[0].text).toBe('First');
-    // The page pointer is index-stable: it followed nothing (page 2 was
-    // viewed, and only the MOVED page would have been followed).
+    // Page 2 was viewed; moving page 1 past it shifts its index down to 0, so
+    // the same page — now the base slot — stays selected.
+    expect(store.getState().currentPage).toBe(0);
+  });
+
+  // Three pages: page 1 "Base", page 2 "B", page 3 "C". Returns a reader that
+  // resolves a page index to its text so tests assert on the page, not an index.
+  const threePages = () => {
+    const store = createDesignerStore();
+    addTextEl(store, 'Base');
+    store.getState().addPage('B');
+    addTextEl(store, 'B');
+    store.getState().addPage('C');
+    addTextEl(store, 'C');
+    const textAt = (pageNumber: number) => {
+      const out = store.getState().doc.outputs[0] as any;
+      const children =
+        pageNumber === 0 ? out.children : out.pages?.[pageNumber - 1]?.children;
+      return children?.[0]?.text;
+    };
+    return { store, textAt };
+  };
+
+  it('reorderPage keeps the edited page selected when a neighbour moves past it', () => {
+    // Move C earlier past B while B is edited: B (index 1) shifts to 2 and
+    // stays selected — the edit target must not slide onto C.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(1);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(2);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('B');
+
+    // Move B later past C while C is edited: C (index 2) shifts to 1 and
+    // stays selected.
+    const later = threePages();
+    later.store.getState().setCurrentPage(2);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(1);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('C');
+  });
+
+  it('reorderPage follows the edited page when it is the page being moved', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1);
+
+    // Move B itself to the end — the selection follows it.
+    store.getState().reorderPage(1, 2);
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('reorderPage leaves the edited page alone when the move does not cross it', () => {
+    // Move B later while page 1 ("Base") is edited: the move never crosses it.
+    const later = threePages();
+    later.store.getState().setCurrentPage(0);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(0);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('Base');
+
+    // Move B earlier while page 1 is edited: the move starts after it.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(0);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(0);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('Base');
+  });
+
+  it('keeps the edited page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1); // editing B
+
+    store.getState().reorderPage(1, 2); // B moves to the end
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().undo();
     expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('keeps the edited page selected through undo and redo when a neighbour crosses it', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(2); // editing C
+
+    store.getState().reorderPage(1, 2); // B moves past C
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+  });
+
+  it('keeps the edited base page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(0); // editing the base page
+
+    store.getState().reorderPage(0, 2); // base moves to the end
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(0);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
   });
 
   it('renamePage only touches extras; page 1 keeps the output name', () => {

@@ -304,7 +304,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `output.children` directly in an editing surface. Headless `addPage` accepts `afterPageNumber`, and
   `removePage` accepts `allowFirst`. Linked-edit (`originId`) propagation across outputs is a
   PAGE-1-only behavior; per-page edits stay local. Video outputs reject `pages` in the schema. The
-  store tracks `currentPage` (editor state, reset/clamped on output/history changes);
+  store tracks `currentPage` (editor state, reset/clamped on output changes; a reorder keeps
+  the viewed page selected — `currentPageAfterReorder` follows the moved page or shifts one slot the
+  other way when the move crosses it, and undo/redo follows the same page through
+  `currentPageAfterHistory` by page id or, for the base page, its children array — so neither
+  silently switches the edit target);
   `DesignRenderService.renderPage(doc, outputIndex, opts, pageNumber)` renders one page and
   `renderPdf` flattens all pages of all outputs sequentially. Server-persisted snapshots of the
   whole doc live in the `DesignVersion` table (`/media/designs/:id/versions*`) — the versions panel,
