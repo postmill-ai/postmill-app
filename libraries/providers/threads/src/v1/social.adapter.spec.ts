@@ -272,6 +272,42 @@ describe('ThreadsProvider.listPublishedPosts', () => {
   });
 });
 
+describe('ThreadsProvider.listPublishedPosts paging cap', () => {
+  it('stops paging after the hard page cap when every page has a new cursor', async () => {
+    let page = 0;
+    const fetchMock = vi.fn(async () => {
+      page += 1;
+      return {
+        json: async () => ({
+          data: [
+            {
+              id: `reply-${page}`,
+              text: `reply ${page}`,
+              media_type: 'TEXT',
+              permalink: `https://threads.net/@user/post/reply-${page}`,
+              timestamp: '2026-02-15T12:00:00.000Z',
+              reply_to: 'parent-1',
+            },
+          ],
+          paging: { cursors: { after: `cursor-${page}` } },
+        }),
+      };
+    });
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(100);
+    expect(result).toEqual([]);
+  });
+});
+
 describe('ThreadsProvider plug metadata', () => {
   it('uses corrected auto-plug copy and field labels', () => {
     const plugs = Reflect.getMetadata(

@@ -24,6 +24,11 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for the published-post import: a cursor that never runs out must not
+// keep paging forever.
+const THREADS_IMPORT_MAX_PAGES = 100;
+
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
   name = 'Threads';
@@ -697,8 +702,14 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     const sinceDate = dayjs(since);
     let cursor: string | undefined;
     let reachedDateBoundary = false;
+    let pages = 0;
 
-    while (posts.length < limit && !reachedDateBoundary) {
+    while (
+      posts.length < limit &&
+      !reachedDateBoundary &&
+      pages < THREADS_IMPORT_MAX_PAGES
+    ) {
+      pages += 1;
       const params = new URLSearchParams({
         fields,
         limit: String(Math.min(limit, 100)),
