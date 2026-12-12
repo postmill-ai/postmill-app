@@ -43,6 +43,10 @@ interface FalResultResponse {
 
 const DEFAULT_IMAGE_MODEL = 'fal-ai/flux/schnell';
 const DEFAULT_VIDEO_MODEL = 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video';
+// A source-driven request with no saved model must not fall back to a text-to-video
+// endpoint, which would ignore `image_url`. This is the first image-to-video entry in
+// fal's metadata, and its native source field is `image_url`.
+const DEFAULT_IMAGE_TO_VIDEO_MODEL = 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video';
 const DEFAULT_AUDIO_MODEL = 'fal-ai/stable-audio';
 
 const PIKA_2_2_MODELS = new Set([
@@ -237,7 +241,9 @@ export class FalAdapter implements MediaProviderAdapter {
     // fal models read the native `image_url` (normalizeVideoInput folds it into
     // model-specific fields such as Kling 2.6's `start_image_url`).
     const source = resolveSourceUrl(options, ['image_url']);
-    return this._submitQueue(options?.model || DEFAULT_VIDEO_MODEL, prompt, {
+    const model =
+      options?.model || (source ? DEFAULT_IMAGE_TO_VIDEO_MODEL : DEFAULT_VIDEO_MODEL);
+    return this._submitQueue(model, prompt, {
       ...options,
       input: source ? { ...options?.input, image_url: source } : options?.input,
     });

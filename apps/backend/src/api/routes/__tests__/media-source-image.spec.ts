@@ -97,6 +97,21 @@ describe('image-to-video adapters carry the request source into the native field
     expect(lastBody(fetchMock).image_url).toBe(SOURCE);
   });
 
+  it('fal defaults to an image-to-video model when a source arrives without a model', async () => {
+    const fetchMock = makeFetch({ request_id: 'r' });
+    const adapter = mediaAdapter(falModules, fetchMock);
+
+    await adapter.generateVideo('animate', {
+      credentials: { apiKey: 'k' },
+      sourceUrl: SOURCE,
+    });
+
+    expect(lastUrl(fetchMock)).toContain(
+      'fal-ai/kling-video/v2.5-turbo/pro/image-to-video',
+    );
+    expect(lastBody(fetchMock).image_url).toBe(SOURCE);
+  });
+
   it('qwen maps sourceUrl to img_url and defaults to the i2v model', async () => {
     const fetchMock = makeFetch({ output: { task_id: 't' } });
     const adapter = mediaAdapter(qwenModules, fetchMock);
