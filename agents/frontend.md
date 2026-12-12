@@ -63,7 +63,9 @@ What the fetch wrapper does automatically:
   `csrf_token` cookie and sends `x-csrf-token`.
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
+  **406 → finish-trial dialog**. The wrapper always returns the response once `afterRequest`
+  finishes; its boolean is no longer used. After a 402/403 dialog the caller receives the response,
+  so check `res.ok` and reset any in-progress UI.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
