@@ -113,9 +113,10 @@ export class RolesController {
     return result;
   }
 
+  // Creating a custom role does not add a seat, so it carries no seat-capacity
+  // billing policy. RBAC (members:manage) still gates it.
   @Post('/')
   @RequirePermission('members', 'manage')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
   async create(
     @GetOrgFromRequest() org: Organization,
     @Body() body: CreateRoleDto,

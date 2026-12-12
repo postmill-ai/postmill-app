@@ -166,8 +166,6 @@ export class PermissionsService {
     const { subscription, options, byoStorageActive } =
       await this.getEffectiveLimits(orgId);
 
-    const teamPromise = this._organizationService.getTeam(orgId);
-
     for (const [action, section] of requestedPermission) {
       // check for the amount of channels
       if (section === Sections.CHANNEL) {
@@ -225,7 +223,14 @@ export class PermissionsService {
       }
 
       if (section === Sections.TEAM_MEMBERS) {
-        const team = await teamPromise;
+        // Seat capacity only gates operations that ADD an enabled membership.
+        // Reads, role management, and removals must stay available at and above
+        // the cap; otherwise an owner cannot reduce seat usage to restore access.
+        if (action !== AuthorizationActions.Create) {
+          can(action, section);
+          continue;
+        }
+        const team = await this._organizationService.getTeam(orgId);
         // Count only ENABLED seats — a disabled member (e.g. one pruned on downgrade) must
         // not consume the cap, or an entitled active invite would be wrongly blocked.
         const totalMembers =

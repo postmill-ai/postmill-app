@@ -37,9 +37,7 @@ export class CommsSettingsController {
     const [providers, links, team] = await Promise.all([
       this._configService.getProviders(org.id),
       this._linkService.listForOrg(org.id),
-      // Member list for the link picker. Deliberately NOT /settings/team —
-      // that route carries a TEAM_MEMBERS billing policy (402 on some tiers)
-      // and comms linking must work on every tier.
+      // Member list for the link picker, read straight from OrganizationService.
       this._organizationService.getTeam(org.id),
     ]);
     return {

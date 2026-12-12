@@ -20,7 +20,7 @@ export class SettingsController {
 
   @Get('/team')
   @RequirePermission('settings', 'read')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @CheckPolicies([AuthorizationActions.Read, Sections.TEAM_MEMBERS])
   async getTeam(@GetOrgFromRequest() org: Organization) {
     return this._organizationService.getTeam(org.id);
   }
@@ -38,7 +38,7 @@ export class SettingsController {
 
   @Put('/team/:id/role')
   @RequirePermission('members', 'manage')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @CheckPolicies([AuthorizationActions.Update, Sections.TEAM_MEMBERS])
   changeTeamMemberRole(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -75,7 +75,7 @@ export class SettingsController {
 
   @Delete('/team/:id')
   @RequirePermission('members', 'manage')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @CheckPolicies([AuthorizationActions.Delete, Sections.TEAM_MEMBERS])
   deleteTeamMember(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
