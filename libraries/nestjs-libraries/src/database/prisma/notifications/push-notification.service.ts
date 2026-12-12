@@ -157,7 +157,21 @@ export class PushNotificationService {
           notification: { title: payload.title, body: payload.body },
           data: payload.data ? this._stringifyData(payload.data) : undefined,
         };
-        await messaging.send(message);
+        try {
+          await messaging.send(message);
+        } catch (err) {
+          if (this._isInvalidTokenError(err)) {
+            try {
+              await this._deactivateTokens([tokens[0].token]);
+            } catch (cleanupError) {
+              this.logger.error(
+                `Failed to deactivate invalid push token for user ${userId}`,
+                cleanupError
+              );
+            }
+          }
+          throw err;
+        }
       } else {
         const message: MulticastMessage = {
           tokens: tokens.map((t) => t.token),
@@ -173,29 +187,58 @@ export class PushNotificationService {
   }
 
   private async _handleMulticastResponse(
-    response: { responses: Array<{ success: boolean; error?: { code: string } }> },
+    response: {
+      responses: Array<{
+        success: boolean;
+        error?: { code: string; message?: string };
+      }>;
+    },
     tokens: string[]
   ): Promise<void> {
     const invalidTokens: string[] = [];
     for (let i = 0; i < response.responses.length; i++) {
       const r = response.responses[i];
-      if (!r.success && r.error) {
-        const code = r.error.code;
-        if (
-          code === 'messaging/invalid-registration-token' ||
-          code === 'messaging/registration-token-not-registered'
-        ) {
-          invalidTokens.push(tokens[i]);
-        }
+      if (!r.success && r.error && this._isInvalidTokenError(r.error)) {
+        invalidTokens.push(tokens[i]);
       }
     }
 
-    if (invalidTokens.length > 0) {
-      await this._pushTokens.model.pushToken.updateMany({
-        where: { token: { in: invalidTokens } },
-        data: { active: false },
-      });
+    await this._deactivateTokens(invalidTokens);
+  }
+
+  private _isInvalidTokenError(err: unknown): boolean {
+    const { code, message } = (err ?? {}) as {
+      code?: unknown;
+      message?: unknown;
+    };
+    if (typeof code !== 'string') {
+      return false;
     }
+    if (
+      code === 'messaging/invalid-registration-token' ||
+      code === 'messaging/registration-token-not-registered'
+    ) {
+      return true;
+    }
+    // FCM HTTP v1 reports a malformed token as INVALID_ARGUMENT
+    // ("The registration token is not a valid FCM registration token").
+    // INVALID_ARGUMENT also covers payload faults, so require the message to
+    // name the registration token before deactivating anything.
+    return (
+      code === 'messaging/invalid-argument' &&
+      typeof message === 'string' &&
+      /registration token/i.test(message)
+    );
+  }
+
+  private async _deactivateTokens(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) {
+      return;
+    }
+    await this._pushTokens.model.pushToken.updateMany({
+      where: { token: { in: tokens } },
+      data: { active: false },
+    });
   }
 
   private _stringifyData(data: Record<string, unknown>): Record<string, string> {
