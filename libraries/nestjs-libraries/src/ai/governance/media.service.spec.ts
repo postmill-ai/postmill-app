@@ -1010,6 +1010,82 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('video edit job tracking', () => {
+    it('creates the upscale job before submitting and never charges a second provider when attach fails', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({ jobId: 'fal-job-1' });
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoUpscale: true }, { upscaleVideo: firstSubmit });
+      const second = makeAdapter('replicate', { videoUpscale: true }, { upscaleVideo: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+      lifecycle.createPendingJob.mockImplementationOnce(async () => {
+        expect(firstSubmit).not.toHaveBeenCalled();
+        return { id: 'tracked-job-1' };
+      });
+      lifecycle.attachProviderJob.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(
+        service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1' }),
+      ).rejects.toThrow('db down');
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates the background-removal job before submitting and never charges a second provider when attach fails', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({ jobId: 'fal-job-1' });
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoBg: true }, { removeVideoBackground: firstSubmit });
+      const second = makeAdapter('replicate', { videoBg: true }, { removeVideoBackground: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+      lifecycle.createPendingJob.mockImplementationOnce(async () => {
+        expect(firstSubmit).not.toHaveBeenCalled();
+        return { id: 'tracked-job-1' };
+      });
+      lifecycle.attachProviderJob.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(
+        service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1' }),
+      ).rejects.toThrow('db down');
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        operation: 'video-bg',
+        provider: 'fal',
+      });
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('still falls back to the next upscale provider when submission fails before any charge', async () => {
+      const firstSubmit = vi.fn().mockRejectedValue(new Error('fal down'));
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoUpscale: true }, { upscaleVideo: firstSubmit });
+      const second = makeAdapter('replicate', { videoUpscale: true }, { upscaleVideo: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+
+      const result = await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).toHaveBeenCalledTimes(1);
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'tracked-job-1' },
+        'fal down',
+        { notify: false },
+      );
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        operation: 'video-upscale',
+        provider: 'replicate',
+      });
+    });
+  });
+
   describe('saveUrlToFile image validation', () => {
     const configureStorage = (service: AiMediaService) => {
       const writeBuffer = vi.fn().mockResolvedValue('/uploads/org/image.png');
