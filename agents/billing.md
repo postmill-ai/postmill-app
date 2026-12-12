@@ -159,9 +159,10 @@ super-admin branch to the billing path.
   `NormalizedPaymentEvent`) and `PaymentsService.applyEvent` (DB transition); keep the
   `PaymentEvent` idempotency contract (check before, record after success). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
-  wire contract with live subscriptions. Billing history (`listCharges`) and the discount check
-  apply the same ownership rule to charges, resolving a charge's invoice subscription or payment
-  intent so another app's charges on a shared customer are never listed or counted.
+  wire contract with live subscriptions. Billing history (`listCharges`), the discount check, and
+  refunds apply the same ownership rule to charges, resolving a charge's invoice subscription or
+  payment intent so another app's charges on a shared customer are never listed, counted, or
+  refunded.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.

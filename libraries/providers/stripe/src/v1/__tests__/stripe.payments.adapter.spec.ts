@@ -507,11 +507,45 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.charges.retrieve.mockImplementation(async (id: string) => ({
       id,
       customer: id === 'ch_foreign' ? 'cus_other' : 'cus_1',
+      invoice: 'in_1',
     }));
     mockStripe.refunds.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('x'));
     expect(await adapter.refund('cus_1', ['ch_1', 'ch_2', 'ch_foreign'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2', 'ch_foreign'] });
     expect(mockStripe.refunds.create).toHaveBeenCalledTimes(2);
     expect(mockStripe.refunds.create).not.toHaveBeenCalledWith({ charge: 'ch_foreign' });
+  });
+
+  it('refuses to refund a foreign-tagged charge on a shared customer', async () => {
+    mockStripe.charges.retrieve.mockResolvedValue(
+      stripeCharge({ id: 'ch_foreign', customer: 'cus_shared', invoice: 'in_foreign' }),
+    );
+    mockStripe.invoices.retrieve.mockResolvedValue({
+      id: 'in_foreign',
+      parent: { subscription_details: { metadata: { service: 'other-app' } } },
+    });
+
+    expect(await adapter.refund('cus_shared', ['ch_foreign'])).toEqual({
+      refunded: [],
+      failed: ['ch_foreign'],
+    });
+    expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+  });
+
+  it('refunds a charge whose subscription is Postmill-owned', async () => {
+    mockStripe.charges.retrieve.mockResolvedValue(
+      stripeCharge({ id: 'ch_owned', customer: 'cus_shared', invoice: 'in_owned' }),
+    );
+    mockStripe.invoices.retrieve.mockResolvedValue({
+      id: 'in_owned',
+      parent: { subscription_details: { metadata: { service: 'postmill' } } },
+    });
+    mockStripe.refunds.create.mockResolvedValue({ id: 're_1' });
+
+    expect(await adapter.refund('cus_shared', ['ch_owned'])).toEqual({
+      refunded: ['ch_owned'],
+      failed: [],
+    });
+    expect(mockStripe.refunds.create).toHaveBeenCalledWith({ charge: 'ch_owned' });
   });
 
   it('listCharges includes only Postmill charges on a customer shared with another app', async () => {

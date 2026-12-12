@@ -935,6 +935,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           failed.push(chargeId);
           continue;
         }
+        // A customer can be shared with another application on the same Stripe
+        // account. Only refund charges this app can prove it owns; the
+        // same-customer check alone still lets another app's charge through.
+        if (!(await this._chargeIsOwned(charge))) {
+          failed.push(chargeId);
+          continue;
+        }
         await this.stripe.refunds.create({ charge: chargeId });
         refunded.push(chargeId);
       } catch {
