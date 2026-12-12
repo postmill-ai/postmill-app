@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { StorageProviderType } from '@prisma/client';
+import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageCleanupRepository } from './storage-cleanup.repository';
+import { isStorageObjectAlreadyAbsent } from './storage-object-absence';
 import { StorageObjectSnapshot, StorageService } from './storage.service';
 
 type StorageCleanupTarget = {
@@ -26,28 +27,17 @@ type PendingTask = {
   attempts: number;
 };
 
+/** One batch of due retry rows. */
 const BATCH_SIZE = 50;
-
-const isMissingObjectError = (error: unknown): boolean => {
-  const cause = error as {
-    code?: string;
-    name?: string;
-    statusCode?: number | string;
-    $metadata?: { httpStatusCode?: number };
-    message?: string;
-  };
-  return (
-    cause?.code === 'ENOENT' ||
-    cause?.code === 'NoSuchKey' ||
-    cause?.code === 'NotFound' ||
-    cause?.name === 'NoSuchKey' ||
-    cause?.name === 'NotFound' ||
-    Number(cause?.statusCode ?? cause?.$metadata?.httpStatusCode) === 404 ||
-    /not found|does not exist|no such key|ENOENT|\bHTTP 404\b/i.test(
-      String(cause?.message || ''),
-    )
-  );
-};
+/** Bound a single daily sweep at BATCH_SIZE * MAX_BATCHES_PER_RUN objects. */
+const MAX_BATCHES_PER_RUN = 10;
+const BASE_BACKOFF_SECONDS = 30;
+/**
+ * The retention sweep runs once a day, so the backoff cap has to outlast a day
+ * or a permanently failing row is due first on every run. Seven days also keeps
+ * a provider outage from turning the queue into a tight retry loop.
+ */
+const MAX_BACKOFF_SECONDS = 7 * 24 * 60 * 60;
 
 const safeError = (error: unknown): string =>
   ((error as Error)?.message || 'Storage removal failed')
@@ -69,14 +59,32 @@ const snapshotOfTask = (task: PendingTask): StorageObjectSnapshot => ({
   publicUrl: task.publicUrl,
 });
 
+export type StorageCleanupQueueResult = {
+  queued: number;
+  unreachable: string[];
+};
+
+export type StorageCleanupResult = {
+  removed: number;
+  pending: number;
+};
+
+export type StorageCleanupRetryResult = {
+  removed: number;
+  remaining: number;
+};
+
 /**
  * Erases the bytes behind organization-owned rows (KAN-1168).
  *
  * The GDPR erasure transaction hard-deletes the File / TemplateStoreSubmission
- * rows that identify storage objects, so object removal has to happen first.
- * Anything that cannot be removed is written to StorageCleanupTask — a durable
- * row that deliberately outlives the organization — and the retention sweep
- * keeps retrying it with the provider's encrypted credentials.
+ * rows that identify storage objects, so the objects have to be discovered and
+ * recorded while those rows still exist. `queueOrganizationObjects` writes the
+ * durable `StorageCleanupTask` rows inside the teardown transaction: a rollback
+ * discards them with the organization, a commit leaves an actionable record.
+ * The caller removes those objects *after* commit; anything that fails stays in
+ * the queue and the retention sweep keeps retrying with the provider's
+ * encrypted credentials.
  */
 @Injectable()
 export class StorageCleanupService {
@@ -87,12 +95,22 @@ export class StorageCleanupService {
     private readonly _storage: StorageService,
   ) {}
 
-  async eraseOrganizationObjects(
+  /**
+   * Record every object owned by `orgId` before the teardown deletes the rows
+   * that identify it. Must run inside the caller's transaction, before File /
+   * TemplateStoreSubmission / StorageProviderConfig deletes.
+   *
+   * A snapshot failure (deleted config, undecryptable credentials) only skips
+   * that target: it is reported back and logged, but it must never abort the
+   * erasure and leave the organization undeletable.
+   */
+  async queueOrganizationObjects(
+    tx: Prisma.TransactionClient,
     orgId: string,
-  ): Promise<{ removed: number; pending: number }> {
+  ): Promise<StorageCleanupQueueResult> {
     const [files, submissions] = await Promise.all([
-      this._repository.findOrganizationFiles(orgId),
-      this._repository.findOrganizationSubmissions(orgId),
+      this._repository.findOrganizationFiles(orgId, tx),
+      this._repository.findOrganizationSubmissions(orgId, tx),
     ]);
 
     const fileIds = new Set(files.map((file) => file.id));
@@ -129,98 +147,135 @@ export class StorageCleanupService {
       }
     }
 
-    let removed = 0;
-    const pending: Array<{
-      dedupeKey: string;
-      path: string;
-      snapshot: StorageObjectSnapshot;
-      error: unknown;
-    }> = [];
+    const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
+    const unreachable: string[] = [];
     const seen = new Set<string>();
 
     for (const target of targets) {
-      const snapshot = await this._snapshotForTarget(orgId, target);
+      let snapshot: StorageObjectSnapshot;
+      try {
+        snapshot = await this._snapshotForTarget(orgId, target);
+      } catch (error) {
+        unreachable.push(target.path);
+        this._logger.warn(
+          `Organization ${orgId}: could not resolve the storage adapter for ${target.path}; object was not queued (${safeError(error)})`,
+        );
+        continue;
+      }
+
       const dedupeKey = this._dedupeKey(snapshot, target.path);
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
 
-      try {
-        await this._storage.removeObjectForSnapshot(snapshot, target.path);
-        removed++;
-      } catch (error) {
-        if (isMissingObjectError(error)) {
-          removed++;
-          continue;
-        }
-        pending.push({ dedupeKey, path: target.path, snapshot, error });
-      }
+      tasks.push({
+        organizationId: snapshot.organizationId,
+        dedupeKey,
+        path: target.path,
+        baseStorage: snapshot.baseStorage,
+        providerType: snapshot.type,
+        providerVersion: snapshot.version,
+        credentials: snapshot.credentials,
+        region: snapshot.region,
+        bucket: snapshot.bucket,
+        endpoint: snapshot.endpoint,
+        publicUrl: snapshot.publicUrl,
+      });
     }
 
-    if (pending.length) {
-      await this._repository.createTasks(
-        pending.map((item) => ({
-          organizationId: item.snapshot.organizationId,
-          dedupeKey: item.dedupeKey,
-          path: item.path,
-          baseStorage: item.snapshot.baseStorage,
-          providerType: item.snapshot.type,
-          providerVersion: item.snapshot.version,
-          credentials: item.snapshot.credentials,
-          region: item.snapshot.region,
-          bucket: item.snapshot.bucket,
-          endpoint: item.snapshot.endpoint,
-          publicUrl: item.snapshot.publicUrl,
-          lastError: safeError(item.error),
-        })),
+    const queued = await this._repository.createTasks(tasks, tx);
+    if (queued) {
+      this._logger.log(
+        `Organization ${orgId}: queued ${queued} storage object(s) for removal`,
       );
+    }
+    if (unreachable.length) {
       this._logger.warn(
-        `Organization ${orgId}: ${pending.length} storage object(s) could not be removed; cleanup queued`,
+        `Organization ${orgId}: ${unreachable.length} storage object(s) could not be queued because their adapter was unreachable`,
       );
     }
+    return { queued, unreachable };
+  }
 
-    return { removed, pending: pending.length };
+  /**
+   * Remove the objects queued for one organization immediately after its
+   * teardown commits. A removal failure leaves the durable task behind for the
+   * retention sweep; it never rolls the erasure back.
+   */
+  async processOrganizationTasks(orgId: string): Promise<StorageCleanupResult> {
+    const tasks = (await this._repository.findOrganizationTasks(
+      orgId,
+    )) as PendingTask[];
+    return this._processTasks(tasks);
   }
 
   /**
    * Retry durable cleanup rows. Missing objects count as success; transient
    * failures back off exponentially and remain queued for the next sweep.
+   *
+   * A run drains up to MAX_BATCHES_PER_RUN batches (not just one) so a large
+   * erasure or an outage backlog can make progress; the bound keeps a single
+   * daily job from running unbounded.
    */
   async processPending(
     limit = BATCH_SIZE,
-  ): Promise<{ removed: number; remaining: number }> {
-    const tasks = (await this._repository.findPending(
-      new Date(),
-      limit,
-    )) as PendingTask[];
+    maxBatches = MAX_BATCHES_PER_RUN,
+  ): Promise<StorageCleanupRetryResult> {
+    const now = new Date();
     let removed = 0;
 
-    for (const task of tasks) {
-      try {
-        await this._storage.removeObjectForSnapshot(
-          snapshotOfTask(task),
-          task.path,
-        );
-        await this._repository.deleteTask(task.id);
-        removed++;
-      } catch (error) {
-        if (isMissingObjectError(error)) {
-          await this._repository.deleteTask(task.id);
-          removed++;
-          continue;
-        }
-        const delay = Math.min(3600, 30 * 2 ** Math.min(task.attempts, 7));
-        await this._repository.markFailed(
-          task.id,
-          safeError(error),
-          new Date(Date.now() + delay * 1000),
-        );
-        this._logger.warn(
-          `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
-        );
-      }
+    for (let batch = 0; batch < maxBatches; batch++) {
+      const tasks = (await this._repository.findPending(
+        now,
+        limit,
+      )) as PendingTask[];
+      if (!tasks.length) break;
+
+      const result = await this._processTasks(tasks);
+      removed += result.removed;
+      if (tasks.length < limit) break;
     }
 
-    return { removed, remaining: tasks.length - removed };
+    const remaining = await this._repository.countAll();
+    return { removed, remaining };
+  }
+
+  private async _processTasks(
+    tasks: PendingTask[],
+  ): Promise<StorageCleanupResult> {
+    let removed = 0;
+    for (const task of tasks) {
+      if (await this._removeTask(task)) removed++;
+    }
+    return { removed, pending: tasks.length - removed };
+  }
+
+  private async _removeTask(task: PendingTask): Promise<boolean> {
+    try {
+      await this._storage.removeObjectForSnapshot(
+        snapshotOfTask(task),
+        task.path,
+      );
+      await this._repository.deleteTask(task.id);
+      return true;
+    } catch (error) {
+      if (isStorageObjectAlreadyAbsent(error)) {
+        await this._repository.deleteTask(task.id);
+        return true;
+      }
+      const delay = Math.min(
+        MAX_BACKOFF_SECONDS,
+        BASE_BACKOFF_SECONDS * 2 ** Math.min(task.attempts, 20),
+      );
+      await this._repository.markFailed(
+        task.id,
+        safeError(error),
+        new Date(Date.now() + delay * 1000),
+      );
+      this._logger.warn(
+        `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
+      );
+      return false;
+    }
   }
 
   private _snapshotForTarget(
