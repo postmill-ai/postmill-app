@@ -59,6 +59,31 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
 const KNOWN_EXTENSIONS = new Set([...Object.values(MIME_EXTENSIONS).flat(), 'svg']);
 
 /**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown) is NOT absence and must stay retryable.
+ */
+function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  return (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
+  );
+}
+
+/**
  * Keep the display name's extension truthful about what was stored: when the
  * name ends in a known media extension that disagrees with the stored MIME
  * (e.g. `x.jpg` for a rasterized SVG stored as PNG), swap it. Unknown or
@@ -125,6 +150,11 @@ export class FileService {
   /**
    * Permanently delete a file: remove the underlying storage object, then
    * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   *
+   * The row is only dropped once the object is confirmed gone (deleted now or
+   * already absent). A provider outage, auth denial, or unknown failure must
+   * leave the row in place so the user can retry — deleting it would strand
+   * the object with no path left to reach it.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -140,11 +170,17 @@ export class FileService {
     try {
       await adapter.removeFile(file.path);
     } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
+      if (!isStorageObjectAlreadyAbsent(err)) {
+        this._logger?.error?.(
+          `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not delete the stored file. Please try again later.',
+          502
+        );
+      }
       this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        `Storage object for file ${id} was already absent; removing the database record`
       );
     }
 
@@ -527,8 +563,8 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place; a failed source cleanup afterwards is warn-only because the row
+   * already points at the destination — the stale source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,

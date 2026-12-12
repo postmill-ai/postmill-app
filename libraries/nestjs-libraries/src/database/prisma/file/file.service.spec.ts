@@ -44,22 +44,22 @@ function makeRepo(model = makeModel()) {
   return { fileRepo, model };
 }
 
-function makeService(fileRepo: FileRepository) {
+function makeService(
+  fileRepo: FileRepository,
+  adapterOverrides: Record<string, unknown> = {}
+) {
+  const adapter = {
+    getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+    writeBuffer: vi.fn().mockResolvedValue('path'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+    ...adapterOverrides,
+  };
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue({
-      getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-      readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-      writeBuffer: vi.fn().mockResolvedValue('path'),
-      removeFile: vi.fn().mockResolvedValue(undefined),
-    }),
+    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: {
-        getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-        readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-        writeBuffer: vi.fn().mockResolvedValue('path'),
-        removeFile: vi.fn().mockResolvedValue(undefined),
-      },
+      adapter,
       configId: null,
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
@@ -107,6 +107,68 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
     });
+  });
+
+  it('still drops the row when the local object is already gone (ENOENT)', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+      code: 'ENOENT',
+    });
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(missing),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it('still drops the row when MediaLocker reports the object already absent', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    const service = makeService(fileRepo, {
+      removeFile: vi
+        .fn()
+        .mockRejectedValue(new Error('MediaLocker object not found for key "file-1.png"')),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a transient provider outage', new Error('503 SlowDown')],
+    ['an authorization denial', Object.assign(new Error('Access Denied'), { code: 'AccessDenied' })],
+    ['an unknown 404 that is not a missing object', Object.assign(new Error('bucket not found'), { $metadata: { httpStatusCode: 404 } })],
+  ])('returns 502 and preserves the row on %s', async (_label, failure) => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(failure),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).rejects.toMatchObject({
+      status: 502,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(model.file.delete).not.toHaveBeenCalled();
   });
 });
 
