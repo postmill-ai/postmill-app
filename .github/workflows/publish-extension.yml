@@ -53,7 +53,9 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Zip extensions
-        run: FRONTEND_URL=https://app.postmill.ai pnpm run build:extension
+        # The production manifest must grant the backend origin so the service
+        # worker's scheduled cookie refresh can reach /integrations/extension-refresh.
+        run: FRONTEND_URL=https://app.postmill.ai NEXT_PUBLIC_BACKEND_URL=https://api.postmill.ai pnpm run build:extension
 
       - name: Publish to Chrome Web Store
         uses: mnao305/chrome-extension-upload@v6.0.0

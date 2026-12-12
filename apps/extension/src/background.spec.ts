@@ -120,6 +120,35 @@ describe('background message listener', () => {
     });
   });
 
+  it('refreshes stored cookies against the configured backend when the alarm fires', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    storage['refreshEntries'] = {
+      'integration-1': {
+        jwt: 'jwt-token',
+        backendUrl: 'https://api.postmill.ai',
+        provider: 'skool',
+      },
+    };
+    (chrome.cookies.getAll as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { name: 'client_id', value: 'client' },
+      { name: 'auth_token', value: 'auth' },
+    ]);
+
+    alarmListeners[0]({ name: 'cookie-refresh' } as chrome.alarms.Alarm);
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.postmill.ai/integrations/extension-refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: expect.stringContaining('jwt-token'),
+      }
+    );
+  });
+
   it('stores and removes refresh tokens', async () => {
     const storeResponse = await sendMessage({
       type: 'STORE_REFRESH_TOKEN',
