@@ -8457,5 +8457,11 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Penghapusan yang berhasil di platform tidak dapat dibatalkan. Postingan tetap ada di Postmill agar Anda dapat mencoba lagi kanal yang gagal.",
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
-  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan."
+  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
+  "current_key": "Kunci saat ini",
+  "current_expiry": "Kedaluwarsa saat ini",
+  "no_expiry": "Tanpa kedaluwarsa",
+  "replacement_expires_on": "Kunci pengganti akan kedaluwarsa pada {{date}}.",
+  "replacement_no_expiry": "Kunci pengganti tidak akan kedaluwarsa.",
+  "rotation_expiry_required": "Pilih tanggal kedaluwarsa untuk kunci pengganti"
 }
