@@ -1004,16 +1004,16 @@ export const AddProviderComponent: FC<{
               }
             )}
           </p>
-          <button
-            type="button"
+          <Button
+            secondary
+            size="compact"
             onClick={() => {
               modal.closeAll();
               router.push('/settings/channels');
             }}
-            className="text-[12px] font-[500] text-textColor underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
           >
             {t('open_channel_settings', 'Open channel settings')}
-          </button>
+          </Button>
         </div>
       )}
     </div>
