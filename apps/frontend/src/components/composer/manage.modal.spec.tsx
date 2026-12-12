@@ -681,6 +681,49 @@ describe('ManageModal', () => {
     });
   });
 
+  it('saves a disconnected-post recovery as a fresh channel-less draft', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'channel-1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    h.state.selectedIntegrations = [];
+    h.state.global = [
+      { id: 'post-1', content: '<p>Recovered</p>', delay: 0, media: [] },
+      {
+        id: 'post-1-reply',
+        content: '<p>Recovered reply</p>',
+        delay: 10,
+        media: [],
+      },
+    ];
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0]).not.toHaveProperty('integration');
+    expect(postedBody.posts[0].value.map((value: any) => value.id)).toEqual([
+      'post-1',
+      'post-1-reply',
+    ]);
+    // A recovery must not carry the old group id: the server soft-deletes every
+    // post left in the supplied group, which would delete the healthy channels.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
   it('accepts the stored date when re-saving an existing draft', async () => {
     h.existing = {
       group: 'group-1',

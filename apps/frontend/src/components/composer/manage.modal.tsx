@@ -230,7 +230,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const buildPosts = useCallback(
     async (type: SubmitType) => {
-      const group = existingData.group || makeId(10);
+      // Recovering a post whose channel was disconnected saves a fresh
+      // channel-less draft. Reusing the old group id would make the server
+      // soft-delete every healthy channel left in that group, so start a new one.
+      const isDisconnectedRecovery =
+        !!existingData.integration && selectedIntegrations.length === 0;
+      const group =
+        existingData.group && !isDisconnectedRecovery
+          ? existingData.group
+          : makeId(10);
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -280,7 +288,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
       }));
     },
-    [colorize, existingData.group, global, selectedIntegrations.length]
+    [
+      colorize,
+      existingData.group,
+      existingData.integration,
+      global,
+      selectedIntegrations.length,
+    ]
   );
   const handleChannelPickerOpenChange = useCallback((open: boolean) => {
     if (open) {

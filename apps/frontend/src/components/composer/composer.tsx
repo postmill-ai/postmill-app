@@ -286,6 +286,14 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     // A plain new post's global value is seeded by the auto-add effect above
     // (it must wait for the signature list); seed the other modes here.
     if (!isNewPost) {
+      // The group endpoint returns every channel's thread. Recovering a
+      // disconnected channel must only take that channel's own posts — copying
+      // the healthy channels too would detach and redraft them on save.
+      const recoveryPosts = isDisconnectedPost
+        ? existingData.posts.filter(
+            (post) => post.integrationId === existingData.integration
+          )
+        : existingData.posts;
       addGlobalValue(
         0,
         props.onlyValues?.length
@@ -317,7 +325,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
             }))
           : existingData.group &&
             (!existingData.integration || isDisconnectedPost)
-          ? existingData.posts.map((post) => ({
+          ? recoveryPosts.map((post) => ({
               content:
                 post.content.indexOf('<p>') > -1
                   ? post.content
