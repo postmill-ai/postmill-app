@@ -14,6 +14,7 @@ import {
   campaignGoalLabel,
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
+import { useCampaignReportDownload } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 
 const stripHtml = (html?: string | null): string =>
@@ -165,9 +166,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
   const toast = useToaster();
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [creatingShare, setCreatingShare] = useState(false);
-  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
 
   const campaign = report.campaign;
+  const { download: downloadBlob, exporting } = useCampaignReportDownload(campaign);
   const engagement = report.engagement;
   const color = campaign.color || '#2B5CD3';
 
@@ -204,33 +205,6 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       values: byChannel.map((c) => c.kpis?.[0]?.total || 0),
     };
   }, [report.analytics]);
-
-  const downloadBlob = useCallback(
-    async (format: 'csv' | 'pdf') => {
-      setExporting(format);
-      try {
-        const res = await fetch(`/campaigns/${campaign.id}/report?format=${format}`);
-        if (!res.ok) throw new Error(`Failed to download ${format.toUpperCase()}`);
-        const blob = await res.blob();
-        const ext = format === 'csv' ? 'csv' : 'pdf';
-        const filename = `${campaign.name.replace(/\s+/g, '_')}-report.${ext}`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast.show(t('report_downloaded', 'Report downloaded'), 'success');
-      } catch {
-        toast.show(t('report_download_failed', 'Download failed'), 'warning');
-      } finally {
-        setExporting(null);
-      }
-    },
-    [campaign.id, campaign.name, fetch, toast, t]
-  );
 
   const createShare = useCallback(async () => {
     if (publicMode) return;
