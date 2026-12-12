@@ -253,7 +253,9 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       provider: null,
       error: null,
     });
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat');
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat', {
+      orientation: 'vertical',
+    });
   });
 
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
@@ -290,6 +292,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'a cat',
       'https://cdn/frame.png',
+      { orientation: 'vertical' },
     );
   });
 
@@ -311,7 +314,26 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'make it cinematic',
       'https://cdn/src.mp4',
+      { orientation: 'horizontal' },
     );
+  });
+
+  it('forwards vertical and horizontal as distinct downstream orientations', async () => {
+    const { ctrl, aiDefaults } = make();
+    const run = (output: 'vertical' | 'horizontal') =>
+      ctrl.generateVideo(org, {
+        type: 'text-to-video',
+        output,
+        customParams: { prompt: 'a cat' },
+      });
+
+    await run('vertical');
+    await run('horizontal');
+
+    expect(aiDefaults.textToVideo.mock.calls).toEqual([
+      ['org-1', 'a cat', { orientation: 'vertical' }],
+      ['org-1', 'a cat', { orientation: 'horizontal' }],
+    ]);
   });
 
   // The API-key-reachable poll route for the async job above — same contract.

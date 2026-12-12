@@ -472,6 +472,35 @@ describe('AiMediaService', () => {
       expect(result).toBe('tracked-job-1');
     });
 
+    it.each([
+      ['vertical', { aspect: 'tall', aspectRatio: '9:16' }],
+      ['horizontal', { aspect: 'wide', aspectRatio: '16:9' }],
+    ] as const)(
+      'forwards the %s output orientation to the provider submission',
+      async (orientation, expected) => {
+        const adapter = makeAdapter('luma', { video: true });
+        const { service } = setup([adapter]);
+
+        await service.generateVideo('a sunset', { orgId: 'org-1', orientation });
+
+        expect(adapter.generateVideo).toHaveBeenCalledWith(
+          'a sunset',
+          expect.objectContaining(expected),
+        );
+      },
+    );
+
+    it('omits orientation settings when the caller does not request one', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service } = setup([adapter]);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+    });
+
     it('completes inline submissions immediately and returns the stored artifact URL', async () => {
       const adapter = makeAdapter('stability-ai', { video: true }, {
         generateVideo: vi.fn().mockResolvedValue({

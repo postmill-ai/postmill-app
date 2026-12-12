@@ -256,12 +256,36 @@ describe('AiDefaultsService', () => {
       expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', { orgId: 'org-1' });
     });
 
+    it.each(['vertical', 'horizontal'] as const)(
+      'textToVideo forwards the %s orientation',
+      async (orientation) => {
+        vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+        await service.textToVideo('org-1', 'prompt', { orientation });
+        expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+          orgId: 'org-1',
+          orientation,
+        });
+      },
+    );
+
     it('imageToVideo passes sourceUrl', async () => {
       vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
       await service.imageToVideo('org-1', 'prompt', 'https://img');
       expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
+      });
+    });
+
+    it('imageToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      await service.imageToVideo('org-1', 'prompt', 'https://img', {
+        orientation: 'horizontal',
+      });
+      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://img',
+        orientation: 'horizontal',
       });
     });
 
@@ -272,6 +296,19 @@ describe('AiDefaultsService', () => {
         orgId: 'org-1',
         sourceUrl: 'https://video',
         category: 'video-to-video',
+      });
+    });
+
+    it('videoToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      await service.videoToVideo('org-1', 'prompt', 'https://video', {
+        orientation: 'vertical',
+      });
+      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://video',
+        category: 'video-to-video',
+        orientation: 'vertical',
       });
     });
 

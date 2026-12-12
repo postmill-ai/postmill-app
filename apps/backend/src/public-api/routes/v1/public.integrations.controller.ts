@@ -441,15 +441,19 @@ export class PublicIntegrationsController {
           org.id,
           prompt,
           params.imageUrl as string,
+          { orientation: body.output },
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
         artifact = await this._aiDefaults.videoToVideo(
           org.id,
           prompt,
           params.videoUrl as string,
+          { orientation: body.output },
         );
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, {
+          orientation: body.output,
+        });
       }
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {

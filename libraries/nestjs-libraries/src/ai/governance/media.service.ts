@@ -77,6 +77,20 @@ export interface MediaToolStatus {
   tools: Record<AiMediaCategory, MediaToolStatusEntry>;
 }
 
+export type VideoOrientation = 'vertical' | 'horizontal';
+
+// Public API video requests speak in terms of the finished clip's orientation,
+// while media adapters consume provider-neutral aspect hints (`aspect`) or an
+// explicit ratio (`aspectRatio`). Map once here so every downstream path (the
+// tracked and untracked async job submissions) receives the same setting.
+export function videoOrientationToGenerationOptions(
+  orientation?: VideoOrientation,
+): { aspect?: 'tall' | 'wide'; aspectRatio?: string } {
+  if (orientation === 'vertical') return { aspect: 'tall', aspectRatio: '9:16' };
+  if (orientation === 'horizontal') return { aspect: 'wide', aspectRatio: '16:9' };
+  return {};
+}
+
 const ALL_MEDIA_OPERATIONS: MediaOperation[] = [
   'image',
   'video',
@@ -1249,8 +1263,10 @@ export class AiMediaService {
       sourceUrl?: string;
       voice?: string;
       category?: string;
+      orientation?: VideoOrientation;
     },
   ): Promise<string> {
+    const orientation = videoOrientationToGenerationOptions(options?.orientation);
     const candidates = await this._resolveForOperation(
       options?.orgId,
       operation,
@@ -1301,6 +1317,7 @@ export class AiMediaService {
             sourceUrl: options?.sourceUrl,
             voice: options?.voice,
             webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
+            ...orientation,
           });
 
           if (submission.artifactUrl) {
@@ -1330,6 +1347,7 @@ export class AiMediaService {
           input: candidate.settings as MediaGenerateOptions['input'],
           sourceUrl: options?.sourceUrl,
           voice: options?.voice,
+          ...orientation,
         });
         await this._persistJob({
           operation,
@@ -1357,7 +1375,13 @@ export class AiMediaService {
 
   async generateVideo(
     prompt: string,
-    options?: { orgId?: string; userId?: string; sourceUrl?: string; category?: string },
+    options?: {
+      orgId?: string;
+      userId?: string;
+      sourceUrl?: string;
+      category?: string;
+      orientation?: VideoOrientation;
+    },
   ): Promise<string> {
     return this._startAsyncJob('video', prompt, options);
   }
