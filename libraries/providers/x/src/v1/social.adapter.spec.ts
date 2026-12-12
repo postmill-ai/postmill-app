@@ -158,6 +158,22 @@ describe('XProvider analytics pagination', () => {
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
   });
+
+  it('does not install the VPN transport when no dispatcher is active', async () => {
+    process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '1';
+    const provider = new XProvider();
+    mockClient([{ data: { data: [{ id: 't1' }] }, meta: {} }]);
+
+    await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(MockedTwitterApi).toHaveBeenCalledTimes(1);
+    // No second `settings` argument => the library keeps its own transport.
+    expect(MockedTwitterApi.mock.calls[0]).toHaveLength(1);
+  });
 });
 
 

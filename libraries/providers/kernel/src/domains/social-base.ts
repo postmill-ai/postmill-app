@@ -427,6 +427,16 @@ export abstract class SocialAbstract {
     return value;
   }
 
+  /**
+   * The per-channel VPN dispatcher for the current async call tree, when one is
+   * active. Adapters that wrap an SDK which cannot accept an undici Dispatcher
+   * (e.g. the X adapter's `twitter-api-v2` clients) use this to decide whether
+   * to install a transport shim that routes through `fetch()`.
+   */
+  protected getVpnDispatcher(): any | undefined {
+    return _ports?.getVpnDispatcher();
+  }
+
   protected async fetchRaw(
     url: string,
     options: RequestInit = {},
