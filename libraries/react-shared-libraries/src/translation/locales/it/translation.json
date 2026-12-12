@@ -7976,6 +7976,7 @@
   "pending": "In attesa",
   "pending_change_cleared": "Modifica in sospeso annullata",
   "pending_tier_banner": "Passa a {{tier}} il {{date}}.",
+  "pending_tier_ends": "Il tuo piano termina il {{date}}.",
   "performance": "Prestazioni",
   "permissions_count": "autorizzazioni",
   "pg_connection_string": "Stringa di connessione",

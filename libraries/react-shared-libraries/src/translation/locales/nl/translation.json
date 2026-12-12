@@ -7971,6 +7971,7 @@
   "pending": "In afwachting",
   "pending_change_cleared": "Lopende wijziging gewist",
   "pending_tier_banner": "Schakelt over naar {{tier}} op {{date}}.",
+  "pending_tier_ends": "Je abonnement eindigt op {{date}}.",
   "performance": "Prestaties",
   "permissions_count": "machtigingen",
   "pg_connection_string": "Verbindingsreeks",

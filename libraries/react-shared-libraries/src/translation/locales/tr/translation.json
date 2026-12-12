@@ -7971,6 +7971,7 @@
   "pending": "Beklemede",
   "pending_change_cleared": "Bekleyen değişiklik temizlendi",
   "pending_tier_banner": "{{date}} tarihinde {{tier}} planına geçer.",
+  "pending_tier_ends": "Planınız {{date}} tarihinde sona erer.",
   "performance": "Performans",
   "permissions_count": "izin",
   "pg_connection_string": "Bağlantı dizesi",

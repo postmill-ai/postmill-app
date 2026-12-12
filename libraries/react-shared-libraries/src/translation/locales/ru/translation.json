@@ -8117,6 +8117,7 @@
   "pending": "В ожидании",
   "pending_change_cleared": "Ожидающее изменение сброшено",
   "pending_tier_banner": "Переключение на {{tier}} {{date}}.",
+  "pending_tier_ends": "Ваш тариф заканчивается {{date}}.",
   "performance": "Эффективность",
   "permissions_count": "разрешений",
   "pg_connection_string": "Строка подключения",
