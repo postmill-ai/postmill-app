@@ -3,6 +3,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { metadata as providerMetadata } from './metadata';
 import {
+  BoundedProviderCache,
   fetchOpenAIStyleModels,
   mergeLiveModels,
   type AiCapability as AIProviderAdapter,
@@ -34,7 +35,9 @@ const OPENROUTER_MODELS: ModelInfo[] = [
 ];
 
 export class OpenRouterAdapter implements AIProviderAdapter {
-  private _providerCache = new Map<string, ReturnType<typeof createOpenRouter>>();
+  // Bounded LRU keyed by credential material: rotated keys must not accumulate
+  // for the lifetime of the process (KAN-1234).
+  private _providerCache = new BoundedProviderCache<ReturnType<typeof createOpenRouter>>();
 
   // 0.4: SSRF-safe fetch, injected by the provider module's create/validate.
   private _safeFetch?: SafeFetchPort;
@@ -54,6 +57,15 @@ export class OpenRouterAdapter implements AIProviderAdapter {
       this._providerCache.set(key, provider);
     }
     return provider;
+  }
+
+  /**
+   * Release every cached client. The module's `invalidate` hook calls this when
+   * provider configuration changes, so the previous API key is no longer
+   * strongly reachable after a credential rotation (KAN-1234).
+   */
+  invalidate(): void {
+    this._providerCache.clear();
   }
 
   readonly identifier = 'openrouter';
@@ -148,5 +160,8 @@ export const openrouterAiModule: ProviderModule<any, any> = {
   validateCredentials: async (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
     return adapter.validateCredentials(ctx.credentials);
+  },
+  invalidate: () => {
+    adapter.invalidate();
   },
 };

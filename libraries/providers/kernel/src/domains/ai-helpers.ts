@@ -47,6 +47,15 @@ export class BoundedProviderCache<V> {
     this._map.set(key, value);
   }
 
+  /**
+   * Drop every cached entry. Config-mutation paths call this (via the provider
+   * module's `invalidate` hook) so a rotated credential is released immediately
+   * instead of waiting for LRU pressure to evict it.
+   */
+  clear(): void {
+    this._map.clear();
+  }
+
   get size(): number {
     return this._map.size;
   }
@@ -238,6 +247,15 @@ export class OpenAICompatibleAdapter implements AiCapability {
   /** Inject the SSRF-safe fetch (called from the provider module's create/validate). */
   setSafeFetch(fetch: SafeFetchPort): void {
     this._safeFetch = fetch;
+  }
+
+  /**
+   * Release every cached client. The provider module's `invalidate` hook calls
+   * this when its configuration changes, so a rotated API key is no longer
+   * strongly reachable instead of waiting for LRU eviction (KAN-1234).
+   */
+  invalidate(): void {
+    this._providerCache.clear();
   }
 
   constructor(
