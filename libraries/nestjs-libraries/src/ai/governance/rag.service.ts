@@ -363,6 +363,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       contentHash,
     );
 
+    // Capture the hash committed before this attempt. The hash is the skip gate
+    // for backfill and top-posts indexing, so it must not advance until the
+    // external store has accepted this generation; otherwise a store outage
+    // leaves the source looking indexed while it is missing from the store.
+    const previousContentHash = useExternal
+      ? (await this._aiRagRepository.findContentHash(organizationId, sourceType, sourceId))
+          ?.contentHash ?? null
+      : null;
+
     let embeddings: number[][] = [];
     if (pgvectorAvailable || useExternal) {
       // A previous attempt may have paid for embeddings and then failed while
@@ -433,20 +442,35 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
           indexVersion: Number(version),
         }))
         .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
-      await store.adapter.upsertBatch(organizationId, points);
-      // External stores do not know about the local delete above, so prune the
-      // previous generation by version filter once the new batch is written.
-      // Failures throw: the worker requeues the job and the retry prunes again
-      // by filter rather than depending on remembered point ids.
-      if (points.length > 0) {
-        await this._pruneExternalSource(
-          store.adapter,
+      try {
+        await store.adapter.upsertBatch(organizationId, points);
+        // External stores do not know about the local delete above, so prune the
+        // previous generation by version filter once the new batch is written.
+        // Failures throw: the worker requeues the job and the retry prunes again
+        // by filter rather than depending on remembered point ids.
+        if (points.length > 0) {
+          await this._pruneExternalSource(
+            store.adapter,
+            organizationId,
+            sourceType,
+            sourceId,
+            version,
+            created.map((row) => row.id),
+          );
+        }
+      } catch (err) {
+        // The local replacement already stored the new hash. Roll it back (or
+        // clear it for a new/unchanged source) before rethrowing so the next
+        // backfill/index run does not skip a source whose vectors never landed.
+        await this._restoreContentHashAfterExternalFailure(
           organizationId,
           sourceType,
           sourceId,
-          version,
           created.map((row) => row.id),
+          previousContentHash,
+          contentHash,
         );
+        throw err;
       }
     }
 
@@ -457,6 +481,38 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     this._logger.log(
       `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
+  }
+
+  private async _restoreContentHashAfterExternalFailure(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    rowIds: string[],
+    previousContentHash: string | null,
+    attemptedContentHash: string,
+  ): Promise<void> {
+    // Restoring an identical hash would still hide the source (which can happen
+    // when a dead-lettered source is re-indexed with unchanged content), so
+    // clear it instead and let the next run re-index without needing a letter.
+    const restored =
+      previousContentHash && previousContentHash !== attemptedContentHash
+        ? previousContentHash
+        : '';
+    try {
+      await this._aiRagRepository.restoreContentHash(
+        organizationId,
+        sourceType,
+        sourceId,
+        rowIds,
+        restored,
+      );
+    } catch (err) {
+      // Keep the original store error as the failure the worker reports; the
+      // log is the only signal that the skip gate is still advanced.
+      this._logger.error(
+        `Failed to restore the RAG content hash for ${sourceType}:${sourceId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   private _embeddingCacheKey(

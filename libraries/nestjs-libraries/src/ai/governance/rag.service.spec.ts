@@ -157,6 +157,7 @@ const mockRepo = {
   findContentHash: vi.fn().mockResolvedValue(null),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
+  restoreContentHash: vi.fn().mockResolvedValue(undefined),
   sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
@@ -282,6 +283,7 @@ describe('RagService', () => {
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
+    mockRepo.restoreContentHash.mockResolvedValue(undefined);
     mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
@@ -1609,6 +1611,56 @@ describe('RagService', () => {
           ],
         }),
       });
+    });
+
+    it('restores the previous content hash when the upsert fails so the next run re-indexes', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantUpsert.mockRejectedValueOnce(new Error('store offline'));
+
+      const newContent = 'new content.';
+      const newHash = createHash('sha256').update(newContent).digest('hex');
+      let storedHash: string | null = 'old-hash';
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash ? { contentHash: storedHash } : null,
+      );
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        storedHash = params.contentHash;
+        return {
+          applied: true,
+          rows: params.chunks.map((chunk: string, i: number) => ({
+            id: params.rowIds[i],
+            chunkIndex: i,
+            chunk,
+          })),
+        };
+      });
+      mockRepo.restoreContentHash.mockImplementationOnce(
+        async (_org: string, _type: string, _id: string, _ids: string[], hash: string) => {
+          storedHash = hash;
+        },
+      );
+
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: newContent, title: '', description: '' },
+      ]);
+      const service = createService();
+      await expect(service.backfill('org-1')).rejects.toThrow('store offline');
+
+      expect(mockRepo.restoreContentHash).toHaveBeenCalledWith(
+        'org-1',
+        'post',
+        'p1',
+        expect.any(Array),
+        'old-hash',
+      );
+      expect(storedHash).toBe('old-hash');
+      expect(mockRepo.replaceSourceChunks.mock.calls[0][0].contentHash).toBe(newHash);
+
+      // The next run sees the pre-failure hash, so backfill does not skip it.
+      mockQdrantUpsert.mockResolvedValueOnce(undefined);
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(2);
     });
 
     it('completes a stale retry when its own rows are still the stored generation', async () => {
