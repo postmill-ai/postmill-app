@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "失敗した投稿を{{count}}件表示",
   "channel_label": "チャンネル",
   "retry": "再試行",
+  "permissions_load_failed_title": "アクセスを確認できませんでした",
+  "permissions_load_failed_description": "権限を読み込めませんでした。接続を確認して、もう一度お試しください。",
   "dismiss_anomaly_aria": "異常を閉じる",
   "all_clear": "問題なし",
   "nothing_needs_attention": "現在、対応が必要な項目はありません。",

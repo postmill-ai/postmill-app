@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "显示 {{count}} 条失败的帖子",
   "channel_label": "渠道",
   "retry": "重试",
+  "permissions_load_failed_title": "无法验证你的访问权限",
+  "permissions_load_failed_description": "无法加载你的权限。请检查网络连接并重试。",
   "dismiss_anomaly_aria": "关闭异常提示",
   "all_clear": "一切正常",
   "nothing_needs_attention": "目前没有需要你关注的事项。",

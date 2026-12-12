@@ -128,6 +128,28 @@ describe('usePermissions', () => {
     expect(result.current.isLoaded).toBe(true);
     expect(result.current.isResolved).toBe(false);
     expect(result.current.hasPermission('settings', 'read')).toBe(false);
+    // A failed fetch without data must be actionable, not a silent unresolved state.
+    expect(result.current.isError).toBe(true);
+  });
+
+  it('does not report an error while the first request is still in flight', () => {
+    mockIsLoading = true;
+    const { result } = renderHook(() => usePermissions());
+    expect(result.current.isError).toBe(false);
+  });
+
+  it('does not report an error when stale data is present despite a failed revalidation', () => {
+    mockData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    mockError = new Error('revalidation failed');
+    const { result } = renderHook(() => usePermissions());
+    expect(result.current.isResolved).toBe(true);
+    expect(result.current.isError).toBe(false);
+  });
+
+  it('refresh revalidates the permission fetch', () => {
+    const { result } = renderHook(() => usePermissions());
+    result.current.refresh();
+    expect(mockMutate).toHaveBeenCalled();
   });
 
   it('survives a malformed permissions payload', () => {

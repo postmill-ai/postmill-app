@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "{{count}} fehlgeschlagene Beitrag anzeigen",
   "channel_label": "Kanal",
   "retry": "Erneut versuchen",
+  "permissions_load_failed_title": "Wir konnten Ihren Zugriff nicht überprüfen",
+  "permissions_load_failed_description": "Ihre Berechtigungen konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
   "dismiss_anomaly_aria": "Anomalie verwerfen",
   "all_clear": "Alles klar",
   "nothing_needs_attention": "Im Moment braucht nichts deine Aufmerksamkeit.",

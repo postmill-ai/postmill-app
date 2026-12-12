@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "{{count}} mislukt bericht tonen",
   "channel_label": "Kanaal",
   "retry": "Opnieuw proberen",
+  "permissions_load_failed_title": "We konden je toegang niet verifiëren",
+  "permissions_load_failed_description": "Je machtigingen konden niet worden geladen. Controleer je verbinding en probeer het opnieuw.",
   "dismiss_anomaly_aria": "Anomalie sluiten",
   "all_clear": "Alles in orde",
   "nothing_needs_attention": "Er vraagt op dit moment niets je aandacht.",

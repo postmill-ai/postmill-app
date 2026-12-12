@@ -1182,6 +1182,8 @@
   "show_failed_posts_count": "Show {{count}} failed post",
   "channel_label": "Channel",
   "retry": "Retry",
+  "permissions_load_failed_title": "We couldn't verify your access",
+  "permissions_load_failed_description": "Your permissions could not be loaded. Check your connection and try again.",
   "dismiss_anomaly_aria": "Dismiss anomaly",
   "all_clear": "All clear",
   "nothing_needs_attention": "Nothing needs your attention right now.",
