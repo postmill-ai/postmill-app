@@ -163,6 +163,11 @@ super-admin branch to the billing path.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.
+- **Pending-tier commits are vendor-first and retryable:** on `payment.succeeded`,
+  `PaymentsService` calls `commitPendingTier` before applying and clearing the local
+  `pendingTier`. A vendor failure therefore leaves the marker in place so webhook redelivery
+  finishes the transition; the Stripe adapter unsets `metadata.pendingTier` on commit so a
+  later snapshot cannot resurrect the committed downgrade.
 - Metered actions must record credits **after** confirmed completion (see the
   `video_export` charge in `MediaJobsActivity.processRenderJob` — a plain insert, never
   wrapped in an interactive transaction that a long render would outlive).

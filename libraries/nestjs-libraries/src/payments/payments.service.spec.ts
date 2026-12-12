@@ -765,6 +765,47 @@ describe('payment.succeeded — pendingTier apply-on-renewal (B9.2) + tracking',
     expect(trackService.track).toHaveBeenCalledWith('track-1', '1.1.1.1', 'ua', expect.anything(), { value: 29 });
   });
 
+  it('keeps the pending tier durable when the vendor commit fails so a redelivery completes it', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    let pendingTier: 'PRO' | null = 'PRO';
+    subscriptionService.getSubscription.mockImplementation(async () => ({
+      pendingTier,
+      subscriptionTier: pendingTier ? 'TEAM' : 'PRO',
+      period: 'MONTHLY',
+    }));
+    subscriptionService.clearPendingTier.mockImplementation(async () => {
+      pendingTier = null;
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_renew',
+      eventType: 'invoice.payment_succeeded',
+      events: [paid],
+    });
+    capability.commitPendingTier.mockRejectedValueOnce(new Error('stripe down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+
+    // Stripe recovered: the same event is redelivered and the durable local
+    // pendingTier lets it finish the vendor + local transition exactly once.
+    await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_renew', 'invoice.payment_succeeded', 'stripe');
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledWith(
+      'org-1',
+      pricing.PRO.channel,
+      'PRO'
+    );
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+
+    // A third delivery is a no-op now that the marker is gone.
+    await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledTimes(1);
+  });
+
   it('does nothing when there is no pending tier and skips add-on invoices entirely', async () => {
     const { service, subscriptionService, capability } = build();
     subscriptionService.getSubscription.mockResolvedValue({ pendingTier: null });

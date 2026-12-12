@@ -828,15 +828,19 @@ export class PaymentsService {
           }
         }
         // Apply a scheduled downgrade now that the period has been paid for and
-        // the new price is in effect.
+        // the new price is in effect. Commit at the vendor BEFORE touching the
+        // local row: if the vendor write fails, the event is not recorded and the
+        // durable `pendingTier` marker lets the redelivery finish the whole
+        // transition. Clearing it first would leave Stripe on stale
+        // billing/pendingTier metadata that no later delivery can repair.
         if (org && dbSub?.pendingTier) {
+          await cap.commitPendingTier?.(event.customerRef, dbSub.pendingTier, event.providerSubscriptionRef);
           await this._subscriptionService.modifySubscriptionByOrg(
             org.id,
             pricing[dbSub.pendingTier].channel,
             dbSub.pendingTier
           );
           await this._subscriptionService.clearPendingTier(org.id);
-          await cap.commitPendingTier?.(event.customerRef, dbSub.pendingTier, event.providerSubscriptionRef);
         }
         return { ok: true };
       }
