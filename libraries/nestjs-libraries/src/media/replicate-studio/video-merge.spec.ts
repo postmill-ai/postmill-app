@@ -152,7 +152,10 @@ describe('mergeClips', () => {
 
     // Audio chain uses acrossfade with bracketed labels.
     expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=0.5[a1];');
-    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2];');
+    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2]');
+
+    // ffmpeg 5.1 parses a trailing ';' as an empty filter ("No such filter: ''").
+    expect(filterComplex.endsWith(';')).toBe(false);
 
     // Audio labels never leak into the xfade expression.
     expect(filterComplex).not.toMatch(/xfade=[^[]*\[\d:a\]/);
@@ -187,7 +190,8 @@ describe('mergeClips', () => {
     const filterComplex = args[filterIdx + 1];
 
     expect(filterComplex).toContain('[0:v][1:v]xfade=transition=wiperight:duration=1:offset=9[v1];');
-    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=1[a1];');
+    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=1[a1]');
+    expect(filterComplex.endsWith(';')).toBe(false);
   });
 
   it('falls back to fade for unknown transition types', async () => {
