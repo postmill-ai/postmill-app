@@ -162,7 +162,9 @@ describe('verifyPurchase', () => {
     lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(4));
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } }))[0]).toMatchObject({ state: { status: 'past_due' } });
     lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(2));
-    expect(await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).toEqual([{ type: 'subscription.canceled', customerRef: 'otx_1', orgIdHint: ORG }]);
+    expect(await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).toEqual([
+      { type: 'subscription.canceled', customerRef: 'otx_1', providerSubscriptionRef: 'otx_1', orgIdHint: ORG },
+    ]);
     lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(1));
     lib.decodeRenewal.mockResolvedValue({ autoRenewStatus: 1, autoRenewProductId: 'postmill.starter.monthly' });
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } }))[0]).toMatchObject({ state: { pendingTier: 'STARTER' } });
@@ -225,7 +227,9 @@ describe('receiveWebhook (App Store Server Notifications V2)', () => {
 
     // Cancel/past-due events carry no org hint: they resolve by ref only.
     expect((await deliver({ notificationType: 'DID_FAIL_TO_RENEW', subtype: 'GRACE_PERIOD', notificationUUID: 'n3', data: data(4) })).events).toEqual([{ type: 'subscription.past_due', customerRef: 'otx_1', providerSubscriptionRef: 'otx_1' }]);
-    expect((await deliver({ notificationType: 'EXPIRED', subtype: 'VOLUNTARY', notificationUUID: 'n4', data: data(2) })).events).toEqual([{ type: 'subscription.canceled', customerRef: 'otx_1' }]);
+    expect((await deliver({ notificationType: 'EXPIRED', subtype: 'VOLUNTARY', notificationUUID: 'n4', data: data(2) })).events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'otx_1', providerSubscriptionRef: 'otx_1' },
+    ]);
     // A refund that ends the entitlement tears down; a refunded renewal on a still-active sub only updates.
     expect((await deliver({ notificationType: 'REFUND', notificationUUID: 'n5', data: data(5) })).events[0].type).toBe('subscription.canceled');
     expect((await deliver({ notificationType: 'REFUND', notificationUUID: 'n5b', data: data(1) })).events[0].type).toBe('subscription.updated');

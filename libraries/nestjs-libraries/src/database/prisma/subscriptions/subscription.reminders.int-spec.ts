@@ -63,7 +63,7 @@ describe('Subscription reminder schedules (integration)', () => {
       undefined,
       { id: org.id },
       'paypal',
-      { trialEndsAt: chargeDate, currentPeriodEnd: chargeDate },
+      { trialEndsAt: chargeDate, currentPeriodEnd: chargeDate, providerSubscriptionRef: 'I-1' },
     );
 
     const saved = await repo.getSubscription(org.id);
@@ -71,6 +71,7 @@ describe('Subscription reminder schedules (integration)', () => {
       trialEndsAt: chargeDate,
       currentPeriodEnd: chargeDate,
       provider: 'paypal',
+      providerSubscriptionRef: 'I-1',
     });
     const candidates = await repo.findReminderCandidates(
       new Date('2030-01-12T00:00:00Z'),

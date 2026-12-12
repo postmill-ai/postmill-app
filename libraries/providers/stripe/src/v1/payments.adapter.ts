@@ -124,7 +124,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           break;
         }
         if (event.type === 'customer.subscription.deleted') {
-          events.push({ type: 'subscription.canceled', customerRef });
+          events.push({
+            type: 'subscription.canceled',
+            customerRef,
+            providerSubscriptionRef: sub.id,
+            // Legacy rows have no stored ref yet; the app purchase id still tells
+            // A's late teardown apart from the org's live subscription B.
+            ...(metadata.uniqueId ? { identifier: metadata.uniqueId } : {}),
+          });
           break;
         }
         if (sub.status === 'past_due') {

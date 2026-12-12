@@ -120,7 +120,11 @@ export class SubscriptionRepository {
     code?: string,
     org?: { id: string },
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -147,6 +151,9 @@ export class SubscriptionRepository {
         cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
         deletedAt: null,
         provider,
+        ...(schedule?.providerSubscriptionRef
+          ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+          : {}),
         ...(schedule
           ? {
               trialEndsAt: schedule.trialEndsAt,
@@ -164,6 +171,9 @@ export class SubscriptionRepository {
         identifier,
         deletedAt: null,
         provider,
+        ...(schedule?.providerSubscriptionRef
+          ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+          : {}),
         ...(schedule
           ? {
               trialEndsAt: schedule.trialEndsAt,
