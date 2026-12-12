@@ -49,8 +49,12 @@ vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', (
   },
 }));
 
-// Minimal ProviderKernel stub — the facade only calls listManifests('ai') for an error message.
-const mockKernel = { listManifests: vi.fn().mockReturnValue([]) };
+// Minimal ProviderKernel stub — the facade calls listManifests('ai') for an error
+// message and getMetadata('ai', …) for provider model hints.
+const mockKernel = {
+  listManifests: vi.fn().mockReturnValue([]),
+  getMetadata: vi.fn(),
+};
 
 const mockGetActiveProvider = vi.fn().mockResolvedValue({
   identifier: 'openai',
@@ -177,6 +181,7 @@ describe('AIModelProvider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    (mockKernel.getMetadata as any).mockReset().mockReturnValue(undefined);
     budgetAllowed = true;
 
     mockGetActiveProvider.mockResolvedValue({
@@ -1084,6 +1089,221 @@ describe('AIModelProvider', () => {
         expect.any(Object),
       );
       expect(mockGetByIdentifier).not.toHaveBeenCalledWith('org-123', 'openai', expect.anything());
+    });
+  });
+
+  // KAN-1236: SURFACE_DEFAULTS text models are OpenAI IDs. A non-OpenAI provider
+  // (active row or global fallback) without a stored defaultModel must receive a
+  // model from its OWN catalog — never `gpt-4.1` / `gpt-5.2`.
+  describe('provider-compatible model resolution (KAN-1236)', () => {
+    const anthropicModels = [
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', kind: 'text', capabilities: { text: true, vision: true } },
+      { id: 'claude-sonnet-5', label: 'Claude Sonnet 5', kind: 'text', capabilities: { text: true, vision: true } },
+    ];
+
+    const makeAnthropicAdapter = (models: any[] = anthropicModels) => {
+      const createLanguageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Anthropic response' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }),
+      });
+      return {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        type: 'direct' as const,
+        credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+        capabilities: { text: true, vision: true },
+        listModels: vi.fn().mockResolvedValue(models),
+        createLanguageModel,
+        createLangchainModel: vi.fn(),
+      };
+    };
+
+    const activeAnthropic = (defaultModel = '', apiKey = 'sk-ant') => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel,
+        reasoningModel: '',
+        credentials: { apiKey },
+      });
+    };
+
+    const wirePrimaryOpenaiWithAnthropicFallback = (anthropicAdapter: any) => {
+      const failingOpenai = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary provider down')),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createLanguageModel: vi.fn().mockReturnValue(failingOpenai),
+            createLangchainModel: vi.fn(),
+          };
+        }
+        if (id === 'anthropic') return anthropicAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'anthropic',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        credentials: { apiKey: 'sk-openai' },
+      });
+    };
+
+    const fallbackAnthropicConfig = (defaultModel: string | null, apiKey = 'sk-ant') => {
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'anthropic' ? { credentials: { apiKey }, defaultModel } : null,
+      );
+    };
+
+    it('auto-picks from the active non-OpenAI provider catalogue when no model is stored', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.providerId).toBe('anthropic');
+      expect(resolved?.modelId).toBe('claude-haiku-4-5');
+      expect(adapter.listModels).toHaveBeenCalledWith({ apiKey: 'sk-ant' });
+    });
+
+    it('honours the provider metadata modelHints when auto-picking', async () => {
+      (mockKernel.getMetadata as any).mockReturnValue({
+        kind: 'direct',
+        modelHints: { 'low-reasoning': ['claude-sonnet-5'] },
+      });
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('keeps a stored model that exists in the active provider catalogue', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('claude-sonnet-5');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('uses a stored active model as is, even when the catalogue does not list it', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      // e.g. an Azure deployment name, which is valid but absent from the
+      // provider's static catalogue.
+      activeAnthropic('my-claude-deployment');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('my-claude-deployment');
+      expect(adapter.listModels).not.toHaveBeenCalled();
+    });
+
+    it('keeps a stored model when the provider catalog degrades to the placeholder entry', async () => {
+      // OpenAI-compatible adapters return a single `default` entry when the live
+      // `/models` call fails; that must not overwrite an explicit stored model.
+      const adapter = makeAnthropicAdapter([{ id: 'default', label: 'Default', kind: 'text', capabilities: { text: true } }]);
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('claude-sonnet-5', 'sk-ant-placeholder');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('reports a clear missing-model error for an active non-OpenAI provider with no catalogue model', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('', 'sk-ant-empty-active');
+
+      const caught: any = await (provider as any)
+        ._resolveConfig('utility', 'org-123')
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toContain('AI provider "anthropic" has no compatible model');
+      expect(caught.message).toContain('low-reasoning');
+    });
+
+    it('resolves a compatible model for a non-OpenAI fallback provider with no stored model', async () => {
+      const adapter = makeAnthropicAdapter();
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null);
+
+      const result = await provider.generateText('utility', 'Hello', { orgId: 'org-123' });
+
+      expect(result).toBe('Anthropic response');
+      expect(adapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'claude-haiku-4-5',
+        expect.any(Object),
+      );
+      expect(adapter.createLanguageModel).not.toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'gpt-4.1',
+        expect.any(Object),
+      );
+    });
+
+    it('uses a stored fallback model as is, even when the catalogue does not list it', async () => {
+      const adapter = makeAnthropicAdapter();
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      // Azure deployment names and Bedrock inference-profile ids are valid ids
+      // that the provider's static catalogue does not list.
+      fallbackAnthropicConfig('my-claude-deployment');
+
+      const result = await provider.generateText('utility', 'Hello', { orgId: 'org-123' });
+
+      expect(result).toBe('Anthropic response');
+      expect(adapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'my-claude-deployment',
+        expect.any(Object),
+      );
+      expect(adapter.listModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a clear missing-model error instead of sending an OpenAI ID to a fallback provider', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null, 'sk-ant-empty-fallback');
+
+      const caught: any = await provider
+        .generateText('utility', 'Hello', { orgId: 'org-123' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toContain('primary provider down');
+      expect(caught.message).not.toContain('no compatible model');
+      expect(adapter.createLanguageModel).not.toHaveBeenCalled();
+    });
+
+    it('keeps the primary BudgetExceeded when the fallback has no compatible model', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null, 'sk-ant-empty-budget');
+      budgetAllowed = false;
+
+      const caught: any = await provider
+        .generateText('utility', 'Hello', { orgId: 'org-123' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(adapter.listModels).toHaveBeenCalled();
+      expect(adapter.createLanguageModel).not.toHaveBeenCalled();
     });
   });
 

@@ -122,7 +122,7 @@ Model on `libraries/providers/openai/src/v1/ai.adapter.ts` (`OpenAIAdapter`). Sa
 
 ## Surfaces (scopes)
 
-`AiScope = 'utility' | 'generator' | 'agent' | 'mcp'` (`kernel/src/domains/ai.ts`). When the org's config row has no explicit model, resolution falls back to `SURFACE_DEFAULTS` in `libraries/nestjs-libraries/src/ai/ai-model.provider.ts`:
+`AiScope = 'utility' | 'generator' | 'agent' | 'mcp'` (`kernel/src/domains/ai.ts`). The `SURFACE_DEFAULTS` `textModel` values in `libraries/nestjs-libraries/src/ai/ai-model.provider.ts` are **OpenAI model IDs**, so they only apply to `openai`; the `imageModel` value is still every provider's image fallback (`_resolveImageModelId`):
 
 | Scope | `textModel` | `imageModel` | extra |
 |---|---|---|---|
@@ -131,7 +131,7 @@ Model on `libraries/providers/openai/src/v1/ai.adapter.ts` (`OpenAIAdapter`). Sa
 | `agent` | `gpt-5.2` | — | |
 | `mcp` | `gpt-4.1` | — | |
 
-Adding a scope means updating `SURFACE_DEFAULTS` and every exhaustive `AiScope` switch (comment at `ai.ts` line 56). Resolution itself (`AIModelProvider._resolveConfig`) is org-first: active `AIOrgProviderConfig` → `OrgDefaultModel` category defaults → `SURFACE_DEFAULTS`.
+Adding a scope means updating `SURFACE_DEFAULTS` and every exhaustive `AiScope` switch (comment at `ai.ts` line 56). Resolution itself (`AIModelProvider._resolveConfig`) is org-first: the `OrgDefaultModel` category default, then the active `AIOrgProviderConfig` row. A stored model on either is used as is. With none, `openai` gets the `SURFACE_DEFAULTS` text model, and any other provider auto-picks from its own `listModels` catalog (ranked by `metadata.modelHints[category]`); on the active row, no compatible model is a clear missing-model error. The global `fallbackProvider` uses the same rule, but skips the fallback and rethrows the primary's error when no model resolves.
 
 ## Credentials & security invariants
 

@@ -15,6 +15,7 @@ import type { ImageModel, LanguageModel } from './ai-provider.interface';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
+import { getOrCacheModelList } from './defaults/defaults-cache';
 
 import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
@@ -31,6 +32,12 @@ interface SurfaceDefaults {
   textModel: string;
   imageModel?: string;
   temperature?: number;
+}
+
+interface ProviderModelEntry {
+  id: string;
+  reasoning?: boolean;
+  capabilities?: { text?: boolean; vision?: boolean };
 }
 
 const PROVIDER_PRICING: Record<string, { inputPer1K: number; outputPer1K: number }> = {
@@ -226,6 +233,109 @@ export class AIModelProvider {
     });
   }
 
+  /**
+   * Resolve a model id that actually belongs to the selected provider.
+   *
+   * Every SURFACE_DEFAULTS text model is an OpenAI ID, so they can only be used
+   * for OpenAI itself; handing one to another adapter (e.g. Anthropic) makes an
+   * otherwise-healthy fallback fail upstream with "invalid model". When the row
+   * has no usable stored model, pick from the provider's own catalog (honouring
+   * its per-category modelHints), and return undefined when nothing compatible
+   * can be found so the caller can report a clear configuration error.
+   */
+  private async _resolveProviderModel(args: {
+    providerId: string;
+    version?: string;
+    adapter: any;
+    creds: Record<string, string>;
+    scope: AIScope;
+    category: string;
+    preferredModel?: string;
+  }): Promise<string | undefined> {
+    const { providerId, version, adapter, creds, scope, category, preferredModel } = args;
+
+    // A model stored on the provider's own row is used as is. Static catalogs
+    // omit valid ids (Azure deployment names, Bedrock inference profiles), and a
+    // failed live listing returns the static list, cached for 24h.
+    if (preferredModel) return preferredModel;
+    if (providerId === 'openai') return SURFACE_DEFAULTS[scope].textModel;
+
+    const metadata = this._kernel.getMetadata?.('ai', providerId, version ?? 'v1');
+    // Action-only providers have no model catalog.
+    if (metadata?.kind === 'action') return undefined;
+
+    const models = this._usableCatalog(await this._listProviderModels(providerId, version, adapter, creds));
+    if (!models) return undefined;
+
+    const hints = metadata?.modelHints?.[category] ?? [];
+    return this._pickCompatibleModel(models, category, hints);
+  }
+
+  private _usableCatalog(models: ProviderModelEntry[] | undefined): ProviderModelEntry[] | undefined {
+    if (!models || models.length === 0) return undefined;
+    // OpenAI-compatible adapters fall back to a single placeholder entry when
+    // the live catalog cannot be fetched. Treat that as "no catalog" so a real
+    // stored model is not silently replaced by the literal "default".
+    if (models.length === 1 && models[0]?.id === 'default') return undefined;
+    return models;
+  }
+
+  private async _listProviderModels(
+    providerId: string,
+    version: string | undefined,
+    adapter: any,
+    creds: Record<string, string>,
+  ): Promise<ProviderModelEntry[] | undefined> {
+    if (typeof adapter?.listModels !== 'function') return undefined;
+    try {
+      const models = await getOrCacheModelList<ProviderModelEntry>(
+        'ai',
+        providerId,
+        version ?? 'v1',
+        creds,
+        () => adapter.listModels(creds) as Promise<ProviderModelEntry[]>,
+      );
+      return Array.isArray(models) ? models : undefined;
+    } catch (err) {
+      this._logger.warn(
+        `Could not list models for AI provider "${providerId}": ${(err as Error)?.message}`,
+      );
+      return undefined;
+    }
+  }
+
+  private _pickCompatibleModel(
+    models: ProviderModelEntry[],
+    category: string,
+    hints: string[],
+  ): string | undefined {
+    const compatible = models.filter((model) => this._isModelCompatible(model, category));
+    for (const hint of hints) {
+      const match = compatible.find((model) => model.id.includes(hint));
+      if (match) return match.id;
+    }
+    return compatible[0]?.id;
+  }
+
+  private _isModelCompatible(model: ProviderModelEntry, category: string): boolean {
+    switch (category) {
+      case 'vision':
+        return model.capabilities?.vision === true;
+      case 'high-reasoning':
+        // Reasoning models may not flag `text`; accept either signal.
+        return model.reasoning === true || model.capabilities?.text === true;
+      default:
+        return model.capabilities?.text === true;
+    }
+  }
+
+  private _missingModelMessage(providerId: string, category: string): string {
+    return (
+      `AI provider "${providerId}" has no compatible model for the "${category}" category. ` +
+      `Choose a model in Settings → AI → Model Defaults, or verify the provider's model catalog is reachable.`
+    );
+  }
+
   private async _resolveConfig(scope: AIScope, _orgId?: string, options?: ReasoningOptions): Promise<ResolvedConfig> {
     const settings = await this._aiSettingsManager.getSettings();
     this._ensureTelemetryConfigured(settings);
@@ -251,17 +361,33 @@ export class AIModelProvider {
               : await this._credentialsForProvider(orgId, defaultModel.providerId, defaultModel.version);
 
           if (creds) {
-            const resolvedConfig = {
-              adapter,
-              modelId: await this._routeModel(scope, orgId, defaultModel.model || SURFACE_DEFAULTS[scope].textModel),
-              creds,
+            const modelId = await this._resolveProviderModel({
               providerId: defaultModel.providerId,
               version: defaultModel.version,
-              defaultSurface: SURFACE_DEFAULTS[scope],
-              settings,
-            };
-            if (this._hasRequiredCredentials(resolvedConfig)) {
-              return resolvedConfig;
+              adapter,
+              creds,
+              scope,
+              category,
+              preferredModel: defaultModel.model || undefined,
+            });
+            if (modelId) {
+              const resolvedConfig = {
+                adapter,
+                modelId: await this._routeModel(scope, orgId, modelId),
+                creds,
+                providerId: defaultModel.providerId,
+                version: defaultModel.version,
+                defaultSurface: SURFACE_DEFAULTS[scope],
+                settings,
+              };
+              if (this._hasRequiredCredentials(resolvedConfig)) {
+                return resolvedConfig;
+              }
+            } else {
+              this._logger.warn(
+                `No compatible model resolved for ${defaultModel.providerId}@${defaultModel.version} ` +
+                  `(category "${category}", org ${orgId}) — falling through to the active provider.`,
+              );
             }
           }
         }
@@ -294,9 +420,22 @@ export class AIModelProvider {
       );
     }
 
-    const baseModel = options?.reasoning
-      ? (orgActive.reasoningModel || orgActive.defaultModel || SURFACE_DEFAULTS[scope].textModel)
-      : (orgActive.defaultModel || SURFACE_DEFAULTS[scope].textModel);
+    const category = options?.reasoning ? 'high-reasoning' : SCOPE_TO_CATEGORY[scope];
+    const baseModel = await this._resolveProviderModel({
+      providerId: selectedProviderId,
+      version: orgActive.version,
+      adapter,
+      creds: orgActive.credentials || {},
+      scope,
+      category,
+      preferredModel:
+        (options?.reasoning
+          ? orgActive.reasoningModel || orgActive.defaultModel
+          : orgActive.defaultModel) || undefined,
+    });
+    if (!baseModel) {
+      throw new Error(this._missingModelMessage(selectedProviderId, category));
+    }
     const selectedModel = await this._routeModel(scope, orgId, baseModel);
 
     const resolvedConfig = {
@@ -413,10 +552,11 @@ export class AIModelProvider {
           orgId,
         });
         if (fallbackAdapter) {
-          const fallbackModel = fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
           const fallbackConfig: ResolvedConfig = {
             adapter: fallbackAdapter,
-            modelId: fallbackModel,
+            // Resolved below, after the credentials guard. _hasRequiredCredentials
+            // reads only adapter and creds.
+            modelId: '',
             creds: fallbackCreds,
             providerId: globalSettings.fallbackProvider,
             defaultSurface: SURFACE_DEFAULTS[scope],
@@ -433,6 +573,29 @@ export class AIModelProvider {
           } else if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
             throw primaryErr;
           } else {
+            const category = options?.reasoning ? 'high-reasoning' : SCOPE_TO_CATEGORY[scope];
+            const fallbackModel = await this._resolveProviderModel({
+              providerId: fallbackRef.providerId,
+              version: fallbackRef.version,
+              adapter: fallbackAdapter,
+              creds: fallbackCreds,
+              scope,
+              category,
+              preferredModel:
+                (options?.reasoning
+                  ? fallbackOrgConfig?.reasoningModel || fallbackOrgConfig?.defaultModel
+                  : fallbackOrgConfig?.defaultModel) || undefined,
+            });
+            if (!fallbackModel) {
+              // Same rule as missing credentials: skip the fallback and surface
+              // the primary's error, keeping its classification.
+              this._logger.warn(
+                `Skipping AI fallback provider "${globalSettings.fallbackProvider}" for scope "${scope}": ` +
+                this._missingModelMessage(fallbackRef.providerId, category),
+              );
+              throw primaryErr;
+            }
+            fallbackConfig.modelId = fallbackModel;
             attemptedFallbackProvider = globalSettings.fallbackProvider;
             try {
               const result = await fn(fallbackConfig);
