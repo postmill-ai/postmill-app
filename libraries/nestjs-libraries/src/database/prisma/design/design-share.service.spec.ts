@@ -52,7 +52,9 @@ describe('DesignShareService', () => {
       findDesign: vi.fn().mockResolvedValue(design()),
       findShareByDesign: vi.fn().mockResolvedValue(null),
       findActiveByToken: vi.fn().mockResolvedValue(share()),
-      saveShare: vi.fn(),
+      createShareIfAbsent: vi.fn(),
+      updateShare: vi.fn(),
+      rotateTokenIfDisabled: vi.fn(),
       disableShare: vi.fn(),
       createComment: vi.fn(),
       approveFirst: vi.fn(),
@@ -62,13 +64,13 @@ describe('DesignShareService', () => {
   });
 
   it('creates a CSPRNG token with safe defaults and no document in the management response', async () => {
-    repository.saveShare.mockImplementation(async (_org, _design, data) => share({
+    repository.createShareIfAbsent.mockImplementation(async (_org, _design, data) => share({
       ...data,
       comments: [],
     }));
 
     const result = await service.saveShare('org-1', 'design-1', {});
-    const input = repository.saveShare.mock.calls[0][2];
+    const input = repository.createShareIfAbsent.mock.calls[0][2];
     expect(input.token).toMatch(/^[0-9a-f]{64}$/);
     expect(input.enabled).toBe(true);
     expect(input.commentsEnabled).toBe(false);
@@ -79,7 +81,7 @@ describe('DesignShareService', () => {
 
   it('reuses the existing token when updating settings', async () => {
     repository.findShareByDesign.mockResolvedValue(share());
-    repository.saveShare.mockImplementation(async (_org, _design, data) => share(data));
+    repository.updateShare.mockImplementation(async (_org, _design, data) => share(data));
 
     await service.saveShare('org-1', 'design-1', {
       enabled: true,
@@ -87,8 +89,9 @@ describe('DesignShareService', () => {
       expiresAt: future().toISOString(),
     });
 
-    expect(repository.saveShare.mock.calls[0][2].token).toBe('secret-token');
-    expect(repository.saveShare.mock.calls[0][2].commentsEnabled).toBe(false);
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('token');
+    expect(repository.updateShare.mock.calls[0][2].commentsEnabled).toBe(false);
+    expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
   });
 
   it('rotates the token and clears approval only when a disabled link is re-enabled', async () => {
@@ -97,10 +100,14 @@ describe('DesignShareService', () => {
       approvedAt: new Date('2026-11-01T00:00:00.000Z'),
       approvedBy: 'Previous client',
     }));
-    repository.saveShare.mockImplementation(async (_org, _design, data) => share(data));
+    repository.rotateTokenIfDisabled.mockImplementation(async (_org, _design, data) => share({
+      ...data,
+      approvedAt: null,
+      approvedBy: null,
+    }));
 
     const result = await service.saveShare('org-1', 'design-1', { enabled: true });
-    const input = repository.saveShare.mock.calls[0][2];
+    const input = repository.rotateTokenIfDisabled.mock.calls[0][2];
     expect(input.token).toMatch(/^[0-9a-f]{64}$/);
     expect(input.token).not.toBe('secret-token');
     expect(input.resetApproval).toBe(true);
@@ -112,7 +119,9 @@ describe('DesignShareService', () => {
     'rejects invalid expiry %s',
     async (expiresAt) => {
       await expect(service.saveShare('org-1', 'design-1', { expiresAt })).rejects.toBeInstanceOf(BadRequestException);
-      expect(repository.saveShare).not.toHaveBeenCalled();
+      expect(repository.createShareIfAbsent).not.toHaveBeenCalled();
+      expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
+      expect(repository.updateShare).not.toHaveBeenCalled();
     },
   );
 
