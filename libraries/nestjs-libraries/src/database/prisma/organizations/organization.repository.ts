@@ -671,13 +671,23 @@ export class OrganizationRepository {
   }
 
   async deleteTeamMember(orgId: string, userId: string) {
-    return this._userOrg.model.userOrganization.delete({
-      where: {
-        userId_organizationId: {
-          userId,
-          organizationId: orgId,
+    // Digest queue rows belong to the membership, not the user: drop this
+    // organization's queued items in the same transaction so a later re-invite
+    // cannot deliver notifications that were queued before the removal
+    // (KAN-1402). Other organizations' rows are untouched.
+    return this._transaction.model.$transaction(async (tx) => {
+      await tx.notificationDigestQueue.deleteMany({
+        where: { userId, organizationId: orgId },
+      });
+
+      return tx.userOrganization.delete({
+        where: {
+          userId_organizationId: {
+            userId,
+            organizationId: orgId,
+          },
         },
-      },
+      });
     });
   }
 

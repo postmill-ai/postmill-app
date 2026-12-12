@@ -10,7 +10,13 @@ const mockOrganization = {
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      notificationDigestQueue: mockDigestQueue.notificationDigestQueue,
     })),
+  },
+};
+const mockDigestQueue = {
+  notificationDigestQueue: {
+    deleteMany: vi.fn(),
   },
 };
 const mockUserOrg = {
@@ -18,6 +24,7 @@ const mockUserOrg = {
     create: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
+    delete: vi.fn(),
   },
 };
 const mockUser = {
@@ -42,6 +49,7 @@ const orgModel = mockOrganization.organization;
 const userOrgModel = mockUserOrg.userOrganization;
 const userModel = mockUser.user;
 const appRoleModel = mockAppRole.appRole;
+const digestQueueModel = mockDigestQueue.notificationDigestQueue;
 
 describe('OrganizationRepository', () => {
   let repository: OrganizationRepository;
@@ -86,6 +94,37 @@ describe('OrganizationRepository', () => {
       await repository.markSetupCompleted('org-1');
 
       expect(orgModel.update).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('deleteTeamMember', () => {
+    it('deletes the member’s queued digest rows for the organization in the same transaction', async () => {
+      const membership = { id: 'uo-1', userId: 'u-1', organizationId: 'org-1' };
+      digestQueueModel.deleteMany.mockResolvedValue({ count: 2 });
+      userOrgModel.delete.mockResolvedValue(membership);
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).resolves.toEqual(membership);
+
+      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1' },
+      });
+      expect(userOrgModel.delete).toHaveBeenCalledWith({
+        where: {
+          userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
+        },
+      });
+    });
+
+    it('does not remove the membership when the digest cleanup fails', async () => {
+      digestQueueModel.deleteMany.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).rejects.toThrow('db down');
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
     });
   });
 

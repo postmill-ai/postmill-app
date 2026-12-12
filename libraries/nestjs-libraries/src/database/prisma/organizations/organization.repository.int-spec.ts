@@ -60,3 +60,95 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
     }
   });
 });
+
+describe('OrganizationRepository member removal (integration)', () => {
+  it('deletes only the removed organization’s queued digest rows', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const removedOrgId = `digest-org-a-${suffix}`;
+    const keptOrgId = `digest-org-b-${suffix}`;
+    const removedUserId = `digest-user-${suffix}`;
+    const otherUserId = `digest-other-${suffix}`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: removedOrgId, name: 'Removed org' },
+          { id: keptOrgId, name: 'Kept org' },
+        ],
+      });
+      await prisma.user.createMany({
+        data: [
+          { id: removedUserId, email: `${removedUserId}@example.com`, providerName: 'LOCAL' },
+          { id: otherUserId, email: `${otherUserId}@example.com`, providerName: 'LOCAL' },
+        ],
+      });
+      await prisma.userOrganization.createMany({
+        data: [
+          { userId: removedUserId, organizationId: removedOrgId },
+          { userId: removedUserId, organizationId: keptOrgId },
+          { userId: otherUserId, organizationId: removedOrgId },
+        ],
+      });
+
+      const digestItem = (userId: string, organizationId: string, title: string) => ({
+        userId,
+        organizationId,
+        title,
+        message: `${title} message`,
+        category: 'post_published',
+      });
+      await prisma.notificationDigestQueue.createMany({
+        data: [
+          digestItem(removedUserId, removedOrgId, 'removed member, removed org'),
+          digestItem(removedUserId, keptOrgId, 'removed member, kept org'),
+          digestItem(otherUserId, removedOrgId, 'other member, removed org'),
+        ],
+      });
+
+      await repository.deleteTeamMember(removedOrgId, removedUserId);
+
+      expect(
+        await prisma.userOrganization.count({
+          where: { userId: removedUserId, organizationId: removedOrgId },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.userOrganization.count({
+          where: { userId: removedUserId, organizationId: keptOrgId },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.notificationDigestQueue.count({
+          where: { userId: removedUserId, organizationId: removedOrgId },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.notificationDigestQueue.count({
+          where: { userId: removedUserId, organizationId: keptOrgId },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.notificationDigestQueue.count({
+          where: { userId: otherUserId, organizationId: removedOrgId },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.organization
+        .deleteMany({ where: { id: { in: [removedOrgId, keptOrgId] } } })
+        .catch(() => undefined);
+      await prisma.user
+        .deleteMany({ where: { id: { in: [removedUserId, otherUserId] } } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
