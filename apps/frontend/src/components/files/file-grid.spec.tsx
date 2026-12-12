@@ -3,13 +3,21 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars
-      ? Object.entries(vars).reduce(
-          (s, [k, v]) => s.replace(`{{${k}}}`, String(v)),
-          fallback
-        )
-      : fallback,
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce(
+        (s, [k, v]) =>
+          s.replace(
+            `{{${k}}}`,
+            escapeValue
+              ? String(v).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(v)
+          ),
+        fallback
+      );
+  },
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (p: string) => p }),
@@ -79,6 +87,19 @@ describe('FileGrid', () => {
     // Folder tile first, then the file tile.
     expect(tiles[0].getAttribute('aria-label')).toBe('Open folder Brand assets');
     expect(tiles[1].textContent).toContain('alpha.png');
+  });
+
+  it('does not HTML-escape user folder names in the open-folder label', () => {
+    render(
+      <FileGrid
+        {...baseProps}
+        files={[]}
+        folders={[folder('d1', "Rick's Stuff")]}
+        onFolderOpen={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: "Open folder Rick's Stuff" })).toBeTruthy();
   });
 
   it('labels the two sections only when both are present', () => {

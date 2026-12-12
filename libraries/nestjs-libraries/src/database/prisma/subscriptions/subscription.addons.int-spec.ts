@@ -8,6 +8,10 @@ import { SubscriptionRepository } from './subscription.repository';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 
+// Unique per run so cleanup can target exactly the rows this file created; the
+// Subscription cascades when the Organization is deleted.
+const ORG_ID = `zz-kan-434-addons-${process.pid}-${Date.now()}`;
+
 // Add-on + manual-override round-trip against a real DB (BILLING_ADDONS plan,
 // verification section): a partial updateAddonQuantities payload lands on the
 // right columns, the merged effective limit rises, a limitOverride replaces
@@ -25,7 +29,9 @@ describe('Subscription add-ons & limit overrides (integration)', () => {
       asService
     );
     try {
-      const org = await prisma.organization.create({ data: { name: 'bia-int' } });
+      const org = await prisma.organization.create({
+        data: { id: ORG_ID, name: 'bia-int' },
+      });
       await prisma.subscription.create({
         data: {
           organizationId: org.id,
@@ -64,6 +70,7 @@ describe('Subscription add-ons & limit overrides (integration)', () => {
       const cleared = await repo.getSubscription(org.id);
       expect(mergeEffectiveLimits(pricing.STARTER, cleared).channel).toBe(18);
     } finally {
+      await prisma.organization.deleteMany({ where: { id: ORG_ID } });
       await prisma.$disconnect();
     }
   });

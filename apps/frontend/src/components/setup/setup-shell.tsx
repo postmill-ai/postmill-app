@@ -11,6 +11,10 @@ import { ToolTip } from '@postmill-ai/frontend/components/layout/top.tip';
 import { Toaster } from '@postmill-ai/react/toaster/toaster';
 import { MantineWrapper } from '@postmill-ai/react/helpers/mantine.wrapper';
 import dynamic from 'next/dynamic';
+import {
+  SetupGuideButton,
+  SetupGuideProvider,
+} from '@postmill-ai/frontend/components/setup/setup-guide';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -43,21 +47,24 @@ export function SetupShell({ children }: { children: ReactNode }) {
   return (
     <ContextWrapper user={user}>
       <MantineWrapper>
-        <ToolTip />
-        <Toaster />
-        <div className="flex flex-col h-screen min-w-full text-newTextColor bg-primary overflow-hidden">
-          <header className="flex items-center justify-between h-[60px] px-[20px] border-b border-newBorder shrink-0">
-            <div className="flex items-center gap-[10px]">
-              <Logo size={28} className="" />
-              <Wordmark height={26} className="text-newTextColor" />
-            </div>
-            <div className="flex items-center gap-[16px]">
-              <ModeComponent />
-              <UserAvatarMenu />
-            </div>
-          </header>
-          <main className="flex-1 min-h-0 overflow-hidden">{children}</main>
-        </div>
+        <SetupGuideProvider>
+          <ToolTip />
+          <Toaster />
+          <div className="flex flex-col h-screen min-w-full text-newTextColor bg-primary overflow-hidden">
+            <header className="flex items-center justify-between h-[60px] px-[20px] border-b border-newBorder shrink-0">
+              <div className="flex items-center gap-[10px]">
+                <Logo size={28} className="" />
+                <Wordmark height={26} className="text-newTextColor" />
+              </div>
+              <div className="flex items-center gap-[12px]">
+                <SetupGuideButton />
+                <ModeComponent />
+                <UserAvatarMenu />
+              </div>
+            </header>
+            <main className="flex-1 min-h-0 overflow-hidden">{children}</main>
+          </div>
+        </SetupGuideProvider>
       </MantineWrapper>
     </ContextWrapper>
   );

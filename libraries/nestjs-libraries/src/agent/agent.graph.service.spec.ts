@@ -132,7 +132,8 @@ import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/post
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
-import { AgentGraphService } from './agent.graph.service';
+import { ChatOpenAI } from '@langchain/openai';
+import { AgentGraphService, contentZod } from './agent.graph.service';
 import type { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 
 describe('AgentGraphService', () => {
@@ -195,6 +196,69 @@ describe('AgentGraphService', () => {
       const model = await (service as any)._getModel('org-456');
 
       expect(model).toBe(mockLangchainModel);
+    });
+  });
+
+  describe('contentZod (OpenAI strict json_schema)', () => {
+    // Capture what ChatOpenAI actually puts in the request body's
+    // `response_format.json_schema.schema` — the same conversion the model
+    // performs on invoke. OpenAI strict mode rejects any property listed in
+    // `properties` but missing from `required`.
+    const sentContentSchema = (
+      isPicture: boolean,
+      format: 'one_short' | 'one_long' | 'thread_short' | 'thread_long'
+    ) => {
+      const model = new ChatOpenAI({ apiKey: 'sk-test', model: 'gpt-4.1' });
+      const structured: any = model.withStructuredOutput(
+        contentZod(isPicture, format)
+      );
+      const responseFormat = (model as any)._getResponseFormat(
+        structured.first.defaultOptions.response_format
+      );
+      return responseFormat.json_schema;
+    };
+
+    const expectEveryPropertyRequired = (node: any): void => {
+      if (!node || typeof node !== 'object') return;
+      if (node.properties) {
+        expect(new Set(node.required ?? [])).toEqual(
+          new Set(Object.keys(node.properties))
+        );
+        expect(node.additionalProperties).toBe(false);
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) value.forEach(expectEveryPropertyRequired);
+        else expectEveryPropertyRequired(value);
+      }
+    };
+
+    it.each([
+      ['one_short', false],
+      ['one_long', false],
+      ['thread_short', false],
+      ['one_short', true],
+    ] as const)(
+      '%s schema (isPicture=%s) lists every property in required',
+      (format, isPicture) => {
+        const jsonSchema = sentContentSchema(isPicture, format);
+
+        expect(jsonSchema.strict).toBe(true);
+        expectEveryPropertyRequired(jsonSchema.schema);
+
+        const content = jsonSchema.schema.properties.content;
+        const item = content.type === 'array' ? content.items : content;
+        expect(item.required).toContain('website');
+        expect(item.properties.website.anyOf).toContainEqual({
+          type: 'null',
+        });
+      }
+    );
+
+    it('keeps the image prompt required when pictures are enabled', () => {
+      const jsonSchema = sentContentSchema(true, 'one_short');
+      const content = jsonSchema.schema.properties.content;
+
+      expect(content.required).toContain('prompt');
     });
   });
 

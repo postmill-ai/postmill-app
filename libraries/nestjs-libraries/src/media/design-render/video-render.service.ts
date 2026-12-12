@@ -24,6 +24,7 @@ import {
   MAX_CLIPS_PER_TRACK,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { capCompositionDuration } from '@postmill-ai/nestjs-libraries/media/designer-doc/composition-cap';
+import { sanitizeDownloadName } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { preloadRenderMedia } from './render-assets';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
@@ -208,6 +209,7 @@ export class VideoRenderService {
       posterUrl?: string;
       posterTimeMs?: number;
       folderId?: string;
+      sourceDesignName?: string;
       templateStoreSubmissionId?: string;
     },
   ) {
@@ -259,6 +261,7 @@ export class VideoRenderService {
       posterUrl: body.posterUrl,
       posterTimeMs: body.posterTimeMs,
       folderId: body.folderId,
+      sourceDesignName: body.sourceDesignName,
       templateStoreSubmissionId: body.templateStoreSubmissionId,
       enqueuedAt: new Date().toISOString(),
     };
@@ -573,6 +576,9 @@ export class VideoRenderService {
         durationSeconds: durationMs / 1000,
         fps,
         provider: 'chromium-ffmpeg',
+        ...(!isInternal && input.sourceDesignName
+          ? { source: 'designer', sourceDesignName: input.sourceDesignName }
+          : {}),
       };
 
       if (!isInternal && input.posterUrl) {
@@ -600,6 +606,13 @@ export class VideoRenderService {
             thumbnailBuffer,
             input.folderId ?? undefined,
             {
+              ...(input.sourceDesignName
+                ? {
+                    baseName: sanitizeDownloadName(
+                      `${input.sourceDesignName} - ${renderComposition.name || `output-${(input.outputIndex ?? 0) + 1}`}`,
+                    ),
+                  }
+                : {}),
               poster: {
                 customPath: input.posterUrl,
                 timestamp: input.posterTimeMs ?? 0,
