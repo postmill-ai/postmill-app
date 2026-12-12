@@ -417,6 +417,96 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('soft-deleted target guards', () => {
+    const livePost = {
+      id: 'post-1',
+      releaseId: 'rel-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    beforeEach(() => {
+      repository.getCommentById = vi.fn().mockResolvedValue(null);
+      repository.updateCommentStatus = vi.fn();
+      repository.assignComment = vi.fn();
+      postsService.getPostById = vi.fn().mockResolvedValue(livePost);
+    });
+
+    it('replyToComment rejects a retained-out comment before dispatching', async () => {
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply'),
+      ).rejects.toThrow('Comment not found');
+    });
+
+    it('likeComment rejects a retained-out comment', async () => {
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Comment not found');
+    });
+
+    it('updateCommentStatus rejects a retained-out comment', async () => {
+      await expect(
+        service.updateCommentStatus('org-1', 'user-1', 'post-1', 'comment-1', 'handled'),
+      ).rejects.toThrow('Comment not found');
+      expect(repository.updateCommentStatus).not.toHaveBeenCalled();
+    });
+
+    it('assignComment rejects a retained-out comment', async () => {
+      await expect(
+        service.assignComment('org-1', 'user-1', 'post-1', 'comment-1', null),
+      ).rejects.toThrow('Comment not found');
+      expect(repository.assignComment).not.toHaveBeenCalled();
+    });
+
+    it('replyToPost rejects a soft-deleted post', async () => {
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.replyToPost('org-1', 'user-1', 'post-1', 'top-level comment'),
+      ).rejects.toThrow('Post not found or missing release ID');
+    });
+
+    it('replyToComment and likeComment reject a comment whose post is soft-deleted', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'pc1',
+      });
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply'),
+      ).rejects.toThrow('Post not found or missing release ID');
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Post not found or missing release ID');
+    });
+
+    it('status and assignment reject a comment whose post is soft-deleted', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'pc1',
+      });
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.updateCommentStatus('org-1', 'user-1', 'post-1', 'comment-1', 'handled'),
+      ).rejects.toThrow('Post not found');
+      await expect(
+        service.assignComment('org-1', 'user-1', 'post-1', 'comment-1', null),
+      ).rejects.toThrow('Post not found');
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;
@@ -599,6 +689,26 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { getBrand: vi.fn() } as any,
         undefined,
         undefined,
+      );
+    });
+
+    it('restores a comment seen again in an authoritative sync', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-restored',
+            author: { id: 'a1', name: 'Author' },
+            content: 'back again',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({ platformCommentId: 'platform-restored' }),
+        { restoreDeleted: true },
       );
     });
 

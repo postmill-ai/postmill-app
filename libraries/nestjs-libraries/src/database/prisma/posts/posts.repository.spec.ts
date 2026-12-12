@@ -63,6 +63,21 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getPostById', () => {
+    it('only returns live, org-scoped posts', async () => {
+      const findUnique = vi.fn().mockResolvedValue(null);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findUnique } } };
+
+      await expect(repository.getPostById('post-1', 'org-1')).resolves.toBeNull();
+
+      expect(findUnique).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1', deletedAt: null },
+        include: { integration: true },
+      });
+    });
+  });
+
   describe('deletePost', () => {
     it('soft-deletes the whole group and returns every parent post id', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
