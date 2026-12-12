@@ -203,6 +203,19 @@ export const TeamsComponent = () => {
     return list.slice(start, start + PAGE_SIZE);
   }, [data, search, roleFilter, sortBy, page]);
 
+  // Selection only ever applies to rows the actor may actually remove. Deriving
+  // it from the predicate keeps a stale id (role changed, permissions reloaded)
+  // from showing a count or a Remove Selected action for an unmanageable row.
+  const manageableMemberIds = useMemo(
+    () => new Set((data || []).filter(canManageMember).map((m) => m.user.id)),
+    [data, canManageMember]
+  );
+
+  const selectedManageableIds = useMemo(
+    () => Array.from(selected).filter((id) => manageableMemberIds.has(id)),
+    [selected, manageableMemberIds]
+  );
+
   const totalPages = data ? Math.ceil((data.length || 0) / PAGE_SIZE) : 0;
 
   const openInvite = useCallback(() => {
@@ -264,8 +277,13 @@ export const TeamsComponent = () => {
 
   const bulkRemove = useCallback(async () => {
     if (!(await deleteDialog(t('remove_selected_confirm', 'Are you sure you want to remove the selected members?')))) return;
-    const ids = Array.from(selected);
-    if (!ids.length) return;
+    // Defense in depth: never send a DELETE for a row the actor cannot manage,
+    // even if selection state was populated before a role or permission change.
+    const ids = selectedManageableIds;
+    if (!ids.length) {
+      setSelected(new Set());
+      return;
+    }
 
     const fallback = t('remove_selected_failed', 'Failed to remove the selected members');
     const failed = new Set<string>();
@@ -300,7 +318,7 @@ export const TeamsComponent = () => {
           );
       toast.show(message, 'warning');
     }
-  }, [fetch, selected, mutate, t, toast]);
+  }, [fetch, selectedManageableIds, mutate, t, toast]);
 
   const memberRoleDisplay = useCallback((roleId: string | null) => {
     if (!roleId) return '—';
@@ -448,18 +466,19 @@ export const TeamsComponent = () => {
               ]}
               data={members}
               keyExtractor={(m: any) => m.user.id}
-              selectedIds={canManageMembers ? Array.from(selected) : undefined}
+              selectedIds={canManageMembers ? selectedManageableIds : undefined}
               onSelectionChange={canManageMembers ? (ids) => setSelected(new Set(ids)) : undefined}
+              isSelectable={canManageMember}
               page={page + 1}
               total={data.length}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />
 
-            {canManageMembers && selected.size > 0 && (
+            {canManageMembers && selectedManageableIds.length > 0 && (
               <div className="flex items-center gap-[8px] mt-[12px] pt-[12px] border-t border-newTableBorder">
                 <span className="text-[13px] text-newTableText">
-                  {t('n_selected_count', '{{count}} selected', { count: selected.size })}
+                  {t('n_selected_count', '{{count}} selected', { count: selectedManageableIds.length })}
                 </span>
                 <Button secondary className="h-[32px]! text-[12px]!" onClick={bulkRemove}>
                   {t('remove_selected', 'Remove Selected')}

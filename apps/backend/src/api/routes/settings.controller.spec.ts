@@ -68,6 +68,16 @@ describe('SettingsController', () => {
     expect(result).toEqual({ id: 'u-1' });
   });
 
+  it('deleteTeamMember passes the acting user so the service can refuse self-removal', async () => {
+    mockDeleteTeamMember.mockResolvedValue({ id: 'uo-1' });
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+
+    const result = await controller.deleteTeamMember(org, user, 'user-2');
+
+    expect(mockDeleteTeamMember).toHaveBeenCalledWith(org, 'user-2', 'user-1');
+    expect(result).toEqual({ id: 'uo-1' });
+  });
+
   it('gates every team-mutating route on members:manage, matching the UI and RolesController', () => {
     for (const method of [
       'inviteTeamMember',

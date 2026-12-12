@@ -98,3 +98,41 @@ describe('DataTable leadingRows', () => {
     expect(bodyRows).toHaveLength(2);
   });
 });
+
+describe('DataTable isSelectable', () => {
+  it('renders no checkbox for non-selectable rows and skips them in select-all', () => {
+    const onSelectionChange = vi.fn();
+    render(
+      <DataTable
+        columns={columns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        selectedIds={[]}
+        onSelectionChange={onSelectionChange}
+        isSelectable={(r) => r.id !== 'f1'}
+      />
+    );
+
+    expect(screen.getAllByLabelText('Select row')).toHaveLength(1);
+
+    fireEvent.click(screen.getByLabelText('Select all rows'));
+
+    expect(onSelectionChange).toHaveBeenCalledWith(['f2']);
+  });
+
+  it('hides select-all when no row is selectable', () => {
+    render(
+      <DataTable
+        columns={columns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        selectedIds={[]}
+        onSelectionChange={vi.fn()}
+        isSelectable={() => false}
+      />
+    );
+
+    expect(screen.queryByLabelText('Select row')).toBeNull();
+    expect(screen.queryByLabelText('Select all rows')).toBeNull();
+  });
+});
