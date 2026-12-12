@@ -86,15 +86,19 @@ describe('TinyurlAdapter', () => {
   });
 
   describe('validateCredentials', () => {
-    it('returns ok: true on successful API response', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, {}));
+    it('uses the read-only URLs endpoint instead of creating a link', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, { data: [], code: 0 }));
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(true);
-      expect(safeFetch).toHaveBeenCalledWith('https://api.tinyurl.com/create', expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
-      }));
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://api.tinyurl.com/urls/available?search=alias%3Apostmill-credential-check',
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
+        })
+      );
+      expect(safeFetch).not.toHaveBeenCalledWith('https://api.tinyurl.com/create', expect.anything());
 
       fetchSpy.mockRestore();
     });

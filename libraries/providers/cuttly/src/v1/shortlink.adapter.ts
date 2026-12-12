@@ -27,21 +27,34 @@ export class CuttlyAdapter implements ShortLinkCapability {
 
   async validateCredentials(ctx: ShortLinkContext): Promise<{ ok: boolean; error?: string }> {
     try {
-      const response = await this._fetch(`${this.apiBase}?key=${ctx.credentials.apiKey}&short=https://example.com/validate`, {
+      // Cutt.ly has no account/read-only endpoint, so probe the shortening
+      // endpoint with a deliberately malformed destination. A valid key rejects
+      // it as "not a link" (status 2/5) without creating a short link; an invalid
+      // key fails authentication (HTTP 401 / status 4). This must never submit a
+      // valid URL, which would mint a real link and consume the account allowance.
+      const params = new URLSearchParams({
+        key: ctx.credentials.apiKey,
+        short: 'postmill-credential-check',
+      });
+      const response = await this._fetch(`${this.apiBase}?${params.toString()}`, {
         method: 'GET',
       });
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          return { ok: false, error: 'Invalid Cutt.ly API key' };
+        }
         const text = await response.text();
         return { ok: false, error: `Cutt.ly HTTP ${response.status}: ${text.slice(0, 200)}` };
       }
       const data = (await response.json()) as any;
-      if (data?.url?.status === 7 || data?.url?.status === 3) {
+      const status = data?.url?.status;
+      if (status === 2 || status === 5) {
         return { ok: true };
       }
-      if (data?.url?.status === 4) {
+      if (status === 4) {
         return { ok: false, error: 'Invalid Cutt.ly API key' };
       }
-      return { ok: false, error: `Cutt.ly API error (status: ${data?.url?.status})` };
+      return { ok: false, error: `Cutt.ly API error (status: ${status})` };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Failed to validate Cutt.ly credentials' };
     }
