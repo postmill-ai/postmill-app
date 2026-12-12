@@ -22,6 +22,7 @@ vi.mock(
 );
 
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { StorageService } from './storage.service';
 import type { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
@@ -56,9 +57,23 @@ function makeStorageService(
   );
 }
 
+// Only the fields the reroute guard reads; a full ProviderManifest is not
+// needed for these specs.
+const medialockerManifest = {
+  providerId: 'medialocker',
+  credentialFields: [
+    { key: 'apiKey', type: 'password' },
+    { key: 'bucketId', type: 'text' },
+    { key: 'baseUrl', type: 'text' },
+    { key: 'publicUrl', type: 'text' },
+  ],
+};
+
 function makeResolution(overrides: Record<string, any> = {}) {
   return {
     resolveStorage: vi.fn(() => adapterMock),
+    // KAN-1432: updateConfig consults the manifest to find secret fields.
+    listManifests: vi.fn().mockReturnValue([]),
     latestActiveVersion: vi.fn().mockReturnValue('v1'),
     // 3.6: storage writes now route the version through resolveWriteVersion
     // (lifecycle-validated) instead of latestActiveVersion directly.
@@ -78,6 +93,7 @@ function makeRepo(overrides: Record<string, any> = {}) {
     update: vi.fn(),
     delete: vi.fn(),
     findMountedByOrg: vi.fn().mockResolvedValue([]),
+    updateHealthCheck: vi.fn(),
 
     getOrgQuota: vi.fn(),
     countSourceMedia: vi.fn(),
@@ -105,6 +121,8 @@ const localConfig = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Most specs assume a healthy adapter; failure cases override this.
+  adapterMock.testConnection.mockResolvedValue({ ok: true });
 });
 
 describe('StorageService — credential sanitization (#54)', () => {
@@ -536,20 +554,51 @@ describe('StorageService — version pin-on-write', () => {
   });
 });
 
-describe('StorageService — updateConfig fingerprint recompute (3.5) + audit await (6.5)', () => {
+describe('StorageService — updateConfig credential merge + fingerprint (3.5, KAN-1432) + audit await (6.5)', () => {
+  const storedCredentials = {
+    accessKeyId: 'AKIA-STORED',
+    secretAccessKey: 'old-secret',
+  };
   const s3Row = {
     id: 's3-1',
     organizationId: 'org-1',
     type: StorageProviderType.S3,
     version: 'v1',
     name: 'S3',
-    credentials: 'enc:{}',
+    credentials: `enc:${JSON.stringify(storedCredentials)}`,
     region: 'us-east-1',
     bucket: 'b',
     endpoint: null,
     publicUrl: null,
     mounted: false,
+    quotaBytes: null,
   };
+
+  // MediaLocker sends the stored `apiKey` to the `baseUrl` text credential, so
+  // a destination-only edit must not reuse it (KAN-1432 reroute guard).
+  const mlRow = {
+    id: 'ml-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.MEDIALOCKER,
+    version: 'v1',
+    name: 'MediaLocker',
+    credentials: `enc:${JSON.stringify({
+      apiKey: 'stored-api-key',
+      bucketId: 'b1',
+      baseUrl: 'https://api.medialocker.io',
+    })}`,
+    region: null,
+    bucket: 'ml-bucket',
+    endpoint: null,
+    publicUrl: 'https://cdn.example',
+    mounted: false,
+    quotaBytes: null,
+  };
+
+  const savedCredentials = (repo: any) =>
+    JSON.parse(
+      String((repo.update as any).mock.calls[0][2].credentials).replace(/^enc:/, '')
+    );
 
   it('recomputes accountFingerprint when credentials are rotated', async () => {
     const repo = makeRepo({
@@ -569,6 +618,195 @@ describe('StorageService — updateConfig fingerprint recompute (3.5) + audit aw
     expect(updateArg).toHaveProperty('accountFingerprint');
     expect(typeof updateArg.accountFingerprint).toBe('string');
     expect(updateArg.accountFingerprint.length).toBeGreaterThan(0);
+  });
+
+  it('merges a secret-only edit over the stored credential blob (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
+  it('treats an empty submitted credential value as "keep stored" (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { accessKeyId: '', secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
+  it('computes the fingerprint from the merged credential set (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+    });
+
+    const updateArg = (repo.update as any).mock.calls[0][2];
+    expect(updateArg.accountFingerprint).toBe(
+      accountFingerprint(StorageProviderType.S3, 'AKIA-STORED')
+    );
+  });
+
+  it('tests the merged credentials with the submitted config before saving (KAN-1432)', async () => {
+    const resolveStorage = vi.fn(() => adapterMock);
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(
+      repo,
+      auditService,
+      makeResolution({ resolveStorage })
+    );
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+      endpoint: 'https://new.example.com',
+    });
+
+    expect(resolveStorage).toHaveBeenCalledWith('s3', {
+      version: 'v1',
+      credentials: {
+        accessKeyId: 'AKIA-STORED',
+        secretAccessKey: 'new-secret',
+      },
+      orgId: 'org-1',
+      extras: {
+        bucket: 'b',
+        region: 'us-east-1',
+        endpoint: 'https://new.example.com',
+        publicUrl: null,
+      },
+    });
+    expect(resolveStorage).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 400 and leaves the stored row unchanged when the merged test fails (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    adapterMock.testConnection.mockResolvedValue({
+      ok: false,
+      error: 'Access Denied',
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', {
+        credentials: { secretAccessKey: 'new-secret' },
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Connection test failed: Access Denied',
+    });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('rejects a destination-only edit that would reuse a stored secret (KAN-1432)', async () => {
+    const resolution = makeResolution({
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await expect(
+      service.updateConfig('ml-1', 'org-1', {
+        credentials: { baseUrl: 'https://attacker.example' },
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Re-enter the secret credentials when changing where they are sent.',
+    });
+    expect((resolution.resolveStorage as any).mock.calls).toHaveLength(0);
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('tests the retyped secret after a destination change (KAN-1432)', async () => {
+    const resolveStorage = vi.fn(() => adapterMock);
+    const resolution = makeResolution({
+      resolveStorage,
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await service.updateConfig('ml-1', 'org-1', {
+      credentials: {
+        baseUrl: 'https://attacker.example',
+        apiKey: 'retyped-key',
+      },
+    });
+
+    expect(resolveStorage).toHaveBeenCalledWith('medialocker', {
+      version: 'v1',
+      credentials: {
+        apiKey: 'retyped-key',
+        bucketId: 'b1',
+        baseUrl: 'https://attacker.example',
+      },
+      orgId: 'org-1',
+      extras: {
+        bucket: 'ml-bucket',
+        region: null,
+        endpoint: null,
+        publicUrl: 'https://cdn.example',
+      },
+    });
+  });
+
+  it('does not test the connection when credentials are not supplied', async () => {
+    const resolution = makeResolution();
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await service.updateConfig('s3-1', 'org-1', { name: 'Renamed' });
+
+    expect((resolution.resolveStorage as any).mock.calls).toHaveLength(0);
   });
 
   it('does not set accountFingerprint when credentials are not supplied', async () => {
