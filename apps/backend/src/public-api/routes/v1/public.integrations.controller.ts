@@ -304,7 +304,9 @@ export class PublicIntegrationsController {
   @Get('/is-connected')
   async getActiveIntegrations(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
-    return { connected: true };
+    return {
+      connected: await this._integrationService.hasActiveIntegration(org.id),
+    };
   }
 
   @Get('/integrations')
