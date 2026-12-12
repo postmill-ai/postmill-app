@@ -4,9 +4,6 @@ ALTER TABLE "NotificationRead" ALTER COLUMN "readAt" DROP NOT NULL;
 ALTER TABLE "NotificationRead" ALTER COLUMN "readAt" DROP DEFAULT;
 ALTER TABLE "NotificationRead" ADD COLUMN "deletedAt" TIMESTAMP(3);
 
--- CreateIndex
-CREATE INDEX "NotificationRead_userId_deletedAt_idx" ON "NotificationRead"("userId", "deletedAt");
-
 -- Backfill delivery rows for existing notifications. Before this migration a
 -- Notification row was visible to every member of its organization and only
 -- readers had a NotificationRead row, so materialize a row for each current
