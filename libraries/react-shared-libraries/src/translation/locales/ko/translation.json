@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "실패한 게시물 {{count}}개 표시",
   "channel_label": "채널",
   "retry": "재시도",
+  "permissions_load_failed_title": "액세스를 확인할 수 없습니다",
+  "permissions_load_failed_description": "권한을 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
   "dismiss_anomaly_aria": "이상 항목 닫기",
   "all_clear": "이상 없음",
   "nothing_needs_attention": "지금은 확인이 필요한 항목이 없습니다.",

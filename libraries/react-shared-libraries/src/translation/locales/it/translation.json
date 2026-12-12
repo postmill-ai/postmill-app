@@ -1175,6 +1175,8 @@
   "show_failed_posts_count": "Mostra {{count}} post non riuscito",
   "channel_label": "Canale",
   "retry": "Riprova",
+  "permissions_load_failed_title": "Non è stato possibile verificare il tuo accesso",
+  "permissions_load_failed_description": "Non è stato possibile caricare i tuoi permessi. Controlla la connessione e riprova.",
   "dismiss_anomaly_aria": "Ignora anomalia",
   "all_clear": "Tutto ok",
   "nothing_needs_attention": "Al momento non c'è nulla che richieda la tua attenzione.",

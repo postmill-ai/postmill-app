@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "{{count}} başarısız gönderi göster",
   "channel_label": "Kanal",
   "retry": "Yeniden dene",
+  "permissions_load_failed_title": "Erişiminizi doğrulayamadık",
+  "permissions_load_failed_description": "İzinleriniz yüklenemedi. Bağlantınızı kontrol edip yeniden deneyin.",
   "dismiss_anomaly_aria": "Anomaliyi kapat",
   "all_clear": "Her şey yolunda",
   "nothing_needs_attention": "Şu anda dikkatinizi gerektiren bir şey yok.",

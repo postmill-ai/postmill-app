@@ -1184,6 +1184,8 @@
   "show_failed_posts_count": "عرض {{count}} منشور فاشل",
   "channel_label": "القناة",
   "retry": "إعادة المحاولة",
+  "permissions_load_failed_title": "تعذّر التحقق من صلاحية وصولك",
+  "permissions_load_failed_description": "تعذّر تحميل أذوناتك. تحقّق من اتصالك وحاول مرة أخرى.",
   "dismiss_anomaly_aria": "تجاهل الحالة الشاذة",
   "all_clear": "كل شيء على ما يرام",
   "nothing_needs_attention": "لا شيء يحتاج إلى انتباهك الآن.",

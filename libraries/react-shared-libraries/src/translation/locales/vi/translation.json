@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "Hiển thị {{count}} bài đăng thất bại",
   "channel_label": "Kênh",
   "retry": "Thử lại",
+  "permissions_load_failed_title": "Không thể xác minh quyền truy cập của bạn",
+  "permissions_load_failed_description": "Không thể tải quyền của bạn. Hãy kiểm tra kết nối và thử lại.",
   "dismiss_anomaly_aria": "Bỏ qua bất thường",
   "all_clear": "Mọi thứ đều ổn",
   "nothing_needs_attention": "Hiện không có gì cần bạn chú ý.",

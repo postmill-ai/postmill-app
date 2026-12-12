@@ -1178,6 +1178,8 @@
   "show_failed_posts_count": "Показать {{count}} неудачных пост",
   "channel_label": "Канал",
   "retry": "Повторить",
+  "permissions_load_failed_title": "Не удалось проверить ваш доступ",
+  "permissions_load_failed_description": "Не удалось загрузить ваши разрешения. Проверьте подключение и повторите попытку.",
   "dismiss_anomaly_aria": "Скрыть аномалию",
   "all_clear": "Всё в порядке",
   "nothing_needs_attention": "Сейчас ничего не требует вашего внимания.",

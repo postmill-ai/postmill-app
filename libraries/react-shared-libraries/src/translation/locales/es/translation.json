@@ -1175,6 +1175,8 @@
   "show_failed_posts_count": "Mostrar {{count}} publicación fallida",
   "channel_label": "Canal",
   "retry": "Reintentar",
+  "permissions_load_failed_title": "No pudimos verificar tu acceso",
+  "permissions_load_failed_description": "No se pudieron cargar tus permisos. Comprueba tu conexión e inténtalo de nuevo.",
   "dismiss_anomaly_aria": "Descartar anomalía",
   "all_clear": "Todo en orden",
   "nothing_needs_attention": "No hay nada que requiera tu atención por ahora.",

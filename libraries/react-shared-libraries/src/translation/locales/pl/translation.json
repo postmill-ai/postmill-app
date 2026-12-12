@@ -1180,6 +1180,8 @@
   "show_failed_posts_count": "Pokaż nieudane posty: {{count}}",
   "channel_label": "Kanał",
   "retry": "Ponów",
+  "permissions_load_failed_title": "Nie mogliśmy zweryfikować Twojego dostępu",
+  "permissions_load_failed_description": "Nie udało się wczytać Twoich uprawnień. Sprawdź połączenie i spróbuj ponownie.",
   "dismiss_anomaly_aria": "Odrzuć anomalię",
   "all_clear": "Wszystko w porządku",
   "nothing_needs_attention": "Obecnie nic nie wymaga Twojej uwagi.",

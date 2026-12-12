@@ -1172,6 +1172,8 @@
   "show_failed_posts_count": "Tampilkan {{count}} postingan gagal",
   "channel_label": "Kanal",
   "retry": "Coba ulang",
+  "permissions_load_failed_title": "Kami tidak dapat memverifikasi akses Anda",
+  "permissions_load_failed_description": "Izin Anda tidak dapat dimuat. Periksa koneksi Anda dan coba lagi.",
   "dismiss_anomaly_aria": "Tutup anomali",
   "all_clear": "Semua beres",
   "nothing_needs_attention": "Tidak ada yang memerlukan perhatian Anda saat ini.",
