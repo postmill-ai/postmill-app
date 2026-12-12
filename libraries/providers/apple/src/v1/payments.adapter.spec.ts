@@ -243,8 +243,8 @@ describe('receiveWebhook (App Store Server Notifications V2)', () => {
     ]);
   });
 
-  it('falls back to the signed transaction expiry when the live status cannot be read', async () => {
-    lib.getAllSubscriptionStatuses.mockRejectedValue(new Error('status api down'));
+  it('falls back to the signed transaction expiry when the live lookup reports no subscription', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue({ data: [] });
     lib.decodeTransaction.mockImplementation(async () => tx({ expiresDate: Date.parse('2020-01-01T00:00:00Z') }));
     const stale = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-expired', data: data(1) });
     expect(stale.events).toEqual([

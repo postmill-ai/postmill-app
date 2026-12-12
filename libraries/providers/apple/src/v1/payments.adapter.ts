@@ -442,8 +442,9 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
         // DID_RENEW after a newer DID_FAIL_TO_RENEW opened a grace window. The
         // signed renewal still says `active`, so never clear grace (or emit an
         // active update) from the payload alone. Prefer the live subscription
-        // status; when that is unavailable, the signed transaction expiry is
-        // the fallback — an expired renewal is not a recovery.
+        // status; when the lookup returns no state (`null`), the signed
+        // transaction expiry is the fallback — an expired renewal is not a
+        // recovery.
         const live = await this.fetchSubscriptionState({ customerRef });
         const renewed = live
           ? live.status === 'active' || live.status === 'trialing'

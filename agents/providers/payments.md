@@ -67,9 +67,9 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 
 Store notifications are historical snapshots, and a vendor may replay one after a newer failure.
 Apple therefore derives a `DID_RENEW`'s `subscriptionStatus` (and its `subscription.updated`) from
-the live subscription-status API, falling back to the signed transaction expiry when that lookup is
-unavailable. Never label a renewal `active` from the payload alone: doing so clears an open dunning
-grace window and restores the paid tier without payment.
+the live subscription-status API, falling back to the signed transaction expiry when that lookup
+returns no state (`null`). Never label a renewal `active` from the payload alone: doing so clears an
+open dunning grace window and restores the paid tier without payment.
 
 ## Normalized events
 
