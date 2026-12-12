@@ -17,6 +17,7 @@ import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 // Two-layer auth:
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
@@ -235,7 +236,7 @@ export function createMcpScopeStrategy(
       if (!raw) {
         return { authenticated: false, reason: 'Missing Authorization header' };
       }
-      const token = raw.replace(/^Bearer\s+/i, '');
+      const token = stripBearerScheme(raw);
       const resolved = await resolveAuthFn(token);
       if (!resolved) {
         return { authenticated: false, reason: 'Invalid API Key or OAuth token' };
@@ -612,7 +613,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const token = req.headers.authorization?.replace('Bearer ', '');
+    const token = stripBearerScheme(req.headers.authorization);
     if (!token) {
       res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
       return;
@@ -965,7 +966,7 @@ export const startMcp = async (app: INestApplication) => {
             // Auth check via API key (same as /mcp/:id)
             const authHeader = req.headers.authorization;
             if (authHeader) {
-              const token = authHeader.replace(/^Bearer\s+/i, '');
+              const token = stripBearerScheme(authHeader);
               const resolved = await resolveAuth(token);
               if (!resolved) {
                 res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
