@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import sharp from 'sharp';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 import {
   isLocalStorageUrl,
   readLocalUpload,
@@ -41,6 +42,7 @@ import { pointsForShape, starPoints } from '../designer-doc/shape-geometry';
 import { warpedOutlines, warpPadding } from '../designer-doc/warp';
 import { cornerRadii, hasCornerRadius } from '../designer-doc/shape-geometry';
 import { arcBaselineY, arcGeometry, arcVerticalOffset } from '../designer-doc/curved-text';
+import { projectTextOrientation } from '../designer-doc/text-orientation';
 import { arrowHeadPoints, strokeEndpoints } from '../designer-doc/stroke-style';
 import { pathContours, tracePathContours } from '../designer-doc/path-geometry';
 import { buildLayerTree, groupBounds, type LayerNode } from '../designer-doc/layer-tree';
@@ -74,12 +76,12 @@ import {
   smartFilterSource,
 } from '../designer-doc/smart-filter-stack';
 
-const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_BYTES = UPLOAD_LIMITS.image.maxBytes;
 
 /**
  * Pixel ceiling for evaluating a smart-filter stack.
  *
- * `MAX_IMAGE_BYTES` bounds the COMPRESSED bytes; a 25 MB JPEG can decode to
+ * `MAX_IMAGE_BYTES` bounds the COMPRESSED bytes; a large JPEG can decode to
  * well over 100 megapixels, and the spatial filters are super-linear in area.
  * Past this ceiling the source is evaluated downscaled and drawn back up, which
  * costs sharpness on an image that is almost certainly being drawn into a much
@@ -2499,7 +2501,8 @@ export class DesignRenderService {
     }
   }
 
-  private drawText(ctx: any, el: DesignerElement): void {
+  private drawText(ctx: any, sourceEl: DesignerElement): void {
+    const el = projectTextOrientation(sourceEl);
     const text = el.text ?? '';
     const rich = el.richText;
     if (!text && !rich?.length) return;
@@ -2528,7 +2531,9 @@ export class DesignRenderService {
         // below — with `top` a curved rich line exported half a font size
         // lower than the canvas drew it.
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = canvasColor(el.fill || '#000000');
+        ctx.fillStyle = el.fillGradient?.stops?.length
+          ? buildStyleGradient(ctx, el.fillGradient, el.width, el.height)
+          : canvasColor(el.fill || '#000000');
         if (el.textStroke && el.textStroke.width > 0) {
           ctx.strokeStyle = canvasColor(el.textStroke.color);
           ctx.lineWidth = el.textStroke.width;
@@ -2981,7 +2986,26 @@ export class DesignRenderService {
       const cy = arcBaselineY(geometry, midAngle) + verticalOffset;
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(geometry.up ? midAngle : -midAngle);
+      const glyphRotation = geometry.up ? midAngle : -midAngle;
+      ctx.rotate(glyphRotation);
+      if (el.fillGradient?.stops?.length) {
+        const cosine = Math.cos(glyphRotation);
+        const sine = Math.sin(glyphRotation);
+        ctx.fillStyle = buildStyleGradient(
+          ctx,
+          el.fillGradient,
+          el.width,
+          el.height,
+          (point) => {
+            const dx = point.x - cx;
+            const dy = point.y - cy;
+            return {
+              x: cosine * dx + sine * dy,
+              y: -sine * dx + cosine * dy,
+            };
+          }
+        );
+      }
       if (el.textStroke && el.textStroke.width > 0) {
         ctx.strokeStyle = canvasColor(el.textStroke.color);
         ctx.lineWidth = el.textStroke.width;

@@ -13,6 +13,14 @@ that set **no** provider keys, billing is bypassed and every organization is tre
 Want to plug in a provider that isn't shipped (a regional PSP, say)? See the developer guide:
 [Writing a payment provider](../developer-docs/payment-providers.md).
 
+## Billing contact
+
+Set `BILLING_CONTACT_EMAIL` to the public address that should answer billing questions,
+for example `billing@example.com`. Both `/billing` and Settings → Subscription then show a
+`Questions about your bill?` email link below the plan area. This is independent of the payment
+provider and works for self-hosted deployments; use an address controlled by your organization.
+Leave the variable unset to hide the line. Restart or redeploy Postmill after changing it.
+
 ## Choosing the default provider
 
 `PAYMENTS_PROVIDER=<id>` names the provider that serves checkout on the web app. You only need
@@ -37,7 +45,29 @@ see "plans are purchased in the mobile app" on `/billing` rather than web purcha
 The nightly `payments-expire-canceled` job also warns when Stripe subscriptions passed their
 scheduled end more than a day ago without Stripe's `customer.subscription.deleted` webhook —
 that means the webhook endpoint is misconfigured or deliveries failed; fix the endpoint and
-redeliver from the Stripe dashboard.
+redeliver from the Stripe dashboard. The warning gives the total count and a sample of up to 10
+subscription ids. Each sampled row is stamped in `Subscription.staleStripeCheckedAt`, and the next
+run samples never-checked rows first, then the longest-unchecked ones, so a large backlog rotates
+through the sample instead of repeating the same rows every day.
+
+## Renewal reminders
+
+When billing is on, organization owners get a transactional email three days before a trial ends
+and seven days before an annual renewal, with the amount, the date, the plan and a link to
+`/billing`. Monthly renewals, cancelled subscriptions, manual and lifetime subscriptions get no
+reminder. Each charge is claimed once in the payment-event ledger, so a webhook and the daily job
+cannot both send it.
+
+- **Stripe** reminders are triggered by webhooks: subscribe the endpoint to
+  `customer.subscription.trial_will_end` and `invoice.upcoming` (see [Webhook setup](#webhook-setup))
+  and set **Billing → Subscriptions and emails → Upcoming renewal events** to 7 days in the Stripe
+  dashboard.
+- **PayPal, App Store and Google Play** have no such webhook. The daily `payments-renewal-reminders`
+  Inngest function (03:45 UTC) syncs each subscription's trial and period end from the provider and
+  sends any reminder that is due, so it needs `USE_INNGEST=true`.
+
+Providers can send their own reminder emails as well. Turn those off in the provider's dashboard if
+customers should get only Postmill's.
 
 ## Stripe
 
@@ -262,11 +292,13 @@ Subscribe to these events:
 - `customer.subscription.created`
 - `customer.subscription.updated`
 - `customer.subscription.deleted`
+- `customer.subscription.trial_will_end`
+- `invoice.upcoming`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
 
 Copy the webhook signing secret into `STRIPE_SIGNING_KEY`. The controller rejects events whose
-`metadata.service !== 'postmill'` (except for the two invoice events, which are inspected per
+`metadata.service !== 'postmill'` (except for the invoice events, which are inspected per
 subscription). Events are recorded in the payment-event ledger (the `StripeEvent` table, shared by
 every provider) for idempotency; redeliveries of the same `event.id` are ignored.
 
@@ -287,7 +319,7 @@ org with a link to `/billing`. Channels and features remain usable during the gr
 ### Terminal cancellation
 
 `customer.subscription.deleted` downgrades the org to `STARTER` and prunes excess channels/team
-members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:66-72`, via
+members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:70-76`, via
 `deleteMany`); the `deletedAt` column exists but is not used for cancellation.
 
 ### Plan changes
@@ -312,13 +344,17 @@ This path is intended for special deals, migration credits, or operator-granted 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
 - `POST /billing/refund-charges` refunds specific charge IDs.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined
-  billing address with the user's feedback.
+  billing address with the user's feedback. An optional reason and comment are also stored in
+  `SubscriptionCancellationFeedback`; storing feedback and the operator email are best-effort and
+  never block the cancellation. Owners get one confirmation email per scheduled cancellation.
+- `POST /billing/resume` undoes a scheduled cancellation, and `POST /billing/cancellation-feedback`
+  adds feedback to a cancellation that is already scheduled.
 - `POST /billing/cancel-subscription` cancels immediately.
 - `GET /billing/portal` returns the provider's management link (Stripe Customer Portal; the store's
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Most billing-management routes require the `billing:manage` RBAC permission, but not all — `GET /billing/portal` and `POST /billing/finish-trial` are org-scoped without the `billing:manage` decorator (`billing.controller.ts:70,123`; the `@RequirePermission('billing','manage')` gate begins at line 134).
+Most billing-management routes require the `billing:manage` RBAC permission, but not all — `GET /billing/portal` and `POST /billing/finish-trial` are org-scoped without the `billing:manage` decorator (`billing.controller.ts:71,124`; the `@RequirePermission('billing','manage')` gate begins at line 135).
 
 ## Related
 
@@ -328,4 +364,4 @@ Most billing-management routes require the `billing:manage` RBAC permission, but
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.6.0
+> Verified against v1.7.0

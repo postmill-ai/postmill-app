@@ -12,6 +12,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
 }));
 
 import {
+  DecisionModal,
   ModalManager,
   useModals,
   usePromptModal,
@@ -52,6 +53,30 @@ const openPrompt = async () => {
   fireEvent.click(screen.getByText('open'));
   return waitFor(() => screen.getByRole('dialog'));
 };
+
+describe('DecisionModal', () => {
+  it('preserves line breaks in the description', () => {
+    const description = '"First line\nsecond line"\n\nThe main post stays.';
+    render(
+      <ModalManager>
+        <DecisionModal
+          description={description}
+          approveLabel="Delete comment"
+          cancelLabel="Cancel"
+          onlyApprove={false}
+          resolution={vi.fn()}
+        />
+      </ModalManager>
+    );
+
+    const descriptionElement = screen.getByText(
+      (_content, element) => element?.textContent === description
+    );
+    expect(descriptionElement.classList.contains('whitespace-pre-line')).toBe(
+      true
+    );
+  });
+});
 
 describe('usePromptModal', () => {
   afterEach(() => {
@@ -123,7 +148,30 @@ describe('usePromptModal', () => {
     renderHarness('https://example.com');
     const dialog = await openPrompt();
 
-    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('null')
+    );
+  });
+
+  it('gives the header close control an accessible name', async () => {
+    renderHarness();
+    const dialog = await openPrompt();
+
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    expect(close.tagName).toBe('BUTTON');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('resolves null when dismissed with Escape while the input is focused', async () => {
+    renderHarness('https://example.com');
+    await openPrompt();
+
+    const input = screen.getByRole('textbox');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
 
     await waitFor(() =>
       expect(screen.getByTestId('result').textContent).toBe('null')
@@ -178,7 +226,7 @@ const triggerGuardedClose = (
   dialog: HTMLElement
 ) => {
   if (route === 'header') {
-    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
   } else if (route === 'Cancel') {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   } else if (route === 'Escape') {
@@ -225,4 +273,68 @@ describe('askClose callbacks', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Guarded modal' })).toBeNull());
     expect(askClose).toHaveBeenCalledTimes(2);
   });
+});
+
+let closeEscapeHandledModals: (() => void) | null = null;
+
+// A control inside the modal (autocomplete, dropdown) that handles Escape
+// itself typically calls preventDefault() without stopPropagation(). One
+// keypress must not close both the control and the whole modal.
+const EscapeHandledHarness: FC<{ mode: 'preventDefault' | 'stopPropagation' }> = ({ mode }) => {
+  const { openModal, closeAll } = useModals();
+  useEffect(() => {
+    closeEscapeHandledModals = closeAll;
+    return () => {
+      closeEscapeHandledModals = null;
+    };
+  }, [closeAll]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => openModal({
+        title: 'Autocomplete modal',
+        children: (
+          <input
+            aria-label="Search"
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return;
+              if (mode === 'preventDefault') {
+                e.preventDefault();
+              } else {
+                e.stopPropagation();
+              }
+            }}
+          />
+        ),
+      })}
+    >
+      open {mode}
+    </button>
+  );
+};
+
+describe('Escape handled by a control inside the modal', () => {
+  afterEach(() => {
+    act(() => closeEscapeHandledModals?.());
+  });
+
+  it.each(['preventDefault', 'stopPropagation'] as const)(
+    'keeps the modal open when the focused input handles Escape via %s',
+    async (mode) => {
+      render(
+        <ModalManager>
+          <EscapeHandledHarness mode={mode} />
+        </ModalManager>
+      );
+      fireEvent.click(screen.getByRole('button', { name: `open ${mode}` }));
+      const dialog = await screen.findByRole('dialog', { name: 'Autocomplete modal' });
+
+      const input = within(dialog).getByRole('textbox', { name: 'Search' });
+      input.focus();
+      fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+
+      expect(screen.getByRole('dialog', { name: 'Autocomplete modal' })).toBeTruthy();
+    }
+  );
 });

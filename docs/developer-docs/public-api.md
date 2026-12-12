@@ -57,7 +57,7 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Pagination
 
-`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page.
+`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
 
 | Param | Description |
 |-------|-------------|
@@ -138,7 +138,7 @@ Base: `/public/v1`
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). Every analytics operation declares both the `api-key` and `bearer` security schemes in the generated OpenAPI document, so generated clients send credentials instead of defaulting to unauthenticated requests. See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -194,6 +194,17 @@ Designer client sharing uses a separate capability-token surface, not an API key
 `POST /public/design-share/:token/comments` and `/approve` accept bounded feedback and first approval
 when the active, unexpired share permits them. These routes never return the editable DesignerDoc.
 See [Designer](./designer.md) and [Security](../operations-guide/security.md#design-sharing).
+
+### Token-scoped client calendars
+
+Client calendar sharing (`CalendarShare`, managed by members with `posts:update` through
+`GET`/`PUT`/`DELETE /calendar-share`) uses the same capability-token pattern:
+`GET /public/calendar-share/:token?startDate=&endDate=` returns the shared campaign, brand or
+whole-organization posts for a range of at most 92 days (60/min). Each post carries an opaque
+per-token `reference` instead of its id. When the share has `approvalsEnabled`,
+`POST /public/calendar-share/:token/posts/:reference/approve` (`{ name }`) and
+`/request-changes` (`{ name, note? }`) record a client decision on a pending campaign draft
+(10/min each). Responses are `Cache-Control: private, no-store`.
 
 ### Integrations catalogue
 
@@ -324,4 +335,4 @@ Common status codes:
 - `410` — Requested provider version has been retired.
 - `429` — Rate limit exceeded.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

@@ -21,6 +21,7 @@ type Prisma = {
   userProfile: { upsert: any };
   appRole: { findFirst: any };
   userOrganization: { findFirst: any; create: any };
+  organization: { updateMany: any };
 };
 
 const makePrisma = (): Prisma => {
@@ -47,15 +48,17 @@ const makePrisma = (): Prisma => {
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue(undefined),
     },
+    organization: { updateMany: vi.fn().mockResolvedValue(undefined) },
   };
 };
 
-// _seedCast is the only surface under test; the rest of the seeder's
-// collaborators are never touched on this path.
-const makeSeeder = (prisma: Prisma) =>
+const makeSeeder = (
+  prisma: Prisma,
+  ledger?: { wasApplied: any; markApplied: any },
+) =>
   new DemoSeeder(
     prisma as never,
-    undefined as never,
+    ledger as never,
     undefined as never,
     undefined as never,
     undefined as never,
@@ -152,5 +155,42 @@ describe('DemoSeeder._seedCast', () => {
       expect(d.roleId).toBe(`role-${CAST[i].roleKey}`);
       expect(d.disabled).toBe(false);
     });
+  });
+});
+
+describe('DemoSeeder.seed', () => {
+  let previousNodeEnv: string | undefined;
+
+  beforeEach(() => {
+    previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    vi.restoreAllMocks();
+  });
+
+  it('marks an already-seeded demo organization as setup complete before returning', async () => {
+    const prisma = makePrisma();
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(true),
+      markApplied: vi.fn(),
+    };
+    const seeder = makeSeeder(prisma, ledger);
+    vi.spyOn(seeder as any, '_resolveOrCreateOrg').mockResolvedValue({
+      orgId: ORG_ID,
+      userId: OWNER_ID,
+    });
+
+    await seeder.seed();
+
+    expect(prisma.organization.updateMany).toHaveBeenCalledWith({
+      where: { id: ORG_ID, setupCompletedAt: null },
+      data: { setupCompletedAt: expect.any(Date) },
+    });
+    expect(ledger.markApplied).not.toHaveBeenCalled();
   });
 });

@@ -60,6 +60,7 @@ describe('CommentsInboxTool', () => {
       status: 'needs_reply',
       assigneeId: undefined,
       cursor: undefined,
+      cursorId: undefined,
       unreadOnly: true,
       campaignIds: undefined,
       integrationIds: undefined,
@@ -92,6 +93,38 @@ describe('CommentsInboxTool', () => {
       },
     });
     expect(result.nextCursor).toBe('2026-07-01T11:00:00.000Z');
+  });
+
+  it('threads and returns both cursor parts', async () => {
+    const socialCommentsService = {
+      getInbox: vi.fn().mockResolvedValue({
+        comments: [],
+        nextCursor: '2026-07-01T11:00:00.000Z',
+        nextCursorId: 'comment-25',
+      }),
+    };
+    const tool = new CommentsInboxTool(socialCommentsService as any);
+
+    const result = await executeTool(tool, {
+      inputData: {
+        cursor: '2026-07-01T12:00:00.000Z',
+        cursorId: 'comment-1',
+      },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(socialCommentsService.getInbox).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      expect.objectContaining({
+        cursor: '2026-07-01T12:00:00.000Z',
+        cursorId: 'comment-1',
+      })
+    );
+    expect(result.nextCursor).toBe('2026-07-01T11:00:00.000Z');
+    expect(result.nextCursorId).toBe('comment-25');
   });
 
   it('trims long comment and post content', async () => {
