@@ -215,6 +215,17 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
     const apiKey = this._key(options);
     const input = options?.input || {};
     const mediaFields = modality === 'video' ? await this._veoMediaFields(model, input) : {};
+    const whitelist = modality === 'image' ? IMAGE_MODEL_FIELDS : VIDEO_MODEL_FIELDS;
+    const fields = pickFields(whitelist, model, input);
+    // A public API orientation must win over a stored org default. Only send it
+    // to models whose Flows schema declares `aspect_ratio` (unknown fields 400).
+    if (
+      modality === 'video' &&
+      options?.aspectRatio &&
+      whitelist[model]?.includes('aspect_ratio')
+    ) {
+      fields.aspect_ratio = options.aspectRatio;
+    }
     const res = await this._fetch(`${FLOWS_BASE}/${modality}`, {
       method: 'POST',
       headers: {
@@ -224,7 +235,7 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
       body: JSON.stringify({
         model_id: model,
         prompt,
-        ...pickFields(modality === 'image' ? IMAGE_MODEL_FIELDS : VIDEO_MODEL_FIELDS, model, input),
+        ...fields,
         ...mediaFields,
       }),
     });

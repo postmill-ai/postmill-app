@@ -85,6 +85,12 @@ export interface PostListResponse {
  * - `artifactUrl`: the finished media URL, only when status is `'completed'`.
  * - `provider`: the media provider that ran the job (poll route only).
  * - `error`: the failure reason, only on a `'failed'` job.
+ * - `outputOrientationApplied`: whether the selected provider honoured the
+ *   required `output` orientation. `false` when the provider cannot set the
+ *   frame (source/avatar-driven providers such as D-ID, Tavus, Higgsfield,
+ *   Stability image-to-video and Reel.Farm, plus MiniMax) so callers can tell
+ *   the request's orientation was not applied. `null` only for legacy jobs
+ *   created before the flag was recorded.
  *
  * Do not change field names or semantics without introducing a new API version.
  */
@@ -94,4 +100,5 @@ export interface VideoJobResponse {
   artifactUrl: string | null;
   provider: string | null;
   error: string | null;
+  outputOrientationApplied: boolean | null;
 }

@@ -237,3 +237,18 @@ describe('google-ai media adapter (Gemini Developer API)', () => {
     await expect(adapter.generateImage('x', {})).rejects.toThrow('Gemini API key');
   });
 });
+
+describe('google-ai video orientation', () => {
+  it('maps the requested orientation to parameters.aspectRatio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => json({ name: 'models/veo/operations/op-1' }));
+    const adapter: any = googleaiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'AIza-test', model: 'veo-3.0-generate-001', aspectRatio: '9:16', input: { aspectRatio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'AIza-test', model: 'veo-3.0-generate-001', aspectRatio: '16:9', input: { aspectRatio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).parameters.aspectRatio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).parameters.aspectRatio).toBe('16:9');
+  });
+});

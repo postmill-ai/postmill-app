@@ -501,6 +501,47 @@ describe('AiMediaService', () => {
       expect(options).not.toHaveProperty('aspectRatio');
     });
 
+    it('reports the orientation decision and records it on the job', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+      });
+
+      expect(result).toEqual({
+        artifact: 'tracked-job-1',
+        orientationApplied: true,
+      });
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inputJson: JSON.stringify({
+            orientation: 'vertical',
+            orientationApplied: true,
+          }),
+        }),
+      );
+    });
+
+    it('flags and skips orientation options for adapters with a fixed frame', async () => {
+      const adapter = makeAdapter('did', {
+        video: true,
+        videoOrientation: false,
+      });
+      const { service } = setup([adapter]);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+      });
+
+      expect(result.orientationApplied).toBe(false);
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+    });
+
     it('completes inline submissions immediately and returns the stored artifact URL', async () => {
       const adapter = makeAdapter('stability-ai', { video: true }, {
         generateVideo: vi.fn().mockResolvedValue({

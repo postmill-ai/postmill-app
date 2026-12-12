@@ -87,13 +87,17 @@ export class GatewayMediaAdapter extends AiSdkMediaAdapter {
     const input = options?.input || {};
     // Image-to-video: the resolved source image rides as the structured prompt.
     const image = typeof input.image === 'string' ? input.image : undefined;
+    // The caller's explicit orientation wins over a stored org default.
+    const aspectRatio =
+      options?.aspectRatio ||
+      (typeof input.aspect_ratio === 'string' ? input.aspect_ratio : undefined);
     let result: Awaited<ReturnType<typeof generateVideo>>;
     try {
       result = await generateVideo({
         model: gw.video(model),
         prompt: image ? { image, text: prompt } : prompt,
         ...(input.seconds !== undefined ? { duration: Number(input.seconds) } : {}),
-        ...(typeof input.aspect_ratio === 'string' ? { aspectRatio: input.aspect_ratio } : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
         ...(typeof input.resolution === 'string' ? { resolution: input.resolution } : {}),
       } as Parameters<typeof generateVideo>[0]);
     } catch (err) {

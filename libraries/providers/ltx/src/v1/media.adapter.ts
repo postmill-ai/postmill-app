@@ -82,7 +82,19 @@ export class LtxAdapter extends BearerTokenMediaAdapter {
     else if (cleaned.image_uri) op = 'image-to-video';
     else op = 'text-to-video';
 
-    const body: Record<string, unknown> = { model, ...cleaned };
+    const orientationResolution =
+      options?.aspectRatio === '9:16'
+        ? '1080x1920'
+        : options?.aspectRatio === '16:9'
+          ? '1920x1080'
+          : undefined;
+    const body: Record<string, unknown> = {
+      model,
+      ...cleaned,
+      // LTX takes explicit frame dimensions; the caller's orientation wins over
+      // a stored resolution default.
+      ...(orientationResolution ? { resolution: orientationResolution } : {}),
+    };
     if (prompt) body.prompt = prompt;
 
     const res = await this._fetch(`${BASE}/v2/${op}`, {

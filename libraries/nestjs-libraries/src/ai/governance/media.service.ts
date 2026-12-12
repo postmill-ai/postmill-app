@@ -91,6 +91,36 @@ export function videoOrientationToGenerationOptions(
   return {};
 }
 
+export interface VideoGenerationResult {
+  artifact: string;
+  /**
+   * Whether the selected provider can honour the requested orientation.
+   * `null` when the caller did not request one (internal studio/agent calls).
+   */
+  orientationApplied: boolean | null;
+}
+
+export interface VideoOrientationInputJson {
+  orientation: VideoOrientation;
+  orientationApplied: boolean;
+}
+
+// Read back the orientation decision recorded on a tracked job so the public
+// poll route can return the same flag as the submit response.
+export function videoOrientationAppliedFromInputJson(
+  inputJson?: string | null,
+): boolean | null {
+  if (!inputJson) return null;
+  try {
+    const parsed = JSON.parse(inputJson) as Partial<VideoOrientationInputJson>;
+    return typeof parsed.orientationApplied === 'boolean'
+      ? parsed.orientationApplied
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const ALL_MEDIA_OPERATIONS: MediaOperation[] = [
   'image',
   'video',
@@ -1265,7 +1295,7 @@ export class AiMediaService {
       category?: string;
       orientation?: VideoOrientation;
     },
-  ): Promise<string> {
+  ): Promise<VideoGenerationResult> {
     const orientation = videoOrientationToGenerationOptions(options?.orientation);
     const candidates = await this._resolveForOperation(
       options?.orgId,
@@ -1281,8 +1311,18 @@ export class AiMediaService {
     }
 
     let lastError: Error | undefined;
+    let orientationApplied: boolean | null = options?.orientation ? false : null;
     for (const candidate of candidates) {
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+
+      const appliedForCandidate =
+        options?.orientation && operation === 'video'
+          ? candidate.adapter.capabilities.videoOrientation !== false
+          : null;
+      if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
+      // An adapter that cannot set the frame must receive exactly the same
+      // options as before the public API started sending an orientation.
+      const generationOptions = appliedForCandidate === false ? {} : orientation;
 
       const method =
         operation === 'video'
@@ -1307,6 +1347,14 @@ export class AiMediaService {
           costUsd,
           creditType: OPERATION_CREDIT_TYPE[operation],
           version: candidate.version ?? 'v1',
+          ...(appliedForCandidate !== null
+            ? {
+                inputJson: JSON.stringify({
+                  orientation: options!.orientation as VideoOrientation,
+                  orientationApplied: appliedForCandidate,
+                } satisfies VideoOrientationInputJson),
+              }
+            : {}),
         });
 
         try {
@@ -1317,18 +1365,21 @@ export class AiMediaService {
             sourceUrl: options?.sourceUrl,
             voice: options?.voice,
             webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
-            ...orientation,
+            ...generationOptions,
           });
 
           if (submission.artifactUrl) {
             // Synchronous provider — complete immediately (download + store + notify).
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-            return finished?.artifactUrl || job.id;
+            return {
+              artifact: finished?.artifactUrl || job.id,
+              orientationApplied,
+            };
           }
 
           await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-          return job.id;
+          return { artifact: job.id, orientationApplied };
         } catch (err) {
           lastError = err as Error;
           this._logger.warn(
@@ -1347,7 +1398,7 @@ export class AiMediaService {
           input: candidate.settings as MediaGenerateOptions['input'],
           sourceUrl: options?.sourceUrl,
           voice: options?.voice,
-          ...orientation,
+          ...generationOptions,
         });
         await this._persistJob({
           operation,
@@ -1355,7 +1406,10 @@ export class AiMediaService {
           orgId: options?.orgId,
           userId: options?.userId,
         });
-        return submission.artifactUrl || submission.jobId;
+        return {
+          artifact: submission.artifactUrl || submission.jobId,
+          orientationApplied,
+        };
       } catch (err) {
         lastError = err as Error;
         this._logger.warn(
@@ -1373,6 +1427,19 @@ export class AiMediaService {
     );
   }
 
+  async generateVideoResult(
+    prompt: string,
+    options?: {
+      orgId?: string;
+      userId?: string;
+      sourceUrl?: string;
+      category?: string;
+      orientation?: VideoOrientation;
+    },
+  ): Promise<VideoGenerationResult> {
+    return this._startAsyncJob('video', prompt, options);
+  }
+
   async generateVideo(
     prompt: string,
     options?: {
@@ -1383,21 +1450,21 @@ export class AiMediaService {
       orientation?: VideoOrientation;
     },
   ): Promise<string> {
-    return this._startAsyncJob('video', prompt, options);
+    return (await this.generateVideoResult(prompt, options)).artifact;
   }
 
-  generateAudio(
+  async generateAudio(
     prompt: string,
     options?: { orgId?: string; userId?: string; voice?: string },
   ): Promise<string> {
-    return this._startAsyncJob('audio', prompt, options);
+    return (await this._startAsyncJob('audio', prompt, options)).artifact;
   }
 
-  generateAvatar(
+  async generateAvatar(
     prompt: string,
     options?: { orgId?: string; userId?: string; sourceUrl?: string },
   ): Promise<string> {
-    return this._startAsyncJob('avatar', prompt, options);
+    return (await this._startAsyncJob('avatar', prompt, options)).artifact;
   }
 
   // ── Speech (synchronous) ──

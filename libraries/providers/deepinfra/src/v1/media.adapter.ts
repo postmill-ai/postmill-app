@@ -76,7 +76,16 @@ export class DeepInfraMediaAdapter extends BearerTokenMediaAdapter {
 
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model;
-    const data = await this._infer(model!, { prompt, ...this._clean(options?.input) }, options);
+    const data = await this._infer(
+      model!,
+      {
+        prompt,
+        ...this._clean(options?.input),
+        // The caller's explicit orientation wins over a stored default.
+        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
+      },
+      options,
+    );
     const urls = this._extractUrls(data, ['video_url', 'video', 'output'], 'video/mp4');
     if (!urls.length) throw new Error('DeepInfra returned no video');
     return { jobId: `deepinfra-video-${model}`, artifactUrl: urls[0], metadata: { provider: this.identifier, model, prompt } };

@@ -72,10 +72,11 @@ export class LumaAdapter implements MediaProviderAdapter {
       body: JSON.stringify({
         prompt,
         aspect_ratio: '16:9',
-        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
         ...(options?.loop !== undefined ? { loop: options.loop } : {}),
         ...(options?.model ? { model: options.model } : {}),
         ...rest,
+        // A requested orientation must beat a stored `aspect_ratio` default.
+        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
         ...(Object.keys(keyframes).length ? { keyframes } : {}),
         ...(options?.webhookUrl ? { callback_url: options.webhookUrl } : {}),
       }),

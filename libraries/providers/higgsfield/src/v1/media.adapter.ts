@@ -59,6 +59,8 @@ export class HiggsfieldAdapter extends BearerTokenMediaAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // DoP / Speak frames follow the source image.
+    videoOrientation: false,
   };
 
   // Two-part key — the V2 client expects `Authorization: Key KEY_ID:KEY_SECRET`. A combined

@@ -118,3 +118,30 @@ describe('runway media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('runway video orientation', () => {
+  it('maps the requested orientation to Runway pixel ratios and beats a stored ratio', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-1' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'runway-key', model: 'gen4_turbo', aspectRatio: '9:16',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:720' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'runway-key', model: 'gen4_turbo', aspectRatio: '16:9',
+      input: { promptImage: 'https://img/me.png', ratio: '720:1280' },
+    });
+    expect(JSON.parse(recs[0].body).ratio).toBe('720:1280');
+    expect(JSON.parse(recs[1].body).ratio).toBe('1280:720');
+  });
+
+  it('keeps the 1280:720 default when no orientation is requested', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-1' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'runway-key', model: 'gen4_turbo',
+      input: { promptImage: 'https://img/me.png' },
+    });
+    expect(JSON.parse(recs[0].body).ratio).toBe('1280:720');
+  });
+});

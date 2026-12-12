@@ -142,3 +142,26 @@ describe('gateway media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('gateway video orientation', () => {
+  it('maps the requested orientation to the AI-SDK aspectRatio and beats a stored default', async () => {
+    const generateVideo = vi.fn().mockResolvedValue({
+      videos: [{ uint8Array: new Uint8Array([1, 2, 3]), mediaType: 'video/mp4' }],
+    });
+    vi.resetModules();
+    vi.doMock('ai', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('ai')>();
+      return {
+        ...actual,
+        createGateway: () => ({ video: (m: string) => m }),
+        experimental_generateVideo: generateVideo,
+      };
+    });
+    const { gatewayMediaModule } = await import('./media.adapter');
+    const adapter: any = gatewayMediaModule.create({ fetch: vi.fn() } as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'vck_test', model: 'google/veo-3.1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    expect(generateVideo.mock.calls[0][0].aspectRatio).toBe('9:16');
+  });
+});

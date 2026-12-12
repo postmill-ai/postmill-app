@@ -8,7 +8,8 @@ export class VideoDto {
 
   @ApiProperty({
     enum: ['vertical', 'horizontal'],
-    description: 'Output orientation.',
+    description:
+      'Required output orientation. Honoured by providers with an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame, and MiniMax has no aspect control; the job response then sets outputOrientationApplied=false.',
   })
   @IsIn(['vertical', 'horizontal'])
   output: 'vertical' | 'horizontal';

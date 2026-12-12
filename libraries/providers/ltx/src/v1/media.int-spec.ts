@@ -135,3 +135,18 @@ describe('ltx media adapter (op-routed submit-and-poll, namespaced job id)', () 
     await expect(adapter.generateVideo('x', {})).rejects.toThrow('API key is required');
   });
 });
+
+describe('ltx video orientation', () => {
+  it('maps the requested orientation to explicit frame dimensions and beats a stored resolution', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'abc' }));
+    const adapter: any = ltxMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '9:16', input: { resolution: '1920x1080' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '16:9', input: { resolution: '1080x1920' },
+    });
+    expect(JSON.parse(recs[0].body).resolution).toBe('1080x1920');
+    expect(JSON.parse(recs[1].body).resolution).toBe('1920x1080');
+  });
+});
