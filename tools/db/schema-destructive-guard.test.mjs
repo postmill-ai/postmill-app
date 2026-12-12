@@ -162,6 +162,35 @@ test('reports the real DROP line after a comment line', () => {
   assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
 });
 
+test('quotes and comment markers inside a dollar-quoted body do not hide a later DROP', () => {
+  const sql =
+    'COMMENT ON TABLE "X" IS $$it\'s -- /* $$;\n' +
+    'DROP TABLE "Gone";\n' +
+    'COMMENT ON TABLE "Y" IS $tag$it\'s$tag$; ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "Z" ALTER COLUMN "a" SET DEFAULT \'b\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('still blocks a DROP inside a DO block body', () => {
+  const result = runGuard('DO $$ BEGIN DROP TABLE "Gone"; END $$;');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('a backslash-escaped quote in an E string does not hide a later DROP', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "l" SET DEFAULT E\'it\\\'s DROP TABLE\';\n' +
+    'DROP TABLE "Gone";\n' +
+    'ALTER TABLE "Y" ALTER COLUMN "m" SET DEFAULT \'q\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 1\)/);
+});
+
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
   const result = runGuard('ALTER TABLE "User" ADD COLUMN "required" TEXT NOT NULL;', {
     ALLOW_DESTRUCTIVE_SCHEMA: 'true',

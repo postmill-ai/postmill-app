@@ -121,6 +121,7 @@ function splitTopLevel(sql, delimiter) {
 function maskCommentsAndQuotes(sql) {
   const chars = sql.split('');
   let quote = null;
+  let backslashEscapes = false;
   let inLineComment = false;
   let blockCommentDepth = 0;
 
@@ -152,6 +153,13 @@ function maskCommentsAndQuotes(sql) {
       continue;
     }
     if (quote) {
+      if (backslashEscapes && char === '\\') {
+        // E'...' strings: a backslash escapes the next character (incl. a quote).
+        chars[i] = ' ';
+        if (next !== undefined && next !== '\n') chars[i + 1] = ' ';
+        i++;
+        continue;
+      }
       if (char === quote) {
         // Doubled quote = escaped quote inside the literal/identifier.
         chars[i] = ' ';
@@ -181,9 +189,25 @@ function maskCommentsAndQuotes(sql) {
       blockCommentDepth = 1;
       continue;
     }
+    if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+      // Dollar-quoted body ($$...$$ / $tag$...$tag$). Skip it WITHOUT masking:
+      // a DO block or function body can run a real DROP, so its text stays
+      // visible to the DROP checks, but quotes and comment markers inside it
+      // must not open a masked region that hides SQL after the body.
+      const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+      dollarTag.lastIndex = i;
+      const tag = dollarTag.exec(sql);
+      if (tag) {
+        const end = sql.indexOf(tag[0], i + tag[0].length);
+        i = end === -1 ? sql.length : end + tag[0].length - 1;
+        continue;
+      }
+    }
     if (char === "'" || char === '"') {
       chars[i] = ' ';
       quote = char;
+      backslashEscapes =
+        char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
     }
   }
 
