@@ -389,6 +389,27 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(inngestMock.send).not.toHaveBeenCalled();
   });
 
+  it('fails a stale export past its 24-hour window instead of re-dispatching it forever', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    const live = { ...job, id: 'job-live', expiresAt: new Date(Date.now() + 3_600_000) };
+    const exhausted = { ...job, id: 'job-exhausted', expiresAt: new Date(Date.now() - 60_000) };
+    repository.staleExportJobs.mockResolvedValue([exhausted, live]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    expect(repository.failExportJob).toHaveBeenCalledTimes(1);
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      'job-exhausted',
+      'Organization export was interrupted and could not be completed. Start a new export.',
+    );
+    expect(inngestMock.send).toHaveBeenCalledWith([{
+      name: 'org/portability.export',
+      data: { jobId: 'job-live' },
+      id: expect.stringMatching(/^org-portability-export-recovery-job-live-/),
+    }]);
+  });
+
   it('does nothing when no export claim is stale', async () => {
     const { service } = makeService();
     inngestMock.enabled = true;

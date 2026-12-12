@@ -211,22 +211,38 @@ export class OrgPortabilityService {
   }
 
   async recoverInterruptedExports(): Promise<number> {
+    const now = Date.now();
     const jobs = await this._repository.staleExportJobs(
-      new Date(Date.now() - ORG_PORTABILITY_CLAIM_STALE_MS),
+      new Date(now - ORG_PORTABILITY_CLAIM_STALE_MS),
     );
     if (!jobs.length) return 0;
+    // An export that keeps dying has already consumed its original 24-hour window. Failing it
+    // clears the in-flight archive key and gives the owner an actionable terminal error instead
+    // of re-dispatching the same job forever.
+    const exhausted = jobs.filter((job) => job.expiresAt.getTime() <= now);
+    for (const job of exhausted) {
+      await this._repository.failExportJob(
+        job.id,
+        'Organization export was interrupted and could not be completed. Start a new export.',
+      );
+    }
+    const dispatchable = jobs.filter((job) => job.expiresAt.getTime() > now);
+    if (!dispatchable.length) {
+      this._logger.warn(`Failed ${exhausted.length} interrupted organization export(s) past their 24-hour window`);
+      return 0;
+    }
     if (!isInngestEnabled()) {
-      this._logger.warn(`Found ${jobs.length} interrupted organization export(s) but Inngest is disabled`);
+      this._logger.warn(`Found ${dispatchable.length} interrupted organization export(s) but Inngest is disabled`);
       return 0;
     }
     // Each sweep is a new recovery attempt, so the event id must be unique per dispatch.
-    await inngest.send(jobs.map((job) => ({
+    await inngest.send(dispatchable.map((job) => ({
       name: ORG_PORTABILITY_EXPORT_EVENT,
       data: { jobId: job.id },
       id: `org-portability-export-recovery-${job.id}-${randomUUID()}`,
     })));
-    this._logger.warn(`Re-dispatched ${jobs.length} interrupted organization export(s)`);
-    return jobs.length;
+    this._logger.warn(`Re-dispatched ${dispatchable.length} interrupted organization export(s)`);
+    return dispatchable.length;
   }
 
   private _cleanValue(value: any): any {
