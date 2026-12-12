@@ -1767,10 +1767,8 @@ model AIMediaJob {
 
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
-  // §6.2: the polling sweep ranks pending/processing jobs per organization across ALL
-  // orgs (no org filter), then orders the capped selection by createdAt. The org-prefixed
-  // indexes above can't serve that scan; this one gives the window its partition/order.
-  @@index([status, organizationId, createdAt])
+  // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
+  // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])

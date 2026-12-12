@@ -419,7 +419,9 @@ export class AiSettingsRepository {
   // partitioned per organization, so a starved org's only job is selected however deep
   // another org's backlog is. Leftover slots after the capped pass are filled oldest-first
   // from the rest of the queue, so a queue owned by one org still drains at full width.
-  // The (status, organizationId, createdAt) index lets the ranking stream without a sort.
+  // Each sweep reads and ranks every pending/processing row (the live queue, which the
+  // sweep drains and the 24 h job timeout bounds); the (status, createdAt) index serves
+  // the filter. The former take-limited query read the same rows to order them.
   async getPendingMediaJobs(limit = 100) {
     const perOrgCap = Math.max(1, Math.ceil(limit / 5));
     const capped = await this._aiMediaJob.$queryRaw<Array<{ id: string }>>`
