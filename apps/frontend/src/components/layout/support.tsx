@@ -18,12 +18,14 @@ export const Support = () => {
   }, []);
   if (!discordUrl || !show) return null;
   return (
-    <div
+    <a
       id="support-discord"
-      className="bg-btnPrimary w-[194px] h-[58px] fixed inset-e-[20px] bottom-[20px] mobile:bottom-[84px] z-500 text-[16px] text-white rounded-[30px] rounded-br-none! cursor-pointer flex justify-center items-center gap-[10px]"
-      onClick={() => window.open(discordUrl)}
+      href={discordUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="bg-btnPrimary w-[194px] h-[58px] fixed inset-e-[20px] bottom-[20px] mobile:bottom-[84px] z-500 text-[16px] text-white rounded-[30px] rounded-br-none! cursor-pointer flex justify-center items-center gap-[10px] focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-btnPrimary"
     >
-      <div>
+      <div aria-hidden="true">
         <svg
           width="32"
           height="33"
@@ -39,6 +41,6 @@ export const Support = () => {
         </svg>
       </div>
       <div>{t('discord_support', 'Discord Support')}</div>
-    </div>
+    </a>
   );
 };

@@ -25,6 +25,20 @@ describe('Support', () => {
     expect(launcher?.classList.contains('text-btnText')).toBe(false);
   });
 
+  it('exposes the launcher as a keyboard-focusable link to the support URL', () => {
+    render(<Support />);
+
+    const launcher = screen.getByRole('link', { name: 'Discord Support' });
+    expect(launcher.tagName).toBe('A');
+    expect(launcher.getAttribute('href')).toBe('https://discord.example.test');
+    expect(launcher.getAttribute('target')).toBe('_blank');
+    expect(launcher.getAttribute('rel')).toBe('noopener noreferrer');
+
+    launcher.focus();
+    expect(document.activeElement).toBe(launcher);
+    expect(launcher.tabIndex).toBe(0);
+  });
+
   it('renders nothing when the deployment has no support URL', () => {
     mockVariables.discordUrl = '';
     try {
