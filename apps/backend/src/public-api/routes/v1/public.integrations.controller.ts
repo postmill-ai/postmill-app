@@ -44,6 +44,7 @@ import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { ProviderNotConfiguredError } from '@postmill-ai/nestjs-libraries/integrations/provider-not-configured.error';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
 const PUBLIC_POSTS_MAX_LIMIT = 100;
@@ -390,12 +391,26 @@ export class PublicIntegrationsController {
       );
     }
 
-    try {
-      const clientInformation = await this._integrationManager.requireClientInformation(
-        providerId,
-        org.id
-      );
+    // 'direct' channels (Bluesky & co.) connect with ACCOUNT credentials entered
+    // in the connect form — there is no developer app, so requiring org/env
+    // credentials would make them unconnectable. Mirror the internal connect
+    // route: those providers take the optional path and still reach
+    // generateAuthUrl. Resolve credentials outside the catch so a genuine
+    // ProviderNotConfiguredError keeps its typed 409 rather than becoming a 500.
+    const needsAppCredentials =
+      !integrationProvider.externalUrl &&
+      integrationProvider.setupDescriptor?.authType !== 'direct';
+    const clientInformation = needsAppCredentials
+      ? await this._integrationManager.requireClientInformation(
+          providerId,
+          org.id
+        )
+      : await this._integrationManager.getClientInformation(
+          providerId,
+          org.id
+        );
 
+    try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl(clientInformation);
 
@@ -408,6 +423,11 @@ export class PublicIntegrationsController {
 
       return { url };
     } catch (err) {
+      // Keep the typed provider-configuration mapping (409 via the global
+      // filter) even if a provider raises it while generating the auth URL.
+      if (err instanceof ProviderNotConfiguredError) {
+        throw err;
+      }
       throw new HttpException({ msg: 'Failed to generate auth URL' }, 500);
     }
   }
