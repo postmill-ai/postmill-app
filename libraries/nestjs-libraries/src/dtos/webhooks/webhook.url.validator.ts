@@ -149,6 +149,20 @@ export function isBlockedIp(ip: string): boolean {
   return true;
 }
 
+/**
+ * `isBlockedIp` for a DNS-lookup callback: returns the error to hand to the
+ * callback instead of throwing. `isBlockedIp` throws when
+ * SSRF_ALLOWED_PRIVATE_CIDRS is invalid, and a throw inside a dns.lookup
+ * callback is uncaught and takes the process down. The connection fails closed.
+ */
+export function blockedIpError(ip: string): Error | null {
+  try {
+    return isBlockedIp(ip) ? new Error('Blocked IP') : null;
+  } catch (err) {
+    return err as Error;
+  }
+}
+
 export async function isSafePublicHttpsUrl(
   value: unknown,
   options: { allowLoopbackHttp?: boolean } = {},
