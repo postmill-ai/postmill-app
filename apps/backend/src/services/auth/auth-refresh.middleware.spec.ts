@@ -42,12 +42,64 @@ describe('AuthRefreshMiddleware', () => {
     process.env = { ...ORIGINAL_ENV };
   });
 
-  it('passes body-token (non-cookie) refreshes without browser origin headers', () => {
+  it('passes a body-token refresh from a non-browser client', () => {
+    const req = mockReq({ body: { refreshToken: 'body-token' } });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('passes a body-token refresh from the configured frontend origin', () => {
+    process.env.FRONTEND_URL = 'https://app.postmill.ai';
     const req = mockReq({
-      cookies: { refresh_token: 'cookie-token' },
       body: { refreshToken: 'body-token' },
+      headers: { origin: 'https://app.postmill.ai' },
+    });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { origin: 'https://evil.example' },
+    { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'cross-site' },
+  ])('refuses an attacker body-token refresh from a cross-site browser request %o', (headers) => {
+    const req = mockReq({
+      body: { refreshToken: 'attacker-token' },
+      headers,
+    });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Cross-site refresh request refused' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cross-site body-token refresh even when the victim has a refresh cookie', () => {
+    const req = mockReq({
+      cookies: { refresh_token: 'victim-token' },
+      body: { refreshToken: 'attacker-token' },
       headers: { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
     });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('passes a token-less non-browser request so the controller can answer 400', () => {
+    const req = mockReq({ body: {} });
     const res = mockRes();
 
     middleware.use(req, res, next);
