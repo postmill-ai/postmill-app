@@ -38,6 +38,37 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+// Retention hard-purge: bounded pages so a backlog cannot hold the sweep or
+// blow the Inngest step timeout (the next cron tick continues from the tail).
+const FILE_PURGE_BATCH = 500;
+const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
+
+/**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
+ * and must stay retryable.
+ */
+function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  return (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
+  );
+}
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -149,6 +180,92 @@ export class FileService {
     }
 
     return this._fileRepository.hardDelete(org, id);
+  }
+
+  /**
+   * Hard-purge files trashed before `cutoff` together with their storage
+   * objects. The purge follows the same rule as `deleteFile`: only a
+   * confirmed-absent object lets the row go; any other object-delete failure
+   * keeps the row (and its path/folder/org) so the next sweep can retry rather
+   * than leaking an unreferenced object.
+   *
+   * Returns the number of rows actually hard-deleted.
+   */
+  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
+    let total = 0;
+    let afterId: string | undefined;
+    // Folder → adapter resolution is stable for the whole sweep; cache it so a
+    // library with many files in one folder does not re-walk the folder chain
+    // (and re-query storage configs) for every row.
+    const adapters = new Map<string, Promise<IStorageAdapter>>();
+    const adapterFor = (file: {
+      organizationId: string;
+      folderId: string | null;
+    }) => {
+      const key = `${file.organizationId}\0${file.folderId ?? ''}`;
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = this._storageService.resolveAdapterForFolder(
+          file.folderId,
+          file.organizationId
+        );
+        adapters.set(key, adapter);
+      }
+      return adapter;
+    };
+
+    for (let i = 0; i < FILE_PURGE_MAX_BATCHES; i++) {
+      const rows = await this._fileRepository.findExpiredTrashedFiles(
+        cutoff,
+        afterId,
+        FILE_PURGE_BATCH
+      );
+      if (!rows.length) break;
+      afterId = rows[rows.length - 1].id;
+
+      for (const file of rows) {
+        try {
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
+          const adapter = await adapterFor(file);
+          try {
+            await adapter.removeFile(file.path);
+          } catch (err) {
+            if (!isStorageObjectAlreadyAbsent(err)) throw err;
+            this._logger.warn(
+              `Retention: storage object for file ${file.id} is already gone; removing the row.`
+            );
+          }
+          total += await this._fileRepository.deleteExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+        } catch (err) {
+          this._logger.warn(
+            `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
+          );
+        }
+      }
+
+      if (rows.length < FILE_PURGE_BATCH) break;
+    }
+
+    if (total > 0) {
+      this._logger.log(
+        `Retention: purged ${total} expired trashed file(s) with their storage objects.`
+      );
+    }
+    return total;
   }
 
   getFileById(org: string, id: string) {

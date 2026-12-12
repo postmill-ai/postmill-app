@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 /**
  * RetentionActivity (ENHANCEMENTS_2 I3 + I4c) — bounded, logged, non-fatal retention
@@ -10,16 +11,20 @@ import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/pris
  * default, and counts are logged. Hard-purges run in capped batches so a backlog
  * can't lock the table or blow the step timeout (the next cron tick continues).
  *
- * All Prisma access now lives in `RetentionRepository`; this activity is a thin
- * orchestrator over the repository. The repository still touches `PrismaService`
- * directly — sanctioned cross-table maintenance exception (same as the seeders /
- * `DeletionService`).
+ * Most Prisma access lives in `RetentionRepository`; this activity is a thin
+ * orchestrator over it. The repository still touches `PrismaService` directly —
+ * sanctioned cross-table maintenance exception (same as the seeders /
+ * `DeletionService`). File hard-purge goes through `FileService` because it must
+ * delete each row's storage object through the owning storage adapter first.
  */
 @Injectable()
 export class RetentionActivity {
   private readonly _logger = new Logger(RetentionActivity.name);
 
-  constructor(private readonly _retentionRepository: RetentionRepository) {}
+  constructor(
+    private readonly _retentionRepository: RetentionRepository,
+    private readonly _fileService: FileService
+  ) {}
 
   async runRetention(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
@@ -63,7 +68,7 @@ export class RetentionActivity {
     );
 
     await this._safe('softDeletedFiles', counts, async () =>
-      this._retentionRepository.purgeSoftDeletedFiles(
+      this._fileService.purgeSoftDeletedFiles(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))
       )
     );

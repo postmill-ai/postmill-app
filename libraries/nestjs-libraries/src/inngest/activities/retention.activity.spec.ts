@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RetentionActivity } from './retention.activity';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 function makeRepository() {
   return {
@@ -10,13 +11,18 @@ function makeRepository() {
     deleteMastraTracesOlderThan: vi.fn().mockResolvedValue(2),
     deleteFileUsageEventsOlderThan: vi.fn().mockResolvedValue(2),
     purgeSoftDeletedPosts: vi.fn().mockResolvedValue(2),
-    purgeSoftDeletedFiles: vi.fn().mockResolvedValue(2),
     purgeSoftDeletedDesignVersions: vi.fn().mockResolvedValue(2),
     purgeBlankDesigns: vi.fn().mockResolvedValue(2),
     purgeAiDesignerSessionsOlderThan: vi.fn().mockResolvedValue(2),
     nullUserIpAgentOlderThan: vi.fn().mockResolvedValue(2),
     nullSessionIpAgentOlderThan: vi.fn().mockResolvedValue(2),
   } as unknown as RetentionRepository;
+}
+
+function makeFileService() {
+  return {
+    purgeSoftDeletedFiles: vi.fn().mockResolvedValue(2),
+  } as unknown as FileService;
 }
 
 describe('RetentionActivity', () => {
@@ -27,10 +33,13 @@ describe('RetentionActivity', () => {
 
   it('runs every prune and reports counts', async () => {
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const fileService = makeFileService();
+    const activity = new RetentionActivity(repository, fileService);
 
     const counts = await activity.runRetention();
 
+    expect(fileService.purgeSoftDeletedFiles).toHaveBeenCalledTimes(1);
+    expect(counts.softDeletedFiles).toBe(2);
     expect(repository.deleteErrorsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteNotificationsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteIncompleteMultipartUploadsOlderThan).toHaveBeenCalledTimes(1);
@@ -52,8 +61,9 @@ describe('RetentionActivity', () => {
 
   it('is non-fatal: one prune throwing does not abort the rest', async () => {
     const repository = makeRepository();
+    const fileService = makeFileService();
     vi.mocked(repository.deleteErrorsOlderThan).mockRejectedValue(new Error('boom'));
-    const activity = new RetentionActivity(repository);
+    const activity = new RetentionActivity(repository, fileService);
 
     const counts = await activity.runRetention();
 
@@ -64,7 +74,8 @@ describe('RetentionActivity', () => {
 
   it('only nulls multipart stragglers (state != completed)', async () => {
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const fileService = makeFileService();
+    const activity = new RetentionActivity(repository, fileService);
     await activity.runRetention();
 
     const [cutoff] = vi.mocked(repository.deleteIncompleteMultipartUploadsOlderThan).mock.calls[0];
