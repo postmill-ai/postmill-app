@@ -14,6 +14,101 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+import {
+  sign as signJwt,
+  verify as verifyJwt,
+  JwtPayload,
+} from 'jsonwebtoken';
+
+// The browser only ever holds a short-lived, server-signed ticket between the
+// OAuth code exchange (POST /auth/oauth/:provider/exists) and the final
+// register/login step. Raw provider access tokens are exchanged server-side and
+// never accepted back from the client: an access token issued to *another*
+// OAuth app on the same provider must not be usable as a Postmill login.
+const PROVIDER_LOGIN_TICKET_ISSUER = 'postmill';
+const PROVIDER_LOGIN_TICKET_AUDIENCE = 'postmill:provider-login';
+const PROVIDER_LOGIN_TICKET_PURPOSE = 'provider-login';
+const PROVIDER_LOGIN_TICKET_TTL_SECONDS = 10 * 60;
+
+export interface ProviderLoginIdentity {
+  id: string;
+  email?: string;
+  name?: string | null;
+  picture?: string | null;
+}
+
+interface ProviderLoginTicketPayload extends JwtPayload {
+  purpose?: string;
+  provider?: string;
+  providerId?: string;
+  email?: string;
+  name?: string | null;
+  picture?: string | null;
+}
+
+export function signProviderLoginTicket(
+  provider: string,
+  user: ProviderLoginIdentity
+): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
+
+  return signJwt(
+    {
+      purpose: PROVIDER_LOGIN_TICKET_PURPOSE,
+      provider: provider.toUpperCase(),
+      providerId: user.id,
+      email: user.email,
+      name: user.name ?? null,
+      picture: user.picture ?? null,
+    },
+    secret,
+    {
+      algorithm: 'HS256',
+      expiresIn: PROVIDER_LOGIN_TICKET_TTL_SECONDS,
+      issuer: PROVIDER_LOGIN_TICKET_ISSUER,
+      audience: PROVIDER_LOGIN_TICKET_AUDIENCE,
+    }
+  );
+}
+
+function readProviderLoginTicket(
+  provider: Provider,
+  token: string
+): ProviderLoginIdentity | null {
+  if (!token || !process.env.JWT_SECRET) {
+    return null;
+  }
+
+  let payload: ProviderLoginTicketPayload;
+  try {
+    payload = verifyJwt(token, process.env.JWT_SECRET, {
+      algorithms: ['HS256'],
+      issuer: PROVIDER_LOGIN_TICKET_ISSUER,
+      audience: PROVIDER_LOGIN_TICKET_AUDIENCE,
+    }) as ProviderLoginTicketPayload;
+  } catch {
+    return null;
+  }
+
+  if (
+    payload.purpose !== PROVIDER_LOGIN_TICKET_PURPOSE ||
+    payload.provider !== provider.toUpperCase() ||
+    typeof payload.providerId !== 'string' ||
+    !payload.providerId
+  ) {
+    return null;
+  }
+
+  return {
+    id: payload.providerId,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    name: typeof payload.name === 'string' ? payload.name : null,
+    picture: typeof payload.picture === 'string' ? payload.picture : null,
+  };
+}
 
 @Injectable()
 export class AuthService {
@@ -287,7 +382,12 @@ export class AuthService {
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ): Promise<{ user: User; addedOrg: UserOrganization | false }> {
     const providerInstance = this._providerManager.getProvider(provider);
-    const providerUser = await providerInstance.getUser(body.providerToken);
+    // body.providerToken is a Postmill-signed ticket minted by checkExists
+    // after the server exchanged the authorization code. Never call the
+    // adapter with a client-supplied access token: that token may belong to a
+    // different OAuth app, and the adapter cannot tell which client it was
+    // issued to (X/GitHub/LinkedIn have no audience field to check).
+    const providerUser = readProviderLoginTicket(provider, body.providerToken);
 
     if (!providerUser) {
       throw new Error('Invalid provider token');
@@ -561,6 +661,10 @@ export class AuthService {
       return { jwt, userId: checkExists.id };
     }
 
+    // The client must not receive the raw provider token — /auth/register and
+    // /auth/login only accept this short-lived, provider-bound signed ticket.
+    const loginTicket = signProviderLoginTicket(provider, user);
+
     // Providers whose identity can lack an email (Apple with a hidden relay
     // address) signal the register form to re-prompt for one; the user-supplied
     // email then arrives on the /auth/register body. (Separate return branches —
@@ -568,13 +672,13 @@ export class AuthService {
     // destructuring at the controller.)
     if (!user.email) {
       return {
-        token,
+        token: loginTicket,
         userId: undefined as string | undefined,
         emailRequired: true as const,
       };
     }
 
-    return { token, userId: undefined as string | undefined };
+    return { token: loginTicket, userId: undefined as string | undefined };
   }
 
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {

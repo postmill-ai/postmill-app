@@ -54,6 +54,10 @@ Do **not** use this to weaken an adapter that can always fetch an email — it e
 
 Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts:359`, `:364`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
 
+### Raw provider tokens never cross the trust boundary
+
+`POST /auth/oauth/:provider/exists` exchanges the authorization code server-side and then returns a **short-lived signed ticket** (`signProviderLoginTicket`, bound to the provider, identity, and a 10-minute expiry) — never the provider's access token. `POST /auth/register` and `POST /auth/login` accept only that ticket in `providerToken`; `AuthService.loginOrRegisterProvider` verifies it with `JWT_SECRET` and **does not call `getUser`** with a client-supplied value. This is the audience enforcement for every provider: an access token issued to a different OAuth app is not a Postmill ticket, so it is rejected before any identity lookup. Do not reintroduce a fallback that forwards the raw token to an adapter — Google/Facebook/Apple can verify audience, but GitHub/LinkedIn/X cannot reliably prove which client an access token belongs to. If a future `postRegistration` needs provider data, add it to the ticket or perform the provider call during `checkExists`, not from the browser-supplied value.
+
 ## Config resolution: DB-first, env fallback
 
 Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `libraries/providers/github/src/v1/auth.adapter.ts:30`):

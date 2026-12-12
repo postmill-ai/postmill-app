@@ -116,6 +116,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   only tokens they minted via `signJWT`, which always embeds `exp`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+- OAuth login exchanges the provider code server-side and hands the browser a
+  short-lived, provider-bound **signed ticket** (`signProviderLoginTicket`), not a
+  raw provider access token. `/auth/register` and `/auth/login` verify that ticket
+  and never call a provider adapter with a client-supplied token, so a token minted
+  for another OAuth app on the same provider cannot be replayed as a login
+  (`apps/backend/src/services/auth/auth.service.ts`).
 
 ## Federation (Postmill ID)
 
