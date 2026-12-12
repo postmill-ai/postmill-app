@@ -23,6 +23,8 @@ function makeService(options: {
   goals?: any;
   followerGrowth?: number;
   integrationId?: string;
+  taggedItems?: { entityType: string; entityId: string }[];
+  resolvedChannels?: string[];
   overview?: any;
   publishedPostCount?: number;
   datedClickTotal?: number;
@@ -35,6 +37,8 @@ function makeService(options: {
     startDate: options.startDate ?? campaignRow.startDate,
     endDate: options.endDate ?? campaignRow.endDate,
   };
+  const taggedItems = options.taggedItems ?? [];
+  const taggedTypes = [...new Set(taggedItems.map((item) => item.entityType))];
   const campaigns = {
     findByShareToken: vi.fn().mockResolvedValue(row),
     findById: vi.fn().mockResolvedValue(row),
@@ -48,10 +52,21 @@ function makeService(options: {
     getPublishedPostCount: vi.fn().mockResolvedValue(options.publishedPostCount ?? 0),
   };
   const items = {
-    countByCampaignGroupedByType: vi.fn().mockResolvedValue([]),
-    listByCampaign: vi.fn().mockResolvedValue([]),
+    countByCampaignGroupedByType: vi
+      .fn()
+      .mockResolvedValue(taggedTypes.map((entityType) => ({ entityType }))),
+    listByCampaign: vi.fn().mockResolvedValue(taggedItems),
   };
-  const resolver = { resolveBatch: vi.fn().mockResolvedValue(new Map()) };
+  const resolver = {
+    resolveBatch: vi.fn().mockImplementation(
+      async (_organizationId: string, _entityType: string, ids: string[]) =>
+        new Map(
+          ids
+            .filter((id) => (options.resolvedChannels ?? []).includes(id))
+            .map((id) => [id, { id, name: id, icon: '', subtitle: '' }]),
+        ),
+    ),
+  };
   const postsService = {
     getCampaignPosts: vi.fn().mockResolvedValue(
       options.integrationId
@@ -182,6 +197,27 @@ describe('CampaignReportService goals', () => {
     expect(report.goals).toEqual([
       { metric: 'followers', target: 20, current: 8, pct: 40 },
     ]);
+  });
+
+  it('uses only resolved tagged channels for follower growth', async () => {
+    const { service, analyticsService } = makeService({
+      goals: [{ metric: 'followers', target: 20 }],
+      integrationId: 'i1',
+      taggedItems: [
+        { entityType: 'INTEGRATION', entityId: 'i2' },
+        { entityType: 'INTEGRATION', entityId: 'i3' },
+      ],
+      resolvedChannels: ['i3'],
+    });
+
+    await service.toJson('c1', 'org1');
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i3'],
+      new Date('2024-01-01T00:00:00.000Z'),
+      new Date('2024-02-01T23:59:59.999Z'),
+    );
   });
 });
 

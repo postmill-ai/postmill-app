@@ -394,6 +394,7 @@ describe('CampaignsService', () => {
       campaignItems: {
         listByCampaign: vi.fn().mockResolvedValue([
           { entityType: 'INTEGRATION', entityId: 'i2' },
+          { entityType: 'INTEGRATION', entityId: 'i3' },
         ]),
       },
       analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
@@ -403,7 +404,7 @@ describe('CampaignsService', () => {
 
     expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
       'org1',
-      ['i1', 'i2'],
+      ['i1', 'i3'],
       expect.any(Date),
       expect.any(Date),
     );
