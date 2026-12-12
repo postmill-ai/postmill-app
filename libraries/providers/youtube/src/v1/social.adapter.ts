@@ -825,6 +825,64 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    _integration: Integration
+  ) {
+    try {
+      const { client, youtube } = clientAndYoutube();
+      client.setCredentials({ access_token: accessToken });
+      const youtubeClient = youtube(client);
+
+      // A root comment is created as a new thread; comments.insert only accepts
+      // a real parent comment ID and is reserved for replies.
+      const response = await youtubeClient.commentThreads.insert({
+        part: ['snippet'],
+        requestBody: {
+          snippet: {
+            videoId: postId,
+            topLevelComment: {
+              snippet: {
+                textOriginal: message,
+              },
+            },
+          },
+        },
+      });
+
+      const snippet = response.data.snippet?.topLevelComment?.snippet;
+
+      return {
+        platformCommentId: response.data.id || '',
+        author: {
+          id: snippet?.authorChannelId?.value || '',
+          name: snippet?.authorDisplayName || '',
+          username: snippet?.authorChannelUrl || '',
+          picture: snippet?.authorProfileImageUrl || '',
+        },
+        content: snippet?.textOriginal || message,
+        createdAt: snippet?.publishedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(
+        `YouTube createComment error: ${(err as Error)?.message || 'unknown'}`
+      );
+      return {
+        platformCommentId: '',
+        author: {
+          id: '',
+          name: '',
+          username: '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,

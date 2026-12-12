@@ -366,6 +366,25 @@ export class InstagramStandaloneProvider
     );
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    return this.instagramProvider.createComment(
+      id,
+      accessToken,
+      postId,
+      message,
+      integration,
+      clientInformation,
+      'graph.instagram.com'
+    );
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,

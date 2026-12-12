@@ -1160,6 +1160,55 @@ export class InstagramProvider
     }
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    type = 'graph.facebook.com'
+  ) {
+    try {
+      // Root comments are created on the media object. The /{commentId}/replies
+      // endpoint only accepts an actual comment id.
+      const response = await this.fetch(
+        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+          message
+        )}&access_token=${accessToken}`,
+        {
+          method: 'POST',
+        }
+      );
+
+      const json = await response.json() as any;
+
+      return {
+        platformCommentId: json.id || '',
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(`Instagram createComment error: ${(err as Error)?.message || String(err)}`);
+      return {
+        platformCommentId: '',
+        author: {
+          id: integration?.internalId || '',
+          name: integration?.name || '',
+          username: integration?.profile || '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,

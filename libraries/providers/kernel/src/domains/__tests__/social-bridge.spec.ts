@@ -43,6 +43,7 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       expect(adapter.fetchComments).toBeUndefined();
       expect(adapter.comment).toBeUndefined();
       expect(adapter.analytics).toBeUndefined();
+      expect(adapter.createComment).toBeUndefined();
       expect(adapter.replyToComment).toBeUndefined();
       expect(adapter.likeComment).toBeUndefined();
       expect(adapter.postAnalytics).toBeUndefined();
@@ -90,6 +91,28 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
         50,
         integration,
         clientInformation
+      );
+    });
+
+    it('exposes and delegates a dedicated root-comment capability', async () => {
+      const createComment = vi.fn(async () => ({
+        platformCommentId: 'c1',
+        author: { id: 'a', name: 'A' },
+        content: 'hello',
+        createdAt: new Date().toISOString(),
+      }));
+      const provider = baseProvider({ createComment });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+
+      expect(typeof adapter.createComment).toBe('function');
+      await adapter.createComment!('id', 'tok', 'post', 'hello', {} as any);
+      expect(createComment).toHaveBeenCalledWith(
+        'id',
+        'tok',
+        'post',
+        'hello',
+        {} as any,
+        undefined
       );
     });
   });

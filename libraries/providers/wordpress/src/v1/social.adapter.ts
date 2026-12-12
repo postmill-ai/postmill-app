@@ -313,6 +313,53 @@ export class WordpressProvider
     }
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration
+  ): Promise<SocialCommentDTO> {
+    try {
+      const body = parseWordPressCallback(accessToken);
+      const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+
+      // WordPress distinguishes the post (`post`) from a parent comment
+      // (`parent`); a root comment sends only the post id.
+      const response = await this.fetch(`${body.domain}/wp-json/wp/v2/comments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          post: parseInt(postId, 10),
+          content: message,
+        }),
+      });
+      const data = await response.json() as any;
+
+      return {
+        platformCommentId: String(data.id),
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      return {
+        platformCommentId: '',
+        author: { id: integration?.internalId || '', name: integration?.name || '' },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,

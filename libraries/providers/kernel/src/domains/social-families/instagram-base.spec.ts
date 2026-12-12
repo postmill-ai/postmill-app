@@ -362,4 +362,25 @@ describe('InstagramProvider', () => {
       );
     });
   });
+
+  describe('createComment', () => {
+    it('posts a root comment on the media object, not the replies endpoint', async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ id: 'comment-1' }));
+      (provider as any).fetch = fetchMock;
+
+      const result = await provider.createComment(
+        'id',
+        'token',
+        'media-1',
+        'hello',
+        { internalId: 'i', name: 'N', profile: 'p' } as Integration,
+      );
+
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain('/media-1/comments?');
+      expect(url).not.toContain('/replies');
+      expect(url).toContain('message=hello');
+      expect(result.platformCommentId).toBe('comment-1');
+    });
+  });
 });

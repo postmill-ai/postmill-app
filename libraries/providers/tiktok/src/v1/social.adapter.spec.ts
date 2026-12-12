@@ -360,4 +360,31 @@ describe('TiktokProvider', () => {
       ).resolves.toEqual({ comments: [], nextCursor: undefined });
     });
   });
+
+  describe('createComment', () => {
+    it('uses the root-comment endpoint with the video id', async () => {
+      const provider = new TiktokProvider();
+      const fetchMock = vi.fn(async () => ({
+        json: async () => ({ data: { comment: { id: 'c1' } } }),
+      }));
+      vi.spyOn(provider as any, 'fetch').mockImplementation(fetchMock);
+
+      const result = await provider.createComment(
+        'id',
+        'token',
+        'video-1',
+        'hello',
+        {} as any,
+      );
+
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://open.tiktokapis.com/v2/video/comment/create/'
+      );
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+        video_id: 'video-1',
+        text: 'hello',
+      });
+      expect(result.platformCommentId).toBe('c1');
+    });
+  });
 });

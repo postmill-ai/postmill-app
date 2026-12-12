@@ -188,6 +188,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
+- `createComment(id, accessToken, postId, message, integration, clientInformation?)` → `SocialCommentDTO` — top-level comment on the post itself. Implement it whenever the platform's root-comment endpoint differs from its reply endpoint; never pass the post id as `parentCommentId`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
