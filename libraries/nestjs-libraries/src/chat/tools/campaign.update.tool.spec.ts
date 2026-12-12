@@ -22,6 +22,7 @@ describe('CampaignUpdateTool', () => {
         id: 'c1',
         name: 'Renamed',
         archived: true,
+        brandId: null,
         endDate: '2026-02-28T00:00:00.000Z',
       },
       organization: org,
@@ -35,6 +36,7 @@ describe('CampaignUpdateTool', () => {
       expect.objectContaining({
         name: 'Renamed',
         archived: true,
+        brandId: null,
         endDate: new Date('2026-02-28T00:00:00.000Z'),
       })
     );

@@ -9,10 +9,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// ChannelAvatar pulls in provider-icon assets; stub to keep rows lean.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -38,8 +37,8 @@ vi.mock('../hooks/useAnalyticsShare', () => ({
 import { AnalyticsShareModal } from './analytics-share.modal';
 
 const INTEGRATIONS = [
-  { id: 'i1', name: 'Insta', identifier: 'instagram', picture: null },
-  { id: 'i2', name: 'My X', identifier: 'x', picture: null },
+  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null },
+  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null },
 ];
 
 function stub(over: any = {}) {
@@ -76,8 +75,7 @@ describe('AnalyticsShareModal', () => {
     expect(screen.getByText('Last 7 days')).toBeTruthy();
     expect(screen.getByText('Last 30 days')).toBeTruthy();
     expect(screen.getByText('Last 90 days')).toBeTruthy();
-    // one avatar per integration
-    expect(screen.getAllByTestId('channel-avatar')).toHaveLength(2);
+    expect(screen.getAllByTestId('channel-identity')).toHaveLength(2);
     expect(screen.getAllByText('Insta').length).toBeGreaterThan(0);
   });
 

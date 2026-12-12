@@ -95,7 +95,7 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     ],
   },
   {
-    id: 'x-post', name: 'X (Twitter) Post', width: 1200, height: 675, category: 'social', provider: 'x',
+    id: 'x-post', name: 'X Post', width: 1200, height: 675, category: 'social', provider: 'x',
     safeZoneLayout: 'guide-only',
     safeZones: feedZones(1200, 675, 80, 140),
   },

@@ -1,6 +1,6 @@
 # Provider framework
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Postmill integrates with external services across AI, media generation, social channels, short-links, VPN egress, storage, email, auth, content packs, chat comms, and payments. The **unified provider framework** replaces the previous collection of bespoke registries with a single `ProviderKernel` and a consistent package-per-provider model.
 
@@ -124,7 +124,7 @@ A failure inside the org's own provider account (OpenAI said 429, Google rejecte
 - `GET /admin/providers/health?domain=` (super-admin) returns per-version health counters.
 - `GET /public/integrations/list?domain=` is the **anonymous** counterpart for the seven product-facing domains (`social`, `comms`, `ai`, `media`, `storage`, `shortlink`, `vpn`): names, descriptions, capability flags, icons and the beta/featured flags — but no version, status, credential fields or sunset data. See [Public API → Integrations catalogue](./public-api.md#integrations-catalogue).
 
-Catalog entries include `domain`, `providerId`, `version`, `displayName`, `status`, `verified` (whether the provider was built with a live key), `authType`, `defaultDomain`, `setupNotes`, `credentialFields`, `capabilities`, `deprecatedAt`, `sunsetAt`, `description`, `website`, `mediaCategories`, `kind` (metadata kind, or `null`), and super-admin-curated `featured`/`featuredSortOrder` flags.
+Catalog entries include `domain`, `providerId`, `version`, `displayName`, `status`, `verified` (whether the provider was built with a live key), `authType`, `defaultDomain`, `setupNotes`, `credentialFields`, `capabilities`, `deprecatedAt`, `sunsetAt`, `description`, `website`, `docsUrl`, `keysUrl`, `freeTier`, `costNote` (human-written billing guidance, never a structured price), `setupSteps`, `mediaCategories`, `kind` (metadata kind, or `null`), and super-admin-curated `featured`/`featuredSortOrder` flags.
 
 Health entries include `domain`, `providerId`, `version`, `status`, and a `health` object with `successCount`, `errorCount`, `consecutiveErrors`, `lastSuccessAt`, and `lastErrorAt`.
 
@@ -151,7 +151,7 @@ Super-admins curate a per-domain **featured** set, stored in the `FeaturedProvid
 | `vpn/custom` | 2 | Custom VPN / Proxy |
 | `vpn/nordvpn` | 3 | NordVPN |
 
-The seeder is chained into the `RBAC_SEED_ON_INIT` on-init factory in `database.module.ts` (`RbacSeeder` → `BackfillService` → `FeaturedProviderSeeder` → `DesignTemplateSeeder`) and runs on **every boot, in every environment**, upserting each row idempotently. The featured set is therefore **re-asserted on every boot**: removals or reorders made through the admin API are transient and self-heal on the next deploy/restart.
+The seeder is chained into the `RBAC_SEED_ON_INIT` on-init factory in `database.module.ts` (`RbacSeeder` → `BackfillService` → `FeaturedProviderSeeder` → `DesignTemplateSeeder`) and runs on **every backend boot, in every environment**, upserting each row idempotently. Standalone `apps/commands` invocations are the exception: their bootstrap sets `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1`, which skips the whole on-init chain. The featured set is therefore **re-asserted on every boot**: removals or reorders made through the admin API are transient and self-heal on the next deploy/restart.
 
 The seeder writes through `FeaturedProviderRepository`, deliberately bypassing `FeaturedProviderService` validation — the service rejects rows for providers that are not registered, and the seeder races provider registration at boot. Rows are written unconditionally; the catalog only tags *registered* manifests, so a featured row for an unregistered provider is inert.
 

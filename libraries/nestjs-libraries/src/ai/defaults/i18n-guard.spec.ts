@@ -1,20 +1,59 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { LANGUAGE_CODES } from '@postmill-ai/provider-kernel';
 
 // G2 (i18n regression guard): belt-and-suspenders on top of languages.sync.spec.
 // Locks in the Hebrew/Bengali/Georgian removal and enforces locale key parity so a
 // half-translated batch (missing or empty locale keys) fails CI, not production.
+//
+// The used-key audit closes the other half of the hole: a `t('key', 'Fallback')`
+// call whose key is missing from `en` used to render English forever with no
+// failure anywhere. `tools/codegen/collect-i18n-keys.mjs` extracts the keys from
+// source; this spec runs the extractor directly, so there is no committed
+// manifest to drift or to conflict with every parallel UI PR.
 
-const LOCALES_DIR = path.resolve(
-  __dirname,
-  '../../../../react-shared-libraries/src/translation/locales'
+const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+const LOCALES_DIR = path.join(
+  REPO_ROOT,
+  'libraries/react-shared-libraries/src/translation/locales'
 );
 const UI_LOCALES = ['ar', 'de', 'es', 'fr', 'id', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'tr', 'vi', 'zh'];
+const PLURAL_SUFFIXES = ['_zero', '_one', '_two', '_few', '_many', '_other'];
 
 const load = (locale: string): Record<string, string> =>
   JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, locale, 'translation.json'), 'utf8'));
+
+const placeholders = (value: string): string[] =>
+  [...new Set((value.match(/\{\{\s*[\w.]+\s*\}\}/g) || []).map((p) => p.replace(/\s+/g, '')))].sort();
+
+// JSON.parse silently keeps the last value when a key appears twice, which is how
+// two parallel translation PRs can each "pass" while one translation disappears.
+const duplicateKeys = (locale: string): string[] => {
+  const text = fs.readFileSync(path.join(LOCALES_DIR, locale, 'translation.json'), 'utf8');
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s{2}"((?:[^"\\]|\\.)*)"\s*:/);
+    if (!match) continue;
+    if (seen.has(match[1])) duplicates.add(match[1]);
+    else seen.add(match[1]);
+  }
+  return [...duplicates];
+};
+
+interface KeyAuditor {
+  collectUsedI18nKeys: (options?: { root?: string }) => { keys: string[] };
+}
+let usedKeys: string[] = [];
+
+beforeAll(async () => {
+  const auditor = (await import(
+    pathToFileURL(path.join(REPO_ROOT, 'tools/codegen/collect-i18n-keys.mjs')).href
+  )) as KeyAuditor;
+  usedKeys = auditor.collectUsedI18nKeys({ root: REPO_ROOT }).keys;
+});
 
 describe('i18n guard', () => {
   it('has removed the Hebrew, Bengali and Georgian locale directories', () => {
@@ -37,6 +76,12 @@ describe('i18n guard', () => {
     expect(dirs).toEqual(['en', ...UI_LOCALES].sort());
     // valid JSON + non-empty
     for (const d of dirs) expect(Object.keys(load(d)).length).toBeGreaterThan(0);
+  });
+
+  it('has no duplicate keys in any catalog', () => {
+    for (const locale of ['en', ...UI_LOCALES]) {
+      expect(duplicateKeys(locale), `${locale}: duplicate keys silently overwrite each other`).toEqual([]);
+    }
   });
 
   it('every UI locale has full key parity with en and no empty values', () => {
@@ -70,6 +115,34 @@ describe('i18n guard', () => {
       const o = load(locale);
       const bad = formatKeys.filter((k) => /[A-Za-zЀ-ӿ]/.test(leftover(o[k])));
       expect(bad.map((k) => `${k}=${o[k]}`), locale).toEqual([]);
+    }
+  });
+
+  it('every statically-used t() key exists in the en catalog', () => {
+    const en = load('en');
+    const resolves = (key: string) =>
+      key in en || PLURAL_SUFFIXES.some((suffix) => `${key}${suffix}` in en);
+    const unresolved = usedKeys.filter((key) => !resolves(key));
+    expect(
+      unresolved,
+      `${unresolved.length} key(s) rendered through t() have no en entry, so they ` +
+        `can only ever render the English fallback: ${unresolved.slice(0, 25).join(', ')}`
+    ).toEqual([]);
+  });
+
+  it('every UI locale preserves the en placeholders of used keys', () => {
+    const en = load('en');
+    for (const locale of UI_LOCALES) {
+      const o = load(locale);
+      const bad = usedKeys
+        .filter((key) => key in en && key in o)
+        .filter(
+          (key) => placeholders(en[key]).join('|') !== placeholders(o[key]).join('|')
+        );
+      expect(
+        bad.map((key) => `${key} [${placeholders(en[key])}] vs [${placeholders(o[key])}]`),
+        `${locale}: placeholders must match en so interpolation does not drop values`
+      ).toEqual([]);
     }
   });
 });
