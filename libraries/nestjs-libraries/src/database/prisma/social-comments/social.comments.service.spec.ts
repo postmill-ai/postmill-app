@@ -546,6 +546,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let syncWebhooksService: any;
     let syncService: SocialCommentsService;
     const post = {
       id: 'post-1',
@@ -577,6 +578,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
         countComments: vi.fn().mockResolvedValue(0),
         upsertComment: vi.fn(),
+        getKnownCommentIds: vi.fn().mockResolvedValue([]),
       };
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
@@ -587,13 +589,14 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
       };
+      syncWebhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
       syncService = new SocialCommentsService(
         syncRepository,
         syncPostsService,
         integrationManager,
         { refresh: vi.fn() },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        syncWebhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
@@ -640,6 +643,55 @@ describe('SocialCommentsService — controller-moved logic', () => {
         ['stored-comment'],
         'org-1',
       );
+    });
+
+    it('dispatches comment.new once per comment across repeated syncs', async () => {
+      const comment = {
+        platformCommentId: 'platform-existing',
+        author: { id: 'author-1', name: 'Author', username: 'author' },
+        content: 'hello',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      };
+      provider.fetchComments.mockResolvedValue({ comments: [comment] });
+      // First sync: the comment is unknown. Second sync: the first sync inserted it.
+      syncRepository.getKnownCommentIds
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ platformCommentId: 'platform-existing' }]);
+
+      await syncService.syncComments('org-1', post);
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        {
+          postId: 'post-1',
+          commentId: 'platform-existing',
+          content: 'hello',
+          authorName: 'Author',
+          integrationId: 'integration-1',
+        },
+      );
+    });
+
+    it('does not dispatch comment.new for known or previously soft-deleted rows', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-old',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'already reported',
+          },
+        ],
+      });
+      syncRepository.getKnownCommentIds.mockResolvedValue([
+        { platformCommentId: 'platform-old' },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
 
     it('skips providers without comment read support', async () => {

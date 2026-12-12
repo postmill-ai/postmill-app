@@ -566,6 +566,15 @@ export class SocialCommentsService {
     let attempts = 0;
     const MAX_PAGES = 5;
     const syncedIds = new Set<string>();
+    // Webhook novelty is decided against the pre-sync snapshot of every known
+    // platform id, including soft-deleted rows. A comment that was already
+    // reported must not re-fire on every sweep; a soft-deleted row that comes
+    // back is not a new comment either.
+    const knownCommentIds = new Set(
+      (
+        await this._socialCommentsRepository.getKnownCommentIds(post.id, orgId)
+      ).map((comment) => comment.platformCommentId)
+    );
     // Whether we fetched the post's full comment set. A truncated (MAX_PAGES) or
     // errored sweep leaves syncedIds partial and must NOT drive deletions.
     let fullySynced = true;
@@ -615,16 +624,19 @@ export class SocialCommentsService {
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
-          try {
-            await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-              postId: post.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId: post.integrationId,
-            });
-          } catch {
-            // best-effort webhook dispatch
+          if (!knownCommentIds.has(comment.platformCommentId)) {
+            knownCommentIds.add(comment.platformCommentId);
+            try {
+              await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
+                postId: post.id,
+                commentId: comment.platformCommentId,
+                content: comment.content,
+                authorName: comment.author.name,
+                integrationId: post.integrationId,
+              });
+            } catch {
+              // best-effort webhook dispatch
+            }
           }
         }
 
