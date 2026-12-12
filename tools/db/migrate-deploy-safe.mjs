@@ -26,11 +26,20 @@
  * but no pnpm); falls back to `pnpm dlx prisma@6.5.0` in environments without it.
  *
  * ASSUMPTIONS / sharp edges:
+ *   - `0_init` is the FIXED baseline: the schema as it stood in June 2026, before the first
+ *     timestamped migration (`20260629151301_campaign_metadata`). It is not generated from
+ *     the current `schema.prisma` and is never regenerated; the timestamped migrations that
+ *     follow it in migrations/ are what bring a database up to the current schema. Never
+ *     edit `0_init` — ship a new timestamped migration instead.
  *   - The auto-baseline marks `0_init` as applied WITHOUT verifying the live DB matches it.
- *     This is correct only because `0_init` is generated from the current `schema.prisma`,
- *     and any db-push DB in this repo was pushed from that same schema. Do NOT point this at
- *     a DB that was last pushed from an OLDER schema — it would be marked baselined while
- *     missing newer columns. Use `pnpm run prisma-reset` to rebuild such a DB instead.
+ *     Baselining applies only to a pre-migrations database created by `db push` from the
+ *     `0_init` baseline schema (all baseline tables, no `_prisma_migrations` history). Do NOT
+ *     point this at a DB pushed from an older or otherwise different schema — it would be
+ *     marked baselined while missing columns/tables that the later migrations assume. Use
+ *     `pnpm run prisma-reset` for a local DB (or restore a backup) instead.
+ *   - A P3005 database that cannot be identified as that pre-migrations baseline should be
+ *     inspected with `prisma migrate status` before baselining; `--no-baseline` turns the
+ *     ambiguity into a hard failure.
  *   - Baseline detection keys on Prisma's **P3005** error code (pinned at prisma@6.5.0). If a
  *     future Prisma changes that code/message, the deploy falls through to a hard fail (the
  *     safe direction) rather than baselining blindly — re-pin/adjust the match if you bump prisma.

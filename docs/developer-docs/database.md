@@ -1,6 +1,6 @@
 # Database
 
-Postmill uses PostgreSQL with Prisma 6.5.0 as the ORM. The schema (`schema.prisma`) is authored in Prisma, and changes are applied through **committed SQL migrations** (`prisma migrate`). A baseline migration (`migrations/0_init`) captures the full pre-migrate schema; every later change ships its own reviewable migration directory.
+Postmill uses PostgreSQL with Prisma 6.5.0 as the ORM. The schema (`schema.prisma`) is authored in Prisma, and changes are applied through **committed SQL migrations** (`prisma migrate`). `migrations/0_init` is the fixed baseline — the schema as it stood in June 2026, before the first timestamped migration — and every later change ships its own reviewable timestamped migration directory.
 
 ---
 
@@ -38,9 +38,11 @@ This also runs automatically after `pnpm install` via a `postinstall` script.
 
 ### Baselining an existing database
 
-A database that was created **before migrations existed** (any older local dev DB, or the first production DB stood up via `db push`) already has every table from `migrations/0_init`. A bare `migrate deploy` against it aborts with **P3005 "database schema is not empty"**.
+A database that was created **before migrations existed** (an older local dev DB, or the first production DB stood up via `db push`) has all the baseline tables but no `_prisma_migrations` history. A bare `migrate deploy` against it aborts with **P3005 "database schema is not empty"**.
 
-**You normally don't need to do anything** — the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB. Pass `--no-baseline` to turn P3005 into a hard failure before any `migrate resolve`; the container entrypoint uses it so an unattended boot never guesses.
+**You normally don't need to do anything** if that database was pushed from the `0_init` baseline schema (the schema as of June 2026): the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB. Pass `--no-baseline` to turn P3005 into a hard failure before any `migrate resolve`; the container entrypoint uses it so an unattended boot never guesses.
+
+Baselining records `0_init` as applied without inspecting the database, so it is only safe for that pre-migrations baseline. `0_init` is a fixed baseline, not a snapshot of the current schema — the timestamped migrations after it add every later column and table. A database pushed from an **older** (or otherwise different) schema would be marked baselined while missing those later objects; reset/rebuild it (`pnpm run prisma-reset` for local) or restore a backup instead.
 
 To baseline manually (e.g. before switching a long-lived DB over by hand):
 
@@ -48,7 +50,7 @@ To baseline manually (e.g. before switching a long-lived DB over by hand):
 pnpm run prisma-migrate-resolve --applied 0_init   # marks 0_init as already-applied
 ```
 
-Run this **once** per such database, then `pnpm run prisma-migrate-deploy` applies only the migrations authored after the baseline. A fresh/empty DB needs no baseline — `migrate deploy` runs `0_init` itself.
+Run this **once** per pre-migrations database that matches `0_init`, then `pnpm run prisma-migrate-deploy` applies only the migrations authored after the baseline. A fresh/empty DB needs no baseline — `migrate deploy` runs `0_init` itself.
 
 ---
 
