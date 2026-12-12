@@ -40,6 +40,13 @@ vi.mock('./render-assets', () => ({
   preloadRenderMedia: (...args: any[]) => renderAssets.preloadRenderMedia(...args),
 }));
 
+// The FFmpeg merge is exercised by video-merge.int-spec.ts; mock it here so the
+// processor's claim/status ordering is unit-testable without spawning FFmpeg.
+const mergeFiles = vi.hoisted(() => ({ mergeLocalFiles: vi.fn() }));
+vi.mock('@postmill-ai/nestjs-libraries/media/replicate-studio/video-merge', () => ({
+  mergeLocalFiles: (...args: any[]) => mergeFiles.mergeLocalFiles(...args),
+}));
+
 describe('VideoRenderService', () => {
   let service: VideoRenderService;
   let lifecycle: MediaJobLifecycleService;
@@ -114,6 +121,7 @@ describe('VideoRenderService', () => {
       designService as any,
     );
 
+    mergeFiles.mergeLocalFiles.mockReset();
     vi.clearAllMocks();
     renderAssets.preloadRenderMedia.mockImplementation(
       async ({ composition }: any) => ({ composition, downloaded: 0, bytes: 0 }),
@@ -765,6 +773,133 @@ describe('VideoRenderService', () => {
     );
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('processMergeRender', () => {
+    const mergeJob = (status: string) => ({
+      id: 'job-1',
+      organizationId: orgId,
+      provider: 'replicate',
+      model: 'local/ffmpeg-merge',
+      operation: 'video',
+      status,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const useStatefulMergeJob = (state: { status: string }) => {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockImplementation(
+        async () => mergeJob(state.status) as any,
+      );
+      vi.mocked(aiSettings.getMediaJobById).mockImplementation(
+        async () => mergeJob(state.status) as any,
+      );
+      vi.mocked(aiSettings.updateMediaJob).mockImplementation(
+        async (_orgId, _id, data: any) => {
+          if (data?.status) state.status = data.status;
+          return undefined as any;
+        },
+      );
+    };
+
+    it('claims the merge and writes processing only after the payload is taken', async () => {
+      const state = { status: 'pending' };
+      useStatefulMergeJob(state);
+      const events: string[] = [];
+      vi.mocked(ioRedis.set).mockImplementationOnce(
+        (async () => {
+          events.push('claim');
+          return 'OK';
+        }) as any,
+      );
+      vi.mocked(ioRedis.getdel).mockImplementationOnce(async () => {
+        events.push('payload');
+        return JSON.stringify({
+          clips: [{ trimStart: 0, trimEnd: 1 }],
+          transitions: [{ type: 'fade' }],
+        });
+      });
+      vi.mocked(aiSettings.updateMediaJob).mockImplementation(
+        async (_orgId, _id, data: any) => {
+          events.push(`status:${data?.status}`);
+          if (data?.status) state.status = data.status;
+          return undefined as any;
+        },
+      );
+      vi.mocked(lifecycle.completeJobWithBuffer).mockImplementation(async () => {
+        state.status = 'completed';
+        return true as any;
+      });
+      mergeFiles.mergeLocalFiles.mockImplementationOnce(
+        async (_inputs: any, _transitions: any, _workDir: string, outputPath: string) => {
+          fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+          fs.writeFileSync(outputPath, Buffer.from('merged'));
+        },
+      );
+
+      await service.processMergeRender('job-1');
+
+      expect(events).toEqual(['claim', 'payload', 'status:processing']);
+      expect(ioRedis.getdel).toHaveBeenCalledWith('video-render:merge:job-1');
+      expect(mergeFiles.mergeLocalFiles).toHaveBeenCalledTimes(1);
+      expect(lifecycle.completeJobWithBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        expect.any(Buffer),
+        'video/mp4',
+        { provider: 'replicate' },
+        undefined,
+        undefined,
+      );
+      expect(state.status).toBe('completed');
+      // The winner releases its marker; the TTL would clear it otherwise.
+      expect(ioRedis.del).toHaveBeenCalledWith('video-render:merge-claim:job-1');
+    });
+
+    it('fails a pending merge with the clear lost-payload message instead of reading its own processing write', async () => {
+      const state = { status: 'pending' };
+      useStatefulMergeJob(state);
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(null);
+
+      await service.processMergeRender('job-1');
+
+      // No premature `processing` write: the missing payload wins the race.
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(orgId, 'job-1', {
+        status: 'processing',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(orgId, 'job-1', {
+        status: 'failed',
+        error: 'No pending merge payload found for job job-1',
+      });
+      expect(state.status).toBe('failed');
+      expect(Sentry.captureException).toHaveBeenCalled();
+    });
+
+    it('skips a duplicate that loses the merge claim without changing status', async () => {
+      useStatefulMergeJob({ status: 'pending' });
+      // Another runner holds the short-lived claim marker.
+      vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+
+      await service.processMergeRender('job-1');
+
+      expect(ioRedis.getdel).not.toHaveBeenCalled();
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(inngestClient.send).not.toHaveBeenCalled();
+      // A loser must never release the winner's marker.
+      expect(ioRedis.del).not.toHaveBeenCalled();
+    });
+
+    it('skips without failing when the payload is gone and another runner already moved the job to processing', async () => {
+      useStatefulMergeJob({ status: 'pending' });
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(null);
+      vi.mocked(aiSettings.getMediaJobById).mockResolvedValueOnce(
+        mergeJob('processing') as any,
+      );
+
+      await service.processMergeRender('job-1');
+
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    });
   });
 
   describe('withTimeout (in-process encoder wall-clock cap)', () => {

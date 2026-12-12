@@ -257,7 +257,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      survive the render — the `render-frame` route serves it to headless Chromium —
      so it is only `DEL`eted (with the claim key) in `finally` after the encode
      concludes, and only by the claim winner. Merge payloads have no route reader and
-     still claim via Redis `GETDEL`.
+     still claim via Redis `GETDEL`, but first take a short-lived
+     `video-render:merge-claim:<jobId>` `SET NX` marker (60 s). The marker makes a
+     duplicate that loses `GETDEL` skip without touching the job, while a genuinely
+     missing payload on a pending job fails with "No pending merge payload found".
+     `processing` is written only after both the marker and the payload are won; the
+     marker expires on its own so a crashed winner cannot strand the job.
    - Podman path (`isPodmanRenderEnabled()`): writes the spec into
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.
