@@ -113,6 +113,8 @@ describe('receiveWebhook', () => {
           isTrialing: true,
           cancelAt: null,
           pendingTier: null,
+          trialEndsAt: null,
+          currentPeriodEnd: null,
         },
       },
     ]);
@@ -170,12 +172,109 @@ describe('receiveWebhook', () => {
     expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
   });
 
+  it('maps trial_will_end using the invoice preview amount and trial charge date', async () => {
+    const base = subEvent('customer.subscription.trial_will_end', 'trialing');
+    const sub = {
+      ...base.data.object,
+      trial_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+      items: { data: [{ current_period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000 }] },
+    };
+    mockStripe.invoices.createPreview.mockResolvedValue({
+      amount_due: 2900,
+      currency: 'usd',
+      period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+    });
+    const r = await adapter.receiveWebhook(
+      webhookInput({ ...base, data: { object: sub } }),
+    );
+    expect(mockStripe.invoices.createPreview).toHaveBeenCalledWith({ subscription: 'sub_1' });
+    expect(r.events).toEqual([
+      {
+        type: 'subscription.renewal_upcoming',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+        kind: 'trial_end',
+        amountCents: 2900,
+        currency: 'usd',
+        chargeDate: new Date('2030-01-15T00:00:00.000Z'),
+        tier: 'TEAM',
+        period: 'MONTHLY',
+      },
+    ]);
+  });
+
+  it('maps annual invoice.upcoming and skips cancelled or foreign subscriptions', async () => {
+    const invoice = {
+      amount_due: 29000,
+      currency: 'usd',
+      next_payment_attempt: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+      period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+      parent: { subscription_details: { subscription: 'sub_1' } },
+    };
+    const sub = {
+      ...subEvent('customer.subscription.updated', 'active').data.object,
+      metadata: { service: 'postmill', billing: 'TEAM', period: 'YEARLY', uniqueId: 'u1' },
+      items: { data: [{ current_period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000 }] },
+    };
+    mockStripe.subscriptions.retrieve.mockResolvedValue(sub);
+    const r = await adapter.receiveWebhook(
+      webhookInput({ id: 'evt_upcoming', type: 'invoice.upcoming', data: { object: invoice } }),
+    );
+    expect(r.events).toEqual([
+      {
+        type: 'subscription.renewal_upcoming',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+        kind: 'renewal',
+        amountCents: 29000,
+        currency: 'usd',
+        chargeDate: new Date('2030-01-15T00:00:00.000Z'),
+        tier: 'TEAM',
+        period: 'YEARLY',
+      },
+    ]);
+
+    mockStripe.subscriptions.retrieve.mockResolvedValue({ ...sub, cancel_at_period_end: true });
+    expect(
+      (await adapter.receiveWebhook(
+        webhookInput({ id: 'evt_cancel', type: 'invoice.upcoming', data: { object: invoice } }),
+      )).events,
+    ).toEqual([]);
+
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      ...sub,
+      metadata: { ...sub.metadata, service: 'other' },
+    });
+    expect(
+      await adapter.receiveWebhook(
+        webhookInput({ id: 'evt_foreign', type: 'invoice.upcoming', data: { object: invoice } }),
+      ),
+    ).toEqual({ eventId: 'evt_foreign', eventType: 'invoice.upcoming', events: [], skipRecord: true });
+  });
+
   it('records but does not act on one-off invoices and unknown event types', async () => {
     const r = await adapter.receiveWebhook(
       webhookInput({ id: 'evt_x', type: 'invoice.payment_succeeded', data: { object: { customer: 'cus_1', parent: {} } } }),
     );
     expect(r.events).toEqual([]);
     expect(r.skipRecord).toBeUndefined();
+  });
+
+  it('produces no events for invoice.upcoming on a trialing subscription', async () => {
+    const invoice = {
+      amount_due: 2900,
+      currency: 'usd',
+      period_end: Date.parse('2030-01-15T00:00:00.000Z') / 1000,
+      parent: { subscription_details: { subscription: 'sub_1' } },
+    };
+    mockStripe.subscriptions.retrieve.mockResolvedValue(
+      subEvent('customer.subscription.updated', 'trialing').data.object,
+    );
+    const r = await adapter.receiveWebhook(
+      webhookInput({ id: 'evt_trial_upcoming', type: 'invoice.upcoming', data: { object: invoice } }),
+    );
+    expect(r.events).toEqual([]);
+    expect(mockStripe.invoices.createPreview).not.toHaveBeenCalled();
   });
 });
 
@@ -371,6 +470,22 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.prices.create.mockResolvedValue({ id: 'price_addon' });
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
+  });
+
+  it('upsertAddon refuses while the base subscription is scheduled to cancel', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_base', status: 'active', cancel_at_period_end: true, cancel_at: 1_900_000_000, metadata: {}, items: { data: [{ id: 'si_base', price: { recurring: { interval: 'month' } } }] } },
+        { id: 'a1', status: 'active', metadata: { addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
+      ],
+    });
+    const storage = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    const channels = { type: 'channels', productName: 'Postmill Extra Channels', unitAmountCents: 1900, currency: 'usd' };
+
+    await expect(adapter.upsertAddon('cus_1', storage, 3)).rejects.toThrow('scheduled to cancel');
+    await expect(adapter.upsertAddon('cus_1', channels, 1)).rejects.toThrow('scheduled to cancel');
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
   });
 
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {
