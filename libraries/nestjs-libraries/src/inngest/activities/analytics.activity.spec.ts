@@ -2003,6 +2003,24 @@ describe('AnalyticsActivity', () => {
       expect(payload.metrics[0]).toMatchObject({ thisWeek: 60 });
     });
 
+    it('leaves percent metrics out of the best-channel total', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'impressions', 100),
+          snap('i2', 'impressions', 50),
+          snap('i2', 'avg_view_percentage', 90),
+        ])
+        .mockResolvedValueOnce([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      // i2's 90% is a level, not 90 extra events, so i1 still wins.
+      expect(summary!.bestChannel).toMatchObject({
+        integrationId: 'i1',
+        total: 100,
+      });
+    });
+
     it('adds an anomaly recap line when anomalies were flagged this week', async () => {
       analyticsRepository.getSnapshots
         .mockResolvedValueOnce([snap('i1', 'impressions', 100)])

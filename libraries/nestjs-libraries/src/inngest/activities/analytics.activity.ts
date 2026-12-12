@@ -501,10 +501,11 @@ export class AnalyticsActivity {
         })
         .sort((a, b) => b.thisWeek - a.thisWeek);
 
-      // Best channel: largest summed flow value this week.
+      // Best channel: largest summed flow count this week. Percent metrics are
+      // levels, not additive events, so they must not inflate a channel's total.
       const byIntegration = new Map<string, number>();
       for (const r of thisWeekRows) {
-        if (!isFlow(r.metric)) continue;
+        if (!isFlow(r.metric) || isPercent(r.metric)) continue;
         byIntegration.set(
           r.integrationId,
           (byIntegration.get(r.integrationId) || 0) + r.value
