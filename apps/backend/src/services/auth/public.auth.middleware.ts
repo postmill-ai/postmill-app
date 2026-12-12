@@ -4,6 +4,7 @@ import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oaut
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import * as crypto from 'crypto';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
@@ -42,7 +43,11 @@ export class PublicAuthMiddleware implements NestMiddleware {
         }
 
         const org = authorization.organization;
-        if (billingEnabled() && !org.subscription) {
+        // Billing gate: a public credential only authorizes a LIVE subscription,
+        // not merely a non-null relation. Soft-deleted, grace-lapsed and
+        // past-cancelAt rows all stay in the database after teardown; without
+        // this check an unrevoked key/token outlives the paid entitlement.
+        if (billingEnabled() && !isSubscriptionLive(org.subscription)) {
           res
             .status(HttpStatus.UNAUTHORIZED)
             .json({ msg: 'No subscription found' });
@@ -98,7 +103,7 @@ export class PublicAuthMiddleware implements NestMiddleware {
           return;
         }
 
-        if (billingEnabled() && !apiKey.organization.subscription) {
+        if (billingEnabled() && !isSubscriptionLive(apiKey.organization.subscription)) {
           res
             .status(HttpStatus.UNAUTHORIZED)
             .json({ msg: 'No subscription found' });

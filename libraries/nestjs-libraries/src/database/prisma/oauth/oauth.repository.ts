@@ -236,6 +236,11 @@ export class OAuthRepository {
                 subscriptionTier: true,
                 totalChannels: true,
                 isLifetime: true,
+                // PublicAuthMiddleware's liveness gate needs the teardown
+                // markers too; a narrow select would make a lapsed row look live.
+                deletedAt: true,
+                gracePeriodEnd: true,
+                cancelAt: true,
               },
             },
           },
