@@ -3,6 +3,19 @@ import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
+import { acquireLockWithOwner } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
+
+const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.set(key, key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string, owner: string) => {
+    if (lockState.held.get(key) === owner) lockState.held.delete(key);
+  }),
+}));
 
 // ---------------------------------------------------------------------------
 // PaymentsService — the DB-transition half of the former StripeService and the
@@ -181,6 +194,7 @@ const reminderSubscription = (overrides: Record<string, any> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lockState.held.clear();
   process.env.FRONTEND_URL = 'https://app';
 });
 
@@ -566,6 +580,71 @@ describe('upcoming payment reminder sweep', () => {
     });
     expect(stuck.subscriptionService.markScheduleChecked).toHaveBeenCalledWith('org-2', now);
     expect(stuck.subscriptionService.updateSchedule).not.toHaveBeenCalled();
+  });
+});
+
+describe('createOrUpdateAddon concurrency', () => {
+  it('serializes concurrent first purchases for one organization and add-on type', async () => {
+    const { service, capability, subscriptionService } = build();
+    let active = 0;
+    let maxActive = 0;
+    capability.upsertAddon.mockImplementation(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      active--;
+    });
+
+    await Promise.all([
+      service.createOrUpdateAddon('org-1', 'storage', 1),
+      service.createOrUpdateAddon('org-1', 'storage', 1),
+    ]);
+
+    expect(maxActive).toBe(1);
+    expect(capability.upsertAddon).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(2);
+    expect(lockState.held.size).toBe(0);
+  });
+
+  it('serializes locally when the distributed lock always grants (no REDIS_URL)', async () => {
+    const { service, capability } = build();
+    const acquire = vi.mocked(acquireLockWithOwner);
+    const original = acquire.getMockImplementation();
+    acquire.mockImplementation(async (key: string) => key);
+    try {
+      let active = 0;
+      let maxActive = 0;
+      capability.upsertAddon.mockImplementation(async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        active--;
+      });
+
+      await Promise.all([
+        service.createOrUpdateAddon('org-1', 'storage', 1),
+        service.createOrUpdateAddon('org-1', 'storage', 1),
+      ]);
+
+      expect(maxActive).toBe(1);
+    } finally {
+      acquire.mockImplementation(original!);
+    }
+  });
+
+  it('rejects without a vendor call when the lock cannot be acquired in the bounded wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, capability } = build();
+      lockState.held.set('billing:addon:org-1:storage', 'another-owner');
+      const pending = service.createOrUpdateAddon('org-1', 'storage', 1);
+      const assertion = expect(pending).rejects.toThrow('already in progress');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await assertion;
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

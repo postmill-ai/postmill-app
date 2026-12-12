@@ -709,6 +709,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- add-ons
 
+  /**
+   * Stripe deduplicates identical creates with the same key (and retries the
+   * same key automatically). The minute bucket keeps a concurrent first-purchase
+   * burst on one key while ensuring a later re-purchase after cancellation is
+   * not mistaken for the original attempt (Stripe retains keys for 24h).
+   */
+  private _addonCreateIdempotencyKey(customerRef: string, type: string): string {
+    return `postmill-addon:${customerRef}:${type}:${Math.floor(Date.now() / 60_000)}`;
+  }
+
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
     const quantity = Math.max(1, Math.floor(packs));
     const existing = (await this._getAddonSubscriptions(customerRef)).find(
@@ -723,24 +733,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    await this.stripe.subscriptions.create({
-      customer: customerRef,
-      items: [{ price: price.id, quantity }],
-      metadata: { service: SERVICE_TAG, addon: addon.type },
-    });
+    await this.stripe.subscriptions.create(
+      {
+        customer: customerRef,
+        items: [{ price: price.id, quantity }],
+        metadata: { service: SERVICE_TAG, addon: addon.type },
+      },
+      { idempotencyKey: this._addonCreateIdempotencyKey(customerRef, addon.type) },
+    );
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
-    const existing = (await this._getAddonSubscriptions(customerRef)).find(
+    const matches = (await this._getAddonSubscriptions(customerRef)).filter(
       (s) => s.metadata?.addon === type,
     );
-    if (!existing) {
-      return;
-    }
-    await this.stripe.subscriptions.update(existing.id, {
-      cancel_at_period_end: true,
-      metadata: { service: SERVICE_TAG, addon: type },
-    });
+    await Promise.all(
+      matches.map((s) =>
+        this.stripe.subscriptions.update(s.id, {
+          cancel_at_period_end: true,
+          metadata: { service: SERVICE_TAG, addon: type },
+        }),
+      ),
+    );
   }
 
   async listAddonQuantities(customerRef: string): Promise<Record<string, number>> {
