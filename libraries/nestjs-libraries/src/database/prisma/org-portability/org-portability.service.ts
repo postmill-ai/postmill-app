@@ -237,7 +237,7 @@ export class OrgPortabilityService {
       throw error;
     }
     const referenced = new Set(
-      ((await this._repository.spoolPaths?.()) ?? [])
+      (await this._repository.spoolPaths())
         .map((job) => job.spoolPath)
         .filter((value): value is string => !!value)
         .map((value) => path.resolve(value)),

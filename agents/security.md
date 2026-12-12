@@ -389,7 +389,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - In-flight archive keys exist only as `EncryptionService` ciphertext and are cleared on
   completion, failure, or expiry. Archives are mode-0600 files in `ORG_PORTABILITY_SPOOL_DIR`
   (default `${TMPDIR}/postmill-org-archives`, re-chmod-ed to 0700 on every use via `ensureOrgSpoolDir`), never public `/uploads` or public buckets; hourly
-  cleanup removes expired archives. The manifest authenticates each domain's exact NDJSON SHA-256
+  cleanup removes expired archives and any unreferenced spool file older than 24 hours, and
+  organization or owner deletion removes their archives after the transaction commits. The manifest authenticates each domain's exact NDJSON SHA-256
   as well as the asset inventory. Missing source objects are explicitly marked in the manifest.
 - Billing entitlements, passwords, sessions, API keys, OAuth grants, and runtime state are excluded.
   Signed URL query strings are stripped. Archive/asset limits are configurable positive byte
