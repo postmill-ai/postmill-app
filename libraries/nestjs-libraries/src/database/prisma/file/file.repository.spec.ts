@@ -547,6 +547,35 @@ describe('FileRepository — design metadata backfill', () => {
   });
 });
 
+describe('FileRepository — video thumbnail backfill', () => {
+  it('pages by the composite createdAt/id key so processed rows cannot skip the next one', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const cursor = { createdAt: new Date('2026-01-01T00:00:00.000Z'), id: 'file-1' };
+
+    await repo.findVideosWithoutThumbnail('org-1', 25, cursor);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        thumbnail: null,
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+          },
+        ]),
+      }),
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 25,
+    }));
+  });
+});
+
 describe('FileRepository — generated media type', () => {
   it('stores the bare category when a caller passes a MIME type', async () => {
     const { repo, model } = makeRepo();
