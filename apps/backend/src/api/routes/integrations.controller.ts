@@ -197,7 +197,27 @@ export class IntegrationsController {
     const integrationProvider =
       await this._integrationManager.getSocialIntegration(integration, org.id);
 
-    if (integrationProvider.externalUrl && !externalUrl) {
+    // A reconnect (`refresh=<channel id>`) targets a channel that already has
+    // its instance URL stored, encrypted, on `Integration.customInstanceDetails`.
+    // Callers like the Dashboard/Analytics Reconnect buttons only know the row
+    // id, not the user-chosen host, so resolve it here rather than requiring an
+    // `externalUrl` the UI cannot supply. The row is org-scoped by the lookup,
+    // and only its own provider's stored details are trusted.
+    let resolvedExternalUrl = externalUrl;
+    if (integrationProvider.externalUrl && !resolvedExternalUrl && refresh) {
+      const existing = await this._integrationService.getIntegrationById(
+        org.id,
+        refresh
+      );
+      if (existing?.providerIdentifier === integration) {
+        const stored = this._integrationManager.mergeExternalInstanceDetails<{
+          instanceUrl?: string;
+        }>(existing, {});
+        resolvedExternalUrl = stored?.instanceUrl;
+      }
+    }
+
+    if (integrationProvider.externalUrl && !resolvedExternalUrl) {
       throw new Error('Missing external url');
     }
 
@@ -238,7 +258,7 @@ export class IntegrationsController {
       // bypasses this try/catch entirely (observed as a bare 500 on an invalid
       // externalUrl).
       return await this._integrationManager.generateAuthUrl(integration, org.id, clientInformation, {
-        externalUrl,
+        externalUrl: resolvedExternalUrl,
         configId: config || undefined,
         refresh,
         onboarding: onboarding === 'true',
