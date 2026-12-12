@@ -62,14 +62,16 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `periodEndCancel` | (semantics of `setCancelAtPeriodEnd`) | the adapter cancels at the vendor **now** and returns the period end as `cancelAt`; the orchestrator keeps the row and the `payments-expire-canceled` cron tears it down after `cancelAt` (+1 day slack) |
 
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
-entering grace — without it the vendor's word is final), `pullSubscription(providerRef)` (poll
-fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTier`.
+entering grace, and the authoritative-state check before an update may recreate a torn-down
+subscription — without it the vendor's word is final for grace but an update can never recreate a
+row), `pullSubscription(providerRef)` (poll fallback for vendors whose webhooks lag the checkout
+redirect), `commitPendingTier`.
 
 ## Normalized events
 
 | Event | Carries | Orchestrator does |
 |---|---|---|
-| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
+| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | Ordering guard when the org has no live row: `updated` is reconciled via `fetchSubscriptionState` and only an active/trialing live state may recreate the row (a stale canceled snapshot is ignored); an `activated` event is rejected on an explicit non-entitled live state but falls back to its snapshot only when the vendor reports no state (`null`); a live lookup that throws leaves either event unapplied, so the webhook answers 500 and the vendor redelivers, and a first native purchase (`POST /billing/native/verify`) answers 500 and writes no row while the store's lookup is down. Then `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?` | `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing` |
 | `subscription.canceled` | — | `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
@@ -142,6 +144,10 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Vendor events are unordered snapshots and `Organization.paymentId` survives teardown: a
+  `subscription.updated` for an org with no live local row must be reconciled against
+  `fetchSubscriptionState` before it may recreate the row. Never trust a delayed snapshot to
+  resurrect paid access after `subscription.canceled`.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
