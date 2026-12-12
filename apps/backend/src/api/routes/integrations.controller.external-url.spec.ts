@@ -24,6 +24,13 @@ describe('IntegrationsController.getIntegrationUrl error mapping', () => {
       ...Array(20).fill({} as any)
     );
 
+  it('maps a missing externalUrl to BadRequestException (400)', async () => {
+    const controller = makeController(vi.fn());
+    await expect(
+      controller.getIntegrationUrl('mastodon', '', '', '', '', '', '', org)
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('maps InvalidExternalUrlError to BadRequestException (400)', async () => {
     const controller = makeController(
       vi.fn().mockRejectedValue(new InvalidExternalUrlError('Instance URL must use https'))
