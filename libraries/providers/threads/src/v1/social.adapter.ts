@@ -837,35 +837,36 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async replyToComment(
     id: string,
     accessToken: string,
-    postId: string,
+    _postId: string,
     parentCommentId: string,
     message: string,
-    _integration: Integration
+    integration: Integration
   ) {
     try {
-      const { id: replyId } = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${postId}/replies?access_token=${accessToken}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              text: message,
-              reply_to_id: parentCommentId,
-            }),
-          }
-        )
-      ).json() as any;
+      // Threads replies are published like any other post: create a text media
+      // container that replies to the selected post/comment, then publish that
+      // container. `/{postId}/replies` is the read endpoint and cannot publish.
+      const containerId = await this.createTextContent(
+        id,
+        accessToken,
+        message,
+        parentCommentId
+      );
+
+      const { threadId } = await this.publishThread(
+        id,
+        accessToken,
+        containerId
+      );
 
       return {
-        platformCommentId: replyId,
+        platformCommentId: threadId,
         parentPlatformCommentId: parentCommentId,
         author: {
-          id,
-          name: '',
-          username: '',
+          id: integration?.internalId || id,
+          name: integration?.name || '',
+          username: integration?.profile || '',
+          picture: integration?.picture || undefined,
         },
         content: message,
         createdAt: new Date().toISOString(),
