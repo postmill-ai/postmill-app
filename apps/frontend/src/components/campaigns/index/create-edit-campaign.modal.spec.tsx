@@ -147,6 +147,31 @@ describe('CreateEditCampaignModal', () => {
     );
   });
 
+  it.each([
+    ['the save request rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the save response is not OK', () => Promise.resolve({ ok: false, status: 500 })],
+  ])('reports a failure and keeps the form open when %s', async (_label, response) => {
+    fetchMock.mockImplementation(response);
+    const onDone = vi.fn();
+    render(<CreateEditCampaignModal onDone={onDone} />);
+
+    fireEvent.change(screen.getByPlaceholderText('Campaign name'), {
+      target: { value: 'Launch' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create campaign' }));
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith('Failed to save campaign', 'warning'),
+    );
+    expect(toastShow).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(mutateMock).not.toHaveBeenCalled();
+    expect((screen.getByPlaceholderText('Campaign name') as HTMLInputElement).value).toBe('Launch');
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Create campaign' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+  });
+
   it('renders the always-available footer and responsive scroll layout', () => {
     const { container } = render(<CreateEditCampaignModal onDone={vi.fn()} />);
 

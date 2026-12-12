@@ -123,11 +123,19 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
       goals: values.goals.length ? goals : editing ? null : undefined,
     };
 
-    const res = await fetch(editing ? `/campaigns/${editing.id}` : '/campaigns', {
-      method: editing ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    let res: Response;
+    try {
+      res = await fetch(editing ? `/campaigns/${editing.id}` : '/campaigns', {
+        method: editing ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // A rejected request (offline, DNS, connection reset) gets the same
+      // feedback as a non-OK response; the form stays open for a retry.
+      toast.show(t('campaign_save_failed', 'Failed to save campaign'), 'warning');
+      return;
+    }
     if (!res.ok) {
       toast.show(t('campaign_save_failed', 'Failed to save campaign'), 'warning');
       return;
