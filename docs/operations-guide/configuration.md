@@ -299,7 +299,7 @@ These env vars are used only when no enabled DB config exists for the provider.
 | `GITHUB_CLIENT_SECRET` | — | GitHub OAuth app client secret |
 | `YOUTUBE_CLIENT_ID` | — | Google OAuth login client ID. Also the platform channel app for YouTube posting (see below); Settings → Channels remains the per-org BYO override |
 | `YOUTUBE_CLIENT_SECRET` | — | Google OAuth login client secret (dual-use, same as above) |
-| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login only |
+| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login. Login is offered only when `NEYNAR_CLIENT_ID` (the Wrapcast channel client id, below) is also set |
 
 ## Channel OAuth apps (platform click-connect)
 

@@ -79,7 +79,11 @@ export class AuthProviderManager {
       providers.push({ provider: 'GITHUB', displayName: 'GitHub' });
     }
 
-    if (process.env.NEYNAR_CLIENT_ID) {
+    // Farcaster login needs both halves: NEYNAR_CLIENT_ID drives the
+    // frontend Neynar widget, NEYNAR_SECRET_KEY lets the backend adapter
+    // resolve signer status. NEYNAR_CLIENT_ID alone is the channel-posting
+    // client id and cannot verify a login (KAN-1499).
+    if (process.env.NEYNAR_CLIENT_ID && process.env.NEYNAR_SECRET_KEY) {
       providers.push({ provider: 'FARCASTER', displayName: 'Farcaster' });
     }
 
