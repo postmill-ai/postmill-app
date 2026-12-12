@@ -1,5 +1,9 @@
 import { createHmac } from 'crypto';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import {
+  getModelListSource,
+  type ModelListSource,
+} from '@postmill-ai/provider-kernel';
 
 /**
  * Best-effort invalidation of the AI/media defaults catalog cache for an org.
@@ -27,7 +31,24 @@ export function bustDefaultsCatalogCache(orgId: string): void {
 // fetched on every catalog/resolve call — cache them for 24h. Keyed by a hash
 // of the credential material (never the raw key) so a credential change lands
 // on a fresh key naturally and the stale one expires on its own.
-const MODEL_LIST_TTL_SECONDS = 24 * 60 * 60;
+export const MODEL_LIST_TTL_SECONDS = 24 * 60 * 60;
+
+// A failed live fetch returns the adapter's static fallback catalog. That is
+// not a real upstream catalog — it may omit models the provider still serves —
+// so cache it only briefly (enough to avoid hammering a failing endpoint) and
+// remember that it is partial. It must never gate stored-default validation.
+export const FALLBACK_MODEL_LIST_TTL_SECONDS = 60;
+
+/** Result of a model-list read with its provenance. */
+export interface ModelListResult<T> {
+  models: T[] | undefined;
+  source: ModelListSource;
+}
+
+interface CachedModelList<T> {
+  models: T[];
+  fallback: boolean;
+}
 
 function modelListCacheKey(
   domain: 'ai' | 'media',
@@ -47,14 +68,68 @@ function modelListCacheKey(
   // `scope` discriminates listings that vary per call for the same provider —
   // media listModels is per-operation (image/video/audio), so categories sharing
   // a provider must not poison each other's cache entry.
-  return `providers:models:${domain}:${providerId}:${version}:${hash}${scope ? `:${scope}` : ''}`;
+  // `models-v2` holds the `{ models, fallback }` payload. Older releases read
+  // `providers:models:` as a raw array, so a rollback never sees this format.
+  return `providers:models-v2:${domain}:${providerId}:${version}:${hash}${scope ? `:${scope}` : ''}`;
 }
 
 /**
- * Return the provider's model list, using a 24h Redis cache in front of the
- * (potentially live) `fetcher`. Only non-empty successful results are cached —
- * a transient upstream failure is retried on the next call. Redis failures are
- * best-effort: fall through to the fetcher rather than failing the request.
+ * Return the provider's model list plus its provenance, using a Redis cache in
+ * front of the (potentially live) `fetcher`.
+ *
+ * - A real/live catalog is cached for 24h as today.
+ * - A fallback catalog (tagged by the adapter via `mergeLiveModels` when its
+ *   live fetch failed) is cached for only {@link FALLBACK_MODEL_LIST_TTL_SECONDS}
+ *   and is stored with `fallback: true`, so a later read still knows the list is
+ *   partial.
+ * - Empty/undefined results are never cached — the next call retries.
+ *
+ * Redis failures are best-effort: fall through to the fetcher rather than
+ * failing the request.
+ */
+export async function getOrCacheModelListWithSource<T>(
+  domain: 'ai' | 'media',
+  providerId: string,
+  version: string,
+  credentials: Record<string, string>,
+  fetcher: () => Promise<T[] | undefined>,
+  scope?: string,
+): Promise<ModelListResult<T>> {
+  const key = modelListCacheKey(domain, providerId, version, credentials, scope);
+  try {
+    const cached = await ioRedis.get(key);
+    if (cached) {
+      const parsed = JSON.parse(cached) as CachedModelList<T>;
+      if (parsed && Array.isArray(parsed.models)) {
+        return {
+          models: parsed.models,
+          source: parsed.fallback ? 'fallback' : 'live',
+        };
+      }
+    }
+  } catch {}
+
+  const fresh = await fetcher();
+  const source = getModelListSource(fresh) ?? 'live';
+  if (fresh && fresh.length > 0) {
+    const fallback = source === 'fallback';
+    const payload: CachedModelList<T> = { models: fresh, fallback };
+    try {
+      await ioRedis.set(
+        key,
+        JSON.stringify(payload),
+        'EX',
+        fallback ? FALLBACK_MODEL_LIST_TTL_SECONDS : MODEL_LIST_TTL_SECONDS,
+      );
+    } catch {}
+  }
+  return { models: fresh, source };
+}
+
+/**
+ * Return the provider's model list, using the cache above. Callers that must
+ * distinguish a real catalog from a static fallback use
+ * {@link getOrCacheModelListWithSource} instead.
  */
 export async function getOrCacheModelList<T>(
   domain: 'ai' | 'media',
@@ -64,18 +139,14 @@ export async function getOrCacheModelList<T>(
   fetcher: () => Promise<T[] | undefined>,
   scope?: string,
 ): Promise<T[] | undefined> {
-  const key = modelListCacheKey(domain, providerId, version, credentials, scope);
-  try {
-    const cached = await ioRedis.get(key);
-    if (cached) {
-      return JSON.parse(cached) as T[];
-    }
-  } catch {}
-  const fresh = await fetcher();
-  if (fresh && fresh.length > 0) {
-    try {
-      await ioRedis.set(key, JSON.stringify(fresh), 'EX', MODEL_LIST_TTL_SECONDS);
-    } catch {}
-  }
-  return fresh;
+  return (
+    await getOrCacheModelListWithSource(
+      domain,
+      providerId,
+      version,
+      credentials,
+      fetcher,
+      scope,
+    )
+  ).models;
 }
