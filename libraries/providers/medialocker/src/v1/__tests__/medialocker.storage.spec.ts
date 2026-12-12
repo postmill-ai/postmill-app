@@ -155,6 +155,17 @@ describe('MediaLockerStorage', () => {
         key,
       });
     });
+
+    it('rejects active HTML before presigning the upload', async () => {
+      const fetchMock = vi.fn();
+      const cap = medialockerStorageModule.create(makeCtx(fetchMock as any));
+      const html = Buffer.from('<html><script>alert(1)</script></html>');
+
+      await expect(cap.writeBuffer(html, 'text/html')).rejects.toThrow(
+        'Unsupported stored artifact type: text/html',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('uploadFile', () => {
