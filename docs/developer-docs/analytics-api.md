@@ -139,7 +139,7 @@ Rule body:
 | Field | Type | Notes |
 |-------|------|-------|
 | `integrationId` | string? | cuid; omit for "all channels". |
-| `metric` | string | Must be a known metric. |
+| `metric` | string | Must be a channel-level metric. Post-only metrics (`score`, `upvote_ratio`, `favorites`, `reactions`, `outbound_clicks`) are rejected with 400 because rules are evaluated against channel snapshots only. |
 | `comparator` | string | `gte`, `lte`, or `change_pct`. |
 | `threshold` | number | 0 to 1,000,000,000. |
 | `direction` | string? | `up` or `down`; required for `change_pct`. |

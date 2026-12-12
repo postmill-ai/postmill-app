@@ -24,6 +24,12 @@ describe('CreateAlertRuleDto (R2.5)', () => {
     await expect(pipe.transform(base, meta)).resolves.toMatchObject(base);
   });
 
+  it('rejects a post-only metric (never evaluated by the channel sweep)', async () => {
+    await expect(
+      pipe.transform({ ...base, metric: 'upvote_ratio' }, meta),
+    ).rejects.toThrow(BadRequestException);
+  });
+
   it('rejects a negative threshold (@Min(0))', async () => {
     await expect(
       pipe.transform({ ...base, threshold: -5 }, meta),
@@ -61,6 +67,12 @@ describe('UpdateAlertRuleDto (R2.5)', () => {
   it('rejects an empty-string integrationId (@Length)', async () => {
     await expect(
       pipe.transform({ integrationId: '' }, meta),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects changing a rule to a post-only metric', async () => {
+    await expect(
+      pipe.transform({ metric: 'upvote_ratio' }, meta),
     ).rejects.toThrow(BadRequestException);
   });
 
