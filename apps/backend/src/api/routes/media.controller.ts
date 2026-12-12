@@ -56,11 +56,18 @@ import {
   GenerationOperation,
 } from '@postmill-ai/nestjs-libraries/ai/governance/media-operation.types';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { UseFilters } from '@nestjs/common';
 import { MediaCapabilityFilter } from '@postmill-ai/backend/api/routes/media-capability.filter';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
+
+// Provider speech-to-text APIs cap audio at about 25 MB. Bound the download
+// before it reaches the provider and stop reading as soon as the ceiling is
+// crossed, rather than buffering an endless chunked body into heap.
+export const SPEECH_AUDIO_MAX_BYTES = 25 * 1024 * 1024;
+export const SPEECH_AUDIO_TOO_LARGE_MESSAGE = 'Audio file is too large (max 25 MB)';
 
 @ApiTags('Media')
 @Controller('/media')
@@ -696,12 +703,8 @@ export class MediaController {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
-    const res = await safeFetch(audioUrl);
-    if (!res.ok) {
-      throw new HttpException('Could not fetch audio for transcription', 400);
-    }
-    const arrayBuffer = await res.arrayBuffer();
-    const text = await this._aiMediaService.speechToText(Buffer.from(arrayBuffer), { orgId: org.id });
+    const audio = await this._downloadSpeechAudio(audioUrl);
+    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id });
     return { text };
   }
 
@@ -715,12 +718,41 @@ export class MediaController {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
+    const audio = await this._downloadSpeechAudio(audioUrl);
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+  }
+
+  private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {
     const res = await safeFetch(audioUrl);
     if (!res.ok) {
       throw new HttpException('Could not fetch audio for transcription', 400);
     }
-    const arrayBuffer = await res.arrayBuffer();
-    return this._aiMediaService.speechToTextWords(Buffer.from(arrayBuffer), { orgId: org.id });
+
+    // content-length is advisory (absent on chunked responses, spoofable), but
+    // when present it lets us reject an oversized upload before reading it.
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (declaredLength > SPEECH_AUDIO_MAX_BYTES) {
+      throw new HttpException(
+        SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+        HttpStatus.PAYLOAD_TOO_LARGE,
+      );
+    }
+
+    try {
+      return await readResponseCapped(
+        res,
+        SPEECH_AUDIO_MAX_BYTES,
+        SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+      );
+    } catch (err) {
+      if ((err as Error)?.message === SPEECH_AUDIO_TOO_LARGE_MESSAGE) {
+        throw new HttpException(
+          SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      throw err;
+    }
   }
 
   @Post('/detect-focal-point')
