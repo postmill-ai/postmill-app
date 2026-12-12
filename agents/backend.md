@@ -264,6 +264,11 @@ Invariants:
   vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
   The embedding model id comes from the RAG `embeddingModel` setting or the provider catalog's first
   `kind: 'embedding'` entry — never the utility scope's chat model id.
+  An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
+  before any rows or content hash are committed; the job is retried and a later backfill indexes the
+  source once the provider is fixed. A provider with no embedding capability (or an org with AI off)
+  indexes text-only instead: chunks are committed with a hash suffix no later run reproduces, so the
+  source stays lexically searchable and a backfill re-indexes it with vectors once a model exists.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
