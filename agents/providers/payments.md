@@ -84,7 +84,7 @@ open dunning grace window and restores the paid tier without payment.
 
 | Event | Carries | Orchestrator does |
 |---|---|---|
-| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | Ordering guard when the org has no live row: `updated` is reconciled via `fetchSubscriptionState` and only an active/trialing live state may recreate the row (a stale canceled snapshot is ignored); an `activated` event is rejected on an explicit non-entitled live state but falls back to its snapshot only when the vendor reports no state (`null`); a live lookup that throws leaves either event unapplied, so the webhook answers 500 and the vendor redelivers, and a first native purchase (`POST /billing/native/verify`) answers 500 and writes no row while the store's lookup is down. Then `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
+| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | Ordering guard when the org has no live row: `updated` is reconciled via `fetchSubscriptionState` and only an active/trialing live state may recreate the row (a stale canceled snapshot is ignored); an `activated` event is rejected on an explicit non-entitled live state but falls back to its snapshot only when the vendor reports no state (`null`); a live lookup that throws leaves either event unapplied, so the webhook answers 500 and the vendor redelivers, and a first native purchase (`POST /billing/native/verify`) answers 500 and writes no row while the store's lookup is down. Then `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier`; a snapshot that raises the tier ⇒ **clear** the pending downgrade (even if the snapshot still echoes the old marker) |
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | Base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; add-on failures only send the `budget` notification and never change organization grace or tier |
 | `subscription.canceled` | — | `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?` (**must be the vendor's live status at payment time**, never assumed), `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; `TrackService` purchase; only when `active\|trialing`: clear grace, apply + clear `pendingTier`, then `commitPendingTier` |
@@ -151,7 +151,7 @@ return URL to `/billing/check/:id?ref=`.
 ## HTTP surface
 
 - `GET /billing/config` — `{ enabled, defaultProvider, providers[{providerId, displayName, checkoutMode, publicKey?}], org: { provider, checkoutMode, capabilities, manageUrl } | null }`. The billing UI branches on this; no secret ever appears.
-- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org whose row is billed by the resolved provider and has a bound customer ref → in-place upgrade (`{id}` / `{portal}` / `{url}`); a manual (admin-granted) row, or one without a bound customer, starts a new checkout.
+- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org whose row is billed by the resolved provider and has a bound customer ref → in-place upgrade (`{id}` / `{portal}` / `{url}`); a manual (admin-granted) row, or one without a bound customer, starts a new checkout. When the provider applies the upgrade (not on a portal fallback), any scheduled downgrade is cancelled locally + at the vendor.
 - `GET /billing/check/:id?ref=` — 2 = landed, 1 = abandoned, 0 = keep polling; `ref` lets `pullSubscription` reconcile before the webhook.
 - `POST /billing/native/verify { provider, payload }` (`billing:manage`) — store purchase handover.
 - `POST /payments/webhooks/:provider`; `POST /stripe` (deprecated alias).
@@ -183,7 +183,10 @@ env table and `docs/operations-guide/subscriptions.md`.
   `fetchSubscriptionState` before it may recreate the row. Never trust a delayed snapshot to
   resurrect paid access after `subscription.canceled`.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
-  `pendingTier`) are a wire contract with live subscriptions — do not rename.
+  `pendingTier`) are a wire contract with live subscriptions — do not rename. Because metadata
+  updates preserve unspecified keys, an upgrade must delete `pendingTier` (empty string on
+  Stripe) as well as clearing it locally — otherwise a later snapshot recreates the abandoned
+  downgrade.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
   expiry cron acts on it, and only for providers that need it.
 - Undoing a scheduled downgrade sends `changePlan` with `direction: 'undo'` and the current
