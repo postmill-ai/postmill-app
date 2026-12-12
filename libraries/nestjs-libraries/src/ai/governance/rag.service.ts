@@ -973,17 +973,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
+    let retryingDeadLetter = false;
     if (existing && existing.contentHash === contentHash) {
       // A dead-lettered source already committed its stored hash before the
       // failed store write. Re-running the backfill must retry it instead of
       // treating the same text as unchanged.
-      const deadLettered = await this._hasDeadLetter({
+      retryingDeadLetter = await this._hasDeadLetter({
         organizationId,
         sourceType,
         sourceId: storedSourceId,
         brandProfileId,
       });
-      if (!deadLettered) return 0;
+      if (!retryingDeadLetter) return 0;
     }
 
     const indexVersion = await this._aiRagRepository.allocateSourceVersion(
@@ -992,7 +993,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
-    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
+    try {
+      await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
+    } catch (err) {
+      // A dead-lettered source that still fails must not abort the rest of the
+      // backfill. Its dead letter stays, so the Knowledge page keeps warning.
+      if (!retryingDeadLetter || err instanceof BudgetExceeded) throw err;
+      this._logger.warn(
+        `RAG backfill retry of dead-lettered ${sourceType}:${storedSourceId} failed: ${(err as Error).message}`,
+      );
+      return 0;
+    }
     await this._clearDeadLetterForSource({
       organizationId,
       sourceType,
@@ -1447,7 +1458,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // Request-path callers (backfill, top-posts indexing, delete) index directly
+  // Request-path callers (backfill, delete) index directly
   // instead of through the worker, so they clear the entry themselves. Use the
   // shared client: the worker's duplicate may be blocked in BRPOPLPUSH.
   private async _clearDeadLetterForSource(job: {
@@ -1654,16 +1665,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         post.id,
       );
 
-      if (existing && existing.contentHash === contentHash) {
-        // Same dead-letter bypass as a re-save: the hash alone must not hide a
-        // source whose last store write failed and gave up.
-        const deadLettered = await this._hasDeadLetter({
-          organizationId,
-          sourceType: 'brand_memory',
-          sourceId: post.id,
-        });
-        if (!deadLettered) continue;
-      }
+      if (existing && existing.contentHash === contentHash) continue;
 
       const indexVersion = await this._aiRagRepository.allocateSourceVersion(
         organizationId,
@@ -1672,11 +1674,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       );
 
       await this._doIndex(organizationId, 'brand_memory', post.id, chunks, contentHash, indexVersion, 'brand_memory', userId);
-      await this._clearDeadLetterForSource({
-        organizationId,
-        sourceType: 'brand_memory',
-        sourceId: post.id,
-      });
       indexed++;
     }
 
