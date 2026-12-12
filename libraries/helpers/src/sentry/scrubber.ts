@@ -21,19 +21,27 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   'access_token', 'refresh_token', 'id_token', 'token',
 ]);
 
-// `code` and `state` are single-use OAuth secrets, but also ordinary names
-// (error codes, state machines) in non-auth bodies. Scrub them in request
-// bodies only when the event belongs to an OAuth handshake.
-const OAUTH_BODY_FIELDS = new Set(['code', 'state']);
+// `code` and `state` are single-use secrets in OAuth handshakes and account
+// activation, but also ordinary names (error codes, state machines) in other
+// request bodies. Scrub them in request bodies only when the event belongs to
+// one of those handshakes.
+const HANDSHAKE_BODY_FIELDS = new Set(['code', 'state']);
 
-const OAUTH_BODY_ROUTES = [
+const HANDSHAKE_BODY_ROUTES = [
   /^\/integrations\/social(?:-connect)?\/[^/]+(?:\/connect)?\/?$/,
   /^\/integrations\/(?:public\/)?provider\/[^/]+\/connect\/?$/,
   /^\/auth\/oauth(?:-mobile-callback)?(?:\/[^/]+(?:\/exists)?)?\/?$/,
   /^\/oauth\/[^/]+\/?$/,
   /^\/settings\/comms\/oauth\/[^/]+\/callback\/?$/,
   /^\/settings\/shortlinks\/config\/[^/]+\/oauth\/callback\/?$/,
+  /^\/auth\/activate\/?$/,
 ];
+
+// Activation emails link to `/auth/activate/<jwt>` and reset emails to
+// `/auth/forgot/<token>`; the pages POST to the body routes above. A same-origin
+// page sends its own URL as `Referer`, so the token can reach request URLs,
+// referers and navigation breadcrumbs even when the body field is redacted.
+const TOKEN_PATH = /(\/auth\/(?:activate|forgot)\/)[^/?#]+/g;
 
 const SENSITIVE_LOG_ATTRIBUTES = new Set([
   'user.email', 'user.name', 'user.username',
@@ -100,8 +108,9 @@ function scrubQueryParams(value: unknown): unknown {
   return value;
 }
 
-export function scrubUrl(url: string): string {
-  if (typeof url !== 'string') return url;
+export function scrubUrl(rawUrl: string): string {
+  if (typeof rawUrl !== 'string') return rawUrl;
+  const url = rawUrl.replace(TOKEN_PATH, `$1${REDACTED}`);
   const hashIndex = url.indexOf('#');
   const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
   const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
@@ -129,7 +138,8 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
     if (isSensitiveField(key)) {
       scrubbed[key] = REDACTED;
     } else if (key.toLowerCase() === 'referer' && typeof val === 'string') {
-      // A callback page sends its own `?code=…&state=…` URL as the Referer.
+      // A callback or activation page sends its own URL as the Referer; scrubUrl
+      // redacts callback query secrets and activation/reset token paths.
       scrubbed[key] = scrubUrl(val);
     } else {
       scrubbed[key] = val;
@@ -158,15 +168,15 @@ function requestPathname(request: Record<string, any>): string | undefined {
   return pathname.replace(/^\/api(?=\/)/, '');
 }
 
-function isOAuthBodyRequest(request: Record<string, any>): boolean {
+function isHandshakeBodyRequest(request: Record<string, any>): boolean {
   const pathname = requestPathname(request);
-  return !!pathname && OAUTH_BODY_ROUTES.some((route) => route.test(pathname));
+  return !!pathname && HANDSHAKE_BODY_ROUTES.some((route) => route.test(pathname));
 }
 
 function scrubRequestData(data: any): any {
   if (!data || typeof data !== 'object') return data;
   const scrubbed = { ...data };
-  const scrubOAuthBody = isOAuthBodyRequest(scrubbed);
+  const scrubHandshakeBody = isHandshakeBodyRequest(scrubbed);
   if (typeof scrubbed.url === 'string') scrubbed.url = scrubUrl(scrubbed.url);
   if (scrubbed.query_string !== undefined) {
     scrubbed.query_string = scrubQueryParams(scrubbed.query_string);
@@ -177,32 +187,32 @@ function scrubRequestData(data: any): any {
     if (typeof scrubbed.data === 'string') {
       try {
         const parsed = JSON.parse(scrubbed.data);
-        scrubbed.data = JSON.stringify(scrubRequestBody(parsed, scrubOAuthBody));
+        scrubbed.data = JSON.stringify(scrubRequestBody(parsed, scrubHandshakeBody));
       } catch {
         scrubbed.data = REDACTED;
       }
     } else {
-      scrubbed.data = scrubRequestBody(scrubbed.data, scrubOAuthBody);
+      scrubbed.data = scrubRequestBody(scrubbed.data, scrubHandshakeBody);
     }
   }
   return scrubbed;
 }
 
-function scrubRequestBody(body: any, scrubOAuthBody = false): any {
+function scrubRequestBody(body: any, scrubHandshakeBody = false): any {
   if (typeof body === 'string') return scrubText(body);
   if (!body || typeof body !== 'object') return body;
   if (Array.isArray(body)) {
-    return body.map((entry) => scrubRequestBody(entry, scrubOAuthBody));
+    return body.map((entry) => scrubRequestBody(entry, scrubHandshakeBody));
   }
   const scrubbed: Record<string, any> = {};
   for (const [key, val] of Object.entries(body)) {
     if (
       isSensitiveField(key) ||
-      (scrubOAuthBody && OAUTH_BODY_FIELDS.has(key.toLowerCase()))
+      (scrubHandshakeBody && HANDSHAKE_BODY_FIELDS.has(key.toLowerCase()))
     ) {
       scrubbed[key] = REDACTED;
     } else {
-      scrubbed[key] = scrubRequestBody(val, scrubOAuthBody);
+      scrubbed[key] = scrubRequestBody(val, scrubHandshakeBody);
     }
   }
   return scrubbed;
