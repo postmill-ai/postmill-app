@@ -30,9 +30,13 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
     }),
   },
 }));
+const inngestMock = vi.hoisted(() => ({
+  enabled: false,
+  send: vi.fn(),
+}));
 vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
-  inngest: { send: vi.fn() },
-  isInngestEnabled: () => false,
+  inngest: { send: inngestMock.send },
+  isInngestEnabled: () => inngestMock.enabled,
 }));
 
 import { OrgPortabilityService } from './org-portability.service';
@@ -83,6 +87,7 @@ const makeService = () => {
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    staleExportJobs: vi.fn(async () => []),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -134,6 +139,7 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
   if (previousSpool === undefined) delete process.env.ORG_PORTABILITY_SPOOL_DIR;
   else process.env.ORG_PORTABILITY_SPOOL_DIR = previousSpool;
+  inngestMock.enabled = false;
   vi.clearAllMocks();
 });
 
@@ -257,6 +263,39 @@ describe('OrgPortabilityService export', () => {
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
 
+  it('fails the step instead of acknowledging a claim held by a still-processing retry', async () => {
+    const { service, repository, job, audit } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.processExport(job.id)).rejects.toThrow(`Organization export ${job.id} is still processing`);
+
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('records a terminal failure for a processing row that lost its archive key', async () => {
+    const { service, repository, job } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+    job.archiveKeyCiphertext = null;
+
+    await service.processExport(job.id);
+
+    expect(repository.failExportJob).toHaveBeenCalledWith(job.id, 'Organization export archive key is missing');
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+  });
+
+  it('returns without rebuilding when the job already reached a terminal state', async () => {
+    const { service, repository, job } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+    job.status = 'completed';
+
+    await expect(service.processExport(job.id)).resolves.toBeUndefined();
+
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+  });
+
   it('purges only the archives of rows the sweep actually expired', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
@@ -320,5 +359,42 @@ describe('OrgPortabilityService export', () => {
       if (previous === undefined) delete process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES;
       else process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES = previous;
     }
+  });
+});
+
+describe('OrgPortabilityService interrupted export recovery', () => {
+  it('re-dispatches stale processing exports with event-unique ids', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const staleBefore = repository.staleExportJobs.mock.calls[0][0] as Date;
+    expect(staleBefore.getTime()).toBeLessThanOrEqual(Date.now() - 3_600_000);
+    expect(staleBefore.getTime()).toBeGreaterThan(Date.now() - 3_601_000);
+    expect(inngestMock.send).toHaveBeenCalledWith([{
+      name: 'org/portability.export',
+      data: { jobId: job.id },
+      id: expect.stringMatching(/^org-portability-export-recovery-job-1-/),
+    }]);
+  });
+
+  it('does not dispatch while Inngest is disabled', async () => {
+    const { service, repository, job } = makeService();
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(0);
+
+    expect(inngestMock.send).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when no export claim is stale', async () => {
+    const { service } = makeService();
+    inngestMock.enabled = true;
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(0);
+
+    expect(inngestMock.send).not.toHaveBeenCalled();
   });
 });

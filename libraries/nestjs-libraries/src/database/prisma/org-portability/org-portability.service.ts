@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
   createReadStream,
   createWriteStream,
@@ -39,6 +39,7 @@ import {
 import {
   ORG_EXPORT_SCHEMA,
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   ORG_PORTABILITY_EXPORT_EVENT,
   orgPortabilityMaxArchiveBytes,
@@ -206,6 +207,25 @@ export class OrgPortabilityService {
     for (const job of jobs) {
       if (job.spoolPath) rmSync(job.spoolPath, { force: true });
     }
+    return jobs.length;
+  }
+
+  async recoverInterruptedExports(): Promise<number> {
+    const jobs = await this._repository.staleExportJobs(
+      new Date(Date.now() - ORG_PORTABILITY_CLAIM_STALE_MS),
+    );
+    if (!jobs.length) return 0;
+    if (!isInngestEnabled()) {
+      this._logger.warn(`Found ${jobs.length} interrupted organization export(s) but Inngest is disabled`);
+      return 0;
+    }
+    // Each sweep is a new recovery attempt, so the event id must be unique per dispatch.
+    await inngest.send(jobs.map((job) => ({
+      name: ORG_PORTABILITY_EXPORT_EVENT,
+      data: { jobId: job.id },
+      id: `org-portability-export-recovery-${job.id}-${randomUUID()}`,
+    })));
+    this._logger.warn(`Re-dispatched ${jobs.length} interrupted organization export(s)`);
     return jobs.length;
   }
 
@@ -396,7 +416,21 @@ export class OrgPortabilityService {
 
   async processExport(jobId: string): Promise<void> {
     const claimed = await this._repository.claimExportJob(jobId);
-    if (claimed.count !== 1) return;
+    if (claimed.count !== 1) {
+      const existing = await this._repository.getJob(jobId);
+      if (existing?.kind === 'export' && existing.status === 'processing') {
+        if (!existing.archiveKeyCiphertext) {
+          this._logger.warn(`Organization export ${jobId} cannot recover: archive key is missing`);
+          await this._repository.failExportJob(jobId, 'Organization export archive key is missing');
+          return;
+        }
+        // Returning here would checkpoint the Inngest step and silently complete an
+        // interrupted export with no archive. Fail the step so it retries; the hourly
+        // recovery sweep re-dispatches the job once its processing claim is stale.
+        throw new Error(`Organization export ${jobId} is still processing`);
+      }
+      return;
+    }
     const job = await this._repository.getJob(jobId);
     if (!job?.archiveKeyCiphertext) return;
     const spoolRoot = path.resolve(process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'));

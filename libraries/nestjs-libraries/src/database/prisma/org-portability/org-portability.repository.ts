@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import {
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_JOB_TTL_HOURS,
 } from './org-portability.types';
 
@@ -87,10 +88,25 @@ export class OrgPortabilityRepository {
         kind: 'export',
         OR: [
           { status: 'pending' },
-          { status: 'processing', updatedAt: { lt: new Date(Date.now() - 3_600_000) } },
+          { status: 'processing', updatedAt: { lt: new Date(Date.now() - ORG_PORTABILITY_CLAIM_STALE_MS) } },
         ],
       },
       data: { status: 'processing', error: null },
+    });
+  }
+
+  // Interrupted exports whose claim can no longer belong to a live worker. The caller
+  // re-dispatches these so a crash between claim and completion cannot strand the job.
+  staleExportJobs(staleBefore: Date) {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+      },
+      select: { id: true, updatedAt: true },
+      orderBy: { id: 'asc' },
     });
   }
 
