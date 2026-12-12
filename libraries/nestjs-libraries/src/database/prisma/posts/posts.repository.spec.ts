@@ -947,3 +947,32 @@ describe('group date changes', () => {
     expect(update.mock.calls[0][0].where.state).toBeUndefined();
   });
 });
+
+describe('getRecurringPublishedPosts', () => {
+  it('selects recurring series integration ids for pause channel counts', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    await repository.getRecurringPublishedPosts('org-1');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
+  });
+});

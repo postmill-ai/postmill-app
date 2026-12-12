@@ -786,6 +786,7 @@ export class PostsRepository {
         id: true,
         publishDate: true,
         intervalInDays: true,
+        integrationId: true,
         integration: {
           select: { providerIdentifier: true, providerVersion: true },
         },
