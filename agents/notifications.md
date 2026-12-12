@@ -155,6 +155,16 @@ inside either critical section.
   for the retry or the next sweep; a retry that only has to finish cleanup does not
   send again. Rows queued after the claim belong to the next delivery. Digest mail
   does not use the `email/send` path.
+  - **Instant leftovers are swept by the daily run.** If the process dies after a
+    daily/weekly → instant preference commit but before its post-commit flush, the
+    user is on `instant` with queued rows that no scheduled cadence owns. The daily
+    cron also fetches `getPendingDigestTargets('instant')` and fans out one
+    `[Postmill] Notifications digest` as a one-off, with id
+    `` `digest:instant:{userId}:{orgId}:{YYYY-MM-DD}` ``. Only the daily run does
+    this, so the weekly run cannot fan out the same leftovers. The preference query
+    is narrowed to instant users who actually have queued rows. Delivery uses the
+    same claim/delivery-id protocol as a scheduled digest, so a retry or the next
+    day's sweep does not send a completed batch again.
   - **Drain-time eligibility is re-checked** (enqueue-time checks are not
     authoritative): `getOrganizationIdsForUser` only returns queued organizations
     where the user still has an enabled membership on an activated account, and
@@ -180,10 +190,11 @@ inside either critical section.
   previous frequency, so the old cadence and the queued rows remain for a retry. Together
   with the routing lock this means an item emitted during a batched→instant switch is
   either delivered instantly (the change committed first) or flushed with the queue
-  (routing committed first); it cannot be stranded in a frequency no cron drains.
-  `NotificationDigestQueue` deliberately stores no frequency: rows are always interpreted
-  under the user's current cadence, and a batched→instant switch is the only transition
-  that consumes them immediately.
+  (routing committed first); if the process dies between that commit and the flush, the
+  next daily run sweeps the leftovers as a one-off digest. `NotificationDigestQueue`
+  deliberately stores no frequency: rows are always interpreted under the user's current
+  cadence, and a batched→instant switch is the only transition that consumes them
+  immediately.
 
 ## Email delivery path
 
