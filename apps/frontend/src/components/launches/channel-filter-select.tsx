@@ -279,22 +279,26 @@ export const ChannelFilterSelect: FC<{
     <div className="flex flex-wrap gap-[12px]">
       {selectableIntegrations.map((integration) => {
         const selected = isSelected(integration.id);
+        const label = formatChannelCompactLabel({
+          providerName: integration.providerName,
+          accountName: integration.name,
+        });
         return (
-          <div
+          <button
             key={integration.id}
+            type="button"
+            aria-label={label}
+            aria-pressed={selected}
             data-tooltip-id="tooltip"
-            data-tooltip-content={formatChannelCompactLabel({
-              providerName: integration.providerName,
-              accountName: integration.name,
-            })}
+            data-tooltip-content={label}
             onClick={() => onToggle(integration)}
             className={clsx(
-              'cursor-pointer border-2 relative rounded-full flex justify-center items-center bg-newTableHeader filter transition-all duration-500',
+              'cursor-pointer border-2 relative rounded-full flex justify-center items-center bg-newTableHeader filter transition-all duration-500 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60',
               selected ? 'border-[#622FF6]' : 'grayscale border-transparent'
             )}
           >
             <PlatformAvatar integration={integration} selected={selected} />
-          </div>
+          </button>
         );
       })}
     </div>
