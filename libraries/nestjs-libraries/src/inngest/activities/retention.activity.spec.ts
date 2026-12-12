@@ -101,7 +101,8 @@ describe('RetentionActivity', () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.5');
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const fileService = makeFileService();
+    const activity = new RetentionActivity(repository, fileService);
 
     await activity.runRetention();
 
@@ -109,7 +110,7 @@ describe('RetentionActivity', () => {
     const expected = '2026-12-12T00:00:00.000Z';
     for (const purge of [
       repository.purgeSoftDeletedPosts,
-      repository.purgeSoftDeletedFiles,
+      fileService.purgeSoftDeletedFiles,
       repository.purgeSoftDeletedDesignVersions,
     ]) {
       const [cutoff] = vi.mocked(purge).mock.calls[0];
@@ -122,7 +123,7 @@ describe('RetentionActivity', () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '1.5');
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const activity = new RetentionActivity(repository, makeFileService());
 
     await activity.runRetention();
 
@@ -135,7 +136,7 @@ describe('RetentionActivity', () => {
     // ~8.6e-5 ms: a positive day count, but Date would round the cutoff to "now".
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.000000001');
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const activity = new RetentionActivity(repository, makeFileService());
 
     await activity.runRetention();
 
@@ -149,7 +150,7 @@ describe('RetentionActivity', () => {
       vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
       vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', raw);
       const repository = makeRepository();
-      const activity = new RetentionActivity(repository);
+      const activity = new RetentionActivity(repository, makeFileService());
 
       await activity.runRetention();
 
