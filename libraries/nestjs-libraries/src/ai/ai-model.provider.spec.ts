@@ -573,6 +573,9 @@ describe('AIModelProvider', () => {
       const result = await model.generate('test prompt');
 
       expect(result).toBe('fallback-image');
+      // KAN-1229: the image fallback must be budget-gated against its own
+      // provider id, not just the primary's.
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
       expect(createFallbackImageModel).toHaveBeenCalledWith(
         { apiKey: 'sk-openai-own' },
         'chatgpt-image-latest',
@@ -1372,6 +1375,40 @@ describe('AIModelProvider', () => {
       const resolve = vi.spyOn(provider, 'resolveConfigForScope');
       await provider.governedLanguageModel('utility', 'org-123', { reasoning: true });
       expect(resolve).toHaveBeenLastCalledWith('utility', 'org-123', { reasoning: true });
+    });
+
+    it('budget-checks the resolved non-active default provider, not the active one', async () => {
+      // KAN-1229: a category default may select an enabled provider that is not
+      // the org's active row. The budget gate must see that provider so its cap
+      // is enforced instead of silently skipped.
+      (defaultsResolution.resolve as any).mockResolvedValue({
+        providerId: 'anthropic',
+        version: 'v1',
+        model: 'claude-sonnet',
+        source: 'stored',
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') {
+          return {
+            identifier: 'anthropic',
+            name: 'Anthropic',
+            credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+            createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+            createLangchainModel: vi.fn(),
+          };
+        }
+        return undefined;
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-anthropic' },
+        defaultModel: 'claude-sonnet',
+      });
+
+      await provider.languageModel('generator', 'org-123');
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('generator', 'org-123', 'anthropic', {
+        checkOnly: true,
+      });
     });
 
     it('falls back to SURFACE_DEFAULTS when no candidate is resolved', async () => {
