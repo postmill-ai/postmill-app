@@ -1532,7 +1532,7 @@
   "provider_field_region": "リージョン",
   "provider_field_bucket": "バケット",
   "provider_field_endpoint": "カスタムエンドポイント（任意）",
-  "provider_field_publicUrl": "公開URL（任意）",
+  "provider_field_publicUrl": "公開URL",
   "provider_field_placeholder_name": "マイストレージ",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",

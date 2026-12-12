@@ -1548,7 +1548,7 @@
   "provider_field_region": "المنطقة",
   "provider_field_bucket": "الحاوية (Bucket)",
   "provider_field_endpoint": "نقطة نهاية مخصصة (اختياري)",
-  "provider_field_publicUrl": "رابط عام (اختياري)",
+  "provider_field_publicUrl": "رابط عام",
   "provider_field_placeholder_name": "تخزيني",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",
