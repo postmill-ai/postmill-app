@@ -1,9 +1,13 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const addChannelMock = vi.fn();
 const openModalMock = vi.fn();
+const { fetchMock, toastShow } = vi.hoisted(() => ({
+  fetchMock: vi.fn(),
+  toastShow: vi.fn(),
+}));
 let permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -24,8 +28,8 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
   useOrgEntities: () => ({ data: [], isLoading: false, error: undefined }),
 }));
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
-vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toastShow }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 import { CampaignChannelsSection } from './campaign-channels-section';
@@ -43,6 +47,8 @@ beforeEach(() => {
   permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
   addChannelMock.mockClear();
   openModalMock.mockClear();
+  fetchMock.mockReset();
+  toastShow.mockClear();
 });
 afterEach(cleanup);
 
@@ -74,6 +80,20 @@ describe('campaign Settings sections', () => {
     for (const label of ['VPN', 'AI Providers', 'Storage']) {
       expect(screen.getByRole('tab', { name: new RegExp(label) })).toBeTruthy();
     }
+  });
+
+  it('refreshes the panels when untagging an already-removed item returns 404', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 404 });
+    const onMutate = vi.fn();
+    render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={onMutate} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+
+    await waitFor(() => expect(onMutate).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('/campaigns/c1/items/brand/b1', {
+      method: 'DELETE',
+    });
+    expect(toastShow).toHaveBeenCalledWith('Failed to remove item', 'warning');
   });
 
   it('uses plain No results wording in empty entity searches', () => {

@@ -119,8 +119,10 @@ export class CampaignItemRepository {
     organizationId: string,
     postId: string
   ): Promise<string | null> {
+    // `deletedAt: null` matches every other post/campaign read: a soft-deleted
+    // post has no visible campaign, so it must not report one to the untag path.
     const post = await this._post.model.post.findFirst({
-      where: { id: postId, organizationId },
+      where: { id: postId, organizationId, deletedAt: null },
       select: { campaignId: true },
     });
     return post?.campaignId ?? null;
