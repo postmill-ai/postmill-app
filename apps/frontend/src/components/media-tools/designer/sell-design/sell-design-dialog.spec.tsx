@@ -275,6 +275,15 @@ describe('SellDesignDialog review states', () => {
     expect(screen.getByText('This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.')).toBeTruthy();
   });
 
+  it('does not offer to resume an accepted listing whose store account changed', async () => {
+    mocks.latest = makeSubmission('submitted', { storeTemplateId: 'tpl-1', destinationMismatch: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText('This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Resume submission' })).toBeNull();
+  });
+
   it('offers to resume a submission whose Inngest handler was unavailable', async () => {
     mocks.latest = makeSubmission('failed', { errorCode: 'handler_unavailable' });
     mocks.submission = mocks.latest;

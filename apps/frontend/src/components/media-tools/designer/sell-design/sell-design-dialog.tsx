@@ -461,7 +461,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               )}
               {actionError && <div role="alert" className="mt-[16px] rounded-[6px] bg-dangerText/10 px-[12px] py-[9px] text-[12px] text-dangerText">{actionError}</div>}
               <div className="mt-[22px] flex flex-wrap gap-[10px]">
-                {waitingForUser && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
+                {waitingForUser && !submission.storeTemplateId && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
                 <Button secondary onClick={onClose}>{isActionableSubmission(submission) ? t('sell_close_continue', 'Close and continue in background') : t('close', 'Close')}</Button>
               </div>
             </div>
