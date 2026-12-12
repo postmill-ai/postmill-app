@@ -273,6 +273,7 @@
   "user_1": "المستخدم:",
   "drag_n_drop_some_files_here": "اسحب وأفلت بعض الملفات هنا",
   "add_time_slot": "أضف فترة زمنية",
+  "delete_time_slot": "احذف الفترة الزمنية {{time}}",
   "add_slot": "إضافة خانة",
   "cancel_publication": "إلغاء النشر",
   "statistics": "الإحصائيات",

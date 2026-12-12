@@ -267,6 +267,7 @@
   "user_1": "пользователь:",
   "drag_n_drop_some_files_here": "Перетащите сюда файлы",
   "add_time_slot": "Добавить временной слот",
+  "delete_time_slot": "Удалить временной слот {{time}}",
   "add_slot": "Добавить слот",
   "cancel_publication": "Отменить публикацию",
   "statistics": "Статистика",

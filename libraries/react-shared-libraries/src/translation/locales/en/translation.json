@@ -262,6 +262,7 @@
   "user_1": "user:",
   "drag_n_drop_some_files_here": "Drag n drop some files here",
   "add_time_slot": "Add Time Slot",
+  "delete_time_slot": "Delete {{time}} time slot",
   "add_slot": "Add Slot",
   "cancel_publication": "Cancel publication",
   "statistics": "Statistics",

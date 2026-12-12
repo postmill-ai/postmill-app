@@ -270,6 +270,7 @@
   "user_1": "użytkownik:",
   "drag_n_drop_some_files_here": "Przeciągnij i upuść pliki tutaj",
   "add_time_slot": "Dodaj przedział czasowy",
+  "delete_time_slot": "Usuń przedział czasowy {{time}}",
   "add_slot": "Dodaj przedział",
   "cancel_publication": "Anuluj publikację",
   "statistics": "Statystyki",

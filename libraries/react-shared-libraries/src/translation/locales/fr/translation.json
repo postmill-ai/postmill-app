@@ -264,6 +264,7 @@
   "user_1": "utilisateur :",
   "drag_n_drop_some_files_here": "Glissez-déposez des fichiers ici",
   "add_time_slot": "Ajouter un créneau horaire",
+  "delete_time_slot": "Supprimer le créneau horaire {{time}}",
   "add_slot": "Ajouter un créneau",
   "cancel_publication": "Annuler la publication",
   "statistics": "Statistiques",

@@ -261,6 +261,7 @@
   "user_1": "người dùng:",
   "drag_n_drop_some_files_here": "Kéo và thả một số tệp vào đây",
   "add_time_slot": "Thêm khung giờ",
+  "delete_time_slot": "Xóa khung giờ {{time}}",
   "add_slot": "Thêm khung giờ",
   "cancel_publication": "Hủy xuất bản",
   "statistics": "Thống kê",

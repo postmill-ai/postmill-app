@@ -262,6 +262,7 @@
   "user_1": "gebruiker:",
   "drag_n_drop_some_files_here": "Sleep hier bestanden naartoe",
   "add_time_slot": "Tijdslot toevoegen",
+  "delete_time_slot": "Tijdslot {{time}} verwijderen",
   "add_slot": "Slot toevoegen",
   "cancel_publication": "Publicatie annuleren",
   "statistics": "Statistieken",

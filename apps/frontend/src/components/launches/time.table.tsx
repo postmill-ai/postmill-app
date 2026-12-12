@@ -226,13 +226,17 @@ export const TimeTable: FC<{
                     {timeSlot.formatted}
                   </span>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  danger
+                  size="compact-icon"
                   onClick={removeSlot(timeSlot.value)}
-                  className="opacity-0 group-hover:opacity-100 transition-opacity p-[8px] hover:bg-red-500/10 rounded-[6px] text-dangerText hover:text-red-500"
+                  aria-label={t('delete_time_slot', 'Delete {{time}} time slot', {
+                    time: timeSlot.formatted,
+                  })}
+                  className="w-[30px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                 >
                   <TrashIcon size={16} />
-                </button>
+                </Button>
               </div>
             ))}
           </div>

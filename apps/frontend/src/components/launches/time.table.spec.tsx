@@ -35,7 +35,17 @@ vi.mock('@postmill-ai/react/helpers/use.prevent.window.unload', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback || _key,
+  useT: () => (
+    _key: string,
+    fallback?: string,
+    params?: Record<string, unknown>
+  ) => {
+    let message = fallback || _key;
+    for (const [name, value] of Object.entries(params || {})) {
+      message = message.replaceAll(`{{${name}}}`, String(value));
+    }
+    return message;
+  },
 }));
 
 const mockTimezone = vi.hoisted(() => ({ value: 'America/Los_Angeles' }));
@@ -50,12 +60,6 @@ vi.mock('@postmill-ai/react/form/select', () => ({
     <select data-testid={name} value={value} onChange={onChange}>
       {children}
     </select>
-  ),
-}));
-
-vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, onClick }: any) => (
-    <button onClick={onClick}>{children}</button>
   ),
 }));
 
@@ -107,6 +111,30 @@ describe('TimeTable', () => {
     expect(document.querySelector('span.tabular-nums')?.textContent).toBe(
       survivorText
     );
+  });
+
+  // 3.4 — every delete control is named for its slot and becomes visible on
+  // keyboard focus, not only on pointer hover.
+  it('names each delete control with its time and reveals it on focus', () => {
+    render(
+      <TimeTable
+        integration={integration([{ time: 1080 }, { time: 120 }])}
+        mutate={vi.fn()}
+      />
+    );
+
+    const displayedTimes = Array.from(
+      document.querySelectorAll('span.tabular-nums')
+    ).map((node) => node.textContent);
+
+    displayedTimes.forEach((time) => {
+      const button = screen.getByRole('button', {
+        name: `Delete ${time} time slot`,
+      });
+      expect(button.className).toContain('focus-visible:opacity-100');
+      expect(button.className).toContain('group-focus-within:opacity-100');
+      expect(button.getAttribute('type')).toBe('button');
+    });
   });
 
   // 4.6a — a failed save must not close the modal or claim success.

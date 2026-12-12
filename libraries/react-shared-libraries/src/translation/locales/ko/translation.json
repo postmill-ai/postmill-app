@@ -261,6 +261,7 @@
   "user_1": "사용자:",
   "drag_n_drop_some_files_here": "여기에 파일을 드래그 앤 드롭하세요",
   "add_time_slot": "시간대 추가",
+  "delete_time_slot": "{{time}} 시간대 삭제",
   "add_slot": "슬롯 추가",
   "cancel_publication": "게시 취소",
   "statistics": "통계",

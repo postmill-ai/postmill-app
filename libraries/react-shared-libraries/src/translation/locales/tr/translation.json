@@ -261,6 +261,7 @@
   "user_1": "kullanıcı:",
   "drag_n_drop_some_files_here": "Dosyaları buraya sürükleyip bırakın",
   "add_time_slot": "Zaman Dilimi Ekle",
+  "delete_time_slot": "{{time}} zaman dilimini sil",
   "add_slot": "Zaman Dilimi Ekle",
   "cancel_publication": "Yayını İptal Et",
   "statistics": "İstatistikler",
