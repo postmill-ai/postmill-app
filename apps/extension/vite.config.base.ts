@@ -25,7 +25,7 @@ if (!isDev && !backendUrl) {
 // set this flag to true, if you want localization support
 const localize = false;
 
-const merge = isDev ? devManifest : ({} as ManifestV3Export);
+const merge: Partial<typeof devManifest> = isDev ? devManifest : {};
 
 export const baseManifest = {
   ...manifest,

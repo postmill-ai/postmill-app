@@ -12,7 +12,9 @@ describe('development baseManifest', () => {
 
     const { baseManifest } = await import('../vite.config.base');
 
-    expect(baseManifest.host_permissions).toEqual([
+    expect(
+      (baseManifest as { host_permissions?: string[] }).host_permissions
+    ).toEqual([
       'https://api.postmill.ai/*',
       '*://*.skool.com/*',
     ]);
