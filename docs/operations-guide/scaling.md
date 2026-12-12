@@ -141,13 +141,13 @@ broken traffic. Fatal (boot-blocking) issues:
   or with a non-HTTP(S) `S3_PUBLIC_URL`/`S3_ENDPOINT`
 
 The exit fires when `NODE_ENV=production` (`NOT_SECURED` does not bypass it), or anywhere
-`CONFIG_CHECK_STRICT` is set. In local development without `CONFIG_CHECK_STRICT`, these are
-warnings and the backend still starts. All other configuration problems
+`CONFIG_CHECK_STRICT` is `true` or `1`. In local development without `CONFIG_CHECK_STRICT`,
+these are warnings and the backend still starts. All other configuration problems
 (unrecognized env vars, missing `ENCRYPTION_KEY`, etc.) remain non-fatal warnings.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CONFIG_CHECK_STRICT` | _(unset)_ | When set, fatal config issues exit the process **everywhere** (including dev), not just in production. |
+| `CONFIG_CHECK_STRICT` | _(unset)_ | Set to `true` or `1` to make fatal config issues exit the process **everywhere** (including dev), not just in production. `false` or `0` leaves it off. |
 
 ## OpenTelemetry tracing
 

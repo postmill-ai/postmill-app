@@ -448,7 +448,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `CONFIG_CHECK_STRICT` | — | Fail fast on fatal-missing secrets even in dev |
+| `CONFIG_CHECK_STRICT` | — | Set to `true` or `1` to fail fast on fatal-missing secrets even in dev; `false` or `0` leaves it off |
 | `BACKEND_LISTEN_HOST` | (Node default) | Explicit bind host for the backend HTTP server (e.g. `0.0.0.0` to force IPv4 in CI/containers). Unset = Node's default bind address |
 | `COLLAB_SINGLE_INSTANCE` | `true` | Collaboration websocket keeps Yjs state in memory; must be `true` unless `COLLAB_REDIS_ADAPTER` is set |
 | `COLLAB_REDIS_ADAPTER` | — | Reserved for the future Yjs-over-Redis adapter |

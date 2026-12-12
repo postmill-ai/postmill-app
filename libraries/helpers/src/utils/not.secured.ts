@@ -31,4 +31,4 @@ export const shouldFailFastOnFatalConfiguration = ({
   CONFIG_CHECK_STRICT,
   NODE_ENV,
 }: NotSecuredEnv): boolean =>
-  !!CONFIG_CHECK_STRICT || NODE_ENV === 'production';
+  isEnvFlagEnabled(CONFIG_CHECK_STRICT) || NODE_ENV === 'production';
