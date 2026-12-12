@@ -166,7 +166,7 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
                 html
                 markdown
               }
-              createdAt
+              dateAdded
             }
           }
         }
@@ -200,7 +200,7 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           picture: integration.picture,
         },
         content: message,
-        createdAt: comment?.createdAt || new Date().toISOString(),
+        createdAt: comment?.dateAdded || new Date().toISOString(),
       };
     } catch (err) {
       return {
@@ -222,15 +222,15 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<SocialCommentDTO> {
     try {
       const mutation = `
-        mutation AddComment($input: AddCommentInput!) {
-          addComment(input: $input) {
-            comment {
+        mutation AddReply($input: AddReplyInput!) {
+          addReply(input: $input) {
+            reply {
               id
               content {
                 html
                 markdown
               }
-              createdAt
+              dateAdded
             }
           }
         }
@@ -246,18 +246,17 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           query: mutation,
           variables: {
             input: {
-              postId,
+              commentId: parentCommentId,
               contentMarkdown: message,
-              parentId: parentCommentId,
             },
           },
         }),
       });
       const json = await response.json() as any;
-      const comment = json?.data?.addComment?.comment;
+      const reply = json?.data?.addReply?.reply;
 
       return {
-        platformCommentId: comment?.id || '',
+        platformCommentId: reply?.id || '',
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -266,7 +265,7 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           picture: integration.picture,
         },
         content: message,
-        createdAt: comment?.createdAt || new Date().toISOString(),
+        createdAt: reply?.dateAdded || new Date().toISOString(),
       };
     } catch (err) {
       return {
