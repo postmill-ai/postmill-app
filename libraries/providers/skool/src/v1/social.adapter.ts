@@ -17,6 +17,11 @@ import { safeFetch } from '@postmill-ai/provider-kernel';
 import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 export class SkoolProvider extends SocialAbstract implements SocialProvider {
   identifier = 'skool';
   name = 'Skool';
@@ -152,6 +157,7 @@ export class SkoolProvider extends SocialAbstract implements SocialProvider {
       const seenGroups = new Set<string>();
       const limit = 30;
       let offset = 0;
+      let pages = 0;
 
       while (true) {
         const { groups } = await (
@@ -176,6 +182,7 @@ export class SkoolProvider extends SocialAbstract implements SocialProvider {
         }
 
         if (page.length < limit || added === 0) break;
+        if (++pages >= MAX_SELECTOR_PAGES) break;
         offset += page.length;
       }
 

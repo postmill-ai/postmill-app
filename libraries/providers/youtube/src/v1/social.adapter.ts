@@ -35,6 +35,10 @@ import { metadata as providerMetadata } from './metadata';
 // the type from the publicly exported `GaxiosOptions`.
 type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 let _clientAndYoutube: {
   client: OAuth2Client;
   youtube: (newClient: OAuth2Client) => ReturnType<typeof google.youtube>;
@@ -456,6 +460,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const seenPageTokens = new Set<string>();
       const seenChannelIds = new Set<string>();
       let pageToken: string | undefined;
+      let pages = 0;
 
       do {
         const response = await youtubeClient.channels.list({
@@ -470,6 +475,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           seenChannelIds.add(channel.id);
           channels.push(channel);
         }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
         const nextPageToken = response.data.nextPageToken || undefined;
         if (
           !nextPageToken ||
