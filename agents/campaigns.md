@@ -140,7 +140,10 @@ Two unrelated "utm" codepaths — do not conflate:
   new followers, engagement rate, video views, and published posts. Post metrics reuse the
   campaign-scoped `AnalyticsService` window/baselines; clicks and published-post counts use the
   same campaign dates; follower growth uses channel snapshots. Missing provider data reads as
-  zero, never as a fabricated value.
+  zero, never as a fabricated value. `resolveCampaignGoalWindow` clamps every campaign window to
+  `MAX_RANGE_DAYS` (400, the same cap query date routes enforce) so an old start date cannot
+  drive unbounded per-day aggregation; authenticated and public report analytics share that
+  bound.
 - Campaign logic belongs in `libraries/nestjs-libraries/src/database/prisma/campaigns/`;
   the controller composes services (`PostsService`, `AnalyticsService`,
   `CampaignReportService`) and stays thin. Repositories are the only Prisma touchpoints.
