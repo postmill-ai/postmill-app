@@ -205,6 +205,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
+- `/auth/refresh` deliberately sits outside `authenticatedController`: it must run when the
+  `auth` cookie is expired or missing, and `CsrfMiddleware` keys off `auth`, so neither guard
+  covers the `refresh_token` cookie flow. `AuthRefreshMiddleware`
+  (`apps/backend/src/services/auth/auth-refresh.middleware.ts`) is applied to
+  `POST /auth/refresh` in `api.module.ts` and requires either a valid double-submit CSRF
+  token or a same-site browser request — a trusted `Origin` from `FRONTEND_URL`/`MAIN_URL`,
+  or (when Origin is absent) `Sec-Fetch-Site` `same-origin`/`same-site`/`none`; otherwise
+  403. A cross-site browser request is refused whatever the token source, because a body
+  token from the attacker's own session would otherwise sign the victim into that session.
+  Only a client that sends neither `Origin` nor `Sec-Fetch-Site` may refresh with a body
+  token without the check. This closes the cross-site rotation/denial vector without putting
+  `/auth/login`, `/auth/register` or the OAuth callbacks behind the session middleware.
 
 ## Global ValidationPipe
 
@@ -421,6 +433,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
+- [ ] Cookie-authenticated routes outside `authenticatedController` have their own CSRF/same-site check (e.g. `POST /auth/refresh` → `AuthRefreshMiddleware`).
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
