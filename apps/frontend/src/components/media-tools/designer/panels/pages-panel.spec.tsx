@@ -84,7 +84,7 @@ describe('PagesPanel Carousel', () => {
     expect(store.getState().selectedIds).toEqual([]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(store.getState().historyLabels[store.getState().historyLabels.length - 1])
-      .toBe('Reorder pages');
+      .toBe('reorder_pages');
 
     act(() => store.getState().undo());
     expect(store.getState().doc.outputs[0].pages!.map((page) => page.name))
