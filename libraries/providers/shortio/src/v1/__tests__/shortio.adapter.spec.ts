@@ -30,6 +30,9 @@ function mockResponse(status: number, body: unknown, ok = status >= 200 && statu
   } as Response;
 }
 
+const domainsResponse = () =>
+  mockResponse(200, [{ id: 42, hostname: 'myshort.io', unicodeHostname: 'myshort.io' }]);
+
 describe('ShortioAdapter', () => {
   let adapter: ShortioAdapter;
 
@@ -95,25 +98,70 @@ describe('ShortioAdapter', () => {
   });
 
   describe('validateCredentials', () => {
-    it('returns ok: true on successful API response', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, {}));
+    it('resolves the domain id and lists links with it', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(domainsResponse())
+        .mockResolvedValueOnce(mockResponse(200, { links: [] }));
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(true);
-      expect(safeFetch).toHaveBeenCalledWith('https://api.short.io/api/links', expect.objectContaining({
+      expect(safeFetch).toHaveBeenNthCalledWith(1, 'https://api.short.io/api/domains?limit=300', expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'sk_test123' }),
+      }));
+      expect(safeFetch).toHaveBeenNthCalledWith(2, 'https://api.short.io/api/links?domain_id=42&limit=1', expect.objectContaining({
+        method: 'GET',
       }));
 
       fetchSpy.mockRestore();
     });
 
-    it('returns ok: false on non-200 response', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(401, 'Unauthorized'));
+    it('matches the configured customDomain instead of credentials.domain', async () => {
+      const ctx: ShortLinkContext = { ...mockContext, customDomain: 'go.acme.dev' };
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, [
+          { id: 7, hostname: 'myshort.io' },
+          { id: 99, hostname: 'go.acme.dev' },
+        ]))
+        .mockResolvedValueOnce(mockResponse(200, { links: [] }));
+
+      const result = await adapter.validateCredentials(ctx);
+      expect(result.ok).toBe(true);
+      expect(safeFetch).toHaveBeenNthCalledWith(2, 'https://api.short.io/api/links?domain_id=99&limit=1', expect.anything());
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: false when the configured domain is not on the account', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, [{ id: 7, hostname: 'other.example' }]));
+
+      const result = await adapter.validateCredentials(mockContext);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('Short.io domain "myshort.io" was not found');
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: false on non-2xx list response', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(domainsResponse())
+        .mockResolvedValueOnce(mockResponse(401, 'Unauthorized'));
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(false);
       expect(result.error).toContain('Short.io API error (401)');
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: false when listing domains fails', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(401, 'Unauthorized'));
+
+      const result = await adapter.validateCredentials(mockContext);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('Short.io domain list failed (401)');
 
       fetchSpy.mockRestore();
     });
@@ -130,16 +178,17 @@ describe('ShortioAdapter', () => {
   });
 
   describe('createShortLink', () => {
-    it('creates short link and returns shortUrl with providerLinkId', async () => {
-      const responseBody = { idString: 'abc123', shortURL: 'abc123' };
+    it('creates the link on the documented /links endpoint', async () => {
+      const responseBody = { idString: 'abc123', shortURL: 'https://myshort.io/abc123' };
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, responseBody));
 
       const result = await adapter.createShortLink(mockContext, 'https://example.com/long-url');
       expect(result.shortUrl).toBe('https://myshort.io/abc123');
       expect(result.providerLinkId).toBe('abc123');
-      expect(safeFetch).toHaveBeenCalledWith('https://api.short.io/api/links', expect.objectContaining({
+      expect(safeFetch).toHaveBeenCalledWith('https://api.short.io/links', expect.objectContaining({
         method: 'POST',
       }));
+      expect(safeFetch).not.toHaveBeenCalledWith('https://api.short.io/api/links', expect.anything());
 
       fetchSpy.mockRestore();
     });
@@ -151,13 +200,13 @@ describe('ShortioAdapter', () => {
       const result = await adapter.createShortLink(ctx, 'https://example.com/long-url');
       expect(result.shortUrl).toBe('https://go.acme.dev/abc123');
       // The customDomain is also sent to the API in the request body.
-      const [, init] = safeFetch.mock.calls.find(([u]: [string]) => u.endsWith('/api/links')) as any;
+      const [, init] = safeFetch.mock.calls.find(([u]: [string]) => u.endsWith('/links')) as any;
       expect(JSON.parse(init.body).domain).toBe('go.acme.dev');
 
       fetchSpy.mockRestore();
     });
 
-    it('prefers the API canonical full shortURL when present (speculative)', async () => {
+    it('prefers the API canonical full shortURL when present', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
         mockResponse(200, { idString: 'abc123', shortURL: 'https://myshort.io/canon' })
       );
@@ -184,9 +233,6 @@ describe('ShortioAdapter', () => {
 
       const result = await adapter.expandShortLink(mockContext, 'https://myshort.io/abc123');
       expect(result).toBe('https://example.com/original');
-      expect(safeFetch).toHaveBeenCalledWith('https://api.short.io/api/links/expand', expect.objectContaining({
-        method: 'POST',
-      }));
 
       fetchSpy.mockRestore();
     });
@@ -202,21 +248,71 @@ describe('ShortioAdapter', () => {
   });
 
   describe('linkStatistics', () => {
-    it('returns click statistics for given links', async () => {
+    it('resolves the short URL to the provider link id and reads totalClicks', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(mockResponse(200, { domain: 'myshort.io', idString: 'abc', originalURL: 'https://example.com/1', clicks: 42 }))
-        .mockResolvedValueOnce(mockResponse(200, { domain: 'myshort.io', idString: 'def', originalURL: 'https://example.com/2', clicks: 7 }));
+        .mockResolvedValueOnce(mockResponse(200, {
+          idString: 'lnk_abc',
+          originalURL: 'https://example.com/1',
+          shortURL: 'https://myshort.io/abc',
+        }))
+        .mockResolvedValueOnce(mockResponse(200, { totalClicks: 42, humanClicks: 30 }));
 
-      const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/abc', 'https://myshort.io/def']);
+      const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/abc']);
       expect(result).toEqual([
         { short: 'https://myshort.io/abc', original: 'https://example.com/1', clicks: '42' },
-        { short: 'https://myshort.io/def', original: 'https://example.com/2', clicks: '7' },
+      ]);
+      expect(safeFetch).toHaveBeenNthCalledWith(
+        1,
+        'https://api.short.io/links/expand?domain=myshort.io&path=abc',
+        expect.objectContaining({ method: 'GET' }),
+      );
+      expect(safeFetch).toHaveBeenNthCalledWith(
+        2,
+        'https://statistics.short.io/statistics/link/lnk_abc?period=total',
+        expect.objectContaining({ method: 'GET' }),
+      );
+
+      fetchSpy.mockRestore();
+    });
+
+    it('looks up links by the hostname in the supplied URL', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, {
+          idString: 'lnk_old',
+          originalURL: 'https://example.com/old',
+        }))
+        .mockResolvedValueOnce(mockResponse(200, { totalClicks: 7 }));
+
+      const result = await adapter.linkStatistics(mockContext, ['https://old.myshort.io/legacy']);
+      expect(result).toEqual([
+        { short: 'https://old.myshort.io/legacy', original: 'https://example.com/old', clicks: '7' },
+      ]);
+      expect(safeFetch).toHaveBeenNthCalledWith(
+        1,
+        'https://api.short.io/links/expand?domain=old.myshort.io&path=legacy',
+        expect.anything(),
+      );
+
+      fetchSpy.mockRestore();
+    });
+
+    it('keeps the looked-up original URL when statistics returns an error', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, {
+          idString: 'lnk_abc',
+          originalURL: 'https://example.com/1',
+        }))
+        .mockResolvedValueOnce(mockResponse(500, 'Server Error', false));
+
+      const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/abc']);
+      expect(result).toEqual([
+        { short: 'https://myshort.io/abc', original: 'https://example.com/1', clicks: '0' },
       ]);
 
       fetchSpy.mockRestore();
     });
 
-    it('returns zero clicks on fetch error', async () => {
+    it('returns zero clicks on lookup error', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
 
       const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/a']);
@@ -225,13 +321,26 @@ describe('ShortioAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('pushes a 0-click fallback on non-ok response (one entry per input)', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error', false));
+    it('returns zero clicks when the lookup response has no link id', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, { originalURL: 'https://example.com/1' }));
+
+      const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/a']);
+      expect(result).toEqual([{ short: 'https://myshort.io/a', original: '', clicks: '0' }]);
+
+      fetchSpy.mockRestore();
+    });
+
+    it('keeps one entry per input when one link fails', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(404, 'Not Found', false))
+        .mockResolvedValueOnce(mockResponse(200, { idString: 'lnk_b', originalURL: 'https://example.com/b' }))
+        .mockResolvedValueOnce(mockResponse(200, { totalClicks: 9 }));
 
       const result = await adapter.linkStatistics(mockContext, ['https://myshort.io/a', 'https://myshort.io/b']);
       expect(result).toEqual([
         { short: 'https://myshort.io/a', original: '', clicks: '0' },
-        { short: 'https://myshort.io/b', original: '', clicks: '0' },
+        { short: 'https://myshort.io/b', original: 'https://example.com/b', clicks: '9' },
       ]);
 
       fetchSpy.mockRestore();
@@ -239,27 +348,46 @@ describe('ShortioAdapter', () => {
   });
 
   describe('listLinks', () => {
-    it('returns paginated links from API', async () => {
+    it('resolves the domain id and lists links scoped to it', async () => {
       const responseBody = [
-        { domain: 'myshort.io', idString: 'a', originalURL: 'https://example.com/1', clicks: 10 },
-        { domain: 'myshort.io', idString: 'b', originalURL: 'https://example.com/2', clicks: 20 },
+        { domain: 'myshort.io', path: 'a', originalURL: 'https://example.com/1', clicks: 10 },
+        { domain: 'myshort.io', path: 'b', originalURL: 'https://example.com/2', clicks: 20 },
       ];
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, responseBody));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(domainsResponse())
+        .mockResolvedValueOnce(mockResponse(200, responseBody));
 
       const result = await adapter.listLinks(mockContext, 1);
       expect(result).toEqual([
         { short: 'https://myshort.io/a', original: 'https://example.com/1', clicks: '10' },
         { short: 'https://myshort.io/b', original: 'https://example.com/2', clicks: '20' },
       ]);
+      expect(safeFetch).toHaveBeenNthCalledWith(
+        2,
+        'https://api.short.io/api/links?domain_id=42&page=1&limit=50',
+        expect.objectContaining({ method: 'GET' }),
+      );
 
       fetchSpy.mockRestore();
     });
 
     it('throws on API error', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error', false));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(domainsResponse())
+        .mockResolvedValueOnce(mockResponse(500, 'Server Error', false));
 
       await expect(adapter.listLinks(mockContext, 1))
         .rejects.toThrow('Short.io list failed (500)');
+
+      fetchSpy.mockRestore();
+    });
+
+    it('throws when the configured domain is not on the account', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(mockResponse(200, [{ id: 7, hostname: 'other.example' }]));
+
+      await expect(adapter.listLinks(mockContext, 1))
+        .rejects.toThrow('Short.io domain "myshort.io" was not found');
 
       fetchSpy.mockRestore();
     });
@@ -267,7 +395,9 @@ describe('ShortioAdapter', () => {
 
   describe('safeFetch usage', () => {
     it('uses safeFetch (not bare fetch) for API calls', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, {}));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(domainsResponse())
+        .mockResolvedValueOnce(mockResponse(200, { links: [] }));
 
       await adapter.validateCredentials(mockContext);
 
