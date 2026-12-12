@@ -4371,6 +4371,8 @@
   "schedule_fetch_failed": "Error al cargar el calendario",
   "usage_fetch_failed": "Error al cargar el uso",
   "ai_usage_fetch_failed": "Error al cargar el uso de IA",
+  "usage_load_failed_title": "No se pudieron cargar los datos de uso",
+  "usage_load_failed_description": "No pudimos cargar los datos de uso. Comprueba tu conexión e inténtalo de nuevo.",
   "dashboard_date_format": "dddd, D [de] MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

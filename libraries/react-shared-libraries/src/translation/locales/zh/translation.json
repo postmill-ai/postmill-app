@@ -4368,6 +4368,8 @@
   "schedule_fetch_failed": "加载日程失败",
   "usage_fetch_failed": "加载使用情况失败",
   "ai_usage_fetch_failed": "加载 AI 使用情况失败",
+  "usage_load_failed_title": "无法加载用量数据",
+  "usage_load_failed_description": "我们无法加载用量数据。请检查网络连接后重试。",
   "dashboard_date_format": "M月D日 dddd",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

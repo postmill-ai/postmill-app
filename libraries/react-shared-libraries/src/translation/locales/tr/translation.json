@@ -4368,6 +4368,8 @@
   "schedule_fetch_failed": "Program yüklenemedi",
   "usage_fetch_failed": "Kullanım yüklenemedi",
   "ai_usage_fetch_failed": "AI kullanımı yüklenemedi",
+  "usage_load_failed_title": "Kullanım verileri yüklenemedi",
+  "usage_load_failed_description": "Kullanım verilerini yükleyemedik. Bağlantınızı kontrol edip tekrar deneyin.",
   "dashboard_date_format": "D MMMM dddd",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

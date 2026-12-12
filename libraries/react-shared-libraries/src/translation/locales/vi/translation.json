@@ -4368,6 +4368,8 @@
   "schedule_fetch_failed": "Không tải được lịch trình",
   "usage_fetch_failed": "Không tải được mức sử dụng",
   "ai_usage_fetch_failed": "Không tải được mức sử dụng AI",
+  "usage_load_failed_title": "Không thể tải dữ liệu sử dụng",
+  "usage_load_failed_description": "Chúng tôi không thể tải dữ liệu sử dụng. Hãy kiểm tra kết nối và thử lại.",
   "dashboard_date_format": "dddd, [ngày] D MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
