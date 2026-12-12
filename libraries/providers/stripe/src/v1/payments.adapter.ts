@@ -342,7 +342,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const prices = await this.stripe.prices.list({ active: true, product: product.id });
     return (
       prices.data.find(
-        (p) => p?.recurring?.interval?.toLowerCase() === interval && p?.unit_amount === unitAmount,
+        (p) =>
+          p?.recurring?.interval?.toLowerCase() === interval &&
+          p?.unit_amount === unitAmount &&
+          p?.currency?.toLowerCase() === plan.currency.toLowerCase(),
       ) ||
       (await this.stripe.prices.create({
         active: true,
@@ -361,7 +364,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const prices = await this.stripe.prices.list({ active: true, product: product.id });
     return (
       prices.data.find(
-        (p) => p.recurring?.interval === 'month' && p.unit_amount === addon.unitAmountCents,
+        (p) =>
+          p.recurring?.interval?.toLowerCase() === 'month' &&
+          p.unit_amount === addon.unitAmountCents &&
+          p.currency?.toLowerCase() === addon.currency.toLowerCase(),
       ) ||
       (await this.stripe.prices.create({
         active: true,
