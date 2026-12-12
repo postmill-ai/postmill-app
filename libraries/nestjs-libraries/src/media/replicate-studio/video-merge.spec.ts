@@ -6,9 +6,38 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 const mockExecFile = vi.fn();
-vi.mock('child_process', () => ({
-  execFile: (...args: any[]) => mockExecFile(...args),
-}));
+let mockExecFileChild: { kill: (signal?: NodeJS.Signals) => boolean } | undefined;
+vi.mock('child_process', () => {
+  const execFile: any = (...args: any[]) => mockExecFile(...args);
+  // Mirror Node's execFile promisification: the returned promise carries the
+  // spawned `child`, which the deadline helper needs in order to SIGKILL it.
+  execFile[Symbol.for('nodejs.util.promisify.custom')] = (
+    file: string,
+    args: string[],
+    options?: { signal?: AbortSignal },
+  ) => {
+    let resolvePromise: (value: unknown) => void = () => {};
+    let rejectPromise: (reason?: unknown) => void = () => {};
+    const pending: any = new Promise((resolve, reject) => {
+      resolvePromise = resolve;
+      rejectPromise = reject;
+    });
+    if (mockExecFileChild) pending.child = mockExecFileChild;
+    const onAbort = () => rejectPromise(options?.signal?.reason ?? new Error('aborted'));
+    if (options?.signal?.aborted) {
+      onAbort();
+    } else {
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+    }
+    mockExecFile(file, args, options, (err: Error | null, stdout: unknown) => {
+      options?.signal?.removeEventListener('abort', onAbort);
+      if (err) rejectPromise(err);
+      else resolvePromise(stdout);
+    });
+    return pending;
+  };
+  return { execFile };
+});
 
 const mockWriteFile = vi.fn();
 const mockReadFile = vi.fn();
@@ -101,6 +130,7 @@ describe('mergeClips', () => {
     mockUnlink.mockResolvedValue(undefined);
     mockRm.mockResolvedValue(undefined);
     mockMkdtemp.mockResolvedValue(WORK_DIR);
+    mockExecFileChild = undefined;
   });
 
   it('uses -c copy for a single clip', async () => {
@@ -355,6 +385,7 @@ describe('mergeLocalFiles deadline cancellation', () => {
     mockSafeFetch.mockReset();
     mockWriteFile.mockResolvedValue(undefined);
     mockReadFile.mockResolvedValue(Buffer.from('clip'));
+    mockExecFileChild = undefined;
   });
 
   it('forwards the render deadline signal to every ffmpeg/ffprobe child', async () => {
@@ -391,5 +422,27 @@ describe('mergeLocalFiles deadline cancellation', () => {
       ),
     ).rejects.toThrow('render deadline');
     expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+  it('SIGKILLs an in-flight child when the deadline fires', async () => {
+    const kill = vi.fn().mockReturnValue(true);
+    mockExecFileChild = { kill };
+    // Leave the child running until the abort listener rejects it.
+    mockExecFile.mockImplementation(() => undefined);
+
+    const controller = new AbortController();
+    const merge = mergeLocalFiles(
+      [{ path: clipPath(0) }],
+      [],
+      WORK_DIR,
+      `${WORK_DIR}/output.mp4`,
+      controller.signal,
+    );
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledTimes(1));
+
+    controller.abort(new Error('render deadline'));
+
+    await expect(merge).rejects.toThrow('render deadline');
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
   });
 });
