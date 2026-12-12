@@ -315,6 +315,17 @@ export class S3StorageBase implements StorageCapability {
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
+    // Storj's S3 gateway only serves signed requests; public reads go through
+    // Linksharing or a custom domain. The endpoint-derived URL is therefore not
+    // publicly readable, so reject new configs without a Public URL. Existing
+    // rows keep reading/deleting (do not throw from the constructor).
+    if (this.type === 'STORJ' && !this.publicUrl) {
+      return {
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      };
+    }
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
       return { ok: true };
@@ -629,6 +640,16 @@ export class PlatformS3StorageBase extends S3StorageBase {
       const candidates = [
         this.publicUrl,
         this.legacyPublicUrl,
+        this.publicUrl
+          ? undefined
+          : resolveS3PublicBaseUrl({
+              type: this.type,
+              region: this.region,
+              bucket: this.bucket,
+              endpoint: this.endpoint,
+            }),
+        // Rows persisted before this change may still carry the virtual-hosted
+        // amazonaws.com reference even when a custom endpoint is configured.
         this.publicUrl
           ? undefined
           : `https://${this.bucket}.s3.${this.region}.amazonaws.com`,

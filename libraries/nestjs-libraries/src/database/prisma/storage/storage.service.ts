@@ -845,7 +845,17 @@ export class StorageService {
         prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
         continue;
       }
-      if (config.type === StorageProviderType.LOCAL) continue;
+      if (
+        config.type === StorageProviderType.LOCAL ||
+        // R2/MediaLocker have no derivable public base: without a Public URL
+        // their getFileUrl returns a relative path (R2) or an async presigned
+        // GET (MediaLocker). Legacy rows may still lack one, so never invoke
+        // it here — their persisted prefixes remain publicUrl-only.
+        config.type === StorageProviderType.CLOUDFLARE_R2 ||
+        config.type === StorageProviderType.MEDIALOCKER
+      ) {
+        continue;
+      }
       // No Public URL/CDN configured: ask the resolved adapter for the base it
       // actually persists. This keeps the accepted prefix in lockstep with
       // getFileUrl (custom endpoints use path-style `<endpoint>/<bucket>`, only

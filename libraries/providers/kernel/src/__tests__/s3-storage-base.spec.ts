@@ -216,6 +216,47 @@ describe('S3StorageBase', () => {
       expect(result.ok).toBe(false);
       expect(result.error).toContain('Access Denied');
     });
+
+    it('rejects a Storj config without a Public URL before making a request', async () => {
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        undefined,
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result).toEqual({
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      });
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts a Storj config with a Public URL', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        'https://link.storjshare.io/s/public-bucket',
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result.ok).toBe(true);
+      expect(s3ClientMock.send.mock.calls[0][0].config.Bucket).toBe('bucket');
+    });
   });
 
   describe('getFileUrl', () => {
@@ -523,6 +564,47 @@ describe('S3StorageBase', () => {
       expect(adapter.getFileUrl('org-1/2026/11/07/image.png')).toBe(
         'https://fsn1.your-objectstorage.com/postmill/org-1/2026/11/07/image.png',
       );
+    });
+
+    it('round-trips the endpoint-derived URL it returns', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      const url = adapter.getFileUrl('org-1/2026/12/12/x.png');
+
+      expect(url).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/12/12/x.png',
+      );
+      expect((adapter as any).objectKey(url)).toBe('org-1/2026/12/12/x.png');
+    });
+
+    it('still resolves a persisted virtual-hosted Amazon URL with a custom endpoint', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(
+        (adapter as any).objectKey(
+          'https://postmill.s3.fsn1.amazonaws.com/org-1/a.png',
+        ),
+      ).toBe('org-1/a.png');
     });
 
     it('reads migrated objects through their legacy app URL', async () => {
