@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createHash } from 'crypto';
 import { RagService } from './rag.service';
 import { EventEmitter } from 'events';
 
@@ -999,7 +1000,11 @@ describe('RagService', () => {
 
       // Failed job is removed from processing and parked in the delayed set with
       // an incremented attempt counter, not pushed straight back onto the queue.
-      expect(ioRedis.lrem).toHaveBeenCalledWith(PROCESSING_KEY, 1, expect.any(String));
+      expect(ioRedis.lrem).toHaveBeenCalledWith(
+        (service as any)._PROCESSING_KEY,
+        1,
+        expect.any(String),
+      );
       expect(ioRedis.zadd).toHaveBeenCalledWith(
         DELAYED_KEY,
         expect.any(Number),
@@ -1199,7 +1204,11 @@ describe('RagService', () => {
       expect(redisListFor(processingKeyA)).toEqual([job]);
       expect(redisListFor(processingKeyB) ?? []).toEqual([]);
       expect(redisList).toEqual([]);
-      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+      // The pop only marks the item in flight; the job reaches the store write a
+      // few awaits later, so wait for it instead of racing the worker.
+      await vi.waitFor(() =>
+        expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1),
+      );
 
       release();
       await replicaA.onModuleDestroy();
@@ -1934,7 +1943,11 @@ describe('RagService', () => {
         expect.stringContaining('"attempts":5'),
       );
       expect(redisDeadLetters.size).toBe(1);
-      expect(ioRedis.lrem).toHaveBeenCalledWith(PROCESSING_KEY, 1, item);
+      expect(ioRedis.lrem).toHaveBeenCalledWith(
+        (service as any)._PROCESSING_KEY,
+        1,
+        item,
+      );
     });
 
     it('promotes due delayed jobs back to the queue and leaves future ones parked', async () => {
@@ -1987,6 +2000,93 @@ describe('RagService', () => {
 
       await (service as any)._clearDeadLetter(job);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
+    });
+
+    it('keeps request-path reads off the worker connection that is blocked in BRPOPLPUSH', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      const service = createService();
+      const never = () => new Promise<never>(() => undefined);
+      (service as any)._workerRedis = {
+        get: never,
+        set: never,
+        del: never,
+        hvals: never,
+        hexists: never,
+      };
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'h1', 1n),
+      ).resolves.toBeUndefined();
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
+    });
+
+    it('never dead-letters a source-removal job', async () => {
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      let item = JSON.stringify({
+        kind: 'delete-source',
+        organizationId: 'org-1',
+        sourceType: 'knowledge',
+        sourceId: 'k1',
+        indexVersion: '2',
+      });
+      let job = JSON.parse(item);
+
+      for (let failure = 1; failure <= 8; failure++) {
+        await (service as any)._handleJobFailure(item, job, new Error('store offline'));
+        const call = vi.mocked(ioRedis.zadd).mock.calls.at(-1)!;
+        expect(call[0]).toBe(DELAYED_KEY);
+        item = call[2] as string;
+        job = JSON.parse(item);
+        expect(job.attempts).toBe(failure);
+      }
+
+      expect(ioRedis.zadd).toHaveBeenCalledTimes(8);
+      expect(job.attempts).toBe(8);
+      expect(ioRedis.hset).not.toHaveBeenCalled();
+      expect(redisDeadLetters.size).toBe(0);
+    });
+
+    it('retries a dead-lettered source when unchanged content is saved again', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const content = 'some content';
+      const contentHash = createHash('sha256').update(content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash });
+      const params = {
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content,
+      };
+
+      await service.indexContent(params);
+      expect(ioRedis.lpush).not.toHaveBeenCalledWith(QUEUE_KEY, expect.any(String));
+
+      await (service as any)._deadLetter(JSON.stringify(params), params, 5, new Error('store offline'));
+
+      await service.indexContent(params);
+      expect(ioRedis.lpush).toHaveBeenCalledWith(
+        QUEUE_KEY,
+        expect.stringContaining('"sourceId":"post-1"'),
+      );
+    });
+
+    it('clears a dead letter when the failed item is deleted', async () => {
+      const service = createService();
+      const job = {
+        organizationId: 'org-1',
+        sourceType: 'knowledge',
+        sourceId: 'k1',
+      };
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      expect(redisDeadLetters.size).toBe(1);
+
+      await service.deleteItem('org-1', 'knowledge', 'k1');
+
+      expect(redisDeadLetters.size).toBe(0);
     });
   });
 });

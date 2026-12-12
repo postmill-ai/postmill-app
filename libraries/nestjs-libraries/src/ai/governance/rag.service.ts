@@ -282,7 +282,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       sourceId,
     );
 
-    if (existing && existing.contentHash === contentHash) {
+    if (
+      existing &&
+      existing.contentHash === contentHash &&
+      !(await this._hasDeadLetter({
+        organizationId: params.organizationId,
+        sourceType: params.sourceType,
+        sourceId,
+        brandProfileId: params.brandProfileId,
+      }))
+    ) {
       this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
       return;
     }
@@ -467,7 +476,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
   private async _readEmbeddingCache(key: string): Promise<number[][] | null> {
     try {
-      const raw = await this._workerRedis.get(key);
+      // Read through the shared client: the worker's duplicate connection may be
+      // blocked in BRPOPLPUSH, and Redis runs nothing else for it until it
+      // unblocks. Request-path and backfill callers must not wait on that.
+      const raw = await ioRedis.get(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed) || parsed.length === 0) return null;
@@ -487,7 +499,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         this._logger.debug('Skipping RAG embedding cache write: payload too large');
         return;
       }
-      await this._workerRedis.set(key, payload, 'EX', RAG_EMBEDDING_CACHE_TTL_SEC);
+      await ioRedis.set(key, payload, 'EX', RAG_EMBEDDING_CACHE_TTL_SEC);
     } catch (err) {
       this._logger.debug(`RAG embedding cache write failed: ${(err as Error).message}`);
     }
@@ -495,7 +507,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
   private async _clearEmbeddingCache(key: string): Promise<void> {
     try {
-      await this._workerRedis.del(key);
+      await ioRedis.del(key);
     } catch (err) {
       this._logger.debug(`RAG embedding cache clear failed: ${(err as Error).message}`);
     }
@@ -1342,9 +1354,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // the processing copy back to the queue and the job simply runs twice.
     await this._workerRedis.zadd(this._DELAYED_KEY, Date.now() + delay, next);
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+    // Removal jobs retry until the store accepts the delete and never
+    // dead-letter, so they have no attempt cap to report.
+    const attemptLabel =
+      job.kind === 'delete-source'
+        ? `attempt ${attempt}`
+        : `attempt ${attempt}/${RAG_MAX_JOB_ATTEMPTS}`;
     this._logger.warn(
       `RAG worker will retry ${job.sourceType}:${job.sourceId} in ${delay}ms ` +
-        `(attempt ${attempt}/${RAG_MAX_JOB_ATTEMPTS}) after: ${err.message}`,
+        `(${attemptLabel}) after: ${err.message}`,
     );
   }
 
@@ -1385,6 +1403,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     err: Error,
   ): Promise<void> {
     const attempt = Number(job?.attempts ?? 0) + 1;
+    // A removal job must never be dropped: the local rows are already gone and
+    // the external store still holds the source's points (and their text
+    // payload), so dropping it keeps deleted content searchable. It costs no
+    // embeddings, so it retries at the capped backoff indefinitely.
+    if (job?.kind === 'delete-source') {
+      await this._scheduleRetry(item, job, attempt, err);
+      return;
+    }
     if (!job || attempt >= RAG_MAX_JOB_ATTEMPTS) {
       await this._deadLetter(item, job, attempt, err);
       return;
@@ -1400,6 +1426,28 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       await this._workerRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
     } catch (err) {
       this._logger.warn(`RAG worker could not clear the dead letter: ${(err as Error).message}`);
+    }
+  }
+
+  // A dead-lettered index job has already committed its content hash locally,
+  // so re-saving the same text would otherwise look unchanged and never retry.
+  // Read through the shared client: this runs on the request path, where the
+  // worker's duplicate connection may be blocked in BRPOPLPUSH.
+  private async _hasDeadLetter(job: {
+    kind?: string;
+    organizationId: string;
+    sourceType: string;
+    sourceId: string;
+    brandProfileId?: string;
+  }): Promise<boolean> {
+    if (!job.organizationId || !job.sourceType || !job.sourceId) return false;
+    try {
+      return (
+        (await ioRedis.hexists(this._DEAD_LETTER_KEY, this._deadLetterField(job))) === 1
+      );
+    } catch (err) {
+      this._logger.debug(`RAG dead-letter check failed: ${(err as Error).message}`);
+      return false;
     }
   }
 
@@ -1624,7 +1672,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     unassigned = false,
   ): Promise<RagDeadLetterEntry[]> {
     try {
-      const values = (await this._workerRedis.hvals(this._DEAD_LETTER_KEY)) as string[];
+      // Request path (`GET /rag/status`, `/rag/settings`, reindex tool): use the
+      // shared client, never the worker's duplicate that can be blocked in
+      // BRPOPLPUSH for up to 5 s per call.
+      const values = (await ioRedis.hvals(this._DEAD_LETTER_KEY)) as string[];
       return values
         .map((value) => {
           try {
@@ -1799,6 +1850,25 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       brandProfileId,
       unassigned,
     );
+
+    // The source is gone, so a dead-lettered index job for it can never succeed
+    // and its warning must not outlive the item. Best-effort: the warning is
+    // user-facing only and must not fail the delete.
+    try {
+      await ioRedis.hdel(
+        this._DEAD_LETTER_KEY,
+        this._deadLetterField({
+          organizationId,
+          sourceType,
+          sourceId: storedSourceId,
+          brandProfileId,
+        }),
+      );
+    } catch (err) {
+      this._logger.warn(
+        `[RAG] could not clear the dead letter for ${sourceType}:${storedSourceId}: ${(err as Error).message}`,
+      );
+    }
 
     // Remove the source's external points through the durable RAG queue. The job
     // retries until the store accepts the delete instead of being dropped after

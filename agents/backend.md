@@ -256,19 +256,20 @@ Invariants:
   A failed index job is parked in the `rag:index:delayed` sorted set with exponential backoff
   (5s, 10s, 20s, 40s) and promoted back once due; after five attempts it moves to the
   `rag:index:dead-letter` hash, which `GET /rag/status` surfaces as `failedJobs`/`failedSources`.
-  A successful retry clears that source's dead-letter entry, re-saving unchanged content retries a
-  dead-lettered source, and deleting the item clears its entry. Removal jobs never dead-letter: they
-  retry at the capped 5-minute backoff, so deleted text cannot stay searchable in an external store.
-  Computed embeddings are cached in Redis for an hour, so a retry after the vector store (not the
-  embedding provider) failed reuses the paid vectors instead of re-embedding. Recovery runs at boot
-  and every 60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists
-  of workers whose liveness key has expired, plus the pre-upgrade shared `rag:index:processing` list
-  at boot. A live replica's in-flight job is therefore never requeued, even during a rolling deploy
-  or scale-out. Shutdown stops taking new jobs, waits up to 15 s for the one in flight, and requeues
-  it if that wait times out before closing its Redis connection. Status reads, the embedding cache
-  and recovery use the shared `ioRedis` client; only the worker loop and its `BRPOPLPUSH` use the
-  duplicate connection. Requeues are safe because versions make stale index writes no-ops and deletes
-  only remove points at or below their captured version.
+  Removal jobs never dead-letter: they retry at the capped 5-minute backoff until the store accepts
+  the delete, because dropping one would leave deleted text searchable in the external store. A
+  successful retry clears that source's dead-letter entry, re-saving unchanged content retries a
+  dead-lettered source (the stored hash is committed before the failed store write), and deleting the
+  item clears its entry. Computed embeddings are cached in Redis for an hour, so a retry after the
+  vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
+  Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
+  worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
+  60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
+  whose liveness key has expired, plus the pre-upgrade shared `rag:index:processing` list at boot. A
+  live replica's in-flight job is therefore never requeued, even during a rolling deploy or
+  scale-out. Shutdown stops taking new jobs, waits up to 15 s for the one in flight, and requeues it
+  if that wait times out before closing its Redis connection. Requeues are safe because versions make
+  stale index writes no-ops and deletes only remove points at or below their captured version.
   Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
