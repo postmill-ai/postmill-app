@@ -35,6 +35,19 @@ describe('fireworks media adapter (synchronous image)', () => {
     expect(out.images).toEqual(['data:image/png;base64,iVBORimage']);
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ base64: ['iVBORimage'] }));
+    const adapter: any = fireworksMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'fw-key',
+        model: 'flux-1-schnell-fp8',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Fireworks does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key and unsupported operations', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = fireworksMediaModule.create(ctx as any);
