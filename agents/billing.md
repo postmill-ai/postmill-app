@@ -87,12 +87,14 @@ Per-section enforcement inside `check()`:
 immediate teardown; `getPackageOptions` treats a lapsed grace window (or a row more than a day
 past `cancelAt`) as no subscription (downgrade to `STARTER`) via `isSubscriptionLive`. Failed
 add-on invoices notify the billing contact without changing the organization's grace state or
-tier. Recovery clears the marker in `PaymentsService.applyEvent`. Public API credentials use the
-same liveness rule, so an unrevoked key/token cannot outlive the paid entitlement. The
-live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
-such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
-answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
-Adapters must never translate an outage into `null`.
+tier. Recovery clears the marker in `PaymentsService.applyEvent`. Public API v1 credentials
+(`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness rule, so an unrevoked
+key/token cannot outlive the paid entitlement there. The MCP routes check only the plan tier
+(`checkMcpAccess` in `start.mcp.ts`) and do not apply liveness yet (KAN-1353). The live-status
+guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no such
+subscription (skip), while a lookup/verification outage must reject so `handleWebhook` answers
+500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition. Adapters
+must never translate an outage into `null`.
 
 ## Super-admin scope
 
