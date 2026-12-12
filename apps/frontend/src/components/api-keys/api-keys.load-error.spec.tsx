@@ -21,6 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: mockDecisionOpen }),
+  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 
 import { ApiKeysSection } from './api-keys.component';
