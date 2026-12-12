@@ -130,7 +130,9 @@ created BEFORE send and then `markSent`/`markFailed`
 Inngest sees a terminal failure. Enqueue is gated on the complete delivery path — a
 configured adapter plus `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` and `USE_INNGEST=true` —
 so `EmailService.hasProvider()` is false (and `sendEmail()` returns `skipped`) when any
-piece is missing. `sendEmailSync` also no-ops if the sender env disappears before the
+piece is missing. When it is false, LOCAL signups are created activated and a pending
+LOCAL account is activated on its next successful password login. `sendEmailSync` also
+no-ops if the sender env disappears before the
 worker runs. Recipient addresses are never logged — only a truncated sha256
 (`_redactedId`, :174-176).
 
