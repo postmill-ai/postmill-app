@@ -366,6 +366,24 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     checkSpy.mockRestore();
   });
 
+  it('does not call live fallback when Mastodon snapshots resolved favourites and replies', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'favorites', value: 10 },
+      { postId: 'post-1', metric: 'replies', value: 2 },
+    ]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+    expect(checkSpy).not.toHaveBeenCalled();
+    checkSpy.mockRestore();
+  });
+
   it('skips live fallback for posts that have any snapshot metric (not fully missing)', async () => {
     analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
       { postId: 'post-1', metric: 'views', value: 100 },

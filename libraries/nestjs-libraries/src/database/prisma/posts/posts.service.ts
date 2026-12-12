@@ -391,7 +391,14 @@ export class PostsService {
     const residualPosts = qualifyingPosts.filter((p) => {
       const metrics = latestByPost[p.id];
       if (!metrics) return true;
-      return !('views' in metrics) && !('likes' in metrics) && !('comments' in metrics);
+      // Use the same canonical resolver as the snapshot pass so a post resolved
+      // from favorites/reactions/impressions/replies does not hit the provider.
+      const counters = pickPostCounters(metrics);
+      return (
+        counters.views === undefined &&
+        counters.likes === undefined &&
+        counters.comments === undefined
+      );
     });
 
     if (residualPosts.length > 0) {

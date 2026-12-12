@@ -302,6 +302,15 @@ export function isKnownMetric(metric: string): boolean {
   return metric in METRIC_REGISTRY;
 }
 
+// Providers that implement the Mastodon API surface and report post likes as
+// `Favourites` (normalized to the `favorites` canonical metric).
+export const MASTODON_FAMILY_PROVIDERS = [
+  'mastodon',
+  'gotosocial',
+  'akkoma',
+  'friendica',
+];
+
 // Canonical snapshot metrics that feed the denormalized Post counters. Kept in
 // one place so the sweep and the calendar/list enrichment read the same keys —
 // including `favorites`, which is how the Mastodon family reports likes.
