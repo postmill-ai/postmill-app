@@ -79,8 +79,10 @@ Cross-table data moves that need application code (JSON slice → columns, re-en
 not in `tools/db`. `BackfillService` runs at every boot; register a one-time step with
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
-throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
+throw on missing targets (`updateMany`, not `update`). A one-time step that only emits events uses
+`_runOneTimeSideEffect(label, fn)` instead: it uses the same `backfill:<label>` ledger key, runs
+outside a transaction, and writes the marker only after `fn` resolves. Precedents:
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
 operator-invoked one-shots that a runbook names.
 
 ## Rollback

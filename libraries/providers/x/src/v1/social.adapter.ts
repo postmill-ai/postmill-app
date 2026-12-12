@@ -702,7 +702,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     while (pages < maxPageDepth) {
       const tweets = await client.v2.userTimeline(id, {
-        'tweet.fields': ['id'],
+        'tweet.fields': ['id', 'created_at'],
         'user.fields': [],
         'poll.fields': [],
         'place.fields': [],
@@ -816,7 +816,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     }
 
     const until = dayjs().endOf('day');
-    const since = dayjs().subtract(date > 100 ? 100 : date, 'day');
+    // Start at the beginning of the oldest day. A current-time-of-day `since`
+    // would re-emit that day with only the tweets created after the sweep clock
+    // and permanently replace the full day with a partial count once it leaves
+    // the window.
+    const since = dayjs()
+      .subtract(date > 100 ? 100 : date, 'day')
+      .startOf('day');
 
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
@@ -840,61 +846,99 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       );
 
       if (tweets.length === 0) {
-        return [];
+        // Emit explicit zeroes for every channel flow metric on every day in
+        // the window. A re-backfill then overwrites the inflated rows written
+        // by older versions instead of leaving them in place.
+        return this.emptyAnalyticsWindow(since, until);
       }
 
       const data = await client.v2.tweets(
         tweets.map((p) => p.id),
         {
-          'tweet.fields': ['public_metrics'],
+          'tweet.fields': ['public_metrics', 'created_at'],
         }
       );
 
-      const metrics = data.data.reduce(
-        (all, current) => {
-          all.impression_count =
-            (all.impression_count || 0) +
-            +current.public_metrics.impression_count;
-          all.bookmark_count =
-            (all.bookmark_count || 0) + +current.public_metrics.bookmark_count;
-          all.like_count =
-            (all.like_count || 0) + +current.public_metrics.like_count;
-          all.quote_count =
-            (all.quote_count || 0) + +current.public_metrics.quote_count;
-          all.reply_count =
-            (all.reply_count || 0) + +current.public_metrics.reply_count;
-          all.retweet_count =
-            (all.retweet_count || 0) + +current.public_metrics.retweet_count;
-
-          return all;
-        },
-        {
-          impression_count: 0,
-          bookmark_count: 0,
-          like_count: 0,
-          quote_count: 0,
-          reply_count: 0,
-          retweet_count: 0,
-        }
+      // X public_metrics are lifetime totals per tweet, not a window total.
+      // Attribute each tweet's current lifetime values to the day it was
+      // published so a later sweep replaces that day instead of adding the
+      // same lifetime counters again at `until`.
+      const createdAtById = new Map(
+        tweets.map((tweet) => [tweet.id, tweet.created_at])
+      );
+      const counters = [
+        'impression_count',
+        'bookmark_count',
+        'like_count',
+        'quote_count',
+        'reply_count',
+        'retweet_count',
+      ] as const;
+      const dates = this.analyticsWindowDates(since, until);
+      const byDate = new Map<string, Record<string, number>>(
+        dates.map((date) => [
+          date,
+          Object.fromEntries(counters.map((key) => [key, 0])),
+        ])
       );
 
-      return Object.entries(metrics).map(([key, value]) => ({
+      for (const current of data.data || []) {
+        const createdAt = current.created_at || createdAtById.get(current.id);
+        if (!createdAt) continue;
+
+        const date = dayjs(createdAt).format('YYYY-MM-DD');
+        const totals =
+          byDate.get(date) ||
+          Object.fromEntries(counters.map((key) => [key, 0]));
+        for (const key of counters) {
+          totals[key] += +(current.public_metrics?.[key] || 0);
+        }
+        byDate.set(date, totals);
+      }
+
+      return counters.map((key) => ({
         label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
-        data: [
-          {
-            total: String(0),
-            date: since.format('YYYY-MM-DD'),
-          },
-          {
-            total: String(value),
-            date: until.format('YYYY-MM-DD'),
-          },
-        ],
+        data: dates.map((date) => ({
+          total: String(byDate.get(date)![key]),
+          date,
+        })),
       }));
     } catch (err) {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  private analyticsWindowDates(since: dayjs.Dayjs, until: dayjs.Dayjs): string[] {
+    const dates: string[] = [];
+    let cursor = since.startOf('day');
+    const end = until.startOf('day');
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      dates.push(cursor.format('YYYY-MM-DD'));
+      cursor = cursor.add(1, 'day');
+    }
+    return dates;
+  }
+
+  private emptyAnalyticsWindow(
+    since: dayjs.Dayjs,
+    until: dayjs.Dayjs
+  ): AnalyticsData[] {
+    const counters = [
+      'impression_count',
+      'bookmark_count',
+      'like_count',
+      'quote_count',
+      'reply_count',
+      'retweet_count',
+    ] as const;
+    return counters.map((key) => ({
+      label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
+      data: this.analyticsWindowDates(since, until).map((date) => ({
+        total: '0',
+        date,
+      })),
+    }));
   }
 
   async postAnalytics(
