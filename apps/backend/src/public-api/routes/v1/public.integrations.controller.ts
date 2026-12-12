@@ -44,7 +44,6 @@ import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { ProviderNotConfiguredError } from '@postmill-ai/nestjs-libraries/integrations/provider-not-configured.error';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
 const PUBLIC_POSTS_MAX_LIMIT = 100;
@@ -423,11 +422,6 @@ export class PublicIntegrationsController {
 
       return { url };
     } catch (err) {
-      // Keep the typed provider-configuration mapping (409 via the global
-      // filter) even if a provider raises it while generating the auth URL.
-      if (err instanceof ProviderNotConfiguredError) {
-        throw err;
-      }
       throw new HttpException({ msg: 'Failed to generate auth URL' }, 500);
     }
   }
