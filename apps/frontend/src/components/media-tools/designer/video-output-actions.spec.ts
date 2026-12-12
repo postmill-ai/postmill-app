@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { commitCaptionClips, freezeFrameAt } from './video-output-actions';
 import {
@@ -45,7 +46,7 @@ describe('video output actions', () => {
       startMs: 1500, endMs: 3500, speed: 0, trimInMs: 1750,
       x: 10, y: 20, width: 640, height: 360,
     });
-    expect(output.tracks[0].clips[2]).toMatchObject({ startMs: 3500, endMs: 4000, trimInMs: 3750 });
+    expect(output.tracks[0].clips[2]).toMatchObject({ startMs: 3500, endMs: 6000, trimInMs: 1750 });
     expect(store.getState().history).toHaveLength(historyLength + 1);
 
     store.getState().undo();
@@ -151,16 +152,16 @@ describe('video output actions', () => {
 
     const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
     expect(first.keyframes?.map((frame) => frame.tMs)).toEqual([0, 1500]);
-    expect(resumed.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500]);
+    expect(resumed.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500, 2500]);
     expect(first.keyframes?.[1].props).toMatchObject({ x: 150, opacity: 0.75 });
-    expect(resumed.keyframes?.[0].props).toMatchObject({ x: 350, opacity: 0.625 });
+    expect(resumed.keyframes?.[0].props).toMatchObject({ x: 150, opacity: 0.75 });
     expect(first.motionPath?.points.map((point) => point.tMs)).toEqual([0, 1500]);
     expect(resumed.motionPath).toMatchObject({
-      timeOffsetMs: 3500,
-      startDx: 87.5,
-      startDy: 175,
+      timeOffsetMs: 1500,
+      startDx: 37.5,
+      startDy: 75,
     });
-    expect(resumed.motionPath?.points.map((point) => point.tMs)).toEqual([3500, 4000]);
+    expect(resumed.motionPath?.points.map((point) => point.tMs)).toEqual([1500, 4000]);
     expect(first).toMatchObject({ fadeInMs: 300, transitionIn: { type: 'fade' } });
     expect(first.fadeOutMs).toBeUndefined();
     expect(first.transitionOut).toBeUndefined();
@@ -176,9 +177,9 @@ describe('video output actions', () => {
       expect(actual.x).toBeCloseTo(expected.x);
       expect(actual.opacity).toBeCloseTo(expected.opacity);
     }
-    for (const timeMs of [3500, 3750, 4000]) {
+    for (const timeMs of [1500, 2000, 3000, 4000]) {
       const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 1500);
       expect(actual.x).toBeCloseTo(expected.x);
       expect(actual.opacity).toBeCloseTo(expected.opacity);
     }
@@ -227,16 +228,16 @@ describe('video output actions', () => {
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
       expect(actual.width).toBeCloseTo(expected.width, 6);
     }
-    for (const timeMs of [2400, 2500, 3000, 3500, 3900]) {
+    for (const timeMs of [400, 500, 1000, 1500, 1900, 3000, 3900]) {
       const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2400);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 400);
       expect(actual.x).toBeCloseTo(expected.x, 6);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
       expect(actual.width).toBeCloseTo(expected.width, 6);
     }
   });
 
-  it('does not re-stretch an eased entrance across the freeze cut', () => {
+  it('continues a running entrance from the cut instead of replaying it on the resumed half', () => {
     const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
     const original: VideoClip = {
       id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
@@ -257,15 +258,17 @@ describe('video output actions', () => {
       const actual = interpolateClipWithMotionPath(first, timeMs);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
-    // The entrance finished long before the hold ended, so it must not replay.
-    expect(resumed.keyframes).toBeUndefined();
-    expect(interpolateClipWithMotionPath(resumed, 0).opacity).toBeCloseTo(
-      interpolateClipWithMotionPath(original, 2200).opacity,
-      6
-    );
+    // The resumed half starts at the cut and continues the entrance in phase;
+    // it must not replay from zero or stretch across the hold.
+    expect(resumed.keyframes?.length).toBeGreaterThan(0);
+    for (const timeMs of [200, 250, 300, 350, 400, 1000, 4000]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 200);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
   });
 
-  it('splits an entrance that is still running at the resume point', () => {
+  it('continues an entrance that is still running at the cut', () => {
     const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
     const original: VideoClip = {
       id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
@@ -282,9 +285,9 @@ describe('video output actions', () => {
 
     const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
     expect(resumed.keyframes?.length).toBeGreaterThan(0);
-    for (const timeMs of [2500, 2750, 3000, 3500]) {
+    for (const timeMs of [500, 750, 1000, 1500, 3000, 4000]) {
       const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2500);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 500);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
   });
@@ -307,9 +310,9 @@ describe('video output actions', () => {
     expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
 
     const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
-    for (let timeMs = 2500; timeMs <= 4000; timeMs += 50) {
+    for (let timeMs = 500; timeMs <= 4000; timeMs += 50) {
       const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2500);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 500);
       expect(actual.width).toBeCloseTo(expected.width, 6);
       expect(actual.height).toBeCloseTo(expected.height, 6);
     }
@@ -339,9 +342,9 @@ describe('video output actions', () => {
       const actual = interpolateClipWithMotionPath(entranceFirst, timeMs);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
-    for (let timeMs = 3000; timeMs <= 4000; timeMs += 50) {
+    for (let timeMs = 1000; timeMs <= 4000; timeMs += 50) {
       const expected = interpolateClipWithMotionPath(entranceClip, timeMs);
-      const actual = interpolateClipWithMotionPath(entranceResumed, timeMs - 3000);
+      const actual = interpolateClipWithMotionPath(entranceResumed, timeMs - 1000);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
 
@@ -360,9 +363,9 @@ describe('video output actions', () => {
       const actual = interpolateClipWithMotionPath(exitFirst, timeMs);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
-    for (let timeMs = 3000; timeMs <= 4000; timeMs += 50) {
+    for (let timeMs = 1000; timeMs <= 4000; timeMs += 50) {
       const expected = interpolateClipWithMotionPath(exitClip, timeMs);
-      const actual = interpolateClipWithMotionPath(exitResumed, timeMs - 3000);
+      const actual = interpolateClipWithMotionPath(exitResumed, timeMs - 1000);
       expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
     }
   });
@@ -390,14 +393,14 @@ describe('video output actions', () => {
       const actual = interpolateClipWithMotionPath(first, timeMs);
       expect(actual.x).toBeCloseTo(expected.x, 6);
     }
-    for (const timeMs of [3500, 3750, 4000]) {
+    for (const timeMs of [1500, 1750, 2000, 3000, 4000]) {
       const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 1500);
       expect(actual.x).toBeCloseTo(expected.x, 6);
     }
   });
 
-  it('keeps the outgoing fade and transition on a hold that consumes the tail', () => {
+  it('moves the outgoing fade and transition to the resumed half', () => {
     const { store, trackId } = videoStore({
       fadeOutMs: 400,
       transitionOut: { type: 'dissolve', durationMs: 400 },
@@ -412,23 +415,26 @@ describe('video output actions', () => {
     expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
 
     const output = store.getState().doc.outputs[0] as VideoOutput;
-    const [first, hold] = output.tracks[0].clips;
+    const [first, hold, resumed, next] = output.tracks[0].clips;
     expect(first.fadeOutMs).toBeUndefined();
     expect(first.transitionOut).toBeUndefined();
-    expect(hold).toMatchObject({
-      startMs: 3000,
-      endMs: 4000,
-      speed: 0,
+    expect(hold).toMatchObject({ startMs: 3000, endMs: 5000, speed: 0 });
+    expect(hold.fadeOutMs).toBeUndefined();
+    expect(hold.transitionOut).toBeUndefined();
+    expect(resumed).toMatchObject({
+      startMs: 5000,
+      endMs: 6000,
       fadeOutMs: 400,
       transitionOut: { type: 'dissolve', durationMs: 400 },
     });
+    expect(next).toMatchObject({ startMs: 6000, endMs: 7000 });
     expect(findTransitionWindows(output.tracks[0]).map((window) => [
       window.startMs,
       window.endMs,
-    ])).toEqual([[3600, 4000]]);
+    ])).toEqual([[5600, 6000]]);
   });
 
-  it('splits the resumed curve at the resume point instead of the initial cut', () => {
+  it('resumes with the curve split at the cut', () => {
     const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 1000, speed: 3 }];
     const original = { startMs: 0, endMs: 4000, trimInMs: 250, speedCurve };
     const { store, trackId } = videoStore({ speedCurve });
@@ -439,13 +445,17 @@ describe('video output actions', () => {
     const second = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
     expect(second).toMatchObject({
       startMs: 3500,
-      endMs: 4000,
-      trimInMs: sourceTimeForClipTime(original, 3500),
-      speedCurve: splitSpeedCurveForClip(original, 3500)!.second.speedCurve,
+      endMs: 6000,
+      trimInMs: sourceTimeForClipTime(original, 1500),
+      speedCurve: splitSpeedCurveForClip(original, 1500)!.second.speedCurve,
     });
+    expect(sourceTimeForClipTime(second, 2500)).toBeCloseTo(
+      sourceTimeForClipTime(original, 4000),
+      6
+    );
   });
 
-  it('resumes a reversed ramp at the source the original shows at the resume point', () => {
+  it('resumes a reversed ramp at the source the original shows at the cut', () => {
     const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 1000, speed: 3 }];
     const original = { startMs: 0, endMs: 4000, trimInMs: 250, speedCurve, reverse: true };
     const { store, trackId } = videoStore({ speedCurve, reverse: true });
@@ -454,23 +464,91 @@ describe('video output actions', () => {
     expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
 
     const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
-    expect(sourceTimeForClipTime(resumed, 0)).toBeCloseTo(sourceTimeForClipTime(original, 3500));
+    expect(sourceTimeForClipTime(resumed, 0)).toBeCloseTo(sourceTimeForClipTime(original, 1500));
+    expect(sourceTimeForClipTime(resumed, 2500)).toBeCloseTo(
+      sourceTimeForClipTime(original, 4000)
+    );
   });
 
-  it('consumes the remaining tail without creating an invalid resumed segment', () => {
+  it('inserts the hold near the end and keeps the remaining tail', () => {
     const { store, trackId } = videoStore();
-    const durationMs = (store.getState().doc.outputs[0] as VideoOutput).durationMs;
+    store.getState().setVideoDuration(0, 4000);
     store.getState().setPlayhead(3900);
 
     expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
 
     const output = store.getState().doc.outputs[0] as VideoOutput;
-    expect(output.durationMs).toBe(durationMs);
-    expect(output.tracks[0].clips).toHaveLength(2);
+    expect(output.durationMs).toBe(6000);
+    expect(output.tracks[0].clips).toHaveLength(3);
     expect(output.tracks[0].clips[0]).toMatchObject({ startMs: 0, endMs: 3900 });
     expect(output.tracks[0].clips[1]).toMatchObject({
-      startMs: 3900, endMs: 4000, speed: 0, trimInMs: 4150,
+      startMs: 3900, endMs: 5900, speed: 0, trimInMs: 4150,
     });
+    expect(output.tracks[0].clips[2]).toMatchObject({
+      startMs: 5900, endMs: 6000, trimInMs: 4150,
+    });
+  });
+
+  it('grows the output duration when the hold pushes past the current end', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setVideoDuration(0, 4000);
+    store.getState().setPlayhead(3000);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    expect(output.durationMs).toBe(6000);
+    expect(output.tracks[0].clips[2]).toMatchObject({ startMs: 5000, endMs: 6000 });
+  });
+
+  it('inserts the hold at the ticket cuts without inverting or truncating the resumed half', () => {
+    for (const cut of [1000, 3000]) {
+      const { store, trackId } = videoStore();
+      store.getState().setVideoDuration(0, 4000);
+      store.getState().setPlayhead(cut);
+      const original = { startMs: 0, endMs: 4000, trimInMs: 250 };
+
+      expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+      const output = store.getState().doc.outputs[0] as VideoOutput;
+      const [first, hold, resumed] = output.tracks[0].clips;
+      // The ticket's repro: [0,4000] cut at 3000 or 1000 must not produce an
+      // inverted resumed interval or drop the source between the cut and the end.
+      expect(first).toMatchObject({ startMs: 0, endMs: cut });
+      expect(hold).toMatchObject({
+        startMs: cut, endMs: cut + 2000, speed: 0, trimInMs: 250 + cut,
+      });
+      expect(resumed).toMatchObject({
+        startMs: cut + 2000, endMs: 6000, trimInMs: 250 + cut,
+      });
+      expect(resumed.endMs - resumed.startMs).toBe(4000 - cut);
+      expect(sourceTimeForClipTime(resumed, 0)).toBeCloseTo(
+        sourceTimeForClipTime(original, cut),
+        6
+      );
+      expect(sourceTimeForClipTime(resumed, resumed.endMs - resumed.startMs)).toBeCloseTo(
+        sourceTimeForClipTime(original, 4000),
+        6
+      );
+    }
+  });
+
+  it('refuses a hold that would overflow the composition cap without editing the document', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setVideoDuration(0, MAX_VIDEO_DURATION_MS);
+    store.getState().addClip(0, trackId, {
+      id: 'tail',
+      startMs: MAX_VIDEO_DURATION_MS - 1000,
+      endMs: MAX_VIDEO_DURATION_MS,
+      src: 'https://example.com/tail.mp4',
+    });
+    store.getState().setPlayhead(MAX_VIDEO_DURATION_MS - 500);
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(freezeFrameAt(store, 0, trackId, 'tail')).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
   });
 
   it('rejects Freeze Frame on a frozen output without history changes', () => {
@@ -485,20 +563,21 @@ describe('video output actions', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
-  it('holds a sped-up clip on the cut frame and resumes at the cut plus the hold', () => {
+  it('holds a sped-up clip on the cut frame and resumes at the cut source', () => {
     const { store, trackId } = videoStore({ endMs: 10000, trimInMs: 0, speed: 2 });
 
     const clips = freezeAt(store, trackId, 3000);
 
-    // 3 s into a 2× clip is source 6 s, not 3 s. The resumed half continues at
-    // the source for the cut plus the hold (5 s → source 10 s).
+    // 3 s into a 2× clip is source 6 s, not 3 s. The resumed half continues
+    // from that cut source and keeps the whole remaining source window.
     expect(clips[0]).toMatchObject({ startMs: 0, endMs: 3000, trimInMs: 0 });
     expect(clips[1]).toMatchObject({ startMs: 3000, endMs: 5000, speed: 0, trimInMs: 6000 });
-    expect(clips[2]).toMatchObject({ startMs: 5000, endMs: 10000, trimInMs: 10000, speed: 2 });
-    expect(sourceTimeForClipTime(clips[2], 0)).toBe(10000);
+    expect(clips[2]).toMatchObject({ startMs: 5000, endMs: 12000, trimInMs: 6000, speed: 2 });
+    expect(sourceTimeForClipTime(clips[2], 0)).toBe(6000);
+    expect(sourceTimeForClipTime(clips[2], 7000)).toBe(20000);
   });
 
-  it('holds a reversed clip on the cut frame and resumes the head of its source window', () => {
+  it('holds a reversed clip on the cut frame and resumes its remaining source window', () => {
     const original = { startMs: 0, endMs: 10000, trimInMs: 0, speed: 2, reverse: true };
     const { store, trackId } = videoStore({
       endMs: 10000, trimInMs: 0, speed: 2, reverse: true,
@@ -513,13 +592,15 @@ describe('video output actions', () => {
     expect(sourceTimeForClipTime(first, 0)).toBe(sourceTimeForClipTime(original, 0));
     expect(hold).toMatchObject({ startMs: 3000, endMs: 5000, speed: 0, trimInMs: held });
     // A reversed resumed half keeps the original trim-in and plays the head of
-    // the source window, so it picks up at the source for the cut plus the hold.
+    // the source window, so it picks up at the cut source and ends at the
+    // original clip's end source.
     expect(resumed.trimInMs).toBe(0);
-    expect(sourceTimeForClipTime(resumed, 0)).toBe(sourceTimeForClipTime(original, 5000));
-    expect(sourceTimeForClipTime(resumed, 5000)).toBe(sourceTimeForClipTime(original, 10000));
+    expect(resumed.endMs).toBe(12000);
+    expect(sourceTimeForClipTime(resumed, 0)).toBe(sourceTimeForClipTime(original, 3000));
+    expect(sourceTimeForClipTime(resumed, 7000)).toBe(sourceTimeForClipTime(original, 10000));
   });
 
-  it('holds a forward ramp on its integrated cut source and resumes at cut plus hold', () => {
+  it('holds a forward ramp on its integrated cut source and resumes at the cut', () => {
     const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }];
     const original = { startMs: 0, endMs: 10000, trimInMs: 200, speedCurve };
     const { store, trackId } = videoStore({ endMs: 10000, trimInMs: 200, speedCurve });
@@ -531,13 +612,15 @@ describe('video output actions', () => {
     expect(held).toBeCloseTo(200 + 5250, 6);
     expect(clips[1].trimInMs).toBeCloseTo(held, 6);
     expect(sourceTimeForClipTime(clips[0], 3000)).toBeCloseTo(held, 6);
-    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(
-      sourceTimeForClipTime(original, 5000),
+    expect(clips[2].endMs).toBe(12000);
+    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[2], 7000)).toBeCloseTo(
+      sourceTimeForClipTime(original, 10000),
       6
     );
   });
 
-  it('holds a reversed ramp on its integrated cut source and resumes at cut plus hold', () => {
+  it('holds a reversed ramp on its integrated cut source and resumes at the cut', () => {
     const speedCurve = [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }];
     const original = {
       startMs: 0, endMs: 10000, trimInMs: 200, speedCurve, reverse: true,
@@ -551,8 +634,10 @@ describe('video output actions', () => {
     const held = sourceTimeForClipTime(original, 3000);
     expect(clips[1].trimInMs).toBeCloseTo(held, 6);
     expect(sourceTimeForClipTime(clips[0], 3000)).toBeCloseTo(held, 6);
-    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(
-      sourceTimeForClipTime(original, 5000),
+    expect(clips[2].endMs).toBe(12000);
+    expect(sourceTimeForClipTime(clips[2], 0)).toBeCloseTo(held, 6);
+    expect(sourceTimeForClipTime(clips[2], 7000)).toBeCloseTo(
+      sourceTimeForClipTime(original, 10000),
       6
     );
   });
