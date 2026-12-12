@@ -32,6 +32,10 @@ const toOrgAiBudget = (row: {
 
 const roundUsd = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
+/** Lower is preferred when several versions of one provider exist. */
+const configPreference = (config: any) =>
+  (config.isActive ? 0 : 2) + (config.enabled === true ? 0 : 1);
+
 const reconcileUsdCents = (values: number[], total: number) => {
   if (!values.length) return [];
 
@@ -345,16 +349,46 @@ export class AiSettingsService {
       providerDayMap.set(row.provider, current);
     }
 
-    const activeConfigs = (providerConfigs ?? []).filter((config: any) => config.isActive);
-    const activeProviders = new Set(activeConfigs.map((config: any) => config.identifier));
+    // One row per provider identifier. Multiple versions can share an identifier;
+    // prefer the row budgeting resolves: active first, then enabled.
+    const configByIdentifier = new Map<string, any>();
+    for (const config of providerConfigs ?? []) {
+      const existing = configByIdentifier.get(config.identifier);
+      if (!existing || configPreference(config) < configPreference(existing)) {
+        configByIdentifier.set(config.identifier, config);
+      }
+    }
+
+    const providersWithSpend = new Set([
+      ...providerMonthMap.keys(),
+      ...providerDayMap.keys(),
+    ]);
+    // An active provider is shown unless it was switched off. Non-active
+    // providers only get their own row when they are enabled and have a cap or
+    // spend — otherwise they are disabled/removed and belong in the
+    // `__other__` bucket. A switched-off Primary keeps `isActive` so that
+    // re-enabling restores it, but it no longer serves calls.
+    const usageConfigs = Array.from(configByIdentifier.values()).filter((config: any) => {
+      if (config.isActive) return config.enabled !== false;
+      const hasCap =
+        config.budgetMonthlyCap != null || config.budgetDailyCap != null;
+      return (
+        config.enabled === true &&
+        (hasCap || providersWithSpend.has(config.identifier))
+      );
+    });
+
+    const listedProviders = new Set(
+      usageConfigs.map((config: any) => config.identifier),
+    );
     const removedMonthly = Array.from(providerMonthMap.entries())
-      .filter(([provider]) => !activeProviders.has(provider))
+      .filter(([provider]) => !listedProviders.has(provider))
       .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
     const removedDaily = Array.from(providerDayMap.entries())
-      .filter(([provider]) => !activeProviders.has(provider))
+      .filter(([provider]) => !listedProviders.has(provider))
       .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
     const providerRows = [
-      ...activeConfigs.map((config: any) => ({
+      ...usageConfigs.map((config: any) => ({
         provider: config.identifier as string,
         monthlySpendRaw: providerMonthMap.get(config.identifier)?.costUsd ?? 0,
         dailySpendRaw: providerDayMap.get(config.identifier)?.costUsd ?? 0,
