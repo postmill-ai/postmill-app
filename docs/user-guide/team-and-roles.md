@@ -25,7 +25,7 @@ The Team page is available when your subscription tier includes team members. Fr
   example, you were removed), you see a **No active workspace** page with a sign-out button. Ask a
   workspace owner for a new invitation, or sign in with a different account.
 
-On the API, inviting, creating, and removing members (`/settings/team/*`) and role assignment (`/settings/roles/*`) all require `members:manage`. Only an **Owner** can change or remove another Owner.
+On the API, reading the team roster (`GET /settings/team`) requires `members:read`. Inviting, creating, and removing members (`/settings/team/*`) and role assignment (`/settings/roles/*`) all require `members:manage`. Only an **Owner** can change or remove another Owner.
 
 If a former member later deletes their account, the designs they created are deleted with it, but the design versions they saved on teammates' designs are kept — anonymized, with no creator attached.
 
