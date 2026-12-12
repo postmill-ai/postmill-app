@@ -217,9 +217,9 @@ export async function mergeLocalFiles(
     const audOut = `[a${i}]`;
 
     filterParts.push(
-      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut};`,
+      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut}`,
     );
-    filterParts.push(`${lastAudio}[${i}:a]acrossfade=d=${duration}${audOut};`);
+    filterParts.push(`${lastAudio}[${i}:a]acrossfade=d=${duration}${audOut}`);
 
     lastVideo = vidOut;
     lastAudio = audOut;
@@ -229,7 +229,10 @@ export async function mergeLocalFiles(
     '-y',
     ...ffmpegInputs,
     '-filter_complex',
-    filterParts.join(''),
+    // FFmpeg 5.1 (the production image) parses a trailing `;` as an empty
+    // filter and fails with "No such filter: ''". Separate the pieces instead
+    // of terminating each one.
+    filterParts.join(';'),
     '-map',
     lastVideo.replace(/[[\]]/g, ''),
     '-map',
