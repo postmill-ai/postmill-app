@@ -402,6 +402,21 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     await expect(ctrl.getGenerateVideoJob(org, 'job-x')).rejects.toThrow();
   });
 
+  it('rejects an unsupported type with a 400 before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'text-to-vidoe',
+        output: 'vertical',
+        customParams: { prompt: 'Launch announcement' },
+      } as any),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
   it('maps DefaultNotConfiguredError to a 409 conflict', async () => {
     const { ctrl, aiDefaults } = make();
     aiDefaults.textToVideo.mockRejectedValueOnce(

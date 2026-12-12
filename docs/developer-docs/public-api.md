@@ -108,7 +108,7 @@ Base: `/public/v1`
 | GET | `/public/v1/generate-video/:id` | Poll an async video generation job |
 | POST | `/public/v1/video/function` | Call a provider tool, currently only `loadVoices` |
 
-`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
+`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Any other `type` value is rejected with `400` before a provider is invoked. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
 
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
