@@ -748,7 +748,11 @@ export class OrganizationRepository {
 
   /**
    * Disable non-owner members past the requested seat limit.
-   * `keep` includes the owner, so keep=1 leaves only the owner enabled.
+   * `keep` is the total enabled seat allowance and includes every owner.
+   * Owners are never disabled: the non-owner allowance is whatever remains
+   * after the enabled owners. If the owners alone exceed `keep`, all owners
+   * stay enabled, every non-owner is disabled, and the overage is logged so
+   * an operator can reconcile the plan.
    */
   async disableExcessNonOwnerUsers(orgId: string, keep: number) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
@@ -756,16 +760,36 @@ export class OrganizationRepository {
     });
     const ownerRoleId = ownerRole?.id || '';
 
-    const members = await this._userOrg.model.userOrganization.findMany({
-      where: {
-        organizationId: orgId,
-        roleId: { not: ownerRoleId },
-      },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
-    });
+    // Only enabled memberships consume seats; disabled rows must not hide an
+    // active member from pruning or occupy a retention slot.
+    const [enabledOwnerCount, members] = await Promise.all([
+      this._userOrg.model.userOrganization.count({
+        where: {
+          organizationId: orgId,
+          roleId: ownerRoleId,
+          disabled: false,
+        },
+      }),
+      this._userOrg.model.userOrganization.findMany({
+        where: {
+          organizationId: orgId,
+          roleId: { not: ownerRoleId },
+          disabled: false,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      }),
+    ]);
 
-    const excess = members.slice(Math.max(0, keep - 1));
+    if (enabledOwnerCount > keep) {
+      Logger.warn(
+        `disableExcessNonOwnerUsers: org=${orgId} has ${enabledOwnerCount} enabled owners but the plan allows ${keep} seats; keeping all owners and disabling non-owners`,
+        OrganizationRepository.name
+      );
+    }
+
+    const nonOwnerSeats = Math.max(0, keep - enabledOwnerCount);
+    const excess = members.slice(nonOwnerSeats);
     if (!excess.length) return;
 
     await this._userOrg.model.userOrganization.updateMany({
