@@ -117,8 +117,9 @@ export const CutoutRefineControls: FC<{
             <button
               type="button"
               onClick={() => {
-                updateCutoutTarget(store, targetId, { maskEnabled: target.maskEnabled === false });
-                store.getState().pushHistory('toggle_cutout_mask');
+                if (updateCutoutTarget(store, targetId, { maskEnabled: target.maskEnabled === false })) {
+                  store.getState().pushHistory('toggle_cutout_mask');
+                }
               }}
               className="px-3 py-2 rounded-sm border border-studioBorder text-[12px] text-textColor hover:bg-boxHover"
             >

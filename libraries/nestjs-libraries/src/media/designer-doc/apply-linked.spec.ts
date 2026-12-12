@@ -847,6 +847,36 @@ describe('applyLinkedVideoClip styles', () => {
     expect(frozen.outputs[1]).toBe(frozenDoc.outputs[1]);
   });
 
+  it('skips propagation into a locked track on another format', () => {
+    const doc = {
+      mode: 'video',
+      outputs: [0, 1].map((index) => ({
+        id: `video-${index}`,
+        width: 1080,
+        height: 1080,
+        tracks: [{
+          id: `track-${index}`,
+          ...(index === 1 ? { locked: true } : {}),
+          clips: [{
+            id: `clip-${index}`,
+            originId: 'shared-clip',
+            startMs: 0,
+            endMs: 4000,
+            opacity: 1,
+          }],
+        }],
+      })),
+    } as unknown as DesignerDoc;
+
+    const { outputs, affected } = applyLinkedVideoClip(
+      doc, 0, 'track-0', 'clip-0', { opacity: 0.3 }, false
+    );
+
+    expect((outputs[0] as any).tracks[0].clips[0].opacity).toBe(0.3);
+    expect((outputs[1] as any).tracks[0].clips[0].opacity).toBe(1);
+    expect(affected).toEqual([]);
+  });
+
   it('clears stale crop and focal points on linked clips when their media is replaced', () => {
     const doc = {
       mode: 'video',

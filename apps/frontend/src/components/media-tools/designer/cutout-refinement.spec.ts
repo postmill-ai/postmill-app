@@ -59,6 +59,27 @@ describe('cutout refinement', () => {
     }));
   });
 
+  it('refuses mask writes and history entries on a locked video track', async () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'clip-1', startMs: 0, endMs: 1000, src: '/before.png',
+      naturalWidth: 200, naturalHeight: 100,
+    });
+    store.getState().setTrackLocked(0, trackId, true);
+    const historyLength = store.getState().history.length;
+
+    expect(updateCutoutTarget(store, 'clip-1', { maskEnabled: false })).toBe(false);
+    await expect(createCutoutMask({ store, fetch: vi.fn(), id: 'clip-1' })).resolves.toBe(false);
+
+    expect(findCutoutTarget(store, 'clip-1')?.maskSrc).toBeUndefined();
+    expect(findCutoutTarget(store, 'clip-1')?.maskEnabled).toBeUndefined();
+    expect(store.getState().history).toHaveLength(historyLength);
+    expect(store.getState().maskTargetId).toBeNull();
+  });
+
   it('updates and primes still-image clip masks through the same path', async () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
