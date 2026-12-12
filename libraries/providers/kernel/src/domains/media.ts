@@ -14,6 +14,17 @@ export interface MediaProviderCapabilities {
   videoBg?: boolean;
   videoUpscale?: boolean;
   videoToVideo?: boolean;
+
+  /**
+   * Whether video generation can honour a requested output orientation
+   * (`MediaGenerateOptions.aspectRatio` / `aspect`). Omitted means yes.
+   * Source/avatar-driven adapters whose frame is fixed by the input (D-ID,
+   * Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and providers with
+   * no aspect/size request parameter (MiniMax) set this to false so the public
+   * API can report `outputOrientationApplied: false` instead of silently
+   * implying the request changed the output.
+   */
+  videoOrientation?: boolean;
 }
 
 export interface MediaArtifactMetadata {

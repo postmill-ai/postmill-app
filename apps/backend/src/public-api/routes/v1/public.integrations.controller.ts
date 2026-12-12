@@ -67,6 +67,14 @@ interface GenerateVideoJobResponse {
   artifactUrl: string | null;
   provider: string | null;
   error: string | null;
+  /**
+   * Whether the selected provider honoured the required `output` orientation.
+   * `false` for source/avatar-driven providers whose geometry is fixed by the
+   * input (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and
+   * providers with no aspect/size parameter (MiniMax). `null` for legacy jobs
+   * created before the orientation decision was recorded.
+   */
+  outputOrientationApplied: boolean | null;
 }
 
 const PUBLIC_API_ALLOWED_MIME = new Set<string>([
@@ -90,7 +98,11 @@ import {
   AiDefaultsService,
   DefaultNotConfiguredError,
 } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import {
+  AiMediaService,
+  videoOrientationAppliedFromInputJson,
+  type VideoGenerationResult,
+} from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
@@ -549,24 +561,24 @@ export class PublicIntegrationsController {
       );
     }
 
-    let artifact: string;
+    let result: VideoGenerationResult;
     try {
       if (body.type === 'image-to-video' || params.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(
+        result = await this._aiDefaults.imageToVideoResult(
           org.id,
           prompt,
           params.imageUrl as string,
           { orientation: body.output },
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
-        artifact = await this._aiDefaults.videoToVideo(
+        result = await this._aiDefaults.videoToVideoResult(
           org.id,
           prompt,
           params.videoUrl as string,
           { orientation: body.output },
         );
       } else if (body.type === 'text-to-video') {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt, {
+        result = await this._aiDefaults.textToVideoResult(org.id, prompt, {
           orientation: body.output,
         });
       } else {
@@ -602,6 +614,9 @@ export class PublicIntegrationsController {
     //   - `provider`   : the media provider that ran the job; null here (only
     //                    known on the job row, exposed by the poll route).
     //   - `error`      : failure reason on a failed job; null here.
+    //   - `outputOrientationApplied`: whether the selected provider honoured
+    //                    the required `output` orientation.
+    const artifact = result.artifact;
     const looksLikeUrl =
       typeof artifact === 'string' &&
       (artifact.startsWith('http') || artifact.startsWith('data:'));
@@ -613,6 +628,7 @@ export class PublicIntegrationsController {
         artifactUrl: artifact,
         provider: null,
         error: null,
+        outputOrientationApplied: result.orientationApplied,
       };
     }
 
@@ -622,6 +638,7 @@ export class PublicIntegrationsController {
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: result.orientationApplied,
     };
   }
 
@@ -651,6 +668,9 @@ export class PublicIntegrationsController {
       artifactUrl: completed ? job.artifactUrl || null : null,
       provider: job.provider,
       error: failed ? job.error || null : null,
+      outputOrientationApplied: videoOrientationAppliedFromInputJson(
+        job.inputJson
+      ),
     };
   }
 

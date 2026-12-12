@@ -347,3 +347,18 @@ describe('fal Kling generated catalog', () => {
     }
   });
 });
+
+describe('fal video orientation', () => {
+  it('maps the requested orientation to aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ request_id: 'req-1' }));
+    const adapter: any = falMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'fal-key', model: KLING_MODEL, aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'fal-key', model: KLING_MODEL, aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).aspect_ratio).toBe('16:9');
+  });
+});

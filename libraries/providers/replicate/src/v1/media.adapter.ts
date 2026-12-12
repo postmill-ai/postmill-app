@@ -584,6 +584,20 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
       }
     }
 
+    // Map a requested orientation onto `aspect_ratio` only for models whose
+    // declared input schema accepts it (Replicate 422s unknown inputs). The
+    // request wins over a stored org default.
+    if (modelId && options?.aspectRatio) {
+      const declared = ReplicateMediaAdapter._declaredInputFields(modelId);
+      if (declared?.has('aspect_ratio')) {
+        input.aspect_ratio = options.aspectRatio;
+        if (passthroughInput && 'aspect_ratio' in passthroughInput) {
+          passthroughInput = { ...passthroughInput };
+          delete passthroughInput.aspect_ratio;
+        }
+      }
+    }
+
     if (modelId) validateVideoInput(modelId, { ...input, ...passthroughInput });
     if (
       modelId === 'google/veo-3.1' &&

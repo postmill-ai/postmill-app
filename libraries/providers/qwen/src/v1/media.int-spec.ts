@@ -91,3 +91,18 @@ describe('qwen media adapter (DashScope async task API)', () => {
     await expect(adapter.generateVideo('x', {})).rejects.toThrow('API key is required');
   });
 });
+
+describe('qwen video orientation', () => {
+  it('maps the requested orientation to parameters.size and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ output: { task_id: 'task-1' } }));
+    const adapter: any = qwenMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'qwen-key', model: 'wan2.2-t2v-plus', aspectRatio: '9:16', input: { size: '1280*720' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'qwen-key', model: 'wan2.2-t2v-plus', aspectRatio: '16:9', input: { size: '720*1280' },
+    });
+    expect(JSON.parse(recs[0].body).parameters.size).toBe('720*1280');
+    expect(JSON.parse(recs[1].body).parameters.size).toBe('1280*720');
+  });
+});
