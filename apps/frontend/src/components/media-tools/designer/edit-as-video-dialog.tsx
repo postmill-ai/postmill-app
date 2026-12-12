@@ -80,6 +80,7 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [summary, setSummary] = useState<ConversionSummary | null>(null);
+  const [converted, setConverted] = useState<ConvertedDesign | null>(null);
   const state = store.getState();
   const variantCount = state.doc.outputs.length;
   const pageCount = state.doc.outputs.reduce(
@@ -128,7 +129,10 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
         const message = Array.isArray(data?.message) ? data.message.join(' ') : data?.message;
         throw new Error(message || t('edit_as_video_failed', 'Could not create the video design. Your source remains open and unchanged by the conversion.'));
       }
-      onConverted(data.design as ConvertedDesign);
+      // Keep the converted design here until the user acknowledges the
+      // summary: loading it immediately would swap the document underneath a
+      // dialog that is still reporting on the conversion.
+      setConverted(data.design as ConvertedDesign);
       setSummary(data.summary as ConversionSummary);
     } catch (caught) {
       setError(caught instanceof Error
@@ -199,7 +203,16 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
             )}
           </div>
           <div className="flex justify-end">
-            <Button onClick={onClose}>{t('edit_as_video_done', 'Done')}</Button>
+            <Button
+              onClick={() => {
+                if (converted) {
+                  onConverted(converted);
+                }
+                onClose();
+              }}
+            >
+              {t('edit_as_video_done', 'Done')}
+            </Button>
           </div>
         </>
       ) : (

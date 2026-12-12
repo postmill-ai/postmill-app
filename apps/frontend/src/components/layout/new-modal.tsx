@@ -28,6 +28,7 @@ import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 interface OpenModalInterface {
   title?: any;
   ariaLabel?: string;
+  /** Default `true`; `false` keeps a backdrop click from closing the modal. */
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -38,6 +39,7 @@ interface OpenModalInterface {
   top?: string | number;
   /** Vertically center the modal (content-sized; no fixed height required). */
   center?: boolean;
+  /** Default `true`; `false` keeps Escape from closing the modal. */
   closeOnEscape?: boolean;
   withCloseButton?: boolean;
   askClose?: boolean | (() => boolean);
@@ -274,7 +276,11 @@ export const Component: FC<{
         aria-labelledby={modal.title ? titleId : undefined}
         aria-label={modal.ariaLabel}
         tabIndex={-1}
-        onClick={closeModalFunction}
+        onClick={() => {
+          if (modal.closeOnClickOutside !== false) {
+            closeModalFunction();
+          }
+        }}
         style={{ zIndex }}
         className={clsx(
           'fixed flex left-0 top-0 min-w-full min-h-full bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',

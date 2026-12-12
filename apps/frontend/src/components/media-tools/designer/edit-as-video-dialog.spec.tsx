@@ -112,16 +112,19 @@ describe('EditAsVideoDialog', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create video design' }));
 
-    await waitFor(() => expect(onConverted).toHaveBeenCalledWith(conversionResult.design));
+    expect(await screen.findByText('Your video design is ready')).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledWith('/media/designs/source-1/convert-to-video', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ pageDurationMs: 2000 }),
       headers: { 'X-Idempotency-Key': expect.any(String) },
     }));
-    expect(await screen.findByText('Your video design is ready')).toBeTruthy();
-    expect(screen.getByText(/Scene 1: icon rasterized/)).toBeTruthy();
+    // The converted design replaces the open design only once the summary is
+    // acknowledged, so the dialog does not swap the document underneath itself.
+    await waitFor(() => expect(screen.getByText(/Scene 1: icon rasterized/)).toBeTruthy());
+    expect(onConverted).not.toHaveBeenCalled();
     expect(screen.getByText('1 hidden layers retained on hidden tracks.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onConverted).toHaveBeenCalledWith(conversionResult.design);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -176,5 +179,6 @@ describe('EditAsVideoDialog', () => {
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
     resolveRequest!(response(conversionResult));
     await screen.findByText('Your video design is ready');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
