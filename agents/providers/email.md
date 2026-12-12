@@ -50,7 +50,7 @@ Unlike ai/social/storage providers, email has **no per-org credential rows, no `
 1. `sendEmail()` enqueues Inngest event `email/send` with a deterministic id (`email_<sha256(to:subject:html)>_<minute-bucket>`); skipped when Inngest is disabled.
 2. `createSendEmail` (`apps/backend/src/inngest/functions/send-email.ts`) consumes it with no function-level rate limit, calling `EmailActivity.sendEmail()` → `EmailService.sendEmailSync()`.
 3. `sendEmailSync()` wraps the HTML in the standard template (sender block + preferences link), creates an `EmailLog` row via `EmailLogService.createLog()`, then calls `adapter.send()` with up to 3 attempts (700 ms backoff), marking the log `sent` (with `providerMessageId`, or `'no-id'`) or `failed`.
-4. `hasProvider()` returns true only when the active adapter is not `empty` and `isConfigured()`.
+4. `hasProvider()` (the "email is deliverable" predicate used for activation and notification gating) returns true only when the active adapter is not `empty`, `isConfigured()` is true, `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` are set, and Inngest is enabled (`USE_INNGEST=true|1`). Otherwise `sendEmail()` returns `{ status: 'skipped', reason }` instead of enqueueing a no-op event.
 
 `EmailSendParams` also supports optional `text` (plain-text alternative) and `idempotencyKey`. Resend forwards the key as the second `emails.send` options argument (`{ idempotencyKey }`); other adapters may ignore these optional fields. Campaign sends use the stable `EmailLog` id as the key.
 
@@ -129,5 +129,5 @@ Operational step unique to email: document the adapter in the `.env.example` ema
 5. [ ] Add `"@postmill-ai/provider-<id>": "workspace:*"` to `apps/backend/package.json` and the import + array spread in `apps/backend/src/providers.generated.ts`; run `pnpm install`.
 6. [ ] Update the `.env.example` email block (provider list in the `EMAIL_PROVIDER` comment, any new `EMAIL_*` keys).
 7. [ ] Write `src/v1/__tests__/<id>.adapter.spec.ts` and `conformance.spec.ts` (copy resend's patterns); run `vitest run --root libraries/providers/<id>`.
-8. [ ] Verify end-to-end selection: `EMAIL_PROVIDER=<id>` + required env set ⇒ `EmailService.hasProvider()` true and sends log to `EmailLog`; unset/unknown ⇒ `empty` fallback, no crash.
+8. [ ] Verify end-to-end selection: `EMAIL_PROVIDER=<id>` + required env set + `USE_INNGEST=true` ⇒ `EmailService.hasProvider()` true and sends log to `EmailLog`; unset/unknown/missing sender/Inngest ⇒ `empty` fallback or `hasProvider() === false`, no crash.
 9. [ ] Do not touch frontend, per-org credential storage, `NotificationService`, or the Prisma schema — none apply to this domain.
