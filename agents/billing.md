@@ -69,7 +69,11 @@ Per-section enforcement inside `check()`:
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`. The
+live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
+such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
+answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
+Adapters must never translate an outage into `null`.
 
 ## Super-admin scope
 

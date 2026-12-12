@@ -479,6 +479,7 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
   async fetchSubscriptionState(input: {
     customerRef: string;
   }): Promise<NormalizedSubscriptionState | null> {
+    let lookupError: unknown;
     for (const env of this._environments()) {
       try {
         const statuses = await this._client(env).getAllSubscriptionStatuses(input.customerRef);
@@ -492,9 +493,15 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
             return this._toState(transaction, renewal, this._toStatus(item.status));
           }
         }
-      } catch {
-        // try the next environment
+      } catch (err) {
+        // A lookup/verification outage is not "no such subscription": try the
+        // next environment, but never report null (a successful skip) when every
+        // environment failed — the orchestrator must see the error and retry.
+        lookupError = err;
       }
+    }
+    if (lookupError) {
+      throw lookupError;
     }
     return null;
   }

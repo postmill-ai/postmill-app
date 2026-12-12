@@ -349,8 +349,22 @@ describe('orchestrator hooks', () => {
   it('fetchSubscriptionState reads the live status and manageUrl is the store page', async () => {
     lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(3));
     expect((await adapter.fetchSubscriptionState({ customerRef: 'otx_1' }))?.status).toBe('past_due');
-    lib.getAllSubscriptionStatuses.mockRejectedValue(new Error('down'));
+    lib.getAllSubscriptionStatuses.mockResolvedValue({ data: [] });
     expect(await adapter.fetchSubscriptionState({ customerRef: 'otx_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://apps.apple.com/account/subscriptions');
+  });
+
+  it('fetchSubscriptionState surfaces a lookup outage instead of reporting no state', async () => {
+    lib.getAllSubscriptionStatuses.mockRejectedValue(new Error('down'));
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'otx_1' })).rejects.toThrow('down');
+  });
+
+  it('fetchSubscriptionState tries the sandbox environment when production is unavailable', async () => {
+    process.env.APPLE_IAP_ALLOW_SANDBOX = 'true';
+    lib.decodeTransaction.mockImplementation(async (_jws: string, env: string) => tx({ environment: env }));
+    lib.getAllSubscriptionStatuses
+      .mockRejectedValueOnce(new Error('production down'))
+      .mockResolvedValueOnce(statuses(1));
+    expect((await adapter.fetchSubscriptionState({ customerRef: 'otx_1' }))?.status).toBe('active');
   });
 });

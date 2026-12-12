@@ -272,9 +272,14 @@ describe('hooks', () => {
   it('fetchSubscriptionState reads live state; manageUrl points at the Play subscriptions page', async () => {
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD' }) });
     expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.status).toBe('past_due');
-    api.get.mockRejectedValue(new Error('x'));
+    api.get.mockRejectedValue(Object.assign(new Error('not found'), { code: 404 }));
     expect(await adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
+  });
+
+  it('fetchSubscriptionState surfaces a Play outage instead of reporting no state', async () => {
+    api.get.mockRejectedValue(Object.assign(new Error('backend error'), { code: 503 }));
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).rejects.toThrow('backend error');
   });
 
   it('reports trialing and trialEndsAt when the line item is in the freeTrial offer phase', async () => {

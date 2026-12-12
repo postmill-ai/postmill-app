@@ -1179,13 +1179,16 @@ export class PaymentsService {
           return { ok: true };
         }
       } catch (err) {
-        // Unverifiable — skip rather than risk a wrongful window; redelivery retries.
+        // A verification outage is not a verified "not past_due". Swallowing it
+        // here would let handleWebhook ledger the failure event and permanently
+        // drop the dunning window. Rethrow so the webhook answers 500, keeps no
+        // processed-event row, and the vendor's redelivery re-runs the guard.
         this._logger.warn(
-          `Could not verify live status of subscription ${providerSubscriptionRef}: ${
+          `Could not verify live status of subscription ${providerSubscriptionRef}; the webhook will retry: ${
             (err as Error)?.message ?? String(err)
           }`
         );
-        return { ok: true };
+        throw err;
       }
     }
 
