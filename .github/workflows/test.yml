@@ -27,6 +27,11 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      # Railway builds with nixpacks, not this workflow. Keep its Node pin (in
+      # railway.toml) aligned with the engines.node range CI and Docker enforce.
+      - name: Railway Node version matches engines.node
+        run: node tools/deploy/check-node-version.mjs
+
       - name: Install pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -183,6 +188,9 @@ jobs:
             --from-url "$DATABASE_URL" \
             --to-schema-datamodel libraries/nestjs-libraries/src/database/prisma/schema.prisma \
             --exit-code
+
+      - name: Destructive schema guard unit tests
+        run: node --test tools/db/schema-destructive-guard.test.mjs
 
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch

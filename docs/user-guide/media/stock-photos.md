@@ -56,4 +56,4 @@ replaces the current preview.
 
 ---
 
-> Verified against v1.6.0
+> Verified against v1.7.0

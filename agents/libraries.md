@@ -13,6 +13,7 @@ workspaces — no `package.json`, no install step, run directly with `node`/`bas
 |---|---|---|
 | `tools/db/` | `migrate-deploy-safe.mjs` and `schema-destructive-guard.mjs` (both CI gates), `postmill-migrate.sh` (documented runbook step), `schema-check.sh` (`prisma-schema-check`), one-shot backfills | A migration/schema helper that CI or an operator runbook invokes. |
 | `tools/codegen/` | `generate-studio-descriptor-registry.mjs`, `generate-openapi.mjs`, `generate-font-catalog.mjs`, `snapshot-replicate-catalog.mjs` | A generator whose **output is committed**. Follow the existing `--check` convention so CI can gate drift. |
+| `tools/deploy/` | `check-node-version.mjs` (CI gate: `railway.toml`'s nixpacks Node pin must match root `engines.node`) | A deploy-platform config check that CI invokes. |
 | `docker/` | `Dockerfile.dev`, `Dockerfile.dev-live`, `Containerfile.render`, both dev compose files, `nginx.conf` + `nginx.prod.conf` (prod = the all-in-one image's front proxy), `entrypoint.sh` (prod) + `dev-entrypoint.sh`, the build/create scripts | Any Docker artifact — except the three pinned at the repo root (see `AGENTS.md` § Repository layout). |
 | `e2e/` | Playwright specs, `auth.setup.ts`, `seed-test-data.js` | Browser-level tests and the fixtures they need. |
 
@@ -150,7 +151,21 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   <preview|test|send|status>` — one-time owner email campaign, deduped per recipient by
   `EmailLog.campaignId`), `storage-migration.ts` (`storage:local-to-s3
   <inventory|copy|verify|copy-back>` — copies platform objects between local disk and the
-  operator S3 base without deleting either side). The command module imports the same `@Global` module set
+  operator S3 base without deleting either side), and `reseed-template-formats.ts`
+  (`templates:reseed-formats <name> <org> [dry-run]` — exact-name static template variants rebuilt
+  from the unchanged primary, with per-format element-change counts, targeted previews and no Design
+  writes). Dry runs make no files or writes. Apply atomically saves each old document as mode-`0600`
+  JSON before updating it, logs the recovery path, and defaults to `$TMPDIR/postmill-template-reseed`
+  (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
+  counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
+  system templates, plus an exact organization when supplied, and atomically writes a sanitized
+  mode-`0600` JSON report of rotated off-canvas text geometry, visible content intersecting blocking
+  safe-zone obstructions (excluding full-bleed backgrounds), visible primary origins missing from
+  linked page-1 outputs, and unsupported/unassessed rows. It never writes template documents, text
+  content, asset URLs, or user Designs. The shared rules live in `designer-doc/format-consistency.ts`;
+  browser preflight supplies measured text bounds while the CLI checks authored geometry. Only the
+  reseed command may explicitly include system rows in targeted preview regeneration; ordinary
+  targeted HTTP regeneration stays org-scoped. The command module imports the same `@Global` module set
   as the backend app module (minus `ChatModule`) plus `ProvidersBootstrap` — without those,
   `DatabaseModule` services and kernel resolution (`storage/local@v1`, …) fail standalone.
   **Run a command against the COMPILED dist with the path register** — the kernel and provider
@@ -158,7 +173,12 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   `apps/backend/dev.cjs` documents):
   `pnpm build && pnpm exec dotenv -e ../../.env -- pnpm start <command> [args]`
   (from `apps/commands`, with a localhost `DATABASE_URL` for host runs).
-  Touch when adding an operator/maintenance command; **never** put request-path logic here.
+  Standalone command bootstrap sets `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1` before creating the
+  Nest context. The shared `RBAC_SEED_ON_INIT` provider therefore skips RBAC seeding, backfills,
+  featured-provider writes, and DesignTemplate reseeding for every CLI invocation (including
+  audit/dry-run commands); ordinary backend bootstrap leaves the flag unset and retains the normal
+  RBAC → backfill → featured → DesignTemplate sequence. Explicit command tasks still perform their
+  own documented writes. Touch this directory when adding an operator/maintenance command; **never** put request-path logic here.
 - **`apps/extension`** (`postmill-extension`) — Vite + `@crxjs` browser extension for cookie-based
   platform auth. `src/background.ts` is the service worker; `src/providers/` holds the per-site
   cookie providers (`providers/list/`, e.g. `skool.provider.ts`), `cookie-provider.interface.ts`,

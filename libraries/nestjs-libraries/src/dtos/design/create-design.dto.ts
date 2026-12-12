@@ -2,6 +2,7 @@ import {
   IsObject,
   IsString,
   IsNumber,
+  IsBoolean,
   IsOptional,
   IsNotEmpty,
 } from 'class-validator';
@@ -39,4 +40,8 @@ export class CreateDesignDto {
   @IsString()
   @IsNotEmpty()
   sourceTemplateId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isUserNamed?: boolean;
 }
