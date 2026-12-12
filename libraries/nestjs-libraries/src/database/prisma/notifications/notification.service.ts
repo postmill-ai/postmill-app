@@ -283,6 +283,9 @@ export class NotificationService {
       channels: body.channels ?? { email: true, push: false, inApp: true },
       override: true,
       targetUserIds: Array.from(targetUserIds),
+      // Preserve the sender's chosen presentation type with the announcement row;
+      // `type` on the row itself is the notification category.
+      metadata: body.type ? { broadcastType: body.type } : undefined,
     });
 
     return { success: true, sentTo: targetUserIds.size };

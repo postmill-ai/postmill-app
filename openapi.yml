@@ -13396,6 +13396,12 @@ components:
           type: string
         message:
           type: string
+        type:
+          type: string
+          enum:
+            - info
+            - warning
+            - announcement
         targetUserIds:
           maxItems: 1000
           type: array
