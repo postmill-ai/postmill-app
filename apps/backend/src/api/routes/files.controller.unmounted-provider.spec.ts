@@ -50,6 +50,7 @@ function makeStorageService() {
     resolution as any,
     {} as any,
     {} as any,
+    { clearStorageBindings: vi.fn() } as any,
   );
 }
 
