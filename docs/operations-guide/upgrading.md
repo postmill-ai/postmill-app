@@ -6,7 +6,7 @@ The recommended upgrade process follows the immutable-infrastructure model: new 
 same data volumes.
 
 ```
-1. Read CHANGELOG → 2. Back up → 3. Bump image tag → 4. Redeploy → 5. Apply migrations → 6. Set new env vars
+1. Read CHANGELOG → 2. Back up → 3. Bump image tag → 4. Redeploy → 5. Verify migrations → 6. Set new env vars
 ```
 
 ### 1. Read the CHANGELOG
@@ -50,18 +50,30 @@ docker compose up -d postmill
 # Trigger a redeploy of the postmill service with the new image tag
 ```
 
-### 5. Apply migrations
+### 5. Verify migrations
 
-The Prisma client is generated at image build time to match the schema baked into the new image;
-the container does **not** apply committed migrations automatically.
+The image applies the committed migrations automatically **before it starts the backend, frontend or
+nginx**. The Prisma client is generated at image build time to match the schema baked into the image,
+so the entrypoint first runs `prisma migrate deploy` (through `tools/db/migrate-deploy-safe.mjs`).
+A new image therefore cannot answer requests against the previous schema. If a migration fails, the
+container exits without serving traffic and the restart policy retries it; fix the migration and
+redeploy.
 
-Postmill ships committed Prisma migrations under
-`libraries/nestjs-libraries/src/database/prisma/migrations/`. The canonical apply path is
-`prisma migrate deploy`:
+Check the container log for `migrate-deploy-safe: migrations applied.` and confirm the database is
+current:
 
 ```bash
-# Run inside the running container, using the Prisma CLI already installed in the image
+# Run inside the container, using the Prisma CLI already installed in the image
 # (pnpm is not installed in the runtime image; no download needed)
+docker exec -w /app postmill node_modules/.bin/prisma migrate status \
+  --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
+```
+
+Postmill ships committed Prisma migrations under
+`libraries/nestjs-libraries/src/database/prisma/migrations/`. The same command can be run manually if
+you need to recover an interrupted migration or apply outside the normal upgrade path:
+
+```bash
 docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 ```
@@ -81,9 +93,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 ## v1.7.0
 
 - **Migrations.** v1.7.0 adds twenty-three additive migrations since v1.6.0. None drops or rewrites
-  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run
-  `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations). Before you do, run the
-  duplicate release-id check below.
+  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically before it
+  starts serving traffic; if one fails it exits rather than serving the v1.6.x schema. Run the
+  duplicate release-id check below before you upgrade, and see
+  [Verify migrations](#_5-verify-migrations) for the log line and manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -153,7 +166,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```
   Three of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
   other three would fail because the index already exists. In either case, drop the index named above,
-  mark the migration rolled back, then rerun [Apply migrations](#_5-apply-migrations). For example:
+  mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
@@ -272,8 +285,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 ## v1.6.0
 
 - **Migrations.** v1.6.0 adds four additive migrations. None drops or rewrites existing data or needs
-  `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run `prisma migrate deploy` as
-  in [Apply migrations](#_5-apply-migrations).
+  `ALLOW_DESTRUCTIVE_SCHEMA`. At v1.6.0 the container did not apply them on boot; if you are still on
+  that image, run `prisma migrate deploy` as in [Verify migrations](#_5-verify-migrations).
   - `20261112020000_brand_studio_knowledge` adds nullable organization RAG, preferred-format, brand
     Knowledge and template-association columns plus their indexes/foreign keys.
   - `20261119000000_designer_recent_opens` creates `DesignerRecentOpen` for per-user/org design and
@@ -333,7 +346,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v1.5.0
 
-- **Migrations.** v1.5.0 adds two additive migrations. Neither needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations).
+- **Migrations.** v1.5.0 adds two additive migrations. Neither needs `ALLOW_DESTRUCTIVE_SCHEMA`. At v1.5.0 the container did not apply them on boot; if you are still on that image, run `prisma migrate deploy` as in [Verify migrations](#_5-verify-migrations).
   - `20261102160000_add_user_preferred_language_and_email_campaigns` adds a nullable `UserProfile.preferredLanguage` and a nullable `EmailLog.campaignId`, with a unique index on `(campaignId, toAddress)` and an index on `(campaignId, status)`. Existing email-log rows keep `campaignId = NULL`, so the unique index cannot conflict with them.
   - `20261108001500_add_org_portability_jobs` adds the `OrgPortabilityJob` table for organization export and setup import.
 - **No new required env vars.** The new variables are all optional. See [Configuration](./configuration.md):

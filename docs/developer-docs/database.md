@@ -24,7 +24,7 @@ pnpm run prisma-migrate-dev
 pnpm run prisma-migrate-deploy
 ```
 
-`migrate deploy` is the canonical apply path — it runs the committed `migrations/` in order and is what CI, the backend boot (`pm2-run`), and production use. It is **forward-only**; to undo an applied migration you author a new contract/down migration (see [Schema rollback](../operations-guide/schema-rollback.md)).
+`migrate deploy` is the canonical apply path — it runs the committed `migrations/` in order and is what CI, the container entrypoint (`docker/entrypoint.sh`, before any process serves traffic), and production use. It is **forward-only**; to undo an applied migration you author a new contract/down migration (see [Schema rollback](../operations-guide/schema-rollback.md)).
 
 `prisma db push --accept-data-loss` (`pnpm run prisma-db-push`) is for **local prototyping / a quick reset only** — it diffs the schema straight onto a scratch DB without producing a migration, so it must **never** be the apply path for a shared/production database. `pnpm run prisma-reset` force-resets a local DB the same way. Anything you intend to ship must be captured as a migration via `prisma-migrate-dev`.
 

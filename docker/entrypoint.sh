@@ -57,6 +57,21 @@ fi
 # next boot re-runs the same substitution, which then no-ops).
 printf '%s\n%s\n' "$NEXT_PUBLIC_BACKEND_URL" "$BACKEND_ORIGIN" > "$STATE_FILE"
 
+# --- Apply committed migrations before ANY process serves traffic -----------
+# The Prisma client is generated at image build time from the schema baked into
+# this image. Starting the backend against an older database schema makes every
+# query that selects a newly added column fail (e.g. Post.pausedAt in v1.7.0),
+# so apply the committed migrations first — the same `migrate deploy` path CI and
+# production use. The safe wrapper also baselines a legacy db-push database on
+# P3005. `migrate deploy` is idempotent and Prisma serializes concurrent runners
+# (safe for multiple replicas). If a migration fails, exit non-zero and let the
+# restart policy retry rather than serving a schema-incompatible app.
+echo "[entrypoint] applying database migrations..."
+if ! node /app/tools/db/migrate-deploy-safe.mjs; then
+  echo "[entrypoint] database migrations failed; refusing to serve traffic." >&2
+  exit 1
+fi
+
 mkdir -p /tmp/nginx
 
 pids=()

@@ -32,7 +32,8 @@ nginx on container port **5000** (the only published port), the NestJS backend o
 and the Next.js frontend prod server on 127.0.0.1:**4200**. nginx routes `/api/*` to the backend
 (stripping the `/api` prefix — the backend serves routes at root), serves `/uploads/*` from the
 uploads volume, and proxies everything else to the frontend. There is no PM2: the entrypoint is a
-plain bash script that starts the three children, traps signals, and exits if any child dies, so the
+plain bash script that applies the committed Prisma migrations first (and exits if they fail), starts
+the three children only once the schema is current, traps signals, and exits if any child dies, so the
 container restart policy restores a healthy stack.
 
 **Install-agnostic frontend URL.** The frontend build bakes `NEXT_PUBLIC_BACKEND_URL` into the

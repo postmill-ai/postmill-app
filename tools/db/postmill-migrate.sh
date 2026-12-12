@@ -4,10 +4,10 @@
 #   ./tools/db/postmill-migrate.sh            # prisma migrate deploy (extra args are passed through)
 #
 # This applies the migrations baked into the RUNNING image (forward-only, the same
-# `prisma migrate deploy` the upgrade guide documents). The container does NOT apply
-# migrations on boot (docker/entrypoint.sh runs no prisma), so run this after
-# redeploying a new image tag. Take a backup first when a release ships a destructive
-# migration.
+# `prisma migrate deploy` the upgrade guide documents). The production entrypoint
+# already applies them before any process serves traffic; use this helper for manual
+# recovery or an explicit re-apply. Take a backup first when a release ships a
+# destructive migration.
 #
 # The runtime image has no pnpm, so this uses the prisma CLI already installed in the
 # image's production node_modules (pinned 6.5.0) — no network fetch.

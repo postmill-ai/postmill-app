@@ -1,6 +1,6 @@
 # Backup & Retention
 
-Postmill keeps all application state in PostgreSQL and uploaded media on local disk or object storage. Schema changes are applied through committed Prisma migrations (`pnpm run prisma-migrate-deploy`, or `prisma migrate deploy` inside the container — the container does not migrate on boot; see [Upgrading](./upgrading.md#_5-apply-migrations)). Backups are still essential: rollback is forward-only, and a failed or destructive migration is only recoverable from a snapshot.
+Postmill keeps all application state in PostgreSQL and uploaded media on local disk or object storage. Schema changes are applied through committed Prisma migrations (`pnpm run prisma-migrate-deploy`; the container applies them automatically before it serves traffic — see [Upgrading](./upgrading.md#_5-verify-migrations)). Backups are still essential: rollback is forward-only, and a failed or destructive migration is only recoverable from a snapshot.
 
 ## What to back up
 
