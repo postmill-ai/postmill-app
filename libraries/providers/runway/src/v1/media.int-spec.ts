@@ -34,6 +34,21 @@ describe('runway media adapter', () => {
     expect(body.seed).toBe(7);
   });
 
+  it('coerces a studio string duration to the integer Runway requires', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-123' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+
+    await adapter.generateVideo('a cat surfing', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      input: { promptImage: 'https://img/me.png', duration: '10' },
+    });
+
+    const body = JSON.parse(recs[0].body);
+    expect(body.duration).toBe(10);
+    expect(typeof body.duration).toBe('number');
+  });
+
   it('pollJob parses RUNNING → pending and SUCCEEDED → completed with output[0]', async () => {
     const { ctx } = makeCtx((_url, _init, n) =>
       n === 1
