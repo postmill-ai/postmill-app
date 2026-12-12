@@ -35,7 +35,7 @@ function backendOrigin(): string | null {
   const origin = new URL(raw);
   if (
     origin.protocol !== 'http:' ||
-    !['localhost', '127.0.0.1', '::1'].includes(origin.hostname)
+    !['localhost', '127.0.0.1', '::1', '[::1]'].includes(origin.hostname)
   ) {
     throw new Error('E2E_BACKEND_ORIGIN must be a loopback HTTP origin');
   }
