@@ -21,6 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: mockDecisionOpen }),
+  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 
 import { ApiKeysSection } from './api-keys.component';
@@ -41,12 +42,20 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
-const renderSection = async (deleteResponse: { ok: boolean; status?: number }) => {
+const renderSection = async (
+  deleteResponse: { ok: boolean; status?: number },
+  keyAfterDelete = activeKey
+) => {
+  let deleteCalled = false;
   mockFetchFn.mockImplementation((url: string, init?: RequestInit) => {
     if (init?.method === 'DELETE') {
+      deleteCalled = true;
       return Promise.resolve(deleteResponse);
     }
-    return Promise.resolve({ ok: true, json: async () => [activeKey] });
+    return Promise.resolve({
+      ok: true,
+      json: async () => [deleteCalled ? keyAfterDelete : activeKey],
+    });
   });
 
   render(<ApiKeysSection />, { wrapper });
@@ -83,6 +92,22 @@ describe('ApiKeysSection revoke', () => {
       expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
     }
   );
+
+  it('refetches after a 404 so a key revoked elsewhere shows as revoked', async () => {
+    await renderSection(
+      { ok: false, status: 404 },
+      { ...activeKey, revokedAt: '2026-01-02T00:00:00.000Z' }
+    );
+
+    await waitFor(() =>
+      expect(mockToasterShow).toHaveBeenCalledWith(
+        'Failed to revoke API key',
+        'warning'
+      )
+    );
+    expect(await screen.findByText('Revoked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull();
+  });
 
   it('shows the success toast only when the DELETE succeeds', async () => {
     await renderSection({ ok: true });
