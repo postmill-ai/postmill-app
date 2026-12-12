@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -11,8 +11,9 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
 }));
 
+const mockFetch = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) }),
+  useFetch: () => mockFetch,
 }));
 
 // Every SWR key this component asks for, so the inbox request can be inspected.
@@ -20,13 +21,11 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 // accumulated pages in an effect keyed on `data`, so a fresh object per render
 // spins forever.
 const swrKeys: string[] = [];
+let inboxData: Record<string, any>;
 vi.mock('swr', () => {
   const inbox = {
-    data: {
-      comments: [
-        { id: 'c1', content: 'first', authorName: 'Ann' },
-        { id: 'c2', content: 'second', authorName: 'Bo' },
-      ],
+    get data() {
+      return inboxData;
     },
     isLoading: false,
     error: undefined,
@@ -70,6 +69,13 @@ const inboxKey = () => swrKeys.find((k) => typeof k === 'string' && k.startsWith
 beforeEach(() => {
   swrKeys.length = 0;
   searchParams = new URLSearchParams();
+  inboxData = {
+    comments: [
+      { id: 'c1', content: 'first', authorName: 'Ann' },
+      { id: 'c2', content: 'second', authorName: 'Bo' },
+    ],
+  };
+  mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
 });
 afterEach(cleanup);
 
@@ -102,5 +108,23 @@ describe('CommentInbox deep links', () => {
 
     expect(inboxKey()).toBe('/posts/inbox?');
     expect(screen.getByTestId('card-c1').getAttribute('data-highlighted')).toBe('no');
+  });
+
+  it('sends both cursor parts when loading another page', async () => {
+    inboxData.nextCursor = '2024-01-01T12:00:00.000Z';
+    inboxData.nextCursorId = 'c2';
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ comments: [], nextCursor: undefined }),
+    });
+    render(<CommentInbox />);
+
+    fireEvent.click(screen.getByText('Load more'));
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/posts/inbox?cursor=2024-01-01T12%3A00%3A00.000Z&cursorId=c2'
+      );
+    });
   });
 });

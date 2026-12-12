@@ -111,6 +111,10 @@ function buildService(overrides: {
     countByOrg: vi.fn().mockResolvedValue(6),
   } as any;
 
+  const integrationManager = {
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
+  } as any;
+
   const service = new DashboardService(
     postsService,
     integrationService,
@@ -129,6 +133,7 @@ function buildService(overrides: {
     webhooksService,
     brandsRepository,
     watchlistRepository,
+    integrationManager,
   );
 
   return {
@@ -177,6 +182,7 @@ describe('DashboardService', () => {
     expect(result.storageProviderActive).toBe(false);
     expect(result.teamMembers).toBe(3);
     expect(result.upcomingPosts).toHaveLength(1);
+    expect(result.upcomingPosts[0].providerName).toBe('X');
   });
 
   it('returns cached summary without invoking domain services', async () => {

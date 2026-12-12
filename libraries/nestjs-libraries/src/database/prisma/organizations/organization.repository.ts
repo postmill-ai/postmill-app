@@ -215,6 +215,39 @@ export class OrganizationRepository {
     });
   }
 
+  getPauseState(id: string) {
+    return this._organization.model.organization.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        name: true,
+        pausedAt: true,
+        pausedById: true,
+        pausedBy: {
+          select: {
+            profile: { select: { name: true, lastName: true } },
+          },
+        },
+      },
+    });
+  }
+
+  async pause(id: string, userId: string, pausedAt: Date) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: { id, pausedAt: null },
+      data: { pausedAt, pausedById: userId },
+    });
+    return count;
+  }
+
+  async resume(id: string) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: { id, pausedAt: { not: null } },
+      data: { pausedAt: null, pausedById: null },
+    });
+    return count;
+  }
+
   async addUserToOrg(
     userId: string,
     id: string,
@@ -595,6 +628,8 @@ export class OrganizationRepository {
                   select: {
                     name: true,
                     pictureId: true,
+                    preferredLanguage: true,
+                    timezone: true,
                   },
                 },
               },
