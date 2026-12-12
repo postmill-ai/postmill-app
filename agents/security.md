@@ -205,6 +205,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
+- Public auth routes that set session cookies are origin-checked before credentials,
+  invites, or cookies are processed. `/auth/login` and `/auth/register` call
+  `assertTrustedAuthOrigin` (`apps/backend/src/services/auth/auth.origin.ts`): an
+  `Origin` (or `Referer`) must match `FRONTEND_URL`/`MAIN_URL`, a `Sec-Fetch-Site`
+  value must be `same-origin`/`none` when no URL source is present, and form content
+  types with no browser source metadata fail closed. JSON without fetch metadata stays
+  valid for non-browser clients; the frontend native-auth proxy forwards the browser's
+  original `Origin`, so its JSON submission passes the same check.
 
 ## Global ValidationPipe
 

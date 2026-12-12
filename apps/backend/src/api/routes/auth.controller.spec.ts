@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 
@@ -66,6 +66,7 @@ const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  process.env.FRONTEND_URL = 'https://app.example.com';
 });
 
 afterEach(() => {
@@ -153,6 +154,61 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(authService.routeAuth).not.toHaveBeenCalled();
     });
 
+    it('rejects a cross-site urlencoded registration before creating an account', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+
+      await expect(
+        controller.register(
+          {
+            cookies: {},
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          { provider: 'LOCAL', email: 'victim@example.com' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.routeAuth).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin JSON registration (native-auth proxy shape)', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.register(
+        {
+          cookies: {},
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.routeAuth).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+    });
+
     it('returns an actionable invited-registration refusal as JSON, never HTML', async () => {
       const message = '<img src=x onerror=alert(1)> The organization has no available seats';
       const { controller } = makeController({
@@ -201,6 +257,61 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).toHaveBeenCalledWith('refresh_token', 'refresh-token', expect.any(Object));
       expect(res.header).toHaveBeenCalledWith('reload', 'true');
       expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+
+    it('rejects a cross-site urlencoded login before authenticating', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+
+      await expect(
+        controller.login(
+          {
+            cookies: {},
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          { provider: 'LOCAL', email: 'victim@example.com', password: 'pw' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.routeAuth).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin JSON login (native-auth proxy shape)', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.login(
+        {
+          cookies: {},
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.routeAuth).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
     });
 
     it('on invalid credentials returns 400 and never sets an auth cookie', async () => {
