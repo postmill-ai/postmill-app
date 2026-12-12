@@ -1,6 +1,5 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { MAX_RANGE_DAYS } from '@postmill-ai/nestjs-libraries/analytics/date-range.validation';
 
 dayjs.extend(utc);
 
@@ -32,17 +31,9 @@ export function resolveCampaignGoalWindow(
   const today = now.utc().endOf('day');
   const requestedEnd = endDate ? dayjs.utc(endDate).endOf('day') : today;
   const to = requestedEnd.isAfter(today) ? today : requestedEnd;
-  const requestedFrom = startDate
+  const from = startDate
     ? dayjs.utc(startDate).startOf('day')
     : to.subtract(90, 'day').startOf('day');
-  // Campaign dates are stored as-is, so a very old campaign (or an absurdly
-  // wide stored span) would otherwise drive unbounded day-by-day aggregation in
-  // the report/goal analytics. Keep the most recent MAX_RANGE_DAYS — the same
-  // cap every analytics date route enforces — so the work stays bounded.
-  const earliestFrom = to.subtract(MAX_RANGE_DAYS, 'day').startOf('day');
-  const from = requestedFrom.isBefore(earliestFrom)
-    ? earliestFrom
-    : requestedFrom;
   if (from.isAfter(to)) return null;
   return { from: from.toDate(), to: to.toDate() };
 }
