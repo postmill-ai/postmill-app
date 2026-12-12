@@ -8,6 +8,7 @@ import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-mo
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
 
 interface ApiKey {
@@ -30,7 +31,9 @@ const useApiKeys = () => {
   const fetch = useFetch();
   return useSWR('api-keys', async () => {
     const res = await fetch('/user/api-keys');
-    if (!res.ok) return [];
+    if (!res.ok) {
+      throw new Error(`Failed to load API keys (${res.status})`);
+    }
     return res.json();
   }, {
     revalidateOnFocus: false,
@@ -66,7 +69,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
   const decision = useDecisionModal();
   const { mutate } = useSWRConfig();
   const t = useT();
-  const { data: keys, isLoading } = useApiKeys();
+  const { data: keys, error, isLoading, mutate: reloadKeys } = useApiKeys();
   const [creating, setCreating] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyExpiry, setNewKeyExpiry] = useState('');
@@ -234,6 +237,25 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
         </button>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="bg-newBgColorInner rounded-[12px] border border-newBorder p-[20px] flex flex-col items-start gap-[12px]"
+        >
+          <div>
+            <div className="text-[14px] font-[600] text-dangerText">
+              {t('failed_to_load_api_keys', 'Failed to load API keys')}
+            </div>
+            <div className="text-[13px] text-newTableText mt-[2px]">
+              {t('failed_to_load_api_keys_description', 'Check your connection and try again.')}
+            </div>
+          </div>
+          <Button secondary onClick={() => reloadKeys()}>
+            {t('try_again', 'Try again')}
+          </Button>
+        </div>
+      )}
+
       {creating && (
         <div className="bg-newBgColorInner rounded-[12px] border border-newBorder overflow-hidden">
           <div className="bg-newBgColorInner px-[20px] py-[14px] border-b border-newBorder">
@@ -285,7 +307,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
         </div>
       )}
 
-      {(!keys || keys.length === 0) && !creating && (
+      {(!keys || keys.length === 0) && !creating && !error && (
         <div className="bg-newBgColorInner rounded-[12px] border border-newBorder p-[20px]">
           <div className="text-[14px] text-newTableText">
             {t('no_api_keys', 'No API keys yet. Create one to get started.')}
