@@ -3969,6 +3969,7 @@
   "designer_label_w": "L",
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
+  "designer_layer_locked": "A camada está bloqueada",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Espelhar",

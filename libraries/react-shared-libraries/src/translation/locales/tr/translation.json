@@ -3966,6 +3966,7 @@
   "designer_label_w": "G",
   "designer_label_h": "Y",
   "designer_locked": "Kilitli",
+  "designer_layer_locked": "Katman kilitli",
   "designer_unlocked": "Kilit Açık",
   "designer_label_lock": "Kilit",
   "designer_label_flip": "Çevir",

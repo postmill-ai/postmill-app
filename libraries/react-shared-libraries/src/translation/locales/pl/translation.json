@@ -4005,6 +4005,7 @@
   "designer_label_w": "S",
   "designer_label_h": "W",
   "designer_locked": "Zablokowane",
+  "designer_layer_locked": "Warstwa jest zablokowana",
   "designer_unlocked": "Odblokowane",
   "designer_label_lock": "Blokada",
   "designer_label_flip": "Odbicie",

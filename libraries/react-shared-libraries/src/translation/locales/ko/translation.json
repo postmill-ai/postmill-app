@@ -3966,6 +3966,7 @@
   "designer_label_w": "W",
   "designer_label_h": "H",
   "designer_locked": "잠김",
+  "designer_layer_locked": "레이어가 잠겨 있습니다",
   "designer_unlocked": "잠금 해제됨",
   "designer_label_lock": "잠금",
   "designer_label_flip": "뒤집기",
