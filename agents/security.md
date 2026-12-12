@@ -326,8 +326,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - `DELETE /settings/team/:id` requires `members:manage`, but that permission cannot target the
   caller: `OrganizationService.deleteTeamMember` rejects `actorId === userId` with 403 before any
-  membership read. Self-removal must go through a dedicated leave-flow, so clearing a bulk
-  selection can never delete the caller or strand the organization without an owner.
+  membership read, so clearing a bulk selection can never delete the caller or strand the
+  organization without an owner. There is no self-service leave flow: a member leaves an
+  organization only when another member with `members:manage` removes them, or by deleting their
+  account (`DELETE /user/me`).
 - The Team table offers row selection only for rows `canManageMember` allows (not yourself; owners
   only when the actor is an owner), and Select all skips the rest. Bulk removal filters the
   selection through the same predicate again before issuing any DELETE.
