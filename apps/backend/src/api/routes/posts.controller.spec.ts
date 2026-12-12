@@ -41,6 +41,7 @@ describe('PostsController', () => {
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
+    validatePosts: ReturnType<typeof vi.fn>;
   };
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
@@ -53,6 +54,7 @@ describe('PostsController', () => {
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
+      validatePosts: vi.fn(),
     };
     postDeletionService = new (PostDeletionService as any)();
     postPauseService = {
@@ -108,6 +110,23 @@ describe('PostsController', () => {
         integrationIds: ['int-1'],
         timezone: 'Asia/Manila',
       });
+    });
+  });
+
+  describe('validatePosts', () => {
+    it('passes the outer draft type to nested post validation', async () => {
+      const body = {
+        type: 'draft',
+        posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      };
+
+      await controller.validatePosts({ id: 'org-1' } as any, body as any);
+
+      expect(postsService.validatePosts).toHaveBeenCalledWith(
+        'org-1',
+        body.posts,
+        'draft'
+      );
     });
   });
 

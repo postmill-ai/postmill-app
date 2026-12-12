@@ -1127,11 +1127,15 @@ export class PostsService {
         image?: Array<{ path: string; thumbnail?: string }>;
       }>;
       settings?: any;
-    }>
+    }>,
+    outerType?: string
   ) {
     return Promise.all(
       (posts || []).map(async (post) => {
-        if (post.type === 'draft' && !post.integration?.id) {
+        if (
+          (post.type === 'draft' || outerType === 'draft') &&
+          !post.integration?.id
+        ) {
           const emptyContent = (post.value || []).some((a) => {
             const strip = stripHtmlValidation('normal', a.content || '', true);
             return strip.length === 0 && (a.image || []).length === 0;
@@ -1483,7 +1487,11 @@ export class PostsService {
       );
     }
 
-    const validation = await this.validatePosts(orgId, body.posts || rawBody?.posts || []);
+    const validation = await this.validatePosts(
+      orgId,
+      body.posts || rawBody?.posts || [],
+      body.type
+    );
 
     const fail = (item: (typeof validation)[number], error: string) => {
       throw new PostValidationException({
@@ -1520,7 +1528,7 @@ export class PostsService {
     orgId: string,
     body: ValidatePostsDto,
   ) {
-    const results = await this.validatePosts(orgId, body.posts || []);
+    const results = await this.validatePosts(orgId, body.posts || [], body.type);
 
     // Batch the integration lookups into one query, then map by id (was one query per
     // result inside Promise.all — N parallel queries collapsed to 1).
