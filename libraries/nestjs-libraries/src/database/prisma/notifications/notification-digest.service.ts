@@ -59,9 +59,27 @@ export class NotificationDigestService {
     });
   }
 
+  /**
+   * Organizations with queued digest rows for this user *that the user can
+   * still receive mail for* — the membership must exist, be enabled, and the
+   * user must still be activated. Queue rows can outlive a membership (the row
+   * keeps the organization id), so this is the per-organization eligibility
+   * gate used by digest fan-out and delivery.
+   */
   async getOrganizationIdsForUser(userId: string): Promise<string[]> {
     const rows = await this._digestQueue.model.notificationDigestQueue.findMany({
-      where: { userId },
+      where: {
+        userId,
+        organization: {
+          users: {
+            some: {
+              userId,
+              disabled: false,
+              user: { activated: true },
+            },
+          },
+        },
+      },
       distinct: ['organizationId'],
       select: { organizationId: true },
     });
