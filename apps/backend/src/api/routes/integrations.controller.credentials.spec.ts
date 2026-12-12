@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import 'reflect-metadata';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { IntegrationsController } from './integrations.controller';
 
 describe('IntegrationsController.prepareChannelCredentials', () => {
@@ -42,6 +43,15 @@ describe('IntegrationsController.prepareChannelCredentials', () => {
       identifier: 'me.bsky.social',
       password: 'app-password',
     });
+  });
+
+  it('requires channels:create like the other channel-connect routes', () => {
+    expect(
+      Reflect.getMetadata(
+        REQUIRE_PERMISSION_KEY,
+        IntegrationsController.prototype.prepareChannelCredentials
+      )
+    ).toEqual({ resource: 'channels', action: 'create' });
   });
 
   it('rejects providers that are not allowed before touching the manager', async () => {
