@@ -52,6 +52,21 @@ describe('Instagram - comment capabilities', () => {
     });
   });
 
+  describe('Graph host selection', () => {
+    it('keeps Facebook-login comment APIs on graph.facebook.com', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(resp({ data: [], id: 'reply-1' }));
+      globalThis.fetch = fetchMock;
+
+      await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, mockIntegration);
+      await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
+      await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration);
+
+      const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+      expect(urls).toHaveLength(3);
+      expect(urls.every((url) => url.startsWith('https://graph.facebook.com/'))).toBe(true);
+    });
+  });
+
   describe('fetchComments', () => {
     it('returns comments when API responds successfully', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue(resp({

@@ -355,14 +355,17 @@ export class InstagramStandaloneProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     return this.instagramProvider.fetchComments(
       id,
       accessToken,
       postId,
       cursor,
-      integration
+      integration,
+      clientInformation,
+      'graph.instagram.com'
     );
   }
 
@@ -372,7 +375,8 @@ export class InstagramStandaloneProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     return this.instagramProvider.replyToComment(
       id,
@@ -380,7 +384,9 @@ export class InstagramStandaloneProvider
       postId,
       parentCommentId,
       message,
-      integration
+      integration,
+      clientInformation,
+      'graph.instagram.com'
     );
   }
 
@@ -390,7 +396,8 @@ export class InstagramStandaloneProvider
     postId: string,
     commentId: string,
     like: boolean,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     return this.instagramProvider.likeComment(
       id,
@@ -398,7 +405,9 @@ export class InstagramStandaloneProvider
       postId,
       commentId,
       like,
-      integration
+      integration,
+      clientInformation,
+      'graph.instagram.com'
     );
   }
 }
