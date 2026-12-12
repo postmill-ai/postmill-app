@@ -225,6 +225,8 @@ export class AiSettingsRepository {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    designId?: string | null;
+    designTarget?: string | null;
   }) {
     return this._aiMediaJob.model.aIMediaJob.create({ data });
   }
@@ -254,7 +256,12 @@ export class AiSettingsRepository {
   async getMediaJobs(
     organizationId: string,
     limit = 50,
-    opts: { status?: string; provider?: string; cursor?: string } = {}
+    opts: {
+      status?: string;
+      provider?: string;
+      cursor?: string;
+      designId?: string;
+    } = {}
   ) {
     // `[organizationId, status, createdAt]` and `[provider, createdAt]` are both
     // indexed, so filtering here stays index-backed.
@@ -273,6 +280,7 @@ export class AiSettingsRepository {
         organizationId,
         ...statusWhere,
         ...(opts.provider ? { provider: opts.provider } : {}),
+        ...(opts.designId ? { designId: opts.designId } : {}),
       },
       // createdAt ties are real (a burst of jobs lands in the same ms), and an
       // unstable order makes cursor pagination skip/repeat rows — break them

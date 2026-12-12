@@ -74,21 +74,46 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
     store.getState().designSession === designSession &&
     clipMediaOperationIsLatest(store, target, operation) &&
     clipMediaSourceMatches(before, clipAt(store, target));
+  // A render can outlive a design switch. Capture the initiating design and
+  // refuse to write the artifact into whatever design happens to be open when
+  // it completes.
+  const originDesignId = state.designId;
+  const originDesignSession = state.designSession;
+  const stillSameDesign = () => {
+    const current = store.getState();
+    if (current.designSession !== originDesignSession) return false;
+    return originDesignId === null || current.designId === originDesignId;
+  };
+  // Tag the job with its owning design and original clip so a remount resumes
+  // it into that clip instead of inserting a new one.
+  const requestBody = state.designId
+    ? {
+        ...body,
+        designId: state.designId,
+        designTarget: {
+          kind: 'clip',
+          outputIndex: target.outputIndex,
+          trackId: target.trackId,
+          clipId: target.clipId,
+        },
+      }
+    : body;
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(requestBody),
     });
     if (!res.ok) throw new Error(translate('transform_failed', 'Transform failed'));
     const { id } = await res.json();
     if (isArtifactPath(id)) {
-      if (!resultIsCurrent()) return;
-      state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+      if (!resultIsCurrent() || !stillSameDesign()) return;
+      const current = store.getState();
+      current.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
         src: id,
         fileId: undefined,
       });
-      state.pushHistory();
+      current.pushHistory();
     } else {
       let polls = 0;
       while (polls < JOB_MAX_POLLS) {
@@ -98,12 +123,13 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
         const job = await jobRes.json();
         if (job.status === 'completed') {
           if (!job.artifactUrl) throw new Error(translate('no_artifact', 'No artifact'));
-          if (!resultIsCurrent()) return;
-          state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+          if (!resultIsCurrent() || !stillSameDesign()) return;
+          const current = store.getState();
+          current.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
             src: job.artifactUrl,
             fileId: undefined,
           });
-          state.pushHistory();
+          current.pushHistory();
           break;
         }
         if (job.status === 'failed') {

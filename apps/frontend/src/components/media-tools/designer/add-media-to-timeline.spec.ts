@@ -466,6 +466,20 @@ describe('addMediaToTimeline — clip geometry', () => {
     expect(clip!.y).toBe(0);
   });
 
+  it('does not insert when the initiating design is gone by probe completion', async () => {
+    const probe = deferredVideoProbe();
+    const store = createDesignerStore();
+    const landing = addMediaToTimeline(store, {
+      type: 'video',
+      url: 'https://example.com/late.mp4',
+      isStillValid: () => false,
+    });
+    probe.succeed({ duration: 4, videoWidth: 1920, videoHeight: 1080 });
+
+    await expect(landing).resolves.toBeNull();
+    expect(firstVideoClip(store).clip).toBeUndefined();
+  });
+
   it('corrects fallback duration and geometry after a late successful probe', async () => {
     const probe = deferredVideoProbe();
     const store = createDesignerStore(1080, 1080);

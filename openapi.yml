@@ -7509,6 +7509,16 @@ paths:
           schema:
             maxLength: 64
             type: string
+        - name: designId
+          required: false
+          in: query
+          description: |-
+            Designer remount re-attach: return only the jobs owned by this design.
+            Null-design jobs (dashboard/API/legacy) never match.
+          schema:
+            minLength: 1
+            maxLength: 64
+            type: string
         - name: cursor
           required: false
           in: query
@@ -12581,6 +12591,30 @@ components:
       required:
         - content
         - len
+    TimelineDesignTargetDto:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - clip
+            - segment
+        outputIndex:
+          type: number
+          minimum: 0
+        trackId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        clipId:
+          type: string
+          minLength: 1
+          maxLength: 64
+      required:
+        - kind
+        - outputIndex
+        - trackId
+        - clipId
     GenerateVideoDto:
       type: object
       properties:
@@ -12592,6 +12626,12 @@ components:
           type: string
         output:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     DesignerAssistantSelectionDto:
       type: object
       properties:
@@ -12826,6 +12866,12 @@ components:
           type: number
           minimum: 1
           maximum: 8
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     RemoveVideoBackgroundDto:
@@ -12841,6 +12887,12 @@ components:
             backgrounds, `arielreplicate/robust_video_matting` for green screens).
             Must be on the 'video-background' allowlist — anything else is a 400.
             Omitted = the org's configured default (Auto).
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     VideoToVideoDto:
@@ -12851,6 +12903,12 @@ components:
           format: uri
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -12868,6 +12926,12 @@ components:
         trimEndMs:
           type: number
           minimum: 1
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -12878,6 +12942,12 @@ components:
       properties:
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - prompt
     GenerateAvatarDto:
@@ -12888,6 +12958,12 @@ components:
         imageUrl:
           type: string
           format: uri
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - script
     GenerateSlideDto:
@@ -12919,6 +12995,12 @@ components:
           type: number
           minimum: 16
           maximum: 16384
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     VoiceoverScriptDto:
       type: object
       properties:

@@ -202,6 +202,33 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('persists the owning design and serialized clip target', async () => {
+      const { service, aiSettings } = makeService();
+      await service.createPendingJob({
+        organizationId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+        designId: 'design-1',
+        designTarget: {
+          kind: 'segment',
+          outputIndex: 1,
+          trackId: 'track-1',
+          clipId: 'clip-1',
+        },
+      });
+      expect(aiSettings.createMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          designId: 'design-1',
+          designTarget: JSON.stringify({
+            kind: 'segment',
+            outputIndex: 1,
+            trackId: 'track-1',
+            clipId: 'clip-1',
+          }),
+        }),
+      );
+    });
+
     it('stores the provider job reference under the pending:// scheme', async () => {
       const { service, aiSettings } = makeService();
       await service.attachProviderJob('job-1', 'ext-99', 'org-1');

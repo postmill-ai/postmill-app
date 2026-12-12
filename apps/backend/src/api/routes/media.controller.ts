@@ -61,6 +61,21 @@ import { MediaCapabilityFilter } from '@postmill-ai/backend/api/routes/media-cap
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
+import type { TimelineMediaContextDto } from '@postmill-ai/nestjs-libraries/dtos/ai/timeline-media-context.dto';
+
+/**
+ * Only forward timeline ownership when the request actually supplied it, so
+ * dashboard/API/legacy calls keep their original service signatures.
+ */
+function timelineContext(
+  body: TimelineMediaContextDto,
+): Pick<TimelineMediaContextDto, 'designId' | 'designTarget'> | undefined {
+  if (!body.designId && !body.designTarget) return undefined;
+  return {
+    ...(body.designId ? { designId: body.designId } : {}),
+    ...(body.designTarget ? { designTarget: body.designTarget } : {}),
+  };
+}
 
 @ApiTags('Media')
 @Controller('/media')
@@ -90,10 +105,20 @@ export class MediaController {
     try {
       let artifact: string;
       const prompt = body.prompt || '';
+      const context = timelineContext(body);
       if (body.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl);
+        artifact = await this._aiDefaults.imageToVideo(
+          org.id,
+          prompt,
+          body.imageUrl,
+          ...(context ? [context] : []),
+        );
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(
+          org.id,
+          prompt,
+          ...(context ? [context] : []),
+        );
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -448,7 +473,12 @@ export class MediaController {
     @Body() body: UpscaleVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl);
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoUpscale(
+        org.id,
+        body.videoUrl,
+        ...(context ? [context] : []),
+      );
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -466,7 +496,11 @@ export class MediaController {
     @Body() body: RemoveVideoBackgroundDto
   ) {
     try {
-      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, { model: body.model });
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, {
+        model: body.model,
+        ...(context ?? {}),
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -484,7 +518,13 @@ export class MediaController {
     @Body() body: VideoToVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl);
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoToVideo(
+        org.id,
+        body.prompt,
+        body.videoUrl,
+        ...(context ? [context] : []),
+      );
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -527,7 +567,12 @@ export class MediaController {
     @Body() body: GenerateMusicDto
   ) {
     try {
-      const result = await this._aiDefaults.textToMusic(org.id, body.prompt);
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.textToMusic(
+        org.id,
+        body.prompt,
+        ...(context ? [context] : []),
+      );
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -545,7 +590,11 @@ export class MediaController {
     @Body() body: GenerateAvatarDto
   ) {
     try {
-      const result = await this._aiDefaults.videoAvatar(org.id, body.script, { imageUrl: body.imageUrl });
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoAvatar(org.id, body.script, {
+        imageUrl: body.imageUrl,
+        ...(context ?? {}),
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -574,11 +623,13 @@ export class MediaController {
       if (!prompt) {
         throw new BadRequestException('A prompt or at least one image is required');
       }
+      const context = timelineContext(body);
       const result = await this._aiDefaults.imageSlide(org.id, prompt, body.imageUrls, {
         fitMode: body.fitMode,
         aspect: body.aspect,
         width: body.width,
         height: body.height,
+        ...(context ?? {}),
       });
       return { id: result, status: 'pending' };
     } catch (err) {

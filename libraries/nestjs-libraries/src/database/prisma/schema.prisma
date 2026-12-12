@@ -1746,6 +1746,12 @@ model AIMediaJob {
   provider       String
   operation      String
   status         String       @default("pending")
+  // Designer timeline ownership. Jobs started from a timeline carry the open
+  // design id — and, for target-based transforms, the clip they must resume
+  // into — so a remount only re-attaches jobs that belong to that document.
+  // Nullable: dashboard/API/legacy jobs have no design.
+  designId       String?
+  designTarget   String?
   artifactUrl    String?
   provenance     String?
   costUsd        Float        @default(0)
@@ -1767,6 +1773,7 @@ model AIMediaJob {
 
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
+  @@index([organizationId, designId, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])

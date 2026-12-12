@@ -586,6 +586,8 @@ export class AiSettingsService {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    designId?: string | null;
+    designTarget?: string | null;
   }) {
     return this._repository.createMediaJob(data);
   }
@@ -616,7 +618,12 @@ export class AiSettingsService {
   async getMediaJobsWithCounts(
     organizationId: string,
     limit = 20,
-    opts: { status?: string; provider?: string; cursor?: string } = {}
+    opts: {
+      status?: string;
+      provider?: string;
+      cursor?: string;
+      designId?: string;
+    } = {}
   ) {
     const [jobs, counts] = await Promise.all([
       this._repository.getMediaJobs(organizationId, limit, opts),

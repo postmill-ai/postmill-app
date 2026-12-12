@@ -472,6 +472,31 @@ describe('AiMediaService', () => {
       expect(result).toBe('tracked-job-1');
     });
 
+    it('passes designer timeline ownership into the tracked job', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      const designTarget = {
+        kind: 'clip' as const,
+        outputIndex: 0,
+        trackId: 'track-1',
+        clipId: 'clip-1',
+      };
+
+      await service.generateVideo('a sunset', {
+        orgId: 'org-1',
+        designId: 'design-1',
+        designTarget,
+      });
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          designId: 'design-1',
+          designTarget,
+        }),
+      );
+    });
+
     it('completes inline submissions immediately and returns the stored artifact URL', async () => {
       const adapter = makeAdapter('stability-ai', { video: true }, {
         generateVideo: vi.fn().mockResolvedValue({

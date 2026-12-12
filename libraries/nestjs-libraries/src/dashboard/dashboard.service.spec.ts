@@ -778,6 +778,55 @@ describe('DashboardService.getMediaJobs', () => {
     });
   });
 
+  it('passes the design filter and exposes parsed job ownership', async () => {
+    const { service, aiSettingsService } = buildService();
+    aiSettingsService.getMediaJobsWithCounts = vi.fn().mockResolvedValue({
+      jobs: [
+        jobRow({
+          status: 'pending',
+          artifactUrl: null,
+          designId: 'design-1',
+          designTarget: JSON.stringify({
+            kind: 'segment',
+            outputIndex: 0,
+            trackId: 'track-1',
+            clipId: 'clip-1',
+          }),
+        }),
+      ],
+      counts,
+    });
+
+    const result = await service.getMediaJobs('org-1', { designId: 'design-1' });
+
+    expect(aiSettingsService.getMediaJobsWithCounts).toHaveBeenCalledWith('org-1', 20, {
+      status: undefined,
+      provider: undefined,
+      cursor: undefined,
+      designId: 'design-1',
+    });
+    expect(result.jobs[0].designId).toBe('design-1');
+    expect(result.jobs[0].designTarget).toEqual({
+      kind: 'segment',
+      outputIndex: 0,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+    });
+  });
+
+  it('returns null ownership for unowned jobs and ignores a corrupt target', async () => {
+    const { service, aiSettingsService } = buildService();
+    aiSettingsService.getMediaJobsWithCounts = vi.fn().mockResolvedValue({
+      jobs: [jobRow({ designId: null, designTarget: 'not-json' })],
+      counts,
+    });
+
+    const result = await service.getMediaJobs('org-1', {});
+
+    expect(result.jobs[0].designId).toBeNull();
+    expect(result.jobs[0].designTarget).toBeNull();
+  });
+
   it('only offers a cursor when the page came back full', async () => {
     const { service, aiSettingsService } = buildService();
     aiSettingsService.getMediaJobsWithCounts = vi
