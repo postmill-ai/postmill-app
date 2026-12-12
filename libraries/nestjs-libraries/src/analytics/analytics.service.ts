@@ -360,6 +360,7 @@ export class AnalyticsService {
         date,
         metric,
         label: group.label,
+        format: group.format,
         value: group.series.find((point) => point.date === date)?.value || 0,
         byChannel: group.byChannel.map((channel) => ({
           integrationId: channel.integrationId,

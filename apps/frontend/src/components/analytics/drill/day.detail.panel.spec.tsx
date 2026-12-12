@@ -69,6 +69,27 @@ describe('DayDetailPanel', () => {
     expect(screen.getByText('5,000')).toBeTruthy();
   });
 
+  it('renders percent values with one decimal and a % sign', () => {
+    const data: DayDetailResponse = {
+      ...fullData,
+      metric: 'upvote_ratio',
+      format: 'percent',
+      value: 0.7,
+      byChannel: [
+        {
+          integrationId: 'i1',
+          name: 'Twitter',
+          identifier: '@twitter',
+          picture: '/tw.png',
+          value: 0.9,
+        },
+      ],
+    };
+    render(<DayDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('0.7%')).toBeTruthy();
+    expect(screen.getByText('0.9%')).toBeTruthy();
+  });
+
   it('shows byChannel breakdown', () => {
     render(<DayDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('By Channel')).toBeTruthy();
