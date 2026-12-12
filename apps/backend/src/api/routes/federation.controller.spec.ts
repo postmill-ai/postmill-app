@@ -78,3 +78,71 @@ describe('FederationController install-template', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe('FederationController bearer scheme parsing', () => {
+  let federationService: {
+    getUserInfo: ReturnType<typeof vi.fn>;
+    installTemplate: ReturnType<typeof vi.fn>;
+  };
+  let controller: FederationController;
+
+  beforeEach(() => {
+    federationService = {
+      getUserInfo: vi.fn(),
+      installTemplate: vi.fn(),
+    };
+    controller = new FederationController(federationService as any);
+  });
+
+  it.each(['Bearer', 'bearer', 'BEARER', 'BeArEr'])(
+    'accepts the %s scheme on both userinfo methods',
+    async (scheme) => {
+      federationService.getUserInfo.mockResolvedValue({ sub: 'user-1' });
+
+      await expect(controller.userinfoGet(`${scheme} posf_abc`)).resolves.toEqual({
+        sub: 'user-1',
+      });
+      await expect(controller.userinfoPost(`${scheme} posf_abc`)).resolves.toEqual({
+        sub: 'user-1',
+      });
+
+      expect(federationService.getUserInfo).toHaveBeenNthCalledWith(1, 'posf_abc');
+      expect(federationService.getUserInfo).toHaveBeenNthCalledWith(2, 'posf_abc');
+    }
+  );
+
+  it.each(['Bearer', 'bearer', 'BEARER'])(
+    'accepts the %s scheme on install-template',
+    async (scheme) => {
+      const file = { originalname: 't.pdesign' } as any;
+      federationService.installTemplate.mockResolvedValue({ designId: 'design-1' });
+
+      await expect(
+        controller.installTemplate(`${scheme} posf_abc`, file)
+      ).resolves.toEqual({ designId: 'design-1' });
+
+      expect(federationService.installTemplate).toHaveBeenCalledWith('posf_abc', file);
+    }
+  );
+
+  it('401s when the scheme is present without a credential', async () => {
+    for (const header of ['Bearer', 'bearer', 'BEARER']) {
+      await expect(controller.userinfoGet(header)).rejects.toMatchObject({ status: 401 });
+      await expect(controller.userinfoPost(header)).rejects.toMatchObject({ status: 401 });
+      await expect(
+        controller.installTemplate(header, { originalname: 't.pdesign' } as any)
+      ).rejects.toMatchObject({ status: 401 });
+    }
+
+    expect(federationService.getUserInfo).not.toHaveBeenCalled();
+    expect(federationService.installTemplate).not.toHaveBeenCalled();
+  });
+
+  it('still rejects non-posf_ credentials', async () => {
+    for (const header of ['Bearer pos_something', 'bearer pos_something']) {
+      await expect(controller.userinfoGet(header)).rejects.toMatchObject({ status: 401 });
+    }
+
+    expect(federationService.getUserInfo).not.toHaveBeenCalled();
+  });
+});
