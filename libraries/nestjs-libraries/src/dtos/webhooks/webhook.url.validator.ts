@@ -215,6 +215,7 @@ export function isBlockedIPv6(ip: string): boolean {
 
   return (
     (g0 & 0xffc0) === 0xfe80 || // link-local fe80::/10
+    (g0 & 0xffc0) === 0xfec0 || // deprecated site-local fec0::/10
     (g0 & 0xfe00) === 0xfc00 || // unique local fc00::/7
     (g0 & 0xff00) === 0xff00    // multicast ff00::/8
   );

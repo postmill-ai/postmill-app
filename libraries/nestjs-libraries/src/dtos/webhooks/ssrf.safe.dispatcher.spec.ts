@@ -124,4 +124,33 @@ describe('ssrfSafeDispatcher', () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toMatch(/Blocked IP/);
   });
+
+  it('rejects link-local and deprecated site-local literals and DNS results', () => {
+    const addresses = ['fe90::1', 'febf::1', 'fec0::1', 'feff::1'];
+
+    for (const address of addresses) {
+      let err: Error | null = null;
+      connect.lookup(address, {}, (e: Error) => {
+        err = e;
+      });
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
+
+    for (const address of addresses) {
+      vi.mocked(dns.lookup).mockImplementationOnce(((
+        _hostname: string,
+        _options: unknown,
+        callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+      ) => callback(null, [{ address, family: 6 }])) as any);
+      let err: Error | null = null;
+
+      connect.lookup('example.com', { all: true }, (e: Error) => {
+        err = e;
+      });
+
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
+  });
 });
