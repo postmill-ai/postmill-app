@@ -613,7 +613,7 @@ export class SocialCommentsService {
             likedByMe: comment.likedByMe,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-          });
+          }, { restoreDeleted: true });
 
           try {
             await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
