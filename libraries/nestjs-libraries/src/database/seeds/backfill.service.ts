@@ -18,6 +18,10 @@ import {
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
+// A compare-and-set repoint can lose to a concurrent save or to another
+// worker converting a second inline asset in the same document. Re-read and
+// re-apply a bounded number of times before giving the row back for a later boot.
+const DESIGN_REPOINT_ATTEMPTS = 5;
 const DESIGN_INLINE_SOURCE = 'designer-inline';
 const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 
@@ -829,7 +833,8 @@ export class BackfillService {
    * Idempotent: the row becomes a `.png` image row and no longer matches the
    * scan, so a re-run is a no-op. Rows are read in id-ordered pages and writes
    * commit per row, outside the boot transaction, so a large backlog cannot hit
-   * Prisma's interactive-transaction timeout.
+   * Prisma's interactive-transaction timeout. The old TIFF object is kept so a
+   * Designer tab open across the deploy can still re-save its old path.
    */
   private async backfillInlineTiffAssets(db: PrismaService = this.prisma) {
     if (!this._storage) {
@@ -940,6 +945,48 @@ export class BackfillService {
       return 'failed';
     }
 
+    // Repoint the design documents BEFORE flipping the File row. The row's
+    // `.tif` path is what keeps it in the scan, so a crash or failed repoint
+    // after the row update would strand a converted row whose documents still
+    // point at the old path, and no later boot would retry it.
+    let repointed = { updated: 0, failed: 0 };
+    try {
+      repointed = await this.repointInlineTiffDesignDocs(
+        db,
+        row.path,
+        pngPath,
+      );
+    } catch (e) {
+      // No document was updated (the candidate query itself failed), so the
+      // PNG we just stored is unreferenced.
+      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: its design ` +
+          `references could not be updated (${
+            (e as Error).message.split('\n')[0]
+          })`,
+      );
+      return 'failed';
+    }
+
+    if (repointed.failed > 0) {
+      // Leave the row on its `.tif` path so the next boot retries it. A PNG
+      // that no document points at yet would only leak, so drop that one.
+      if (repointed.updated === 0) {
+        await this._removeTiffObject(
+          adapter,
+          pngPath,
+          row.id,
+          'unreferenced PNG',
+        );
+      }
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${repointed.failed} ` +
+          `design document(s) could not be repointed to ${pngPath}`,
+      );
+      return 'failed';
+    }
+
     // The converted row dedupes by its PNG hash from now on, matching #1839's
     // store-time path, rather than carrying the hash of the old TIFF bytes.
     const pngHash = createHash('sha256').update(png.data).digest('hex');
@@ -971,7 +1018,7 @@ export class BackfillService {
       });
       count = result.count;
     } catch (e) {
-      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
       this._logger.warn(
         `Inline TIFF design asset ${row.id} left unchanged: ${
           (e as Error).message.split('\n')[0]
@@ -981,39 +1028,65 @@ export class BackfillService {
     }
 
     if (count === 0) {
-      // Another writer changed the row between our read and write; the PNG we
-      // just stored is orphaned and the TIFF must stay.
-      await this._removeTiffObject(adapter, pngPath, row.id, 'orphaned PNG');
+      // Another writer changed the row between our read and write. The
+      // documents now point at the PNG, so keep it; the still-TIFF row makes
+      // the next boot retry against the new row state.
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
       return 'failed';
     }
 
-    let repointed = { updated: 0, failed: 0 };
+    // The old TIFF object is deliberately kept: an open Designer tab autosaves
+    // the whole document and can write the old `.tif` path back after the
+    // repoint. Deleting it would make that path 404 in the editor.
+    return 'converted';
+  }
+
+  /**
+   * Remove a PNG written by the inline-asset backfill only when no Designer
+   * document references it; documents that already point at it must keep it.
+   */
+  private async _discardInlinePngIfUnreferenced(
+    db: PrismaService,
+    adapter: IStorageAdapter,
+    pngPath: string,
+    rowId: string,
+  ) {
+    if (await this.designerDocsReferencePath(db, pngPath)) return;
+    await this._removeTiffObject(adapter, pngPath, rowId, 'orphaned PNG');
+  }
+
+  /**
+   * Whether any live design, version snapshot or org template references the
+   * given stored path. A failed check conservatively reports a reference so
+   * callers keep the object rather than break a document.
+   */
+  private async designerDocsReferencePath(
+    db: Pick<PrismaService, '$queryRaw'>,
+    path: string,
+  ): Promise<boolean> {
     try {
-      repointed = await this.repointInlineTiffDesignDocs(
-        db,
-        row.path,
-        pngPath,
+      const rows = await db.$queryRaw<Array<{ found: number }>>(
+        Prisma.sql`
+          SELECT 1 AS "found" FROM "Design"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignVersion"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignTemplate"
+            WHERE strpos("doc"::text, ${path}) > 0
+          LIMIT 1
+        `,
       );
+      return rows.length > 0;
     } catch (e) {
       this._logger.warn(
-        `Inline TIFF design asset ${row.id} converted, but its design ` +
-          `references could not be updated; keeping the TIFF object (${
-            (e as Error).message.split('\n')[0]
-          })`,
+        `Inline TIFF design assets: could not check references to ${path} (${
+          (e as Error).message.split('\n')[0]
+        })`,
       );
-      return 'converted';
+      return true;
     }
-
-    if (repointed.failed > 0) {
-      this._logger.warn(
-        `Inline TIFF design asset ${row.id} converted, but ${repointed.failed} ` +
-          `design document(s) still reference ${row.path}; keeping the TIFF object`,
-      );
-      return 'converted';
-    }
-
-    await this._removeTiffObject(adapter, row.path, row.id, 'old TIFF');
-    return 'converted';
   }
 
   /**
@@ -1021,6 +1094,13 @@ export class BackfillService {
    * Designer document references it. Covers live designs, version snapshots
    * and org templates; each document is compare-and-set on its `doc` JSON so a
    * concurrent save is never overwritten.
+   *
+   * A compare-and-set miss is retried: with `TIFF_CONVERSION_CONCURRENCY > 1`
+   * two inline assets in the same document are repointed by two workers, so
+   * the first write invalidates the second worker's snapshot. Re-reading and
+   * re-applying (up to {@link DESIGN_REPOINT_ATTEMPTS}) converges instead of
+   * leaving one asset's old path in the document forever. "Row gone" and
+   * "nothing left to change" count as done, not as a failure.
    */
   private async repointInlineTiffDesignDocs(
     db: PrismaService,
@@ -1052,22 +1132,41 @@ export class BackfillService {
             ? db.designVersion
             : db.designTemplate;
       try {
-        const row = await delegate.findUnique({
-          where: { id: candidate.id },
-          select: { id: true, doc: true },
-        });
-        if (!row) continue;
-        const next = structuredClone(row.doc);
-        if (!repointDesignerAssetSources(next, oldPath, newPath)) continue;
-        const result = await delegate.updateMany({
-          where: {
-            id: row.id,
-            doc: { equals: row.doc as Prisma.InputJsonValue },
-          },
-          data: { doc: next as Prisma.InputJsonValue },
-        });
-        if (result.count > 0) updated += 1;
-        else failed += 1;
+        let done = false;
+        for (
+          let attempt = 0;
+          attempt < DESIGN_REPOINT_ATTEMPTS && !done;
+          attempt += 1
+        ) {
+          const row = await delegate.findUnique({
+            where: { id: candidate.id },
+            select: { id: true, doc: true },
+          });
+          // The document was deleted between the scan and this write.
+          if (!row) {
+            done = true;
+            break;
+          }
+          const next = structuredClone(row.doc);
+          // Already repointed by a concurrent worker (or never matched): done.
+          if (!repointDesignerAssetSources(next, oldPath, newPath)) {
+            done = true;
+            break;
+          }
+          const result = await delegate.updateMany({
+            where: {
+              id: row.id,
+              doc: { equals: row.doc as Prisma.InputJsonValue },
+            },
+            data: { doc: next as Prisma.InputJsonValue },
+          });
+          if (result.count > 0) {
+            updated += 1;
+            done = true;
+          }
+          // count === 0: a concurrent save/worker won; re-read and try again.
+        }
+        if (!done) failed += 1;
       } catch (e) {
         failed += 1;
         this._logger.warn(

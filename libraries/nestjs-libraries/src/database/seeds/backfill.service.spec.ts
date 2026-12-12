@@ -1056,17 +1056,28 @@ describe('BackfillService — inline TIFF design assets', () => {
       design: makeDocDelegate(docData.design),
       designVersion: makeDocDelegate(docData.designVersion),
       designTemplate: makeDocDelegate(docData.designTemplate),
-      $queryRaw: vi.fn(async () => [
-        ...docData.design.map((row) => ({ kind: 'design', id: row.id })),
-        ...docData.designVersion.map((row) => ({
-          kind: 'designVersion',
-          id: row.id,
-        })),
-        ...docData.designTemplate.map((row) => ({
-          kind: 'designTemplate',
-          id: row.id,
-        })),
-      ]),
+      $queryRaw: vi.fn(async (query: any) => {
+        // The service passes the searched path as a SQL parameter; mirror the
+        // `strpos(doc, $1) > 0` predicate so candidate scans (and the
+        // reference check) only see documents that actually contain it.
+        const needles = (Array.isArray(query?.values) ? query.values : [])
+          .filter((value: unknown): value is string => typeof value === 'string');
+        const matches = (doc: Record<string, unknown>) => {
+          const text = JSON.stringify(doc);
+          return needles.some((needle) => text.includes(needle));
+        };
+        return [
+          ...docData.design
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'design', id: row.id, doc: row.doc })),
+          ...docData.designVersion
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'designVersion', id: row.id, doc: row.doc })),
+          ...docData.designTemplate
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'designTemplate', id: row.id, doc: row.doc })),
+        ];
+      }),
     };
     return { db, data, docData };
   };
@@ -1153,10 +1164,117 @@ describe('BackfillService — inline TIFF design assets', () => {
         ([args]: any[]) => args.where.id === 'design-2',
       ),
     ).toBe(false);
-    // The old TIFF object is removed only after the row and documents commit.
-    expect(removed).toEqual([oldPath]);
-    expect(objects.has(oldPath)).toBe(false);
+    // The old TIFF object is deliberately kept: a Designer tab open across the
+    // deploy can autosave the old `.tif` path back after the repoint, and that
+    // path must still resolve in the editor/proxy.
+    expect(removed).toEqual([]);
+    expect(objects.has(oldPath)).toBe(true);
     expect(objects.has(newPath)).toBe(true);
+  });
+
+  it('retries a compare-and-set miss when another worker repoints the same design', async () => {
+    const pathA = '/uploads/2026/01/01/a.tif';
+    const pathB = '/uploads/2026/01/01/b.tif';
+    const objects = new Map([
+      [pathA, await makeTiff(5, 5)],
+      [pathB, await makeTiff(6, 4)],
+    ]);
+    const { storage, written } = makeStorage(objects);
+    const baseDoc = designDoc(pathA, 'file-a');
+    baseDoc.outputs[0].children.push({
+      id: 'element-3',
+      src: pathB,
+      fileId: 'file-b',
+    });
+    const { db, data, docData } = makeDb(
+      [
+        row({ id: 'file-a', path: pathA }),
+        row({ id: 'file-b', path: pathB }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: baseDoc }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    // Both workers read the same pre-repoint snapshot: the first write wins the
+    // compare-and-set and the second must re-read and retry instead of leaving
+    // its `.tif` path in the document forever.
+    const snapshot = structuredClone(baseDoc);
+    const realFindUnique = db.design.findUnique;
+    let reads = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    db.design.findUnique = vi.fn(async (args: any) => {
+      reads += 1;
+      if (reads <= 2) {
+        const captured = structuredClone(snapshot);
+        if (reads === 2) release();
+        await bothRead;
+        return { id: 'design-1', doc: captured };
+      }
+      return realFindUnique(args);
+    });
+
+    await runStep(db, storage);
+
+    const docText = JSON.stringify(docData.design[0].doc);
+    expect(docText).not.toContain('.tif');
+    for (const entry of written) {
+      expect(docText).toContain(entry.path);
+    }
+    expect(data.map((row) => row.path).sort()).toEqual(
+      written.map((entry) => entry.path).sort(),
+    );
+  });
+
+  it('leaves the row retryable when its design reference cannot be repointed', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const oldPath = '/uploads/2026/01/01/retry.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [row({ id: 'file-retry', path: oldPath })],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath, 'file-retry') }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    const realUpdateMany = db.design.updateMany;
+    db.design.updateMany = vi.fn(async () => ({ count: 0 }));
+
+    await runStep(db, storage);
+
+    // The repoint never lands, so the File row stays on `.tif` for the next
+    // boot to retry and the unreferenced PNG is dropped.
+    expect(data[0].path).toBe(oldPath);
+    expect(data[0].metadata).toMatchObject({ mime: 'image/tiff' });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-retry'));
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has(written[0].path)).toBe(false);
+
+    // Once the compare-and-set works again, the same boot state converts.
+    db.design.updateMany = realUpdateMany;
+    const firstRunWrites = written.length;
+    await runStep(db, storage);
+
+    const newPath = written[firstRunWrites].path;
+    expect(data[0]).toMatchObject({
+      path: newPath,
+      name: 'designer-inline-asset.png',
+      metadata: { mime: 'image/png' },
+    });
+    const docText = JSON.stringify(docData.design[0].doc);
+    expect(docText).toContain(newPath);
+    expect(docText).not.toContain('.tif');
+    // The old TIFF object is kept for a Designer tab that autosaves it back.
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has(oldPath)).toBe(true);
+    warn.mockRestore();
   });
 
   it('skips a bad TIFF, logs it and leaves the row and references alone', async () => {
