@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useMemo } from 'react';
+import { FC, useCallback, useEffect, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
@@ -39,6 +39,8 @@ function getDefaultFrom(): string {
 function getDefaultTo(): string {
   return dayjs().format('YYYY-MM-DD');
 }
+
+const POSTS_PAGE_SIZE = 25;
 
 function isDataEmpty(data: OverviewResponse | undefined): boolean {
   if (!data) return true;
@@ -89,6 +91,7 @@ export const AnalyticsDashboard: FC = () => {
   const focusIntegration = searchParams.get('focusIntegration') || undefined;
   const focusDate = searchParams.get('focusDate') || undefined;
   const focusPost = searchParams.get('focusPost') || undefined;
+  const postsPage = +(searchParams.get('page') || 1);
 
   const { data: integrationsData } = useIntegrationList();
   const integrations = useMemo(
@@ -188,8 +191,8 @@ export const AnalyticsDashboard: FC = () => {
           integrations: activeIntegrations,
           sort: searchParams.get('sort') || 'publishedAt',
           dir: (searchParams.get('dir') as 'asc' | 'desc') || 'desc',
-          page: +(searchParams.get('page') || 1),
-          limit: 25,
+          page: postsPage,
+          limit: POSTS_PAGE_SIZE,
           tz: getTimezone(),
           campaigns: selectedCampaigns,
         }
@@ -210,6 +213,20 @@ export const AnalyticsDashboard: FC = () => {
     },
     [router, searchParams]
   );
+
+  // A stale or manually constructed deep link can point past the last page.
+  // The API then returns an empty list with a positive total, which used to
+  // render an unrecoverable "no posts" state. Clamp to the last valid page as
+  // soon as the response tells us how many pages exist.
+  useEffect(() => {
+    if (tab !== 'posts' || postsLoading || postsError || !postsData) return;
+    if (postsData.total <= 0) return;
+
+    const lastPage = Math.max(1, Math.ceil(postsData.total / POSTS_PAGE_SIZE));
+    if (postsPage > lastPage) {
+      updateParams({ page: lastPage > 1 ? String(lastPage) : undefined });
+    }
+  }, [tab, postsLoading, postsError, postsData, postsPage, updateParams]);
 
   const handleChannelChange = useCallback(
     (ids: string[]) => {
@@ -526,8 +543,8 @@ export const AnalyticsDashboard: FC = () => {
                 total={postsData?.total || 0}
                 loading={postsLoading}
                 error={postsError}
-                page={+(searchParams.get('page') || 1)}
-                limit={25}
+                page={postsPage}
+                limit={POSTS_PAGE_SIZE}
                 sort={searchParams.get('sort') || 'publishedAt'}
                 dir={(searchParams.get('dir') as 'asc' | 'desc') || 'desc'}
                 overviewHasActivity={overviewData?.kpis.some((kpi) => kpi.total > 0)}

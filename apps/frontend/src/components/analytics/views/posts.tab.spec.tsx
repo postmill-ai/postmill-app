@@ -117,6 +117,47 @@ describe('PostsTab', () => {
     ).toBeTruthy();
   });
 
+  it('offers a way back when the requested page is past the last page', () => {
+    const onPageChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={26}
+        page={3}
+        limit={25}
+        overviewHasActivity={true}
+        onPageChange={onPageChange}
+      />
+    );
+
+    expect(
+      screen.queryByText('No posts published from Postmill in this period')
+    ).toBeNull();
+    expect(screen.getByText('This page has no posts')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+  });
+
+  it('shows the out-of-range page state ahead of a filtered empty state', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={26}
+        page={3}
+        limit={25}
+        filtered={true}
+        onClearFilters={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Nothing matches these filters')).toBeNull();
+    expect(screen.getByText('This page has no posts')).toBeTruthy();
+  });
+
   it('marks only posts flagged as published earlier', () => {
     render(
       <PostsTab

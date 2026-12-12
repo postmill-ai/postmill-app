@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AnalyticsDashboard } from './analytics.dashboard';
 import { useOverview } from './hooks/useOverview';
 import { usePosts } from './hooks/usePosts';
@@ -274,6 +274,62 @@ describe('AnalyticsDashboard', () => {
     });
     expect(screen.queryByTestId('overview-tab')).toBeNull();
     expect(screen.queryByTestId('channels-tab')).toBeNull();
+  });
+
+  it('clamps an out-of-range posts page to the last page', async () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=3'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 26 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0] as string, 'http://localhost');
+    expect(target.searchParams.get('tab')).toBe('posts');
+    expect(target.searchParams.get('page')).toBe('2');
+  });
+
+  it('drops an out-of-range page when the only page is the first page', async () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=4'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 10 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0] as string, 'http://localhost');
+    expect(target.searchParams.has('page')).toBe(false);
+  });
+
+  it('leaves a valid posts page in the URL untouched', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=2'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 26 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it('passes loading state to the active tab', () => {
