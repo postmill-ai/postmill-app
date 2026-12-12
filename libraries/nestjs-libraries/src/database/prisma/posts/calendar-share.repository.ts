@@ -18,6 +18,12 @@ export interface CalendarShareSettings {
   expiresAt: Date;
 }
 
+export interface CalendarShareUpdateData {
+  enabled?: boolean;
+  approvalsEnabled: boolean;
+  expiresAt: Date;
+}
+
 export interface CalendarShareWriteData extends CalendarShareSettings {
   token: string;
 }
@@ -95,7 +101,7 @@ export class CalendarShareRepository {
   async updateShare(
     organizationId: string,
     scopeKey: string,
-    data: CalendarShareSettings,
+    data: CalendarShareUpdateData,
   ) {
     await this._prisma.model.calendarShare.updateMany({
       where: { organizationId, scopeKey },
