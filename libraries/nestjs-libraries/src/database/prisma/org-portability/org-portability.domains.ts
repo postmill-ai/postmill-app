@@ -28,6 +28,11 @@ export const orgPortabilityModelNames = (): string[] => Prisma.dmmf.datamodel.mo
  * Destination rows in these tables are not protected by the foreign-key lock a
  * setup import takes on the Organization row. The import locks the tables
  * themselves while it revalidates and commits the destination.
+ *
+ * A row with a required parent cannot appear without that parent: an existing
+ * parent is already counted by `nonEmptyDomains`, and a new parent's insert
+ * waits on the Organization row lock. Only tables whose rows can be inserted
+ * without a required parent need their own lock.
  */
 export const orgPortabilityTablesWithoutOrganizationForeignKey = (): string[] => {
   const included = new Set(orgPortabilityModelNames());
@@ -35,6 +40,9 @@ export const orgPortabilityTablesWithoutOrganizationForeignKey = (): string[] =>
     .filter((model) => included.has(model.name))
     .filter((model) => !model.fields.some(
       (field) => field.type === 'Organization' && field.relationFromFields?.length,
+    ))
+    .filter((model) => !model.fields.some(
+      (field) => field.kind === 'object' && field.isRequired && field.relationFromFields?.length,
     ))
     .map((model) => model.dbName || model.name);
 };

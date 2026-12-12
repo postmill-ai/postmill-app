@@ -196,9 +196,13 @@ export class OrgImportService {
   private async _assertDestinationAtCommit(
     tx: OrgImportTransaction,
     orgId: string,
+    importerId: string,
     expectedUpdatedAt: Date,
   ): Promise<void> {
     const destination = await this._repository.lockDestination(tx, orgId);
+    if (!(await this._repository.lockImporterMembership(tx, orgId, importerId))) {
+      throw new BadRequestException('Only an organization owner or admin can import an organization.');
+    }
     if (!destination.organization || destination.organization.setupCompletedAt) {
       throw new BadRequestException('Import is available only while organization setup is incomplete.');
     }
@@ -420,7 +424,12 @@ export class OrgImportService {
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
-        await this._assertDestinationAtCommit(tx, job.organizationId, destination.organization!.updatedAt);
+        await this._assertDestinationAtCommit(
+          tx,
+          job.organizationId,
+          job.ownerId,
+          destination.organization!.updatedAt,
+        );
         const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps);

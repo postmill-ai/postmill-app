@@ -563,6 +563,46 @@ describe('organization portability across two deployments', () => {
       expect(metadataResult.name).toBe('Renamed During Staging');
       expect(metadataResult.setupCompletedAt).toBeNull();
       expect(await destination.integration.count({ where: { organizationId: metadataOrg.id } })).toBe(0);
+
+      const membershipOrg = await destination.organization.create({
+        data: {
+          name: 'Membership Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: membershipOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const memberRole = await destination.appRole.findFirst({ where: { key: 'member', isSystem: true } });
+      const stageMembership = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.userOrganization.update({
+          where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+          data: { roleId: memberRole.id },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const membershipUpload = await importer.createUpload(membershipOrg.id, destinationOwner.id);
+      await importer.appendChunk(membershipOrg.id, destinationOwner.id, membershipUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      await importer.commitImport(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      stageMembership.mockRestore();
+
+      const membershipJob = await destinationRepository.getJob(membershipUpload.id);
+      expect(membershipJob.status).toBe('failed');
+      expect(membershipJob.error).toContain('Only an organization owner or admin');
+      const membership = await destination.userOrganization.findUnique({
+        where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+      });
+      expect(membership.roleId).toBe(memberRole.id);
+      expect((await destination.organization.findUnique({ where: { id: membershipOrg.id } })).setupCompletedAt).toBeNull();
+      expect(await destination.integration.count({ where: { organizationId: membershipOrg.id } })).toBe(0);
     } finally {
       process.env = previous;
       await source.$disconnect();
