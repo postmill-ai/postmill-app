@@ -16,7 +16,7 @@ type DeletionChannel = {
   releaseCount: number;
   supported: boolean;
   reason?: string;
-  reasonCode?: 'no_releases' | 'missing_release_id' | 'unsupported_provider';
+  reasonCode?: 'no_releases' | 'missing_release_id' | 'recurring_series' | 'unsupported_provider';
 };
 
 type DeletionPreview = {

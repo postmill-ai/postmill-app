@@ -6825,6 +6825,7 @@
   "deletion_capabilities_failed": "플랫폼 삭제 가능 여부를 확인할 수 없습니다. 닫고 다시 시도하세요.",
   "remote_delete_reason_no_releases": "삭제할 수 있는 게시된 콘텐츠가 없습니다",
   "remote_delete_reason_missing_release_id": "게시된 콘텐츠 중 하나에 플랫폼 ID가 없습니다",
+  "remote_delete_reason_recurring_series": "이전 게시물이 아직 온라인에 남아 있을 수 있으므로 반복 시리즈에서는 모든 곳에서 삭제를 사용할 수 없습니다",
   "remote_delete_reason_unsupported_provider": "이 채널 버전에서는 플랫폼 삭제를 사용할 수 없습니다",
   "remote_delete_error_reconnect_required": "이 채널을 다시 연결한 후 삭제를 재시도하세요",
   "remote_delete_error_permission_denied": "연결된 계정에 이 콘텐츠를 삭제할 권한이 없습니다",

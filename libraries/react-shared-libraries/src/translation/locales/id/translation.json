@@ -6825,6 +6825,7 @@
   "deletion_capabilities_failed": "Tidak dapat memeriksa ketersediaan penghapusan platform. Tutup dan coba lagi.",
   "remote_delete_reason_no_releases": "Tidak ada postingan yang dipublikasikan untuk dihapus",
   "remote_delete_reason_missing_release_id": "Postingan yang dipublikasikan tidak memiliki ID platform",
+  "remote_delete_reason_recurring_series": "Hapus di mana saja tidak tersedia untuk rangkaian berulang karena kemunculan sebelumnya mungkin masih online",
   "remote_delete_reason_unsupported_provider": "Penghapusan platform tidak tersedia untuk versi kanal ini",
   "remote_delete_error_reconnect_required": "Sambungkan ulang kanal ini, lalu coba hapus lagi",
   "remote_delete_error_permission_denied": "Akun yang terhubung tidak memiliki izin untuk menghapus konten ini",

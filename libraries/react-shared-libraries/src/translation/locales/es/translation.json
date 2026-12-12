@@ -6830,6 +6830,7 @@
   "deletion_capabilities_failed": "No se pudo verificar la disponibilidad de eliminación en plataformas. Cierre e inténtelo de nuevo.",
   "remote_delete_reason_no_releases": "No hay publicaciones disponibles para eliminar",
   "remote_delete_reason_missing_release_id": "Una publicación publicada no tiene ID de plataforma",
+  "remote_delete_reason_recurring_series": "Eliminar en todas partes no está disponible para las series recurrentes porque las apariciones anteriores pueden seguir en línea",
   "remote_delete_reason_unsupported_provider": "La eliminación de la plataforma no está disponible para esta versión del canal",
   "remote_delete_error_reconnect_required": "Vuelva a conectar este canal y luego reintente la eliminación",
   "remote_delete_error_permission_denied": "La cuenta conectada no tiene permiso para eliminar este contenido",
