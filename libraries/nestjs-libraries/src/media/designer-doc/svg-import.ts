@@ -178,7 +178,13 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
 }
 
 const attr = (tag: string, name: string): string | undefined => {
-  const match = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`).exec(tag);
+  // Anchor on whitespace before the name: `-` is a word boundary, so `\bstyle`
+  // would also match `font-style`, and `\bwidth` would match `stroke-width`.
+  // Every attribute in a token's `raw` follows whitespace (the tag name follows
+  // `<`), so no real attribute loses its match.
+  const match = new RegExp(
+    `(?:^|\\s)${name}\\s*=\\s*"([^"]*)"|(?:^|\\s)${name}\\s*=\\s*'([^']*)'`
+  ).exec(tag);
   return match ? (match[1] ?? match[2]) : undefined;
 };
 

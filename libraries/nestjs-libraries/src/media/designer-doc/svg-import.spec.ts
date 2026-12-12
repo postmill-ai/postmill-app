@@ -137,6 +137,21 @@ describe('parseSvgDocument', () => {
     expect(shape.fill).toBe('#00ff00');
   });
 
+  it('reads style and width only from their own attributes', () => {
+    // `-` is a regex word boundary, so an unanchored attribute read lets
+    // `font-style` answer for `style` and `stroke-width` for `width`.
+    const [styled] = parseSvgDocument(
+      '<svg><rect font-style="normal" style="fill:#ff0000" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(styled.fill).toBe('#ff0000');
+
+    const [sized] = parseSvgDocument(
+      '<svg><rect stroke="#000" stroke-width="3" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(pathBounds(sized.nodes)?.maxX).toBe(10);
+    expect(sized.strokeWidth).toBe(3);
+  });
+
   it('stops inheritance with an explicit none', () => {
     const [shape, strokeOnly] = parseSvgDocument(`<svg>
       <g fill="#ff0000" stroke="#0000ff">
