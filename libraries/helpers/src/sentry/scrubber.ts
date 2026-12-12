@@ -5,7 +5,7 @@ const SENSITIVE_FIELDS = new Set([
   'Authorization', 'auth', 'cookie', 'showorg', 'impersonate',
   'apiKey', 'api_key', 'x-api-key', 'x-csrf-token',
   'proxy-authorization', 'set-cookie',
-  'password', 'secret', 'client_secret', 'secretSettings',
+  'password', 'secret', 'client_secret', 'secretSettings', 'credentials',
   'accessToken', 'access_token',
   'refreshToken', 'refresh_token',
   'token', 'id_token', 'code_verifier',

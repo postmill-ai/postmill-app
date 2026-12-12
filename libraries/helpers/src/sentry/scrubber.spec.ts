@@ -146,8 +146,13 @@ describe('shared Sentry scrubber', () => {
           providerToken: 'provider-token-value',
           clientSecret: 'client-secret-value',
           secretSettings: { openai: 'sk-secret-value' },
+          credentials: {
+            accessKeyId: 'AKIAEXAMPLE',
+            secretAccessKey: 's3-secret-value',
+          },
           tokenUrl: 'https://issuer.example.test/token',
           publicKey: 'public-key-value',
+          tokenCount: 12,
           keep: 'visible',
         }),
       },
@@ -161,8 +166,10 @@ describe('shared Sentry scrubber', () => {
       providerToken: '[REDACTED]',
       clientSecret: '[REDACTED]',
       secretSettings: '[REDACTED]',
+      credentials: '[REDACTED]',
       tokenUrl: 'https://issuer.example.test/token',
       publicKey: 'public-key-value',
+      tokenCount: 12,
       keep: 'visible',
     });
     expect(event.request.data).not.toContain('repeat-password-value');
@@ -171,6 +178,7 @@ describe('shared Sentry scrubber', () => {
     expect(event.request.data).not.toContain('provider-token-value');
     expect(event.request.data).not.toContain('client-secret-value');
     expect(event.request.data).not.toContain('sk-secret-value');
+    expect(event.request.data).not.toContain('s3-secret-value');
   });
 
   it.each([
