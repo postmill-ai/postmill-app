@@ -12,6 +12,7 @@ import {
 } from '@postmill-ai/frontend/components/layout/new-modal';
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 
 interface ApiKey {
@@ -71,7 +72,8 @@ const RotateKeyForm: FC<{
   apiKey: ApiKey;
   close: () => void;
   onRotated: (key: CreatedKey) => void;
-}> = ({ apiKey, close, onRotated }) => {
+  onFailed: () => void;
+}> = ({ apiKey, close, onRotated, onFailed }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
@@ -128,8 +130,28 @@ const RotateKeyForm: FC<{
           expiresAt: expiresAtForRequest,
         }),
       });
+      if (!response.ok) {
+        // The throttler's 429 body is "ThrottlerException: Too Many Requests";
+        // show the translated rate-limit text instead.
+        toaster.show(
+          response.status === 429
+            ? t(
+                'rate_limited',
+                'Too many requests. Please slow down and try again in a moment.'
+              )
+            : await readErrorMessage(
+                response,
+                t('failed_to_rotate_api_key', 'Failed to rotate API key')
+              ),
+          'warning'
+        );
+        // Refetch so the row shows the server's state: revoked if another
+        // session already revoked or rotated it (404).
+        onFailed();
+        return;
+      }
       const result = await response.json();
-      if (!response.ok || !result.plaintext) {
+      if (!result.plaintext) {
         toaster.show(
           t('failed_to_rotate_api_key', 'Failed to rotate API key'),
           'warning'
@@ -309,6 +331,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
             );
             mutate('api-keys');
           }}
+          onFailed={() => mutate('api-keys')}
         />
       ),
     });
