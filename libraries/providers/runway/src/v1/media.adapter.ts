@@ -103,12 +103,17 @@ export class RunwayAdapter implements MediaProviderAdapter {
     // studio's media picker) or the legacy `options.sourceUrl`. Other native params
     // (duration, ratio, seed) ride `options.input` straight into the body.
     const input = (options?.input || {}) as Record<string, unknown>;
-    const { promptImage: inputImage, ...rest } = input;
+    const { promptImage: inputImage, duration: inputDuration, ...rest } = input;
     const promptImage =
       (typeof inputImage === 'string' ? inputImage : undefined) || options?.sourceUrl;
     if (!promptImage) {
       throw new Error('Runway video generation requires a source image');
     }
+    // The studio's Duration select submits strings ('5'/'10'); Runway's OpenAPI
+    // requires an integer, so coerce here instead of letting `...rest` override.
+    const parsedDuration = Number(inputDuration ?? options?.durationSeconds);
+    const duration =
+      Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 5;
     const model = options?.model || 'gen4_turbo';
     const res = await this._fetch(`${BASE}/image_to_video`, {
       method: 'POST',
@@ -117,7 +122,7 @@ export class RunwayAdapter implements MediaProviderAdapter {
         promptImage,
         promptText: prompt,
         model,
-        duration: options?.durationSeconds || 5,
+        duration,
         ratio: '1280:720',
         ...(options?.aspectRatio ? { ratio: options.aspectRatio } : {}),
         ...rest,
