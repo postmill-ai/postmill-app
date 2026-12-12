@@ -157,7 +157,21 @@ export class PushNotificationService {
           notification: { title: payload.title, body: payload.body },
           data: payload.data ? this._stringifyData(payload.data) : undefined,
         };
-        await messaging.send(message);
+        try {
+          await messaging.send(message);
+        } catch (err) {
+          if (this._isInvalidTokenCode(this._errorCode(err))) {
+            try {
+              await this._deactivateTokens([tokens[0].token]);
+            } catch (cleanupError) {
+              this.logger.error(
+                `Failed to deactivate invalid push token for user ${userId}`,
+                cleanupError
+              );
+            }
+          }
+          throw err;
+        }
       } else {
         const message: MulticastMessage = {
           tokens: tokens.map((t) => t.token),
@@ -179,23 +193,34 @@ export class PushNotificationService {
     const invalidTokens: string[] = [];
     for (let i = 0; i < response.responses.length; i++) {
       const r = response.responses[i];
-      if (!r.success && r.error) {
-        const code = r.error.code;
-        if (
-          code === 'messaging/invalid-registration-token' ||
-          code === 'messaging/registration-token-not-registered'
-        ) {
-          invalidTokens.push(tokens[i]);
-        }
+      if (!r.success && r.error && this._isInvalidTokenCode(r.error.code)) {
+        invalidTokens.push(tokens[i]);
       }
     }
 
-    if (invalidTokens.length > 0) {
-      await this._pushTokens.model.pushToken.updateMany({
-        where: { token: { in: invalidTokens } },
-        data: { active: false },
-      });
+    await this._deactivateTokens(invalidTokens);
+  }
+
+  private _isInvalidTokenCode(code: string | undefined): boolean {
+    return (
+      code === 'messaging/invalid-registration-token' ||
+      code === 'messaging/registration-token-not-registered'
+    );
+  }
+
+  private _errorCode(err: unknown): string | undefined {
+    const code = (err as { code?: unknown } | null)?.code;
+    return typeof code === 'string' ? code : undefined;
+  }
+
+  private async _deactivateTokens(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) {
+      return;
     }
+    await this._pushTokens.model.pushToken.updateMany({
+      where: { token: { in: tokens } },
+      data: { active: false },
+    });
   }
 
   private _stringifyData(data: Record<string, unknown>): Record<string, string> {

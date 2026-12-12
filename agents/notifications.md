@@ -151,9 +151,10 @@ Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDR
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
   (`notification-preference.dto.ts:130-140`); a token registered to another user is
-  never reassigned (:64-69). Multicast failures with
-  `messaging/invalid-registration-token` / `registration-token-not-registered`
-  deactivate the token (:175-199).
+  never reassigned (:64-69). FCM failures with
+  `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`
+  deactivate the affected token for both single-token sends and multicast responses
+  (:132-221); transient errors leave tokens active.
 - `NotificationService.hasEmailProvider()` / `hasPushProvider()` (:568-574) expose
   transport availability to callers/UI.
 

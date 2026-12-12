@@ -145,6 +145,52 @@ describe('PushNotificationService', () => {
     );
   });
 
+  it.each([
+    'messaging/invalid-registration-token',
+    'messaging/registration-token-not-registered',
+  ])(
+    'deactivates a single token when FCM rejects with %s',
+    async (code) => {
+      process.env.FCM_PROJECT_ID = 'proj';
+      process.env.FCM_CLIENT_EMAIL = 'email@example.com';
+      process.env.FCM_PRIVATE_KEY = 'key';
+
+      pushTokens.model.pushToken.findMany.mockResolvedValue([
+        { token: 'token-1' },
+      ]);
+      mockSend.mockRejectedValueOnce(
+        Object.assign(new Error('send failed'), { code })
+      );
+
+      await service.sendPushNotification('user-1', {
+        title: 'T',
+        body: 'B',
+      });
+
+      expect(pushTokens.model.pushToken.updateMany).toHaveBeenCalledWith({
+        where: { token: { in: ['token-1'] } },
+        data: { active: false },
+      });
+    }
+  );
+
+  it('keeps a single token active on a transient FCM error', async () => {
+    process.env.FCM_PROJECT_ID = 'proj';
+    process.env.FCM_CLIENT_EMAIL = 'email@example.com';
+    process.env.FCM_PRIVATE_KEY = 'key';
+
+    pushTokens.model.pushToken.findMany.mockResolvedValue([{ token: 'token-1' }]);
+    mockSend.mockRejectedValueOnce(
+      Object.assign(new Error('temporary failure'), {
+        code: 'messaging/internal-error',
+      })
+    );
+
+    await service.sendPushNotification('user-1', { title: 'T', body: 'B' });
+
+    expect(pushTokens.model.pushToken.updateMany).not.toHaveBeenCalled();
+  });
+
   it('sends multicast and deactivates invalid tokens', async () => {
     process.env.FCM_PROJECT_ID = 'proj';
     process.env.FCM_CLIENT_EMAIL = 'email@example.com';
