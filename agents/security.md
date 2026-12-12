@@ -317,8 +317,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   may carry both decorators.
 - Owner-sensitive role changes are stricter than the RBAC gate: changing another Owner's
   role through `PUT /settings/roles/team/:userId/role` or the legacy
-  `PUT /settings/team/:id/role` requires the actor's actual org role to be `owner`, even
-  for a platform super-admin. The last-enabled-owner guard still applies unconditionally.
+  `PUT /settings/team/:id/role` requires the actor's membership to hold the system `owner`
+  role (compared by role id, not key). A platform super-admin keeps the RBAC bypass. The
+  last-enabled-owner guard still applies unconditionally.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by

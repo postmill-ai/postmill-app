@@ -241,6 +241,13 @@ describe('RolesService', () => {
           },
         };
 
+  // getMemberRoleId is read for the target and, on an owner demotion, the actor.
+  const memberRoles = (roles: Record<string, string>) =>
+    repository.getMemberRoleId.mockImplementation(
+      async (_orgId: string, userId: string) =>
+        roles[userId] ? { roleId: roles[userId] } : null
+    );
+
   describe('assignRoleToMember', () => {
     it('404s for an unknown role', async () => {
       repository.getRole.mockResolvedValue(null);
@@ -382,7 +389,7 @@ describe('RolesService', () => {
         membershipFromEff(ADMIN_EFF)
       );
       repository.getOwnerRoleId.mockResolvedValue('role-owner');
-      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      memberRoles({ 'u-target': 'role-owner', 'u-admin': 'role-admin' });
       repository.countOwners.mockResolvedValue(2);
 
       await expect(
@@ -391,17 +398,32 @@ describe('RolesService', () => {
       expect(repository.assignRoleToMember).not.toHaveBeenCalled();
     });
 
-    it('403s when a non-owner superadmin demotes another owner', async () => {
+    it('403s when an admin holding a custom role keyed owner demotes another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff({ role: 'owner', permissions: ADMIN_EFF.permissions })
+      );
+      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      memberRoles({ 'u-target': 'role-owner', 'u-admin': 'role-custom-owner' });
+      repository.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('lets a non-owner superadmin demote another owner when another owner remains', async () => {
       repository.getRole.mockResolvedValue(adminRole);
       repository.getOwnerRoleId.mockResolvedValue('role-owner');
-      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      memberRoles({ 'u-target': 'role-owner' });
       repository.countOwners.mockResolvedValue(2);
-      repository.getMemberEffectivePermissions.mockResolvedValue(null);
+      repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
 
       await expect(
         service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-admin')
-      ).rejects.toThrow('Only an owner can change another owner');
-      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+      ).resolves.toEqual({ id: 'uo1' });
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
     });
 
     it('lets a superadmin who is also an owner demote another owner', async () => {
