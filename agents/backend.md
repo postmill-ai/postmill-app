@@ -124,7 +124,11 @@ The archive implementation is split into `org-portability.crypto.ts` (scrypt/AES
 plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
-The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
+The archive domain inventory is shared by export and import in `org-portability.domains.ts`. Every
+user reference is remapped to the importing owner, so `_importModel` deduplicates mapped rows on each
+model's Prisma unique keys before insert (user-keyed rows such as note reactions and recent opens
+collapse to one). `CommsUserLink` is deliberately never imported: per-user external chat identities
+cannot be safely collapsed onto the owner, so members re-link after import.
 
 ---
 

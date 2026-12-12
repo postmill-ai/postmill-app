@@ -222,6 +222,57 @@ describe('organization portability across two deployments', () => {
           },
         },
       });
+      const sourceCampaign = await source.campaign.create({
+        data: { organizationId: sourceOrg.id, name: 'Portable campaign', createdById: sourceOwner.id },
+      });
+      const sourceNote = await source.campaignNote.create({
+        data: {
+          campaignId: sourceCampaign.id,
+          organizationId: sourceOrg.id,
+          createdById: sourceOwner.id,
+          content: '<p>Portable note</p>',
+        },
+      });
+      await source.campaignNoteReaction.createMany({
+        data: [
+          { noteId: sourceNote.id, userId: sourceOwner.id, emoji: '🎉' },
+          { noteId: sourceNote.id, userId: sourceMember.id, emoji: '🎉' },
+          { noteId: sourceNote.id, userId: sourceMember.id, emoji: '👍' },
+        ],
+      });
+      const sourceCommsConfig = await source.commsProviderConfig.create({
+        data: {
+          organizationId: sourceOrg.id,
+          identifier: 'slack',
+          webhookToken: 'source-comms-webhook-token',
+        },
+      });
+      await source.commsUserLink.createMany({
+        data: [
+          {
+            organizationId: sourceOrg.id,
+            configId: sourceCommsConfig.id,
+            userId: sourceOwner.id,
+            status: 'linked',
+            externalUserId: 'owner-chat-id',
+            categories: {},
+          },
+          {
+            organizationId: sourceOrg.id,
+            configId: sourceCommsConfig.id,
+            userId: sourceMember.id,
+            status: 'linked',
+            externalUserId: 'member-chat-id',
+            categories: {},
+          },
+        ],
+      });
+      await source.designerRecentOpen.createMany({
+        data: [
+          { organizationId: sourceOrg.id, userId: sourceOwner.id, designId: sourceDesign.id },
+          { organizationId: sourceOrg.id, userId: sourceMember.id, designId: sourceDesign.id },
+        ],
+      });
       const sourceShare = await source.designShare.create({
         data: {
           organizationId: sourceOrg.id,
@@ -426,6 +477,20 @@ describe('organization portability across two deployments', () => {
       expect(importedCalendarShare.approvalsEnabled).toBe(true);
       expect(await destination.calendarShare.findUnique({ where: { id: existingCalendarShare.id } }))
         .toMatchObject({ token: sourceCalendarShare.token, enabled: true });
+      expect(await destination.campaignNoteReaction.count({
+        where: { note: { organizationId: destinationOrg.id } },
+      })).toBe(2);
+      const importedRecentOpens = await destination.designerRecentOpen.findMany({
+        where: { organizationId: destinationOrg.id },
+      });
+      expect(importedRecentOpens).toHaveLength(1);
+      expect(importedRecentOpens[0]).toMatchObject({
+        userId: destinationOwner.id,
+        designId: importedDesign.id,
+      });
+      expect(await destination.commsUserLink.count({
+        where: { organizationId: destinationOrg.id },
+      })).toBe(0);
       const importedJob = await destinationRepository.getJob(upload.id);
       expect(importedJob.status).toBe('completed');
       expect(importedJob.archiveKeyCiphertext).toBeNull();

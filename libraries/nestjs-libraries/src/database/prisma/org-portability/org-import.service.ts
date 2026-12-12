@@ -860,6 +860,40 @@ export class OrgImportService {
     return [...rows].sort((a, b) => depth(a) - depth(b));
   }
 
+  // Every archive member collapses onto the importing owner, so rows that were
+  // distinct on a user-keyed unique constraint in the source can collide on the
+  // same destination key. A source archive already satisfies its own unique
+  // constraints, which makes any collision after remapping a duplicate: keep the
+  // first row for each complete (no-null) unique key and drop the rest. Postgres
+  // treats NULLs as distinct in unique indexes, so keys containing NULL cannot
+  // collide and are left alone.
+  private _dedupeUniqueRows(model: string, rows: Record<string, any>[]): Record<string, any>[] {
+    const definition = Prisma.dmmf.datamodel.models.find((candidate) => candidate.name === model);
+    const uniqueFields = definition?.uniqueFields || [];
+    if (!uniqueFields.length) return rows;
+    const seen = new Set<string>();
+    return rows.filter((row) => {
+      const keys: string[] = [];
+      for (const fields of uniqueFields) {
+        let complete = true;
+        const parts: string[] = [];
+        for (const field of fields) {
+          const value = row[field];
+          if (value === null || value === undefined) {
+            complete = false;
+            break;
+          }
+          parts.push(`${field}=${JSON.stringify(value)}`);
+        }
+        if (complete) keys.push(parts.join('\u0000'));
+      }
+      if (!keys.length) return true;
+      if (keys.some((key) => seen.has(key))) return false;
+      for (const key of keys) seen.add(key);
+      return true;
+    });
+  }
+
   private async _importModel(
     tx: OrgImportTransaction,
     model: string,
@@ -871,6 +905,12 @@ export class OrgImportService {
     for (const source of this._dependencyRows(model, await readOrgDomainRows(extraction, model))) {
       if (model === 'File' && extraction.manifest.assets[source.id]?.missing) continue;
       if (model === 'StorageProviderConfig' && source.type === 'LOCAL' && maps.defaultLocalProviderId) continue;
+      // Chat links bind one member to their external chat identity. Every source
+      // member collapses onto the importing owner, and no archive carries an
+      // identity mapping that could safely re-bind those rows, so importing any
+      // of them would attach someone else's chat account to the owner. Skip them
+      // entirely; imported members (including the owner) re-link from Settings.
+      if (model === 'CommsUserLink') continue;
       const row = this._mapRow(model, source, maps, secrets);
       if (model === 'File') {
         const stage = maps.files.get(source.id)!;
@@ -889,8 +929,9 @@ export class OrgImportService {
       }
       mappedRows.push(row);
     }
-    for (let offset = 0; offset < mappedRows.length; offset += INSERT_BATCH_SIZE) {
-      await this._repository.createManyModel(tx, lowerFirst(model), mappedRows.slice(offset, offset + INSERT_BATCH_SIZE));
+    const rows = this._dedupeUniqueRows(model, mappedRows);
+    for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
+      await this._repository.createManyModel(tx, lowerFirst(model), rows.slice(offset, offset + INSERT_BATCH_SIZE));
     }
   }
 
