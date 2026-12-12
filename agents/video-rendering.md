@@ -409,8 +409,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    re-enqueued from its Redis payload, whose re-dispatch breaks the crashed runner's stale
    claim; a merge render with no stored artifact is failed with a clear "interrupted while
    saving" message because its payload was consumed by GETDEL and cannot be re-rendered;
-   other providers return to `processing` for the poll path. Local renders stuck in
-   `processing` (a crashed runner never
+   other providers return to `processing` for the poll path, while a buffer job that
+   stored nothing and has no provider reference (slide/caption/transcript) is failed
+   immediately with an actionable message instead of waiting for the 24 h timeout.
+   Local renders stuck in `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting

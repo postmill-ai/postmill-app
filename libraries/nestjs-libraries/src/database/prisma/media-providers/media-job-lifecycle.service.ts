@@ -844,15 +844,19 @@ export class MediaJobLifecycleService {
    *    it; its re-dispatch can break the crashed runner's stale claim;
    *  - no artifact + a merge render → fail: the merge payload is consumed by GETDEL at
    *    claim time, so there is nothing left to re-render from;
-   *  - no artifact + a provider job → `processing` for the normal poll path.
+   *  - no artifact + a provider job → `processing` for the normal poll path;
+   *  - no artifact + no provider job reference (a synchronous buffer job whose in-memory
+   *    output died with the worker) → fail now instead of waiting for the 24h timeout.
    */
   private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+    let lookupFailed = false;
     const artifact = await this._fileService
       .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
       .catch((err) => {
         this._logger.warn(
           `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
         );
+        lookupFailed = true;
         return null;
       });
 
@@ -887,13 +891,45 @@ export class MediaJobLifecycleService {
       return true;
     }
 
-    const target = isLocalRenderJob(job) ? 'pending' : 'processing';
+    if (isLocalRenderJob(job)) {
+      return (
+        (await this._aiSettings.claimMediaJobStatus(
+          job.organizationId,
+          job.id,
+          ['landing'],
+          'pending',
+        )) === 1
+      );
+    }
+
+    if (!this.providerJobRef(job)) {
+      // A failed lookup is not proof the output is gone: leave the row in `landing`
+      // so the next sweep retries instead of failing a job whose File may exist.
+      if (lookupFailed) return false;
+      // A synchronous buffer job (slide/caption/transcript) never externalized a
+      // provider job, and its in-memory output died with the crashed process. There is
+      // nothing to poll or resume, so report the loss now instead of parking the row in
+      // `processing` until the generic 24h provider timeout.
+      const claimed = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['landing'],
+        'failed',
+      );
+      if (claimed !== 1) return false;
+      await this.failJob(
+        job,
+        'The generated output was lost before it could be saved. Please generate it again.',
+      );
+      return true;
+    }
+
     return (
       (await this._aiSettings.claimMediaJobStatus(
         job.organizationId,
         job.id,
         ['landing'],
-        target,
+        'processing',
       )) === 1
     );
   }
