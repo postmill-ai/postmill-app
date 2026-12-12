@@ -205,6 +205,36 @@ describe('LineChart', () => {
     expect(screen.getByRole('rowheader', { name: 'Jun 2, 2026' })).toBeTruthy();
   });
 
+  it('overlays the opened table inside the plot area instead of growing the box', () => {
+    const { container } = render(
+      <LineChart series={[{ date: '2026-06-01', value: 1 }]} />
+    );
+
+    const plot = container.querySelector('canvas')?.parentElement as HTMLElement;
+    const panel = screen.getByRole('table', { name: 'Line chart data by date' })
+      .parentElement as HTMLElement;
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+
+    expect(panel.className).toContain('sr-only');
+    expect(plot.contains(toggle)).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(panel.className).toContain('absolute inset-0');
+    expect(plot.contains(panel)).toBe(true);
+  });
+
+  it('labels table rows with the tooltip formatter when one is given', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={(date, compact) => `${compact ? 'compact' : 'wide'}:${date}`}
+        formatTooltipDate={(date) => `tooltip:${date}`}
+      />
+    );
+
+    expect(screen.getByRole('rowheader', { name: 'tooltip:2026-12-09' })).toBeTruthy();
+  });
+
   it('tabulates both periods when a comparison series is present', () => {
     render(
       <LineChart

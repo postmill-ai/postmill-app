@@ -11,6 +11,11 @@ interface AreaChartProps {
   color?: string;
   height?: number;
   format?: 'number' | 'percent';
+  /**
+   * Render the accessible data table. Set false for decorative sparklines whose
+   * parent already exposes the value (StatTile); the canvas is then aria-hidden.
+   */
+  dataTable?: boolean;
 }
 
 export const AreaChart: FC<AreaChartProps> = ({
@@ -18,6 +23,7 @@ export const AreaChart: FC<AreaChartProps> = ({
   color = '#2b5cd3',
   height = 200,
   format = 'number',
+  dataTable = true,
 }) => {
   const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
@@ -113,8 +119,28 @@ export const AreaChart: FC<AreaChartProps> = ({
     values: [formatValue(point.value)],
   }));
 
+  if (!dataTable) {
+    return (
+      <canvas
+        ref={ref}
+        aria-hidden="true"
+        style={{ width: '100%', height: '100%' }}
+      />
+    );
+  }
+
   return (
-    <>
+    <ChartDataTable
+      caption={t('chart_area_caption', 'Area chart data by date')}
+      labelHeader={t('chart_date_column', 'Date')}
+      columns={[t('chart_value_column', 'Value')]}
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
       <canvas
         ref={ref}
         role="img"
@@ -125,17 +151,6 @@ export const AreaChart: FC<AreaChartProps> = ({
         )}
         style={{ width: '100%', height: '100%' }}
       />
-      <ChartDataTable
-        caption={t('chart_area_caption', 'Area chart data by date')}
-        labelHeader={t('chart_date_column', 'Date')}
-        columns={[t('chart_value_column', 'Value')]}
-        rows={tableRows}
-        toggleLabels={{
-          show: t('chart_data_table_show', 'View data table'),
-          hide: t('chart_data_table_hide', 'Hide data table'),
-        }}
-        actionsLabel={t('chart_actions_column', 'Actions')}
-      />
-    </>
+    </ChartDataTable>
   );
 };

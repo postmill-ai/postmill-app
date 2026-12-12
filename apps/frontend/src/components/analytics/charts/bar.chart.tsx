@@ -172,7 +172,17 @@ export const BarChart: FC<BarChartProps> = ({
   }, [labels, values, color, height, format, countFormat, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
 
   return (
-    <>
+    <ChartDataTable
+      caption={t('chart_bar_caption', 'Bar chart data by category')}
+      labelHeader={t('chart_category_column', 'Category')}
+      columns={[t('chart_value_column', 'Value')]}
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
       <canvas
         ref={ref}
         role="img"
@@ -181,17 +191,6 @@ export const BarChart: FC<BarChartProps> = ({
         })}
         style={{ width: '100%', height: '100%' }}
       />
-      <ChartDataTable
-        caption={t('chart_bar_caption', 'Bar chart data by category')}
-        labelHeader={t('chart_category_column', 'Category')}
-        columns={[t('chart_value_column', 'Value')]}
-        rows={tableRows}
-        toggleLabels={{
-          show: t('chart_data_table_show', 'View data table'),
-          hide: t('chart_data_table_hide', 'Hide data table'),
-        }}
-        actionsLabel={t('chart_actions_column', 'Actions')}
-      />
-    </>
+    </ChartDataTable>
   );
 };

@@ -53,6 +53,24 @@ describe('AreaChart', () => {
     expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
   });
 
+  it('renders a decorative canvas without a data table when dataTable is false', () => {
+    const { container } = render(
+      <AreaChart
+        data={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+        dataTable={false}
+      />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('aria-hidden')).toBe('true');
+    expect(canvas?.getAttribute('role')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View data table' })).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
   it('formats percent values in the table', () => {
     render(
       <AreaChart data={[{ date: '2026-06-01', value: 12.34 }]} format="percent" />

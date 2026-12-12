@@ -40,6 +40,11 @@ interface LineChartProps {
    * to `formatAnalyticsDate`.
    */
   formatDate?: (date: string, compact: boolean) => string;
+  /**
+   * Optional year-bearing formatter for labels that need the full date (table
+   * rows and the tooltip title). Defaults to `formatDate`/`formatAnalyticsDate`.
+   */
+  formatTooltipDate?: (date: string) => string;
 }
 
 export const LineChart: FC<LineChartProps> = ({
@@ -52,6 +57,7 @@ export const LineChart: FC<LineChartProps> = ({
   onPointClick,
   campaignBands,
   formatDate,
+  formatTooltipDate,
 }) => {
   const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
@@ -80,9 +86,15 @@ export const LineChart: FC<LineChartProps> = ({
   useEffect(() => {
     formatDateRef.current = formatDate;
   }, [formatDate]);
+  const formatTooltipDateRef = useRef(formatTooltipDate);
+  useEffect(() => {
+    formatTooltipDateRef.current = formatTooltipDate;
+  }, [formatTooltipDate]);
 
   const displayDate = (date: string) =>
-    (formatDate ?? formatAnalyticsDate)(date, false);
+    formatTooltipDate
+      ? formatTooltipDate(date)
+      : (formatDate ?? formatAnalyticsDate)(date, false);
 
   // The accessible table is the source of truth for screen-reader users; the
   // canvas remains the visual rendering. With a comparison series the rows are
@@ -305,7 +317,10 @@ export const LineChart: FC<LineChartProps> = ({
             callbacks: {
               title(items) {
                 const label = items[0]?.label;
-                return label ? (formatDateRef.current ?? formatAnalyticsDate)(label, false) : '';
+                if (!label) return '';
+                return formatTooltipDateRef.current
+                  ? formatTooltipDateRef.current(label)
+                  : (formatDateRef.current ?? formatAnalyticsDate)(label, false);
               },
               label(context) {
                 const label = context.dataset.label || '';
@@ -332,7 +347,24 @@ export const LineChart: FC<LineChartProps> = ({
   }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return (
-    <>
+    <ChartDataTable
+      caption={t('chart_line_caption', 'Line chart data by date')}
+      labelHeader={t('chart_date_column', 'Date')}
+      columns={
+        comparisonSeries && comparisonSeries.length
+          ? [
+              t('analytics_this_period', 'This period'),
+              t('analytics_previous_period', 'Previous period'),
+            ]
+          : [t('chart_value_column', 'Value')]
+      }
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
       <canvas
         ref={ref}
         role="img"
@@ -343,24 +375,6 @@ export const LineChart: FC<LineChartProps> = ({
         )}
         style={{ width: '100%', height: '100%' }}
       />
-      <ChartDataTable
-        caption={t('chart_line_caption', 'Line chart data by date')}
-        labelHeader={t('chart_date_column', 'Date')}
-        columns={
-          comparisonSeries && comparisonSeries.length
-            ? [
-                t('analytics_this_period', 'This period'),
-                t('analytics_previous_period', 'Previous period'),
-              ]
-            : [t('chart_value_column', 'Value')]
-        }
-        rows={tableRows}
-        toggleLabels={{
-          show: t('chart_data_table_show', 'View data table'),
-          hide: t('chart_data_table_hide', 'Hide data table'),
-        }}
-        actionsLabel={t('chart_actions_column', 'Actions')}
-      />
-    </>
+    </ChartDataTable>
   );
 };
