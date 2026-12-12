@@ -61,8 +61,8 @@ Per-section enforcement inside `check()`:
   posts consumes the allowance. `Read`, `Update`, and `Delete` stay available at and above the
   cap so an org can inspect, manage, and clean up existing content (e.g. campaign management).
   The count is `PostsService.countPostsFromDay` from the billing-month anniversary
-  (`subscription.createdAt` else org `createdAt`). Campaign management itself is gated by the
-  `CAMPAIGNS` plan flag; only draft promotion also carries `POSTS_PER_MONTH`.
+  (`subscription.createdAt` else org `createdAt`). Campaign management keeps `POSTS_PER_MONTH`
+  with its real action, so the cap never blocks it; campaign creation and copy use `CAMPAIGNS`.
 - `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
