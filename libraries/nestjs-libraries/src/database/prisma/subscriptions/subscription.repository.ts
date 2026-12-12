@@ -193,7 +193,6 @@ export class SubscriptionRepository {
             ...(schedule?.providerSubscriptionRef
               ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
               : {}),
-              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,

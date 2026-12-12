@@ -530,6 +530,39 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
   });
 
+  it('applies an update over a manual grant but still ignores that checkout’s later teardown', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'manual',
+      providerSubscriptionRef: null,
+      identifier: 'grant1',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.applyEvent(
+      'stripe',
+      activated(
+        { type: 'subscription.updated' },
+        { providerSubscriptionRef: 'sub_B', identifier: 'B' },
+      ),
+    );
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_B',
+        identifier: 'B',
+      }),
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('falls back to the app purchase id for legacy rows without a stored ref', async () => {
     const { service, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({
@@ -940,7 +973,7 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
       undefined,
       'org-1',
       'stripe',
-      { trialEndsAt: null, currentPeriodEnd: null }
+      { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_1' }
     );
   });
 
@@ -1002,7 +1035,7 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
       undefined,
       'org-1',
       'stripe',
-      { trialEndsAt: null, currentPeriodEnd: null }
+      { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_2' }
     );
   });
 
