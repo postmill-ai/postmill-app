@@ -406,6 +406,18 @@ export class PaymentsService {
     const current = await this._subscriptionService.getSubscription(organizationId);
     const currentTier = current?.subscriptionTier || 'STARTER';
     if (currentTier === tier) {
+      // Posting the current tier is how the UI undoes a deferred downgrade. It
+      // must cancel the vendor-side change before clearing the local marker —
+      // returning `{ok:true}` here without that left the lower price and pending
+      // Stripe metadata active while telling the user it was cleared.
+      if (current?.pendingTier) {
+        return this._undoPendingTier(
+          organizationId,
+          userId,
+          currentTier,
+          (current.period as PaymentsPeriod) || 'MONTHLY'
+        );
+      }
       return { ok: true };
     }
     const isUpgrade = PaymentsService.TIER_RANK[tier] > PaymentsService.TIER_RANK[currentTier];
@@ -442,6 +454,46 @@ export class PaymentsService {
       return { pendingTier: result.tier };
     }
     return this._planChangeResponse(result, identifier);
+  }
+
+  /**
+   * Cancel a deferred downgrade. The vendor is restored to the current tier
+   * first and the local `pendingTier` is cleared only after that write succeeds.
+   * A PayPal approval `redirect` has the customer's approval, so it clears the
+   * marker too (PayPal snapshots never carry a pending tier); a `portal` result
+   * means the change is unfinished, so the marker stays.
+   */
+  private async _undoPendingTier(
+    organizationId: string,
+    userId: string,
+    currentTier: BillingTier,
+    period: PaymentsPeriod
+  ) {
+    const org = await this._org(organizationId);
+    const binding = await this._bind(org);
+    const customerRef = await this._ensureCustomer(org, binding);
+    const identifier = makeId(10);
+    const result = await this._require(binding, 'changePlan')({
+      customerRef: customerRef!,
+      currentTier,
+      plan: this._plan(currentTier),
+      period,
+      direction: 'undo',
+      identifier,
+      userId,
+      metadata: {
+        returnUrl: (process.env.FRONTEND_URL || '') + '/settings/subscription',
+      },
+    });
+    if (result.kind === 'pending') {
+      // The provider did not actually cancel the scheduled change.
+      return { pendingTier: result.tier };
+    }
+    if (result.kind === 'portal') {
+      return this._planChangeResponse(result, identifier);
+    }
+    await this._subscriptionService.clearPendingTier(organizationId);
+    return result.kind === 'redirect' ? { url: result.url } : { ok: true };
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {

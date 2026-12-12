@@ -838,6 +838,60 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'STARTER');
   });
 
+  it('changePlan: the current tier undoes a pending downgrade at the vendor before clearing it locally', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'YEARLY' });
+    const calls: string[] = [];
+    capability.changePlan.mockImplementation(async () => {
+      calls.push('vendor');
+      return { kind: 'applied' };
+    });
+    subscriptionService.clearPendingTier.mockImplementation(async () => {
+      calls.push('local');
+    });
+
+    expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({ ok: true });
+    expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({
+      direction: 'undo',
+      currentTier: 'TEAM',
+      period: 'YEARLY',
+      plan: expect.objectContaining({ tier: 'TEAM' }),
+    }));
+    expect(calls).toEqual(['vendor', 'local']);
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('changePlan: a failed vendor undo keeps the local pending marker', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
+    capability.changePlan.mockRejectedValue(new Error('stripe down'));
+
+    await expect(service.changePlan('org-1', 'user-1', 'TEAM')).rejects.toThrow('stripe down');
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('changePlan: a provider approval redirect clears the local marker and returns to Settings', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
+    capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://paypal.com/approve' });
+
+    expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({ url: 'https://paypal.com/approve' });
+    expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({
+      direction: 'undo',
+      metadata: { returnUrl: 'https://app/settings/subscription' },
+    }));
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+  });
+
+  it('changePlan: a portal fallback keeps the local pending marker', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
+    capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
+
+    expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({ portal: 'https://portal' });
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
   it('unsupported operations surface as PaymentsUnsupportedOperationError', async () => {
     const { service } = build(fakeCapability({ name: 'paypal', manageUrl: undefined, previewProration: undefined }), { paymentProvider: 'paypal', paymentId: 'I-1' });
     await expect(service.portalUrl('org-1')).rejects.toBeInstanceOf(PaymentsUnsupportedOperationError);

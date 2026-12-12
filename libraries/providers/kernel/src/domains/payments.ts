@@ -252,11 +252,16 @@ export type PaymentsCheckoutResult =
 export interface PaymentsPlanChangeRequest {
   customerRef: string;
   currentTier: PaymentsTier;
-  /** The target plan and its prices. */
+  /** The target plan and its prices (`currentTier` again for an `undo`). */
   plan: PaymentsPlanPrice;
   /** The org's current billing period (adapters may prefer the live vendor interval). */
   period: PaymentsPeriod;
-  direction: 'upgrade' | 'downgrade';
+  /**
+   * `undo` cancels a scheduled downgrade and restores renewal at `currentTier`;
+   * adapters must remove their pending-tier marker and keep proration at none
+   * (the downgrade never refunded the period already paid for).
+   */
+  direction: 'upgrade' | 'downgrade' | 'undo';
   identifier: string;
   userId: string;
   metadata: Record<string, string>;

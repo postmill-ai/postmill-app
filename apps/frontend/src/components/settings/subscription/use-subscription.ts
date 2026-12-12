@@ -79,7 +79,5 @@ export const useSubscriptionUsage = () => {
   });
 };
 
-export const refreshSubscriptionData = () => {
-  globalMutate(SUBSCRIPTION_KEY);
-  globalMutate(USAGE_KEY);
-};
+export const refreshSubscriptionData = () =>
+  Promise.all([globalMutate(SUBSCRIPTION_KEY), globalMutate(USAGE_KEY)]);
