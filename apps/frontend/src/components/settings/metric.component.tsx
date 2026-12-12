@@ -1,4 +1,5 @@
 'use client';
+import { storageGet, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { Select } from '@postmill-ai/react/form/select';
 import React, { useState } from 'react';
@@ -33,18 +34,18 @@ const MetricComponent = () => {
   const t = useT();
   const [currentMetric, setCurrentMetric] = useState(isUSCitizen());
   const [timezone, setTimezone] = useState(
-    localStorage.getItem('timezone') || dayjs.tz.guess()
+    storageGet('local', 'timezone') || dayjs.tz.guess()
   );
   const changeMetric = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value;
     setCurrentMetric(value === 'US');
-    localStorage.setItem('isUS', value);
+    storageSet('local', 'isUS', value);
   };
 
   const changeTimezone = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value;
     setTimezone(value);
-    localStorage.setItem('timezone', value);
+    storageSet('local', 'timezone', value);
     dayjs.tz.setDefault(value);
   };
   return (

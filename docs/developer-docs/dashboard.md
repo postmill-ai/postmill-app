@@ -2,7 +2,7 @@
 
 The `/dashboard` surface is a thin composition layer over existing domain services. All aggregation lives in `libraries/nestjs-libraries/src/dashboard/`; the backend controller (`apps/backend/src/api/routes/dashboard.controller.ts`) is responsible only for auth, RBAC mapping, and wiring.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 ## Architecture
 
@@ -52,6 +52,10 @@ No new Prisma models were added; every widget reads existing tables through the 
 
 Dismiss anomaly uses the unified analytics endpoint: `POST /public/v1/analytics/anomalies/:id/dismiss`.
 
+Summary `upcomingPosts` and the `failed-posts` attention payload carry `providerName` (from `IntegrationManager.getSocialProviderName`) alongside `providerIdentifier`, so widgets label the platform rather than the raw identifier.
+
+The **Your channels** section (`widgets/channels.widget.tsx`, `channels:read`) has no `/dashboard/*` endpoint: it reads `/integrations/list` (`useIntegrationList`) and the `social` provider catalog, adds channels through the shared add-provider flow (`channels:create`), and reconnects through `GET /integrations/social/:identifier?refresh=<id>`.
+
 ## Attention probes
 
 `DashboardService.getAttention` runs eight probes inside `try/catch`; a single probe failure degrades only that item. The controller maps the member's effective permissions to `permittedKinds` via `KIND_PERMISSION_MAP`:
@@ -82,6 +86,9 @@ Cache write failures are swallowed so Redis downtime does not break the dashboar
 `DashboardBriefService` builds a prompt from the attention feed, yesterday's analytics, today's scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. The brief is cached per org per calendar day.
 
 ## Frontend RBAC
+
+A member of an organization whose setup is unfinished sees the `setup_incomplete_member_notice` banner above the grid (see [Setup Gate](./setup-gate.md)).
+
 
 `SectionCard` receives an optional `permission` prop. While `usePermissions().isResolved` is false the card renders optimistically; once resolved it returns `null` if the permission is absent. The Customize popover applies the same filter so users cannot toggle sections they are not allowed to see.
 

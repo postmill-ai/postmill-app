@@ -98,7 +98,7 @@ Three endpoints, all unauthenticated and throttle-exempt:
 |---|---|---|---|
 | `GET /health/live` | cheap, no dependencies | always `200` while the process serves | container `HEALTHCHECK`, orchestrator **liveness** probe |
 | `GET /health/ready` | checks DB + Redis | `200` when both are reachable, `503` otherwise with per-dependency status | orchestrator **readiness** probe (gate traffic) |
-| `GET /health` | checks Inngest wiring + last cron runs | `200` summary | operator dashboard / debugging |
+| `GET /health` | checks Inngest wiring, required handlers + last cron runs | `200` summary; a required handler missing from the build is listed in `inngest.missingRequiredFunctions` and sets `inngest.healthy` to `false` | operator dashboard / debugging |
 
 `/health/ready` returns a per-dependency body so you can see which hard dependency is down:
 
@@ -164,4 +164,4 @@ When enabled, Node auto-instrumentations (HTTP, Express/Nest, Postgres, Redis, u
 are registered and traces are shut down cleanly on `SIGTERM`/`SIGINT` alongside the
 graceful-shutdown path.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

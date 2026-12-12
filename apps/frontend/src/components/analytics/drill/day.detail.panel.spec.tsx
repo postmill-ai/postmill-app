@@ -65,7 +65,7 @@ describe('DayDetailPanel', () => {
   it('renders date, metric, total value', () => {
     render(<DayDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('2024-06-15')).toBeTruthy();
+    expect(screen.getByText('Jun 15, 2024')).toBeTruthy();
     expect(screen.getByText('5,000')).toBeTruthy();
   });
 

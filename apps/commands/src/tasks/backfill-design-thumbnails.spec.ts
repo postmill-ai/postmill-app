@@ -37,6 +37,7 @@ function createMocks() {
 
   const matches = (row: any, where: any) =>
     Object.entries(where).every(([key, value]: [string, any]) => {
+      if (value && typeof value === 'object' && 'gt' in value) return row[key] > value.gt;
       if (value && typeof value === 'object' && 'not' in value) return row[key] !== value.not;
       if (value && typeof value === 'object' && 'path' in value) {
         const actual = value.path.reduce((acc: any, part: string) => acc?.[part], row[key]);
@@ -51,13 +52,13 @@ function createMocks() {
   };
 
   const modelProxy = (modelName: string) => ({
-    findMany: vi.fn(({ where, select, take, cursor }: any) =>
+    findMany: vi.fn(({ where, select, take, cursor, skip }: any) =>
       Promise.resolve(
         store[modelName]
           .filter((row) => matches(row, where))
           .sort((a, b) => a.id.localeCompare(b.id))
           .filter((row) => !cursor || row.id > cursor.id)
-          .slice(0, take)
+          .slice(skip ?? 0, (skip ?? 0) + take)
           .map((row) => selected(row, select))
       )
     ),
@@ -133,6 +134,76 @@ describe('BackfillDesignThumbnails', () => {
     expect(mocks.storageService.resolveAdapterForFolder).toHaveBeenCalledWith('source-folder', 'org-1');
     expect(mocks.storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-cloud', 'org-1');
     expect(mocks.fileService.saveMediaInformation).toHaveBeenCalledTimes(2);
+  });
+
+  it('processes every design across batch boundaries when filled rows leave the filter', async () => {
+    const mocks = createMocks();
+    const designs = Array.from({ length: 201 }, (_, index) => ({
+      id: `d-${String(index).padStart(4, '0')}`,
+      organizationId: 'org-1',
+      doc: VALID_DOC,
+      deletedAt: null,
+      previewFileId: null,
+      previewDataUrl: null,
+    }));
+    mocks.store.design = designs;
+    mocks.store.designTemplate = [];
+    mocks.store.file = [];
+
+    const stats = await makeCommand(mocks).run('org-1');
+
+    expect(stats).toEqual({ processed: 201, updated: 201, skipped: 0, dryRun: false });
+    expect(designs.every((design) => design.previewFileId !== null)).toBe(true);
+  });
+
+  it('processes every template across batch boundaries when filled rows leave the filter', async () => {
+    const mocks = createMocks();
+    const templates = Array.from({ length: 201 }, (_, index) => ({
+      id: `t-${String(index).padStart(4, '0')}`,
+      organizationId: 'org-1',
+      doc: VALID_DOC,
+      deletedAt: null,
+      isSystem: false,
+      thumbnailFileId: null,
+    }));
+    mocks.store.design = [];
+    mocks.store.designTemplate = templates;
+    mocks.store.file = [];
+
+    const stats = await makeCommand(mocks).run('org-1');
+
+    expect(stats).toEqual({ processed: 201, updated: 201, skipped: 0, dryRun: false });
+    expect(templates.every((template) => template.thumbnailFileId !== null)).toBe(true);
+  });
+
+  it('processes every design export across batch boundaries when filled rows leave the filter', async () => {
+    const mocks = createMocks();
+    const exports = Array.from({ length: 201 }, (_, index) => ({
+      id: `x-${String(index).padStart(4, '0')}`,
+      organizationId: 'org-1',
+      folderId: null,
+      type: 'document',
+      deletedAt: null,
+      thumbnail: null,
+      metadata: { source: 'design-export', kind: 'design', designId: 'd-source' },
+    }));
+    mocks.store.design = [
+      {
+        id: 'd-source',
+        organizationId: 'org-1',
+        doc: VALID_DOC,
+        deletedAt: null,
+        previewFileId: 'source-preview',
+        previewDataUrl: null,
+      },
+    ];
+    mocks.store.designTemplate = [];
+    mocks.store.file = exports;
+
+    const stats = await makeCommand(mocks).run('org-1');
+
+    expect(stats).toEqual({ processed: 201, updated: 201, skipped: 0, dryRun: false });
+    expect(exports.every((artifact) => artifact.thumbnail !== null)).toBe(true);
   });
 
   it('counts all candidates in dry-run mode without rendering or writing', async () => {
