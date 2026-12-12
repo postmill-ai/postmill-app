@@ -23,6 +23,7 @@ import { IntegrationFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/integ
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -316,13 +317,19 @@ export class IntegrationsController {
   ) {
     // Effective channel cap: plan + channel add-ons + limitOverrides. The
     // request-scoped org.subscription select is intentionally narrow (no
-    // extra*/limitOverrides), so fetch the full row; with no subscription the
-    // merge returns the STARTER plan's base channel limit.
+    // extra*/limitOverrides), so fetch the full row; with no live subscription
+    // the merge returns the STARTER plan's base channel limit. A row whose
+    // dunning grace (or period-end cancellation) has lapsed must not keep the
+    // old paid-tier cap.
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(org.id);
+    const effectiveSubscription = isSubscriptionLive(subscription)
+      ? subscription
+      : null;
     const plan =
-      pricing[subscription?.subscriptionTier || 'STARTER'] ?? pricing.STARTER;
-    const channelLimit = mergeEffectiveLimits(plan, subscription).channel;
+      pricing[effectiveSubscription?.subscriptionTier || 'STARTER'] ??
+      pricing.STARTER;
+    const channelLimit = mergeEffectiveLimits(plan, effectiveSubscription).channel;
     const result = await this._integrationService.enableChannel(
       org.id,
       channelLimit,

@@ -51,7 +51,9 @@ Channels are special: the persisted `totalChannels` column is the base, not `opt
 All four readers go through it: `PermissionsService` enforcement, the storage upload quota
 (`storage.service.ts` `assertWithinQuota`), the channel-enable gate
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
-(`dashboard.service.ts`). Never re-implement the merge at a call site.
+(`dashboard.service.ts`). Never re-implement the merge at a call site. The channel-enable gate
+also runs the subscription through `isSubscriptionLive`, so a lapsed grace/cancellation row
+falls back to the STARTER base instead of retaining its old paid cap.
 
 Per-section enforcement inside `check()`:
 
@@ -68,8 +70,10 @@ Per-section enforcement inside `check()`:
   async render completes, so in-flight jobs count toward the cap).
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
-immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+immediate teardown; `getPackageOptions` treats a lapsed grace window (or a row more than a day
+past `cancelAt`) as no subscription (downgrade to `STARTER`) via `isSubscriptionLive`. Recovery
+clears the marker in `PaymentsService.applyEvent`. Public API credentials use the same liveness
+rule, so an unrevoked key/token cannot outlive the paid entitlement.
 
 ## Super-admin scope
 
