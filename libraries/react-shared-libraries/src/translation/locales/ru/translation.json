@@ -4570,6 +4570,7 @@
   "provider_capability_audio": "Аудио",
   "provider_capability_avatar": "Аватар",
   "provider_capability_create": "Создать ссылки",
+  "provider_cannot_create_links": "Нельзя создавать ссылки",
   "provider_capability_expand": "Развернуть ссылки",
   "provider_capability_statistics": "Статистика",
   "provider_capability_bulkStatistics": "Массовая статистика",

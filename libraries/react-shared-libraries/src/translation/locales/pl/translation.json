@@ -4572,6 +4572,7 @@
   "provider_capability_audio": "Audio",
   "provider_capability_avatar": "Awatar",
   "provider_capability_create": "Tworzenie linków",
+  "provider_cannot_create_links": "Nie można tworzyć linków",
   "provider_capability_expand": "Rozwijanie linków",
   "provider_capability_statistics": "Statystyki",
   "provider_capability_bulkStatistics": "Statystyki zbiorcze",

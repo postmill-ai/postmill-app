@@ -58,7 +58,8 @@ export class ShortLinkService {
   }> {
     const all = await this._settingsService.getProviders(orgId);
     const selectable = (all || []).filter(
-      (p: any) => p.enabled && p.isConfigured
+      (p: any) =>
+        p.enabled && p.isConfigured && p.capabilities?.create === true
     );
     return {
       providers: selectable.map((p: any) => ({
@@ -85,6 +86,7 @@ export class ShortLinkService {
   ): Promise<{ ask: boolean; providerName?: string; domain?: string }> {
     const resolved = await this._resolve(orgId);
     if (!resolved) return { ask: false };
+    if (resolved.adapter.capabilities?.create !== true) return { ask: false };
 
     const domain = resolved.adapter.resolveDomain(resolved.ctx);
     if (!domain || domain === 'empty') return { ask: false };
@@ -109,6 +111,12 @@ export class ShortLinkService {
     const resolved = await this._resolve(orgId);
     if (!resolved) return messagesList;
     const { adapter, ctx } = resolved;
+    if (adapter.capabilities?.create !== true) {
+      this._logger.warn(
+        `Short-link provider ${adapter.identifier} does not support link creation; leaving URLs unchanged`
+      );
+      return messagesList;
+    }
     const domain = adapter.resolveDomain(ctx);
 
     const messages = messagesList.map((text) => {

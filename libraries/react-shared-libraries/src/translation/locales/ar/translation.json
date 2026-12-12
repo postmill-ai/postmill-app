@@ -4580,6 +4580,7 @@
   "provider_capability_audio": " صوت ",
   "provider_capability_avatar": " الصورة الرمزية",
   "provider_capability_create": "إنشاء روابط",
+  "provider_cannot_create_links": "لا يمكن إنشاء الروابط",
   "provider_capability_expand": "توسيع الروابط",
   "provider_capability_statistics": "الإحصائيات",
   "provider_capability_bulkStatistics": "الإحصائيات المجمعة",

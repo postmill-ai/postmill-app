@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "오디오",
   "provider_capability_avatar": "아바타",
   "provider_capability_create": "만들기 링크",
+  "provider_cannot_create_links": "링크를 만들 수 없음",
   "provider_capability_expand": "링크 확장",
   "provider_capability_statistics": "통계",
   "provider_capability_bulkStatistics": "대량 통계",

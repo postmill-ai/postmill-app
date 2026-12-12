@@ -4560,6 +4560,7 @@
   "provider_capability_audio": "Audio",
   "provider_capability_avatar": "Avatar",
   "provider_capability_create": "Links erstellen",
+  "provider_cannot_create_links": "Links können nicht erstellt werden",
   "provider_capability_expand": "Links erweitern",
   "provider_capability_statistics": "Statistiken",
   "provider_capability_bulkStatistics": "Massenstatistiken",

@@ -214,6 +214,30 @@ describe('OrgShortLinkSettingsService', () => {
       expect(dub?.enabled).toBe(false);
       expect(dub?.isActive).toBe(false);
     });
+
+    it('keeps an existing config visible for a provider that cannot create links', async () => {
+      register(createMockAdapter('owly', {
+        name: 'Ow.ly',
+        caps: { create: false, expand: false, statistics: false, bulkStatistics: false },
+        fields: [{ key: 'hootsuiteToken', label: 'Hootsuite Token', type: 'password', required: true }],
+      }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('owly', {
+          enabled: true,
+          isActive: true,
+          credentials: `encrypted:${JSON.stringify({ hootsuiteToken: 'token' })}`,
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        identifier: 'owly',
+        enabled: true,
+        isActive: true,
+        isConfigured: true,
+        capabilities: expect.objectContaining({ create: false }),
+      });
+    });
   });
 
   describe('getActiveProvider', () => {
@@ -386,6 +410,23 @@ describe('OrgShortLinkSettingsService', () => {
       }));
       await expect(service.setActive(orgId, 'bitly'))
         .rejects.toThrow('not fully configured');
+    });
+
+    it('rejects a provider that cannot create short links even with valid credentials', async () => {
+      register(createMockAdapter('owly', {
+        name: 'Ow.ly',
+        caps: { create: false, expand: false, statistics: false, bulkStatistics: false },
+      }));
+      (repository.getByIdentifier as any).mockResolvedValue(dbConfig('owly', {
+        credentials: `encrypted:${JSON.stringify({ accessToken: 'valid-token' })}`,
+      }));
+
+      await expect(service.setActive(orgId, 'owly'))
+        .rejects.toMatchObject({
+          status: 400,
+          message: expect.stringContaining('cannot create short links'),
+        });
+      expect(repository.setActive).not.toHaveBeenCalled();
     });
 
     it('calls repository.setActive when validation passes', async () => {

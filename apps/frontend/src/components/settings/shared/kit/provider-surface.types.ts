@@ -39,6 +39,9 @@ export interface ProviderRow<Meta = unknown> {
   isPrimary: boolean;
   /** Per-provider On/Off toggle, independent of Primary. */
   enabled: boolean;
+  /** True when the provider cannot perform the surface's core operation
+   *  (e.g. a short-link provider that cannot create links). */
+  unsupported?: boolean;
   /** Capability KEYS — label/color resolved centrally via `capabilityMeta`. */
   capabilities: string[];
   /** Pinned provider-framework version (kernel), forwarded to the config form. */
