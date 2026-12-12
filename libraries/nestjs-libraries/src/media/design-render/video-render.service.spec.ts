@@ -53,6 +53,13 @@ describe('VideoRenderService', () => {
 
   const orgId = 'org-1';
 
+  const tmpDirs: string[] = [];
+  const makeTmpDir = (prefix: string): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tmpDirs.push(dir);
+    return dir;
+  };
+
   beforeEach(() => {
     inngestClient.enabled = false;
     inngestClient.send.mockReset();
@@ -122,6 +129,9 @@ describe('VideoRenderService', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   const videoOutput = (durationMs = 5000) => ({
@@ -247,7 +257,7 @@ describe('VideoRenderService', () => {
       composition,
       templateStoreSubmissionId: 'submission-1',
     }));
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     fs.writeFileSync(videoPath, Buffer.from('submission-video'));
     vi.mocked(encoder.encode).mockResolvedValueOnce({
@@ -267,7 +277,6 @@ describe('VideoRenderService', () => {
       { notify: false }
     );
     expect(fileService.getFileByPath).not.toHaveBeenCalled();
-    encoder.cleanup(tmpDir);
   });
 
   it('processes a pending job and names the rendered artifact after the design and output', async () => {
@@ -281,7 +290,7 @@ describe('VideoRenderService', () => {
       }),
     );
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     const thumbPath = path.join(tmpDir, 'thumb.jpg');
     fs.writeFileSync(videoPath, Buffer.from('fake-video'));
@@ -358,8 +367,6 @@ describe('VideoRenderService', () => {
       'video-render:claim:job-1',
       'video-render:progress:job-1',
     );
-
-    encoder.cleanup(tmpDir);
   });
 
   it('stores the custom poster as effective while preserving the generated selected frame', async () => {
@@ -386,7 +393,7 @@ describe('VideoRenderService', () => {
             thumbnailTimestamp: 0,
           }
     );
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     const thumbPath = path.join(tmpDir, 'thumbnail.jpg');
     fs.writeFileSync(videoPath, Buffer.from('fake-video'));
@@ -409,7 +416,6 @@ describe('VideoRenderService', () => {
       undefined,
       { poster: { customPath: '/uploads/org/custom.png', timestamp: 1250 } },
     );
-    encoder.cleanup(tmpDir);
   });
 
   it('re-stores the payload with pre-downloaded local media URLs and renders the rewritten composition', async () => {
@@ -438,7 +444,7 @@ describe('VideoRenderService', () => {
       bytes: 1234,
     }));
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     fs.writeFileSync(videoPath, Buffer.from('fake-video'));
     vi.mocked(encoder.encode).mockResolvedValueOnce({
@@ -464,8 +470,6 @@ describe('VideoRenderService', () => {
     expect(reStore![1]).not.toContain('https://example.com/image.png');
     // The encoder receives the rewritten composition.
     expect(encoder.encode).toHaveBeenCalledWith(rewritten, expect.anything());
-
-    encoder.cleanup(tmpDir);
   });
 
   it('fails the job fast when a required remote clip fails to download', async () => {
@@ -627,7 +631,7 @@ describe('VideoRenderService', () => {
       JSON.stringify({ organizationId: orgId, composition, folderId: 'folder-9' }),
     );
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     fs.writeFileSync(videoPath, Buffer.from('fake-video'));
     vi.mocked(encoder.encode).mockResolvedValueOnce({
@@ -646,8 +650,6 @@ describe('VideoRenderService', () => {
       'folder-9',
       { poster: { customPath: undefined, timestamp: 0 } },
     );
-
-    encoder.cleanup(tmpDir);
   });
 
   it('accepts a 2× scale on a 1080×1080 canvas @60fps and stores the overrides in the payload', async () => {
@@ -676,7 +678,7 @@ describe('VideoRenderService', () => {
       JSON.stringify({ organizationId: orgId, composition, scale: 2, fps: 60 }),
     );
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+    const tmpDir = makeTmpDir('postmill-test-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     const thumbPath = path.join(tmpDir, 'thumb.jpg');
     fs.writeFileSync(videoPath, Buffer.from('fake-video'));
@@ -702,8 +704,6 @@ describe('VideoRenderService', () => {
       undefined,
       { poster: { customPath: undefined, timestamp: 0 } },
     );
-
-    encoder.cleanup(tmpDir);
   });
 
   it('does not double-render or spuriously fail a job when two runners race the claim', async () => {
@@ -743,7 +743,7 @@ describe('VideoRenderService', () => {
       return undefined as any;
     });
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-race-'));
+    const tmpDir = makeTmpDir('postmill-race-');
     const videoPath = path.join(tmpDir, 'output.mp4');
     fs.writeFileSync(videoPath, Buffer.from('v'));
     vi.mocked(encoder.encode).mockResolvedValue({
@@ -763,8 +763,6 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({ status: 'failed' }),
     );
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   describe('withTimeout (in-process encoder wall-clock cap)', () => {
@@ -870,7 +868,7 @@ describe('VideoRenderService', () => {
         }),
       );
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+      const tmpDir = makeTmpDir('postmill-test-');
       const videoPath = path.join(tmpDir, 'output.webp-animated');
       const thumbPath = path.join(tmpDir, 'thumb.jpg');
       fs.writeFileSync(videoPath, Buffer.from('fake-webp'));
@@ -905,8 +903,6 @@ describe('VideoRenderService', () => {
       expect(designService.updateTemplate).toHaveBeenCalledWith(orgId, 'tpl-1', {
         thumbnailFileId: 'file-anim-1',
       });
-
-      encoder.cleanup(tmpDir);
     });
 
     it('still completes the job when the thumbnail link fails', async () => {
@@ -915,7 +911,7 @@ describe('VideoRenderService', () => {
         JSON.stringify({ organizationId: orgId, composition, templateId: 'tpl-1' }),
       );
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+      const tmpDir = makeTmpDir('postmill-test-');
       const videoPath = path.join(tmpDir, 'output.webp-animated');
       fs.writeFileSync(videoPath, Buffer.from('fake-webp'));
       vi.mocked(encoder.encode).mockResolvedValueOnce({
@@ -933,8 +929,6 @@ describe('VideoRenderService', () => {
         expect.objectContaining({ status: 'failed' }),
       );
       expect(designService.updateTemplate).not.toHaveBeenCalled();
-
-      encoder.cleanup(tmpDir);
     });
   });
 
@@ -945,7 +939,7 @@ describe('VideoRenderService', () => {
         JSON.stringify({ organizationId: orgId, composition }),
       );
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+      const tmpDir = makeTmpDir('postmill-test-');
       const videoPath = path.join(tmpDir, 'output.mp4');
       fs.writeFileSync(videoPath, Buffer.from('fake-video'));
 
@@ -971,8 +965,6 @@ describe('VideoRenderService', () => {
       for (const call of progressWrites) {
         expect(call.slice(2)).toEqual(['EX', 3600]);
       }
-
-      encoder.cleanup(tmpDir);
     });
 
     it('getRenderProgress returns the stored {frame,total} and null when absent or unreadable', async () => {
