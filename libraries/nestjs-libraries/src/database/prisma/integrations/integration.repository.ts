@@ -479,8 +479,8 @@ export class IntegrationRepository {
   }
 
   // Lightweight existence probe for the public is-connected contract: a
-  // channel only counts when it is not soft-deleted, not disabled, and does
-  // not need reauthentication.
+  // channel only counts when it is not soft-deleted, not disabled, finished
+  // connecting, and does not need reauthentication.
   async hasActiveIntegration(org: string): Promise<boolean> {
     const row = await this._integration.model.integration.findFirst({
       where: {
@@ -488,6 +488,7 @@ export class IntegrationRepository {
         deletedAt: null,
         disabled: false,
         refreshNeeded: false,
+        inBetweenSteps: false,
       },
       select: { id: true },
     });
