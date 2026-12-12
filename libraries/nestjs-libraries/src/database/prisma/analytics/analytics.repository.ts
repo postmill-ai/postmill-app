@@ -501,6 +501,7 @@ export class AnalyticsRepository {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -509,8 +510,13 @@ export class AnalyticsRepository {
         metric,
         date: { gte: dateStart, lte: dateEnd },
         // Same rule as the metric drill-down: never surface a soft-deleted
-        // post in the day panel (its detail read returns 404).
-        post: { deletedAt: null },
+        // post in the day panel (its detail read returns 404). Campaign day
+        // drill-downs share channels across campaigns, so scope the rows
+        // through Post.campaignId when campaign-scoped to avoid leaking
+        // sibling-campaign posts.
+        post: campaignIds
+          ? { campaignId: { in: campaignIds }, deletedAt: null }
+          : { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
