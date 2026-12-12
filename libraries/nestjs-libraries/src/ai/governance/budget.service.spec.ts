@@ -458,7 +458,6 @@ describe('BudgetService', () => {
   // windows. A self-hoster on a non-UTC server used to see enforcement restart
   // at the server-local midnight, ignoring spend from earlier in the UTC day.
   describe('UTC day and month windows', () => {
-    const originalTz = process.env.TZ;
     const orgRow = (
       monthlyCap: number | null,
       dailyCap: number | null = null,
@@ -472,24 +471,39 @@ describe('BudgetService', () => {
         ([args]: any[]) => args.where.createdAt.gte as Date,
       );
 
-    beforeAll(() => {
-      process.env.TZ = 'America/Los_Angeles';
-    });
-
-    afterAll(() => {
-      process.env.TZ = originalTz;
-    });
+    // Simulate a UTC-8 host without relying on `process.env.TZ`, which Vitest's
+    // worker threads cannot change process-wide. Shift the local-time getters
+    // back eight hours so buggy local-window code sees Los Angeles wall time.
+    const shiftToLosAngeles = function (this: Date) {
+      return new Date(this.getTime() - 8 * 60 * 60 * 1000);
+    };
 
     beforeEach(() => {
       vi.useFakeTimers();
+      vi.spyOn(Date.prototype, 'getFullYear').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCFullYear();
+      });
+      vi.spyOn(Date.prototype, 'getMonth').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCMonth();
+      });
+      vi.spyOn(Date.prototype, 'getDate').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCDate();
+      });
     });
 
     afterEach(() => {
+      vi.restoreAllMocks();
       vi.useRealTimers();
     });
 
-    it('reads the UTC day window at 09:00 UTC (01:00 in Los Angeles)', async () => {
-      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+    it('reads the UTC day window at 07:00 UTC (23:00 the previous day in Los Angeles)', async () => {
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
       mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
       service = freshService();
 
@@ -498,14 +512,15 @@ describe('BudgetService', () => {
       });
 
       // A spend at 02:00 UTC is inside the same UTC day, so the daily window
-      // must start at 00:00 UTC — not at the server-local midnight (08:00 UTC).
+      // must start at 00:00 UTC — not at the server's local midnight (08:00 UTC
+      // on Dec 11, the previous date in Los Angeles).
       expect(windowStarts()[1].toISOString()).toBe(
         '2026-12-12T00:00:00.000Z',
       );
     });
 
     it('reads the UTC month window on the first UTC day of the month', async () => {
-      vi.setSystemTime(new Date('2026-12-01T09:00:00.000Z'));
+      vi.setSystemTime(new Date('2026-12-01T07:00:00.000Z'));
       mockGetOrgBudget.mockResolvedValue(orgRow(10, null));
       service = freshService();
 
@@ -513,15 +528,16 @@ describe('BudgetService', () => {
         checkOnly: true,
       });
 
-      // Server-local month start in Los Angeles is 08:00 UTC on Dec 1, which
-      // would miss spend recorded at 02:00 UTC on Dec 1.
+      // At 07:00 UTC on Dec 1 it is still Nov 30 in Los Angeles, so the
+      // server-local month start is 08:00 UTC on Nov 1, which would miss spend
+      // recorded at 02:00 UTC on Dec 1.
       expect(windowStarts()[0].toISOString()).toBe(
         '2026-12-01T00:00:00.000Z',
       );
     });
 
     it('reads UTC windows when rebuilding the alert accumulator', async () => {
-      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
       mockGetSettings.mockResolvedValue({ budgetSettings: {} });
       service = freshService();
 
@@ -544,7 +560,7 @@ describe('BudgetService', () => {
     });
 
     it('uses the UTC day window when admitting an in-flight lease', async () => {
-      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
       mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
       mockGroupBy.mockResolvedValue([
         { organizationId: 'org-1', _sum: { costUsd: 0.1 } },
