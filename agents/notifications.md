@@ -144,6 +144,11 @@ for the SMTP subject/header and log. In-app, push, and comms receive the raw
 title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
 
+In-app rows store the raw `message`; `NotificationRow` renders it as plain text
+after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
+names and post text must render literally, with no elements, links or remote
+images.
+
 ### Transactional cancellation email
 
 `notifySubscriptionCancellation(orgId, plan, cancelAt)` targets each active organization owner separately so the subject/body use that owner's `UserProfile.preferredLanguage` and the access-end date uses their valid timezone (English/UTC fallback). Each call uses `category: 'budget'` only to satisfy the existing envelope type, `override: true`, no digest, and `channels: { email: true, push: false, inApp: false, comms: false }`. This is deliberate transactional billing mail, not a new preference category. `PaymentsService` invokes it only for a null-to-set `cancelAt` transition and treats delivery failure as non-fatal; duplicate snapshots and resume do not send it.
