@@ -2009,12 +2009,31 @@ export class PostsService {
     for (const id of postIds) {
       posts.push(await this._postRepository.getPostById(id, orgId));
     }
-    const eligibleCount = posts.filter(
-      (post) =>
-        post?.state === 'DRAFT' &&
-        post.campaignId === campaignId &&
-        post.approvalStatus === 'approved'
-    ).length;
+    // Count only drafts that can actually be promoted: a draft whose date has
+    // passed or whose content fails the channel's checks stays a draft, so it
+    // must not consume the monthly quota (KAN-508).
+    let eligibleCount = 0;
+    for (const post of posts) {
+      if (
+        !post ||
+        post.state !== 'DRAFT' ||
+        post.campaignId !== campaignId ||
+        post.approvalStatus !== 'approved'
+      ) {
+        continue;
+      }
+      try {
+        await this.assertPostReadyToSchedule(orgId, post);
+        eligibleCount++;
+      } catch (err) {
+        // A repairable draft issue blocks only that draft; the batch keeps
+        // going and the per-draft loop reports the reason. Unexpected
+        // failures still abort.
+        if (!(err instanceof HttpException)) {
+          throw err;
+        }
+      }
+    }
     await this._enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
