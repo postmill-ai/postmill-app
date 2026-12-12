@@ -11,13 +11,17 @@
 // Offline mode instead preserves committed fields and notes, applies curated
 // field policies, and never calls Replicate.
 //
+// A token-backed refresh aborts (exit 1, no write) if any model fetch fails:
+// a partial online refresh must never replace committed input schemas with
+// empty ones while reporting success.
+//
 // The committed snapshot is the runtime source of truth — the app never calls
 // Replicate at catalog time.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -154,17 +158,36 @@ const METADATA_ONLY_MODELS = {
   'image-outpaint': ['black-forest-labs/flux-fill-pro'],
 };
 
-async function main() {
+// A refresh that could not validate every model must not be silently accepted:
+// writing it would replace previously committed input schemas with empty ones
+// (or drop a new model entry to an empty schema) while exiting 0. Online mode
+// therefore aborts without writing when any model fetch fails.
+export function shouldAbortOnlineRefresh({ offline, token, failureCount }) {
+  return Boolean(token) && !offline && failureCount > 0;
+}
+
+// Pure-ish core (file reads/writes and network are injected) so the merge
+// contract is unit-testable. `fields` always start from the committed snapshot:
+// a failed refresh preserves the prior schema instead of blanking it.
+export async function buildReplicateMetadata({
+  offline = false,
+  token = '',
+  fetchModel: fetchModelForRefresh = fetchModel,
+  allowlist = MODEL_ALLOWLIST,
+  metadataOnlyModels = METADATA_ONLY_MODELS,
+  existingModelsByCategoryAndId:
+    existingByCategoryAndId = existingModelsByCategoryAndId,
+} = {}) {
   const mediaModels = {};
   let fetched = 0;
-  let failed = 0;
+  const failures = [];
 
   const sources = [
-    ...Object.entries(MODEL_ALLOWLIST).map(([key, ids]) => [
+    ...Object.entries(allowlist).map(([key, ids]) => [
       categoryFromAllowlistKey(key),
       ids,
     ]),
-    ...Object.entries(METADATA_ONLY_MODELS),
+    ...Object.entries(metadataOnlyModels),
   ];
 
   for (const [category, modelIds] of sources) {
@@ -172,22 +195,31 @@ async function main() {
 
     for (const modelId of modelIds) {
       const [owner, name] = modelId.split('/');
-      const existing = existingModelsByCategoryAndId.get(`${category}:${modelId}`);
-      let fields = OFFLINE ? (existing?.fields ?? []) : [];
+      const existing = existingByCategoryAndId.get(`${category}:${modelId}`);
+      let fields = existing?.fields ?? [];
       let modelName = existing?.label ?? name;
 
-      if (TOKEN && !OFFLINE) {
+      if (token && !offline) {
         try {
-          const data = await fetchModel(owner, name);
-          modelName = data.name || name;
+          const data = await fetchModelForRefresh(owner, name);
           const schemas =
             data.latest_version?.openapi_schema?.components?.schemas;
           const inputSchema = schemas?.Input || null;
+          // A response without any usable Input properties would erase every
+          // committed field; treat it as a failed refresh so the prior schema is
+          // preserved.
+          const hasInputProperties =
+            Boolean(inputSchema?.properties) &&
+            Object.keys(inputSchema.properties).length > 0;
+          if ((existing?.fields?.length ?? 0) > 0 && !hasInputProperties) {
+            throw new Error('response contained no usable Input schema');
+          }
+          modelName = data.name || name;
           fields = convertReplicateInputSchema(inputSchema, schemas);
           fetched++;
         } catch (err) {
-          console.warn(`Could not fetch ${modelId}: ${err.message}`);
-          failed++;
+          const message = err instanceof Error ? err.message : String(err);
+          failures.push({ category, modelId, message });
         }
       }
 
@@ -222,6 +254,36 @@ async function main() {
       en: 'Run and fine-tune open-source image, video, and audio models through one API — from FLUX and Stable Diffusion to video upscalers and music generators.',
     },
   };
+
+  return { mediaModels, metadata, fetched, failures };
+}
+
+async function main() {
+  const { mediaModels, metadata, fetched, failures } =
+    await buildReplicateMetadata({
+      offline: OFFLINE,
+      token: TOKEN,
+    });
+
+  for (const failure of failures) {
+    console.warn(`Could not fetch ${failure.modelId}: ${failure.message}`);
+  }
+
+  if (
+    shouldAbortOnlineRefresh({
+      offline: OFFLINE,
+      token: TOKEN,
+      failureCount: failures.length,
+    })
+  ) {
+    const attempted = fetched + failures.length;
+    console.error(
+      `Replicate snapshot refresh aborted: ${failures.length} of ${attempted} model fetches failed. ` +
+        'No metadata was written; re-run when Replicate is reachable.',
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   const originalSource = fs.readFileSync(METADATA_FILE, 'utf8');
   let newObject = `export const metadata: ProviderMetadata = ${JSON.stringify(
@@ -259,13 +321,19 @@ async function main() {
   if (OFFLINE) {
     console.log('Offline mode: preserved committed schemas; no Replicate calls made.');
   } else if (TOKEN) {
-    console.log(`Fetched schemas: ${fetched} ok, ${failed} failed.`);
+    console.log(`Fetched schemas: ${fetched} ok, ${failures.length} failed.`);
   } else {
     console.log('No REPLICATE_API_TOKEN provided — model fields are empty.');
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+// Importing the module (tests) must not execute a refresh.
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
