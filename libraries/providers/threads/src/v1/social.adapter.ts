@@ -692,19 +692,52 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     limit: number
   ): Promise<SocialPublishedPost[]> {
     const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
-    const response = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
-      )
-    ).json() as any;
-    const posts = (response?.data || [])
-      .filter((post: any) => {
-        const publishedAt = dayjs(post.timestamp);
-        return post.id && post.permalink && !post.reply_to && publishedAt.isValid() && !publishedAt.isBefore(dayjs(since));
-      })
-      .slice(0, limit);
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    const sinceDate = dayjs(since);
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
 
-    return Promise.all(posts.map(async (post: any) => {
+    while (posts.length < limit && !reachedDateBoundary) {
+      const params = new URLSearchParams({
+        fields,
+        limit: String(Math.min(limit, 100)),
+        access_token: accessToken,
+      });
+      if (cursor) params.set('after', cursor);
+
+      const response = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?${params.toString()}`
+        )
+      ).json() as any;
+
+      for (const post of response?.data || []) {
+        const publishedAt = dayjs(post.timestamp);
+        if (publishedAt.isValid() && publishedAt.isBefore(sinceDate)) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (
+          !post.id ||
+          !post.permalink ||
+          post.reply_to ||
+          !publishedAt.isValid()
+        ) {
+          continue;
+        }
+        posts.push(post);
+        if (posts.length >= limit) break;
+      }
+
+      const nextCursor: string | undefined =
+        response?.paging?.cursors?.after;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return Promise.all(posts.slice(0, limit).map(async (post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL') {
         const children = await (
