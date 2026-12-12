@@ -98,6 +98,36 @@ describe('planTimelineReattach', () => {
       planTimelineReattach([job({ id: 'dupe' }), job({ id: 'dupe' })], 'design-a')
     ).toHaveLength(1);
   });
+
+  it('only resumes the newest transform when older and newer jobs share a target', () => {
+    const target = {
+      kind: 'clip' as const,
+      outputIndex: 0,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+    };
+    expect(
+      planTimelineReattach(
+        [
+          job({
+            id: 'older',
+            operation: 'video-upscale',
+            status: 'processing',
+            designTarget: target,
+            createdAt: '2026-12-12T09:00:00.000Z',
+          }),
+          job({
+            id: 'newer',
+            operation: 'video-bg',
+            status: 'pending',
+            designTarget: target,
+            createdAt: '2026-12-12T09:05:00.000Z',
+          }),
+        ],
+        'design-a'
+      )
+    ).toEqual([{ jobId: 'newer', mode: 'target', target }]);
+  });
 });
 
 describe('parseTimelineDesignTarget', () => {

@@ -23,6 +23,7 @@ export interface TimelineJobRow {
   status: string;
   designId?: string | null;
   designTarget?: unknown;
+  createdAt?: string;
 }
 
 // Media-job operation → timeline clip type, for the mount-time re-attach of
@@ -85,7 +86,14 @@ export function planTimelineReattach(
   if (!designId) return [];
   const plans: TimelineReattachPlan[] = [];
   const seen = new Set<string>();
-  for (const job of jobs) {
+  const seenTargets = new Set<string>();
+  // Newest first, so when several transforms are pending on the same clip only
+  // the latest one is resumed (an older result must not land after it).
+  const ordered = [...jobs].sort(
+    (a, b) =>
+      (Date.parse(b?.createdAt ?? '') || 0) - (Date.parse(a?.createdAt ?? '') || 0)
+  );
+  for (const job of ordered) {
     if (!job || typeof job.id !== 'string' || seen.has(job.id)) continue;
     if (job.designId !== designId) continue;
     if (job.status !== 'pending' && job.status !== 'processing') continue;
@@ -94,6 +102,9 @@ export function planTimelineReattach(
     const hasTarget = job.designTarget !== null && job.designTarget !== undefined;
     const target = parseTimelineDesignTarget(job.designTarget);
     if (target) {
+      const targetKey = `${target.outputIndex}:${target.trackId}:${target.clipId}`;
+      if (seenTargets.has(targetKey)) continue;
+      seenTargets.add(targetKey);
       plans.push({ jobId: job.id, mode: 'target', target });
       continue;
     }

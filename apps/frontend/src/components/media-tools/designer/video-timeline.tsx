@@ -30,6 +30,12 @@ import {
   type TimelineJobRow,
 } from './timeline-job-reattach';
 import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import {
+  beginClipMediaOperation,
+  clipAt,
+  clipMediaOperationIsLatest,
+  clipMediaSourceMatches,
+} from './clip-media';
 import { postTextToSpeech } from './text-to-speech';
 import { readErrorMessage } from './read-error-message';
 import { clipEdgeUpdate, planTrackDrop, resolveClipPlacement } from './clip-geometry';
@@ -3519,6 +3525,16 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (current.designSession !== originDesignSession) return false;
       return originDesignId === null || current.designId === originDesignId;
     };
+    // A resumed transform must not overwrite media the user replaced after the
+    // reload, nor an older job landing after a newer one on the same clip. Use
+    // the same operation/source guards as the live transform path.
+    const before = clipAt(store, target);
+    if (!before?.src) return;
+    const operation = beginClipMediaOperation(store, target);
+    const resultIsCurrent = () =>
+      stillSameDesign() &&
+      clipMediaOperationIsLatest(store, target, operation) &&
+      clipMediaSourceMatches(before, clipAt(store, target));
     let outcome: JobPollOutcome;
     try {
       outcome = await pollMediaJobArtifact({
@@ -3537,7 +3553,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       }
       return;
     }
-    if (outcome.kind !== 'completed' || !mountedRef.current || !stillSameDesign()) {
+    if (outcome.kind !== 'completed' || !mountedRef.current || !resultIsCurrent()) {
       return;
     }
     const current = store.getState();
@@ -3550,8 +3566,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     let endMs: number | undefined;
     if (target.kind === 'segment') {
       const { durationMs } = await probeVideoMetadata(outcome.url);
-      // The probe is async — re-check the design before touching the store.
-      if (!mountedRef.current || !stillSameDesign()) return;
+      // The probe is async — re-check the design and the clip's source before
+      // touching the store.
+      if (!mountedRef.current || !resultIsCurrent()) return;
       endMs = clip.startMs + durationMs;
       if (endMs > (output?.durationMs ?? 0)) {
         current.setVideoDuration(target.outputIndex, endMs);

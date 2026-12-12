@@ -2089,7 +2089,7 @@ export class AiMediaService {
   async captionVideo(
     orgId: string,
     videoUrl: string,
-    options?: { userId?: string; style?: 'srt' | 'ass' } & TimelineMediaContext,
+    options?: { userId?: string; style?: 'srt' | 'ass' },
   ): Promise<string> {
     if (!this._moduleRef) {
       throw new CapabilityNotAvailable(
