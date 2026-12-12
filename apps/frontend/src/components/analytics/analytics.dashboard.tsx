@@ -312,11 +312,11 @@ export const AnalyticsDashboard: FC = () => {
     });
   }, [updateParams]);
 
+  const hasDateFilter = from !== getDefaultFrom() || to !== getDefaultTo();
   const hasActiveFilters = Boolean(
     selectedChannels.length ||
     selectedCampaigns.length ||
-    from !== getDefaultFrom() ||
-    to !== getDefaultTo()
+    hasDateFilter
   );
 
   const clearFilters = useCallback(() => {
@@ -516,7 +516,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'shortlinks' && (
             <ErrorBoundary>
-              <ShortlinksTab from={from} to={to} filtered={hasActiveFilters} onClearFilters={clearFilters} />
+              <ShortlinksTab from={from} to={to} filtered={hasDateFilter} onClearFilters={clearFilters} />
             </ErrorBoundary>
           )}
           {tab === 'posts' && (
