@@ -34,6 +34,75 @@ describe('OAuthRepository.findByAccessToken', () => {
 });
 
 
+/**
+ * KAN-1057 — the exchange must claim the row with a conditional UPDATE keyed on
+ * the presented code hash. A plain `update({ where: { id } })` let two requests
+ * that had already read the row both succeed and overwrite each other's tokens.
+ */
+describe('OAuthRepository.exchangeCodeForToken', () => {
+  const makeRepo = (count = 1) => {
+    const updateMany = vi.fn().mockResolvedValue({ count });
+    const oauthAuth = {
+      model: { oAuthAuthorization: { updateMany } },
+    } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return { repo: new OAuthRepository(oauthApp, oauthAuth), updateMany };
+  };
+
+  it('claims the code by id + presented hash + non-revoked row and clears it', async () => {
+    const { repo, updateMany } = makeRepo();
+    const tokenExpiresAt = new Date();
+    const refreshTokenExpiresAt = new Date();
+
+    const result = await repo.exchangeCodeForToken(
+      'auth-1',
+      'org-1',
+      'user-1',
+      'sha256:code',
+      'sha256:token',
+      {
+        refreshToken: 'sha256:refresh',
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+        scope: 'profile',
+      }
+    );
+
+    expect(result).toEqual({ count: 1 });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'auth-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        authorizationCode: 'sha256:code',
+        revokedAt: null,
+      },
+      data: expect.objectContaining({
+        accessToken: 'sha256:token',
+        authorizationCode: null,
+        codeExpiresAt: null,
+        refreshToken: 'sha256:refresh',
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+        scope: 'profile',
+      }),
+    });
+  });
+
+  it('returns count 0 when the code was already consumed', async () => {
+    const { repo } = makeRepo(0);
+    await expect(
+      repo.exchangeCodeForToken(
+        'auth-1',
+        'org-1',
+        'user-1',
+        'sha256:stale-code',
+        'sha256:token'
+      )
+    ).resolves.toEqual({ count: 0 });
+  });
+});
+
 describe('OAuthRepository org-scoped mutations (TI-12)', () => {
   const makeRepo = (overrides: any = {}) => {
     const findFirst = vi.fn().mockResolvedValue({ id: 'app-1', organizationId: 'org-1' });

@@ -331,9 +331,8 @@ export class FederationService {
     redirectUri: string,
     codeVerifier?: string
   ) {
-    const grant = await this._federationRepository.findByCode(
-      this.lookupHash(code)
-    );
+    const hashedCode = this.lookupHash(code);
+    const grant = await this._federationRepository.findByCode(hashedCode);
     if (!grant) {
       throw new HttpException(
         { error: 'invalid_grant' },
@@ -387,10 +386,23 @@ export class FederationService {
     const accessToken = 'posf_' + makeId(40);
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000); // 1 hour
 
-    await this._federationRepository.markCodeExchanged(grant.id, {
-      accessToken: this.lookupHash(accessToken),
-      tokenExpiresAt,
-    });
+    const { count } = await this._federationRepository.markCodeExchanged(
+      grant.id,
+      hashedCode,
+      {
+        accessToken: this.lookupHash(accessToken),
+        tokenExpiresAt,
+      }
+    );
+
+    // Another request consumed the code after our read: lose the race without
+    // returning an access token or overwriting the winner's grant.
+    if (count !== 1) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     const scopes = this.sanitizeScope(grant.scope || undefined);
     const { kid, privateKeyPem } = await this.getOrCreateIdentity();

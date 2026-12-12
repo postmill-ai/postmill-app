@@ -17,10 +17,7 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       createAuthorization: vi.fn().mockResolvedValue({}),
       getAppByClientId: vi.fn(),
       findByCode: vi.fn(),
-      exchangeCodeForToken: vi.fn().mockResolvedValue({
-        organizationId: 'org-1',
-        organization: { paymentId: 'cus-1' },
-      }),
+      exchangeCodeForToken: vi.fn().mockResolvedValue({ count: 1 }),
     };
     service = new OAuthService(repository);
   });
@@ -75,6 +72,7 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       codeChallenge: s256Challenge('verifier-1'),
       codeChallengeMethod: 'S256',
       scope: null,
+      organization: { paymentId: 'cus-1' },
     };
 
     beforeEach(() => {
@@ -144,15 +142,33 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       expect(result.access_token).toMatch(/^pos_/);
       expect(result.refresh_token).toMatch(/^posr_/);
       expect(result.expires_in).toBe(3600);
+      expect(result.cus).toBe('cus-1');
       expect(repository.exchangeCodeForToken).toHaveBeenCalledWith(
         'auth-1',
         'org-1',
         'user-1',
+        sha256Lookup('the-code'),
         sha256Lookup(result.access_token),
         expect.objectContaining({
           refreshToken: sha256Lookup(result.refresh_token),
         })
       );
+    });
+
+    it('rejects a concurrent loser without returning credentials', async () => {
+      // Both requests read the same valid row; the conditional UPDATE only
+      // claims the row when the presented code hash is still present. A count
+      // of 0 means another exchange won and already persisted its tokens.
+      repository.exchangeCodeForToken.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.exchangeCodeForToken('the-code', 'client-1', 'pcs_secret', {
+          codeVerifier: 'verifier-1',
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
     });
   });
 });

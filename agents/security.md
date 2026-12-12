@@ -144,6 +144,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   configured issuer. `FEDERATION_ISSUER` remains the explicit override, followed by
   `NEXT_PUBLIC_OVERRIDE_BACKEND_URL`, `BACKEND_URL`, then `NEXT_PUBLIC_BACKEND_URL`.
 
+## Authorization codes — single-use under concurrency
+
+- OAuth (`POST /oauth/token`) and federation (`POST /federation/token`) authorization
+  codes are consumed by a conditional `updateMany` that requires the presented code
+  hash to still be on the row. Concurrent exchanges race on that single UPDATE: exactly
+  one wins, the losers get `invalid_grant`, and a loser can never overwrite the winner's
+  persisted access/refresh token or `posf_` token. Enforcement:
+  `OAuthRepository.exchangeCodeForToken`, `FederationRepository.markCodeExchanged`.
+
 ## Template store OAuth client
 
 - `TemplateStoreService` is the only pairing/token path. Registration covers all seven store scopes, while selling consent requests only `profile:read templates:publish`; registration eligibility never implies grant consent.

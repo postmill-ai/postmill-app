@@ -224,13 +224,11 @@ export class OAuthService {
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000); // 1 hour
     const refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000); // 30 days
 
-    const {
-      organizationId,
-      organization: { paymentId },
-    } = await this._oauthRepository.exchangeCodeForToken(
+    const { count } = await this._oauthRepository.exchangeCodeForToken(
       auth.id,
       auth.organizationId,
       auth.userId,
+      encryptedCode,
       encryptedToken,
       {
         refreshToken: encryptedRefreshToken,
@@ -240,9 +238,18 @@ export class OAuthService {
       },
     );
 
+    // Another request consumed the code after our read: lose the race without
+    // returning credentials or touching the winner's persisted token.
+    if (count !== 1) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
     return {
-      id: organizationId,
-      cus: paymentId,
+      id: auth.organizationId,
+      cus: auth.organization.paymentId,
       access_token: token,
       token_type: 'bearer',
       expires_in: 3600,

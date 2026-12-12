@@ -96,10 +96,18 @@ export class FederationRepository {
 
   markCodeExchanged(
     id: string,
+    hashedCode: string,
     data: { accessToken: string; tokenExpiresAt: Date }
   ) {
-    return this._federationGrant.model.federationGrant.update({
-      where: { id },
+    // Atomically claim the code: the hash must still be on the row, so
+    // concurrent exchanges race on one UPDATE and only the winner can clear
+    // it. The loser gets count 0 and must not return an access token.
+    return this._federationGrant.model.federationGrant.updateMany({
+      where: {
+        id,
+        authorizationCode: hashedCode,
+        revokedAt: null,
+      },
       data: {
         authorizationCode: null,
         codeExpiresAt: null,

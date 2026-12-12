@@ -61,7 +61,7 @@ describe('FederationService (Postmill ID)', () => {
       }),
       upsertGrant: vi.fn().mockResolvedValue({}),
       findByCode: vi.fn(),
-      markCodeExchanged: vi.fn().mockResolvedValue({}),
+      markCodeExchanged: vi.fn().mockResolvedValue({ count: 1 }),
       findByAccessToken: vi.fn(),
       getGrantsForUser: vi.fn().mockResolvedValue([]),
       revoke: vi.fn().mockResolvedValue({}),
@@ -329,10 +329,14 @@ describe('FederationService (Postmill ID)', () => {
 
       expect(result.access_token).toMatch(/^posf_/);
       expect(result.expires_in).toBe(3600);
-      expect(repository.markCodeExchanged).toHaveBeenCalledWith('grant-1', {
-        accessToken: sha256Lookup(result.access_token),
-        tokenExpiresAt: expect.any(Date),
-      });
+      expect(repository.markCodeExchanged).toHaveBeenCalledWith(
+        'grant-1',
+        sha256Lookup('the-code'),
+        {
+          accessToken: sha256Lookup(result.access_token),
+          tokenExpiresAt: expect.any(Date),
+        }
+      );
 
       const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
       const claims = verify(result.id_token, publicKey, {
@@ -348,6 +352,17 @@ describe('FederationService (Postmill ID)', () => {
       expect(claims.email).toBe('jane@acme.com');
       expect(claims.email_verified).toBe(true);
       expect(claims.org).toEqual({ id: 'org-1', name: 'Acme', role: 'owner' });
+    });
+
+    it('rejects a concurrent loser without returning an access token', async () => {
+      // Both requests read the same grant; the conditional UPDATE only claims
+      // the row while the presented code hash is still present.
+      repository.markCodeExchanged.mockResolvedValue({ count: 0 });
+
+      await expect(exchange()).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
     });
 
     it('omits email and org claims when those scopes were not granted', async () => {
