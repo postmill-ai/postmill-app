@@ -4,7 +4,7 @@ import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.service';
 import { MCPServer } from '@mastra/mcp';
-import { randomUUID, createHash, createHmac } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -166,18 +166,10 @@ type McpCaller = {
   callerId: string;
 };
 
-// MCP idempotency keys are keyed hashes, not password digests: HMAC-SHA256 over
-// the entrypoint, organization, credential row id and client key, using the
-// instance secret (same precedence as the media webhook token). The credential
-// id is opaque and non-secret, and no bearer token/key is ever hashed.
-function mcpIdempotencySecret(): string {
-  const secret = process.env.ENCRYPTION_KEY || process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error('MCP idempotency requires ENCRYPTION_KEY or JWT_SECRET to be set');
-  }
-  return secret;
-}
-
+// MCP idempotency keys are scoped on non-secret identities only: the
+// entrypoint, organization, credential row id and the client's
+// x-idempotency-key. The key is assembled, never digested, so no bearer token
+// is hashed or embedded and there is no password-hash path at all.
 async function runMcpIdempotency(
   req: Request,
   res: Response,
@@ -188,9 +180,12 @@ async function runMcpIdempotency(
   const idempotencyKey = Array.isArray(header) ? header[0] : header;
   if (!idempotencyKey) return true;
 
-  const scopedKey = `mcp:idempotency:${createHmac('sha256', mcpIdempotencySecret())
-    .update([entrypoint, caller.org.id, caller.callerId, idempotencyKey].join('\0'))
-    .digest('hex')}`;
+  const scopedKey = `mcp:idempotency:${JSON.stringify([
+    entrypoint,
+    caller.org.id,
+    caller.callerId,
+    idempotencyKey,
+  ])}`;
 
   let release: () => unknown;
   let complete: () => unknown;

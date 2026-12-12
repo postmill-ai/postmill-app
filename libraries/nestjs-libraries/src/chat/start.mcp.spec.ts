@@ -1,9 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
-import { createHash, createHmac, randomUUID } from 'crypto';
-
-const MCP_IDEMPOTENCY_TEST_SECRET = 'test-mcp-idempotency-secret';
+import { createHash, randomUUID } from 'crypto';
 
 const mcpServerConfigs = vi.hoisted(() => ({
   captured: [] as any[],
@@ -293,7 +291,6 @@ describe('startMcp idempotency', () => {
 
   async function mountMcp(options: { redisDown?: boolean } = {}) {
     vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
-    vi.stubEnv('JWT_SECRET', MCP_IDEMPOTENCY_TEST_SECRET);
     vi.mocked(ioRedis.incr).mockResolvedValue(1);
     vi.mocked(ioRedis.pexpire).mockResolvedValue(1);
 
@@ -415,9 +412,12 @@ describe('startMcp idempotency', () => {
       return { status: response.status, body };
     };
 
-    const scopedKey = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
-      .update(['mcp', 'org-1', 'api-key-1', idempotencyKey].join('\0'))
-      .digest('hex')}`;
+    const scopedKey = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-1',
+      idempotencyKey,
+    ])}`;
 
     return { call, redisStore, scopedKey, idempotencyKey };
   }
@@ -447,7 +447,7 @@ describe('startMcp idempotency', () => {
       [scopedKey, 'pending', 'EX', 900, 'NX'],
       [scopedKey, 'done', 'EX', 86_400],
     ]);
-    expect(scopedKey).toMatch(/^mcp:idempotency:[0-9a-f]{64}$/);
+    expect(scopedKey).toContain('"api-key-1"');
   });
 
   it('derives the key from non-secret identity, never the presented credential', async () => {
@@ -457,9 +457,12 @@ describe('startMcp idempotency', () => {
     await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
 
     // The same credential deterministically maps to the same key.
-    const expected = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
-      .update(['mcp', 'org-1', 'api-key-1', idempotencyKey].join('\0'))
-      .digest('hex')}`;
+    const expected = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-1',
+      idempotencyKey,
+    ])}`;
     expect(scopedKey).toBe(expected);
     expect(vi.mocked(ioRedis.set).mock.calls[0][0]).toBe(expected);
 
@@ -494,9 +497,12 @@ describe('startMcp idempotency', () => {
     await flush();
     const repeated = await call('token-3');
 
-    const scopedKey = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
-      .update(['mcp', 'org-1', 'api-key-3', idempotencyKey].join('\0'))
-      .digest('hex')}`;
+    const scopedKey = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-3',
+      idempotencyKey,
+    ])}`;
     expect(vi.mocked(ioRedis.set).mock.calls[0]).toEqual([
       scopedKey,
       'pending',
