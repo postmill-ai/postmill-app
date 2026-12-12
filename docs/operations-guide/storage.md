@@ -22,7 +22,7 @@ Each storage provider mount is a row in the `StorageProviderConfig` table:
 | `type` | One of `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER` |
 | `name` | User-facing label |
 | `mounted` | Whether this provider is actively serving files |
-| `credentials` | Encrypted JSON: `accessKeyId`, `secretAccessKey`, `endpoint`, `region` |
+| `credentials` | Encrypted JSON: `accessKeyId`, `secretAccessKey` (Backblaze B2: `keyId`, `applicationKey`), `endpoint`, `region` |
 | `bucket` | Bucket name (for S3-family providers) |
 | `publicUrl` | Public base URL for file access |
 | `quotaBytes` | Per-provider byte limit (null = use org quota) |
@@ -133,8 +133,8 @@ with `readFiles`, `writeFiles`, `deleteFiles`, and `listFiles` capabilities.
 4. Copy the `keyID` and `applicationKey` — the key is shown only once.
 
 **Credential format:**
-- Access key: `keyID` from the application key (e.g. `005...`)
-- Secret key: `applicationKey` from the application key
+- Key ID: `keyID` from the application key (e.g. `005...`)
+- Application Key: `applicationKey` from the application key
 - Endpoint: `https://s3.us-west-004.backblazeb2.com` (adjust region based on your bucket)
 
 ### IDrive e2 (per-tenant)
