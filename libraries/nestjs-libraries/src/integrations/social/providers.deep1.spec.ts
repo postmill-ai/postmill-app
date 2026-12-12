@@ -1115,20 +1115,26 @@ describe('tiktok deep', () => {
     expect(r.some(m => m.label === 'Views')).toBe(true);
   });
 
-  it('analytics returns user stats without video metrics when no videos', async () => {
+  it('analytics returns user stats and zero-valued video metrics when no videos', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { user: { follower_count: 100, following_count: 50, likes_count: 500, video_count: 20 } } })))
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { videos: [] } })));
     const r = await provider.analytics('user123', 'tok', 7);
-    expect(r).toHaveLength(4);
+    expect(r).toHaveLength(8);
+    const views = r.find(m => m.label === 'Views');
+    expect(views!.data).toHaveLength(8);
+    expect(views!.data.every(point => point.total === '0')).toBe(true);
   });
 
-  it('analytics returns user stats without video metrics when videos is null', async () => {
+  it('analytics returns user stats and zero-valued video metrics when videos is null', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { user: { follower_count: 100 } } })))
       .mockImplementationOnce(() => Promise.resolve(resp({ data: {} })));
     const r = await provider.analytics('user123', 'tok', 7);
-    expect(r).toHaveLength(1);
+    expect(r).toHaveLength(5);
+    const views = r.find(m => m.label === 'Views');
+    expect(views!.data).toHaveLength(8);
+    expect(views!.data.every(point => point.total === '0')).toBe(true);
   });
 
   it('postAnalytics fetches video stats', async () => {

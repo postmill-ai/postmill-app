@@ -816,7 +816,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     }
 
     const until = dayjs().endOf('day');
-    const since = dayjs().subtract(date > 100 ? 100 : date, 'day');
+    // Start at the beginning of the oldest day. A current-time-of-day `since`
+    // would re-emit that day with only the tweets created after the sweep clock
+    // and permanently replace the full day with a partial count once it leaves
+    // the window.
+    const since = dayjs()
+      .subtract(date > 100 ? 100 : date, 'day')
+      .startOf('day');
 
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
@@ -840,7 +846,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       );
 
       if (tweets.length === 0) {
-        return [];
+        // Emit explicit zeroes for every channel flow metric on every day in
+        // the window. A re-backfill then overwrites the inflated rows written
+        // by older versions instead of leaving them in place.
+        return this.emptyAnalyticsWindow(since, until);
       }
 
       const data = await client.v2.tweets(
@@ -865,7 +874,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         'reply_count',
         'retweet_count',
       ] as const;
-      const byDate = new Map<string, Record<string, number>>();
+      const dates = this.analyticsWindowDates(since, until);
+      const byDate = new Map<string, Record<string, number>>(
+        dates.map((date) => [
+          date,
+          Object.fromEntries(counters.map((key) => [key, 0])),
+        ])
+      );
 
       for (const current of data.data || []) {
         const createdAt = current.created_at || createdAtById.get(current.id);
@@ -883,17 +898,47 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       return counters.map((key) => ({
         label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
-        data: Array.from(byDate.keys())
-          .sort()
-          .map((date) => ({
-            total: String(byDate.get(date)![key]),
-            date,
-          })),
+        data: dates.map((date) => ({
+          total: String(byDate.get(date)![key]),
+          date,
+        })),
       }));
     } catch (err) {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  private analyticsWindowDates(since: dayjs.Dayjs, until: dayjs.Dayjs): string[] {
+    const dates: string[] = [];
+    let cursor = since.startOf('day');
+    const end = until.startOf('day');
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      dates.push(cursor.format('YYYY-MM-DD'));
+      cursor = cursor.add(1, 'day');
+    }
+    return dates;
+  }
+
+  private emptyAnalyticsWindow(
+    since: dayjs.Dayjs,
+    until: dayjs.Dayjs
+  ): AnalyticsData[] {
+    const counters = [
+      'impression_count',
+      'bookmark_count',
+      'like_count',
+      'quote_count',
+      'reply_count',
+      'retweet_count',
+    ] as const;
+    return counters.map((key) => ({
+      label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
+      data: this.analyticsWindowDates(since, until).map((date) => ({
+        total: '0',
+        date,
+      })),
+    }));
   }
 
   async postAnalytics(

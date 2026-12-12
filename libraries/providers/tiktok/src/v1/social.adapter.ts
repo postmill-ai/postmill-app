@@ -827,13 +827,32 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       // the requested window: the list endpoint caps a page at 20 videos, so
       // stopping after the first page silently dropped the rest.
       const sinceDate = dayjs().subtract(date, 'day').startOf('day');
+      const todayStart = dayjs().startOf('day');
+      const windowDates: string[] = [];
+      for (
+        let cursor = sinceDate;
+        cursor.isBefore(todayStart) || cursor.isSame(todayStart, 'day');
+        cursor = cursor.add(1, 'day')
+      ) {
+        windowDates.push(cursor.format('YYYY-MM-DD'));
+      }
       type VideoTotals = {
         views: number;
         likes: number;
         comments: number;
         shares: number;
       };
-      const totalsByDate = new Map<string, VideoTotals>();
+      const emptyTotals = (): VideoTotals => ({
+        views: 0,
+        likes: 0,
+        comments: 0,
+        shares: 0,
+      });
+      // Seed every day in the window so a re-backfill writes explicit zeroes
+      // over rows holding the old lifetime/newest-20 totals.
+      const totalsByDate = new Map<string, VideoTotals>(
+        windowDates.map((date) => [date, emptyTotals()])
+      );
       const MAX_VIDEO_LIST_PAGES = 50;
       let cursor: unknown;
       let page = 0;
@@ -906,12 +925,8 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
             if (createdAt.isBefore(sinceDate)) continue;
 
             const dateKey = createdAt.format('YYYY-MM-DD');
-            const totals = totalsByDate.get(dateKey) || {
-              views: 0,
-              likes: 0,
-              comments: 0,
-              shares: 0,
-            };
+            const totals = totalsByDate.get(dateKey);
+            if (!totals) continue;
             totals.views += video.view_count || 0;
             totals.likes += video.like_count || 0;
             totals.comments += video.comment_count || 0;
