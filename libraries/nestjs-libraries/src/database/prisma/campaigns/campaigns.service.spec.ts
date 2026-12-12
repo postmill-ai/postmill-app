@@ -32,7 +32,9 @@ function makeService(overrides: any = {}) {
     countByCampaignGroupedByType: vi
       .fn()
       .mockResolvedValue([{ entityType: 'INTEGRATION' }]),
-    listByCampaign: vi.fn().mockResolvedValue([]),
+    listByCampaign: vi.fn().mockResolvedValue([
+      { entityType: 'INTEGRATION', entityId: 'i3' },
+    ]),
     copyAllToCampaign: vi.fn().mockResolvedValue(undefined),
     ...overrides.campaignItems,
   };
@@ -46,6 +48,7 @@ function makeService(overrides: any = {}) {
       .mockResolvedValue(
         new Map([['i3', { id: 'i3', name: 'YouTube', icon: 'youtube', subtitle: 'youtube' }]])
       ),
+    ...overrides.campaignItemResolver,
   };
   const audit = { findByEntity: vi.fn().mockResolvedValue([]), create: vi.fn().mockResolvedValue(undefined) };
   const postsService = {
@@ -351,6 +354,11 @@ describe('CampaignsService', () => {
           goals: [{ metric: 'followers', target: 20 }],
         }),
       },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i3' },
+        ]),
+      },
       analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(12) },
     });
 
@@ -365,6 +373,88 @@ describe('CampaignsService', () => {
     expect(dash.goals).toEqual([
       { metric: 'followers', target: 20, current: 12, pct: 60 },
     ]);
+  });
+
+  it('counts every tagged channel toward the dashboard follower goal', async () => {
+    // The dashboard's display panel is capped at 10 tagged channels, but the
+    // follower goal must use the full resolved channel set, matching the
+    // summary widget and report.
+    const taggedChannels = Array.from({ length: 11 }, (_, index) => ({
+      entityType: 'INTEGRATION',
+      entityId: `i${index + 2}`,
+      createdAt: new Date(2026, 0, 11 - index),
+    }));
+    const resolvedChannels = new Map(
+      taggedChannels.map(({ entityId }) => [
+        entityId,
+        { id: entityId, name: entityId, icon: 'x', subtitle: 'x' },
+      ]),
+    );
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          name: 'Launch',
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2026-01-31'),
+          goals: [{ metric: 'followers', target: 20 }],
+        }),
+        getCappedItemsByCampaign: vi
+          .fn()
+          .mockResolvedValue(taggedChannels.slice(0, 10)),
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: new Date('2026-01-31'),
+            goals: [{ metric: 'followers', target: 20 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue(taggedChannels),
+      },
+      campaignItemResolver: {
+        resolveBatch: vi.fn().mockResolvedValue(resolvedChannels),
+      },
+      postsService: {
+        getCampaignPosts: vi.fn().mockResolvedValue([
+          { integration: { id: 'i1', name: 'X', providerIdentifier: 'x', picture: null } },
+        ]),
+      },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(12) },
+    });
+
+    const expectedIds = ['i1', ...taggedChannels.map((item) => item.entityId)];
+    const dash = await service.getDashboard('c1', 'org1');
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      expectedIds,
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-31T23:59:59.999Z'),
+    );
+    expect(dash.goals).toEqual([
+      { metric: 'followers', target: 20, current: 12, pct: 60 },
+    ]);
+    // The full set is returned; the Channels panel caps its own display.
+    expect(dash.channels).toHaveLength(12);
+
+    const summaries = await service.getSummaries('org1', 6);
+    expect(summaries[0].goals).toEqual(dash.goals);
   });
 
   it('includes follower growth in active campaign summaries', async () => {
