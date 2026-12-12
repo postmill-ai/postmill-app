@@ -6,6 +6,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 const model = {
+  $queryRaw: vi.fn(),
   aIBrandProfile: {
     findFirst: vi.fn(),
     findMany: vi.fn(),
@@ -13,8 +14,12 @@ const model = {
     update: vi.fn(),
   },
 };
+// One shared client: the transaction mock resolves to the same object, so the
+// lock mock is visible on both `model` and `tx`.
+const tx = model;
+const transaction = { model: { $transaction: vi.fn((fn: any) => fn(tx)) } };
 const prisma = { model } as any;
-const repository = new BrandsRepository(prisma);
+const repository = new BrandsRepository(prisma, prisma, transaction as any);
 const font = { family: 'Brand Sans', fileId: 'font-1', path: '/brand.ttf', weights: [700] };
 
 describe('per-Brand Kit custom fonts', () => {
@@ -70,6 +75,25 @@ describe('per-Brand Kit custom fonts', () => {
     expect(model.aIBrandProfile.update).toHaveBeenLastCalledWith({
       where: { id: 'brand-2', organizationId: 'org-1' },
       data: { customFonts: [] },
+    });
+    expect(transaction.model.$transaction).toHaveBeenCalledTimes(2);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces the existing file for the same family/weight/style identity', async () => {
+    const oldFont = { ...font, fileId: 'font-old', path: '/old.ttf' };
+    model.aIBrandProfile.findFirst.mockResolvedValue({
+      id: 'brand-2',
+      customFonts: [oldFont],
+    });
+    model.aIBrandProfile.update.mockResolvedValue({});
+
+    const next = await repository.addCustomFont('org-1', font, 'brand-2');
+
+    expect(next).toEqual([font]);
+    expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
+      where: { id: 'brand-2', organizationId: 'org-1' },
+      data: { customFonts: [font] },
     });
   });
 

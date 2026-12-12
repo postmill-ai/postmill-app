@@ -3,6 +3,7 @@ import { BrandsRepository } from './brands.repository';
 
 function makeModel() {
   return {
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 'org-1' }]),
     aIBrandProfile: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -25,9 +26,21 @@ function makeModel() {
 }
 
 function makeRepo(model = makeModel()) {
+  // The transaction client is the same mock as the base client: assertions and
+  // the shared $queryRaw lock mock stay on `model`.
+  const transaction = {
+    model: {
+      $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(model)),
+    },
+  };
   return {
-    repo: new BrandsRepository({ model } as any, { model } as any),
+    repo: new BrandsRepository(
+      { model } as any,
+      { model } as any,
+      transaction as any,
+    ),
     model,
+    transaction,
   };
 }
 
@@ -43,7 +56,7 @@ describe('BrandsRepository — tenant isolation', () => {
 
       expect(model.aIBrandProfile.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1' },
-        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
         include: {
           _count: {
             select: {
@@ -65,12 +78,13 @@ describe('BrandsRepository — tenant isolation', () => {
       expect(result).toBeNull();
       expect(model.aIBrandProfile.findFirst).toHaveBeenCalledWith({
         where: { id: 'foreign-brand', organizationId: 'org-1' },
+        select: { id: true },
       });
       expect(model.aIBrandProfile.updateMany).not.toHaveBeenCalled();
       expect(model.aIBrandProfile.update).not.toHaveBeenCalled();
     });
 
-    it('unsets defaults within the org and marks the matching brand as default', async () => {
+    it('locks the organization row, unsets other defaults and marks the brand default', async () => {
       const { repo, model } = makeRepo();
       model.aIBrandProfile.findFirst.mockResolvedValue({
         id: 'brand-1',
@@ -84,11 +98,11 @@ describe('BrandsRepository — tenant isolation', () => {
 
       const result = await repo.setBrandAsDefault('org-1', 'brand-1');
 
-      expect(model.aIBrandProfile.findFirst).toHaveBeenCalledWith({
-        where: { id: 'brand-1', organizationId: 'org-1' },
-      });
+      // A single transaction that first takes the per-org lock serializes
+      // concurrent default switches.
+      expect(model.$queryRaw).toHaveBeenCalledTimes(1);
       expect(model.aIBrandProfile.updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', isDefault: true },
+        where: { organizationId: 'org-1', isDefault: true, id: { not: 'brand-1' } },
         data: { isDefault: false },
       });
       expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
@@ -96,6 +110,115 @@ describe('BrandsRepository — tenant isolation', () => {
         data: { isDefault: true },
       });
       expect(result).toEqual({ id: 'brand-1', isDefault: true });
+    });
+  });
+
+  describe('getDefaultBrand', () => {
+    it('picks deterministically (createdAt, id) instead of an arbitrary row', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1' });
+
+      await repo.getDefaultBrand('org-1');
+
+      expect(model.aIBrandProfile.findFirst).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', isDefault: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    });
+  });
+
+  describe('createBrand', () => {
+    it('marks the first brand of an org as default inside the org lock', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue(null);
+      model.aIBrandProfile.create.mockResolvedValue({ id: 'brand-1', isDefault: true });
+      model.aIBrandProfile.findMany.mockResolvedValue([]);
+
+      await repo.createBrand('org-1', { name: 'My Brand' });
+
+      expect(model.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(model.aIBrandProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ organizationId: 'org-1', name: 'My Brand', isDefault: true }),
+      });
+    });
+
+    it('does not mark later brands default, even when a caller asks for it', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1' });
+      model.aIBrandProfile.create.mockResolvedValue({ id: 'brand-2', isDefault: false });
+      model.aIBrandProfile.findMany.mockResolvedValue([{ id: 'brand-1' }]);
+
+      await repo.createBrand('org-1', { name: 'Second', isDefault: true });
+
+      expect(model.aIBrandProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ organizationId: 'org-1', name: 'Second', isDefault: false }),
+      });
+    });
+
+    it('promotes the new brand when the org has brands but lost its default', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue(null);
+      model.aIBrandProfile.create.mockResolvedValue({ id: 'brand-new', isDefault: true });
+      model.aIBrandProfile.findMany.mockResolvedValue([]);
+
+      await repo.createBrand('org-1', { name: 'Recovered' });
+
+      expect(model.aIBrandProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ name: 'Recovered', isDefault: true }),
+      });
+    });
+
+    it('collapses legacy duplicate defaults to the earliest row', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1' });
+      model.aIBrandProfile.create.mockResolvedValue({ id: 'brand-3', isDefault: false });
+      model.aIBrandProfile.findMany.mockResolvedValue([
+        { id: 'brand-1' },
+        { id: 'brand-2' },
+      ]);
+
+      await repo.createBrand('org-1', { name: 'Third' });
+
+      expect(model.aIBrandProfile.updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', isDefault: true, id: { not: 'brand-1' } },
+        data: { isDefault: false },
+      });
+    });
+  });
+
+  describe('upsertDefaultBrand', () => {
+    it('updates the existing default in the same locked transaction', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1' });
+      model.aIBrandProfile.findMany.mockResolvedValue([{ id: 'brand-1' }]);
+      model.aIBrandProfile.update.mockResolvedValue({ id: 'brand-1' });
+
+      await repo.upsertDefaultBrand('org-1', { instructions: 'Be helpful' });
+
+      expect(model.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
+        where: { id: 'brand-1', organizationId: 'org-1' },
+        data: { instructions: 'Be helpful' },
+      });
+      expect(model.aIBrandProfile.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the default brand when the org has none', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue(null);
+      model.aIBrandProfile.findMany.mockResolvedValue([]);
+      model.aIBrandProfile.create.mockResolvedValue({ id: 'brand-new', isDefault: true });
+
+      await repo.upsertDefaultBrand('org-1', { instructions: 'Be concise' });
+
+      expect(model.aIBrandProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          name: 'Default Brand',
+          instructions: 'Be concise',
+          isDefault: true,
+        }),
+      });
     });
   });
 
@@ -133,6 +256,7 @@ describe('BrandsRepository — tenant isolation', () => {
         data: { name: 'Updated' },
       });
     });
+
     it('passes role-bearing JSON through the org-scoped update', async () => {
       const { repo, model } = makeRepo();
       model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1', organizationId: 'org-1' });
@@ -149,6 +273,19 @@ describe('BrandsRepository — tenant isolation', () => {
         data,
       });
     });
+
+    it('never flips isDefault through a plain update', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst.mockResolvedValue({ id: 'brand-1', organizationId: 'org-1' });
+      model.aIBrandProfile.update.mockResolvedValue({ id: 'brand-1' });
+
+      await repo.updateBrand('org-1', 'brand-1', { name: 'Renamed', isDefault: true });
+
+      expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
+        where: { id: 'brand-1', organizationId: 'org-1' },
+        data: { name: 'Renamed' },
+      });
+    });
   });
 
   describe('deleteBrand', () => {
@@ -159,24 +296,70 @@ describe('BrandsRepository — tenant isolation', () => {
       const result = await repo.deleteBrand('org-1', 'foreign-brand');
 
       expect(result).toBeNull();
-      expect(model.aIBrandProfile.findFirst).toHaveBeenCalledWith({
-        where: { id: 'foreign-brand', organizationId: 'org-1' },
-      });
       expect(model.aIBrandProfile.delete).not.toHaveBeenCalled();
     });
 
     it('scopes the delete by organizationId', async () => {
       const { repo, model } = makeRepo();
-      model.aIBrandProfile.findFirst.mockResolvedValue({
-        id: 'brand-1',
-        organizationId: 'org-1',
-      });
-      model.aIBrandProfile.delete.mockResolvedValue({ id: 'brand-1' });
+      model.aIBrandProfile.findFirst
+        .mockResolvedValueOnce({ id: 'brand-2', organizationId: 'org-1', isDefault: false })
+        .mockResolvedValueOnce({ id: 'brand-1' });
+      model.aIBrandProfile.delete.mockResolvedValue({ id: 'brand-2' });
+      model.aIBrandProfile.findMany.mockResolvedValue([{ id: 'brand-1' }]);
 
-      await repo.deleteBrand('org-1', 'brand-1');
+      await repo.deleteBrand('org-1', 'brand-2');
 
       expect(model.aIBrandProfile.delete).toHaveBeenCalledWith({
+        where: { id: 'brand-2', organizationId: 'org-1' },
+      });
+    });
+
+    it('promotes the earliest remaining brand when the default is deleted', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst
+        .mockResolvedValueOnce({ id: 'brand-1', organizationId: 'org-1', isDefault: true })
+        .mockResolvedValueOnce(null) // no default survives
+        .mockResolvedValueOnce({ id: 'brand-2' }); // first remaining brand
+      model.aIBrandProfile.delete.mockResolvedValue({ id: 'brand-1' });
+      model.aIBrandProfile.update.mockResolvedValue({ id: 'brand-2', isDefault: true });
+
+      const result = await repo.deleteBrand('org-1', 'brand-1');
+
+      expect(result).toEqual({ id: 'brand-1' });
+      expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
+        where: { id: 'brand-2', organizationId: 'org-1' },
+        data: { isDefault: true },
+      });
+    });
+
+    it('leaves no default when the last brand is deleted', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst
+        .mockResolvedValueOnce({ id: 'brand-1', organizationId: 'org-1', isDefault: true })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      model.aIBrandProfile.delete.mockResolvedValue({ id: 'brand-1' });
+
+      const result = await repo.deleteBrand('org-1', 'brand-1');
+
+      expect(result).toEqual({ id: 'brand-1' });
+      expect(model.aIBrandProfile.update).not.toHaveBeenCalled();
+    });
+
+    it('promotes a survivor when a non-default delete leaves the org without one', async () => {
+      const { repo, model } = makeRepo();
+      model.aIBrandProfile.findFirst
+        .mockResolvedValueOnce({ id: 'brand-2', organizationId: 'org-1', isDefault: false })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'brand-1' });
+      model.aIBrandProfile.delete.mockResolvedValue({ id: 'brand-2' });
+      model.aIBrandProfile.update.mockResolvedValue({ id: 'brand-1', isDefault: true });
+
+      await repo.deleteBrand('org-1', 'brand-2');
+
+      expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
         where: { id: 'brand-1', organizationId: 'org-1' },
+        data: { isDefault: true },
       });
     });
   });
@@ -237,7 +420,7 @@ describe('BrandsRepository — tenant isolation', () => {
     };
 
     it('appends the font to the org default brand profile', async () => {
-      const { repo, model } = makeRepo();
+      const { repo, model, transaction } = makeRepo();
       model.aIBrandProfile.findFirst.mockResolvedValue({
         id: 'brand-1',
         organizationId: 'org-1',
@@ -248,6 +431,8 @@ describe('BrandsRepository — tenant isolation', () => {
 
       const result = await repo.addCustomFont('org-1', font);
 
+      expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(model.$queryRaw).toHaveBeenCalledTimes(1);
       expect(model.aIBrandProfile.create).not.toHaveBeenCalled();
       expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
         where: { id: 'brand-1', organizationId: 'org-1' },
