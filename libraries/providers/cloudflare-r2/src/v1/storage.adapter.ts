@@ -31,6 +31,7 @@ import {
   detectTextDocument,
   storedArtifactFile,
   UploadValidationError,
+  readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
 
 const TYPE = 'CLOUDFLARE_R2';
@@ -237,7 +238,7 @@ export class R2Storage implements StorageCapability {
       body = dataUrl.buffer;
     } else {
       const loadImage = await this._fetch(path);
-      body = Buffer.from(await loadImage.arrayBuffer());
+      body = await readRemoteUploadBody(loadImage);
     }
 
     const detected = await fromBuffer(body);

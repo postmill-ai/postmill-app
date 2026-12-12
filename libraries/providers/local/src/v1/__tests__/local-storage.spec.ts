@@ -212,6 +212,25 @@ describe('LocalStorage', () => {
     });
   });
 
+  describe('uploadSimple remote URL cap', () => {
+    it('rejects an oversized remote picture before writing it', async () => {
+      const adapter = new LocalStorage(
+        logger,
+        uploadDir,
+        'org-1',
+        async () =>
+          new Response('x', {
+            headers: { 'content-length': String(20 * 1024 * 1024 + 1) },
+          }),
+      );
+
+      await expect(
+        adapter.uploadSimple('https://social.example.com/huge.png'),
+      ).rejects.toThrow(/maximum allowed size/);
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteFile', () => {
     it('deletes a file by absolute path', async () => {
       const adapter = new LocalStorage(logger, uploadDir);

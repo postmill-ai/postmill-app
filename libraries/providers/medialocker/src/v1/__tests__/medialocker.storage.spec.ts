@@ -9,7 +9,7 @@ import {
   SafeFetchPort,
 } from '@postmill-ai/provider-kernel';
 import defaultModules from '../..';
-import { medialockerStorageModule } from '../storage.adapter';
+import { MediaLockerStorage, medialockerStorageModule } from '../storage.adapter';
 
 const API = 'https://api.medialocker.io';
 const BUCKET_ID = 'bucket-uuid-1';
@@ -603,5 +603,28 @@ describe('MediaLockerStorage', () => {
       expect(res.ok).toBe(false);
       expect(res.error).toContain('ECONNREFUSED');
     });
+  });
+});
+
+describe('MediaLockerStorage.uploadSimple remote URL cap', () => {
+  it('rejects an oversized remote picture before requesting an upload', async () => {
+    const fetchMock = vi.fn<SafeFetchPort>(async () =>
+      new Response('x', {
+        headers: { 'content-length': String(20 * 1024 * 1024 + 1) },
+      }),
+    );
+    const cap = new MediaLockerStorage(
+      logger,
+      fetchMock,
+      CREDS.apiKey,
+      CREDS.bucketId,
+      API,
+      'https://cdn.example.com',
+    );
+
+    await expect(
+      cap.uploadSimple('https://social.example.com/huge.png'),
+    ).rejects.toThrow(/maximum allowed size/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

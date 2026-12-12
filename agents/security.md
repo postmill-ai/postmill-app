@@ -64,6 +64,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `TEMPLATE_STORE_URL` is itself loopback HTTP; this supports the documented two-repo local
   acceptance flow without permitting loopback redirects from a public store or relaxing any
   other `safeFetch` caller. The CIDR allowlist and DNS-pinned dispatcher still apply.
+- **Bound remote bodies by streaming, not by `Content-Length` alone.** Storage
+  `uploadSimple` remote reads go through `readRemoteUploadBody` (20 MB running cap) so a
+  malicious picture host with a missing/false header cannot exhaust the backend heap.
 
 ## Secrets at rest — EncryptionService
 

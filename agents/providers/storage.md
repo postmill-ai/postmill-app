@@ -29,6 +29,8 @@ export interface StorageCapability extends StorageUploadProvider {
 
 `StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input without the image/video-only `uploadFile` path.
 
+`uploadSimple` accepts a data URL or a remote URL. Every adapter must read a remote body through `readRemoteUploadBody` (`kernel/src/domains/storage-helpers.ts`), not `response.arrayBuffer()`: it enforces a running 20 MB cap (`DEFAULT_REMOTE_UPLOAD_MAX_BYTES`), aborting before the whole oversized body is allocated. Exceeding the cap throws `UploadValidationError`, the same error an unsupported type raises.
+
 ## Fast path: `makeS3StorageModule`
 
 `libraries/providers/kernel/src/domains/storage-helpers.ts` exports `S3StorageBase` (full `StorageCapability` over `@aws-sdk/client-s3`: mime-sniffed uploads, `HeadBucket` test, paginated list/usage) and the module factory:

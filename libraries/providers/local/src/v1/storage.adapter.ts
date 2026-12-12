@@ -26,6 +26,7 @@ import {
   detectTextDocument,
   storedArtifactFile,
   UploadValidationError,
+  readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
 
 const TYPE = 'LOCAL';
@@ -200,7 +201,7 @@ export class LocalStorage implements StorageCapability {
     } else {
       if (!this._fetch) throw new Error('No fetch implementation available');
       const loadImage = await this._fetch(path);
-      body = Buffer.from(await loadImage.arrayBuffer());
+      body = await readRemoteUploadBody(loadImage);
     }
 
     const detected = await fromBuffer(body);
