@@ -65,6 +65,7 @@ export type PostResponse = {
   postId: string;     // platform-side post id
   releaseURL: string; // public URL of the published post
   status: string;     // e.g. 'completed'
+  error?: string;     // provider rejection reason when status is error/failed
 };
 ```
 
@@ -204,6 +205,7 @@ The bridge exposes these on the kernel capability only when present (presence-pr
   - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`).
   - `{ type: 'retry', value }` → 5s sleep then retry (≤2).
 - Throw `RefreshTokenError`/`BadBodyError` via the deprecated kernel aliases `RefreshToken`/`BadBody` (Proxy constructors in `social-base.ts`) only in legacy-style code; new code should let `handleErrors` + `this.fetch()` raise them.
+- **A 2xx response can still be a rejection.** When a provider reports an in-body failure (Kick/Twitch chat `is_sent: false`, a drop reason, or a missing platform id), throw `BadBody` with the provider reason. Never return a synthetic/fallback `postId` or `status: 'error'` as a success: the publish pipeline rejects `error`/`failed` statuses, marks the post `ERROR`, and only accepted sends may update the post or notify `post_published`.
 - `runInConcurrent(fn)` wraps a call with the same `handleErrors` mapping for code paths that bypass `this.fetch()`.
 
 ## 9. Frontend (required)

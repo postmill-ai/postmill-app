@@ -187,6 +187,8 @@ override handleErrors(body: string, status: number) {
 
 The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. Non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
 
+A successful HTTP status is not proof that the platform accepted the post. If the response body reports a rejection (for example Kick/Twitch chat `is_sent: false` or a drop reason), throw `BadBodyError` with the provider's reason. Never fabricate a fallback platform id. The pipeline rejects `error`/`failed` responses, marks the post `ERROR`, and only accepted sends may set the post `PUBLISHED` or emit the published notification.
+
 ### Outbound HTTP
 
 All outbound HTTP calls must use `this.fetch()` from `SocialAbstract` or `safeFetch` from `@postmill-ai/provider-kernel`. Never use bare `fetch()` — these provide SSRF protection and per-channel VPN egress support.
