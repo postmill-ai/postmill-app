@@ -87,6 +87,107 @@ describe('parseSvgDocument', () => {
     expect(shape.fill).toBeUndefined();
   });
 
+  it('inherits fill and stroke through groups', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><g fill="#ff0000" stroke="#0000ff" stroke-width="3"><rect width="10" height="10"/></g></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#ff0000');
+    expect(shape.stroke).toBe('#0000ff');
+    expect(shape.strokeWidth).toBe(3);
+  });
+
+  it('inherits from the nearest group and stops at the closing tag', () => {
+    const shapes = parseSvgDocument(`<svg>
+      <g fill="#ff0000"><g fill="#00ff00"><rect width="10" height="10"/></g>
+        <rect width="10" height="10"/></g>
+      <rect width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shapes.map((shape) => shape.fill)).toEqual(['#00ff00', '#ff0000', '#000000']);
+  });
+
+  it('imports paint declared in an inline style', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="10" height="10" style="fill:#ff0000; stroke:#0000ff; stroke-width:2.5"/></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#ff0000');
+    expect(shape.stroke).toBe('#0000ff');
+    expect(shape.strokeWidth).toBe(2.5);
+  });
+
+  it('inherits an inline style from a group', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><g style="fill:#ff0000; stroke:#0000ff; stroke-width:4"><rect width="10" height="10"/></g></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#ff0000');
+    expect(shape.stroke).toBe('#0000ff');
+    expect(shape.strokeWidth).toBe(4);
+  });
+
+  it('lets an inline style outrank a presentation attribute on the same element', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="10" height="10" fill="#00ff00" style="fill: #ff0000 !important"/></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#ff0000');
+  });
+
+  it('lets an own attribute outrank inherited group paint', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><g style="fill:#ff0000"><rect width="10" height="10" fill="#00ff00"/></g></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#00ff00');
+  });
+
+  it('reads style and width only from their own attributes', () => {
+    // `-` is a regex word boundary, so an unanchored attribute read lets
+    // `font-style` answer for `style` and `stroke-width` for `width`.
+    const [styled] = parseSvgDocument(
+      '<svg><rect font-style="normal" style="fill:#ff0000" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(styled.fill).toBe('#ff0000');
+
+    const [sized] = parseSvgDocument(
+      '<svg><rect stroke="#000" stroke-width="3" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(pathBounds(sized.nodes)?.maxX).toBe(10);
+    expect(sized.strokeWidth).toBe(3);
+  });
+
+  it('stops inheritance with an explicit none', () => {
+    const [shape, strokeOnly] = parseSvgDocument(`<svg>
+      <g fill="#ff0000" stroke="#0000ff">
+        <rect width="10" height="10" fill="none" stroke="none"/>
+        <rect width="10" height="10"/>
+      </g>
+    </svg>`).shapes;
+    expect(shape.fill).toBeUndefined();
+    expect(shape.stroke).toBeUndefined();
+    expect(strokeOnly.fill).toBe('#ff0000');
+    expect(strokeOnly.stroke).toBe('#0000ff');
+  });
+
+  it('inherits a group stroke-width into the transform scale', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><g stroke="#000" stroke-width="2" transform="scale(3)"><rect width="9" height="9"/></g></svg>'
+    ).shapes;
+    expect(shape.strokeWidth).toBeCloseTo(6, 6);
+  });
+
+  it('honours inherit without losing the inherited value', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><g fill="#ff0000"><rect width="10" height="10" fill="inherit"/></g></svg>'
+    ).shapes;
+    expect(shape.fill).toBe('#ff0000');
+  });
+
+  it('does not leak paint out of a skipped subtree', () => {
+    const { shapes, skipped } = parseSvgDocument(
+      '<svg><defs><g fill="#ff0000"><rect width="9" height="9"/></g></defs><rect width="5" height="5"/></svg>'
+    );
+    expect(shapes).toHaveLength(1);
+    expect(shapes[0].fill).toBe('#000000');
+    expect(skipped).toEqual([]);
+  });
+
   it('does not import shapes inside comments', () => {
     const svg = `<svg viewBox="0 0 10 10">
       <!-- <rect width="9" height="9"/> -->

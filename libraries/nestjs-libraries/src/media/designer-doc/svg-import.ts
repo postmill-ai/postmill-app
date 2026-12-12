@@ -12,6 +12,8 @@
  * elements were skipped rather than being handed a silently wrong drawing.
  * Shape and ancestor-group `transform` attributes are folded into the nodes;
  * a transform the parser cannot represent is disclosed as skipped too.
+ * `fill`, `stroke` and `stroke-width` are inherited through the group chain and
+ * resolved with inline `style` declarations, as the SVG cascade specifies.
  *
  * Parsing is done with a single-pass tokenizer rather than a DOM: this module
  * is imported by the browser and by the server, and the server has no
@@ -176,7 +178,13 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
 }
 
 const attr = (tag: string, name: string): string | undefined => {
-  const match = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`).exec(tag);
+  // Anchor on whitespace before the name: `-` is a word boundary, so `\bstyle`
+  // would also match `font-style`, and `\bwidth` would match `stroke-width`.
+  // Every attribute in a token's `raw` follows whitespace (the tag name follows
+  // `<`), so no real attribute loses its match.
+  const match = new RegExp(
+    `(?:^|\\s)${name}\\s*=\\s*"([^"]*)"|(?:^|\\s)${name}\\s*=\\s*'([^']*)'`
+  ).exec(tag);
   return match ? (match[1] ?? match[2]) : undefined;
 };
 
@@ -341,15 +349,88 @@ const numAttr = (tag: string, name: string, fallback = 0): number => {
 };
 
 /**
- * A paint attribute, or undefined when it should not be painted.
+ * The paint that applies to an element after inheritance.
  *
- * SVG's default fill is black and `none` means no paint at all — treating the
- * two the same would flood every stroked outline with black.
+ * `null` means "explicitly no paint" — `none`, or a paint server this importer
+ * cannot express. For stroke and stroke-width, `undefined` means nothing in the
+ * ancestor chain set them; fill starts at SVG's initial black.
  */
-const paint = (tag: string, name: string): string | undefined => {
-  const raw = attr(tag, name)?.trim();
-  if (!raw || raw === 'none' || raw.startsWith('url(')) return undefined;
-  return raw;
+interface ResolvedPaint {
+  fill: string | null;
+  stroke: string | null;
+  strokeWidth?: number;
+}
+
+const INITIAL_PAINT: ResolvedPaint = { fill: '#000000', stroke: null };
+
+/** Declarations from an inline `style` attribute, keyed by lower-case property. */
+const styleDeclarations = (tag: string): Map<string, string> => {
+  const declarations = new Map<string, string>();
+  const raw = attr(tag, 'style');
+  if (!raw) return declarations;
+  for (const declaration of raw.split(';')) {
+    const colon = declaration.indexOf(':');
+    if (colon === -1) continue;
+    const property = declaration.slice(0, colon).trim().toLowerCase();
+    const value = declaration
+      .slice(colon + 1)
+      .replace(/!\s*important\s*$/i, '')
+      .trim();
+    if (property && value) declarations.set(property, value);
+  }
+  return declarations;
+};
+
+/**
+ * The winning declaration for a paint property: an inline style outranks a
+ * presentation attribute on the same element, as in the CSS cascade. An
+ * inherited value never competes with a declaration on the element itself —
+ * inheritance only applies when the element sets nothing.
+ */
+const declaration = (
+  tag: string,
+  style: Map<string, string>,
+  property: string
+): string | undefined => style.get(property) ?? attr(tag, property);
+
+/** A fill/stroke declaration as a colour, `null` for no paint, or undefined when absent. */
+const resolvePaint = (raw: string | undefined): string | null | undefined => {
+  if (raw === undefined) return undefined;
+  const value = raw.trim();
+  // `inherit` leaves the inherited value untouched, and an empty declaration is
+  // ignored by the cascade.
+  if (!value || value.toLowerCase() === 'inherit') return undefined;
+  const lower = value.toLowerCase();
+  // `none` and a paint server both mean there is no solid colour to import.
+  // Treating either as black would flood every stroked outline with fill.
+  if (lower === 'none' || lower === 'transparent' || lower.startsWith('url(')) return null;
+  return value;
+};
+
+/** A `stroke-width` declaration in user units, or undefined when absent/invalid. */
+const resolveStrokeWidth = (raw: string | undefined): number | undefined => {
+  if (raw === undefined) return undefined;
+  const value = raw.trim();
+  if (!value || value.toLowerCase() === 'inherit' || value.endsWith('%')) return undefined;
+  const width = parseFloat(value);
+  return Number.isFinite(width) && width >= 0 ? width : undefined;
+};
+
+/**
+ * Fold one element's own declarations onto the paint inherited from its
+ * ancestors. Presentation attributes and inline styles are inherited through
+ * the group chain, exactly like `fill`, `stroke` and `stroke-width` in SVG.
+ */
+const applyPaint = (inherited: ResolvedPaint, tag: string): ResolvedPaint => {
+  const style = styleDeclarations(tag);
+  const fill = resolvePaint(declaration(tag, style, 'fill'));
+  const stroke = resolvePaint(declaration(tag, style, 'stroke'));
+  const strokeWidth = resolveStrokeWidth(declaration(tag, style, 'stroke-width'));
+  return {
+    fill: fill === undefined ? inherited.fill : fill,
+    stroke: stroke === undefined ? inherited.stroke : stroke,
+    strokeWidth: strokeWidth === undefined ? inherited.strokeWidth : strokeWidth,
+  };
 };
 
 /** `points="0,0 10,0 10,10"` as a path-data string. */
@@ -420,9 +501,10 @@ const tagPathData = (name: string, tag: string): string => {
  * Parse an SVG document into shapes, in the source's own coordinate space.
  *
  * Shape `transform` attributes and those on ancestor `<g>` (or nested `<svg>`)
- * elements are folded into the node geometry. The scanner keeps a stack of
- * group matrices because this module also runs on the server, where there is no
- * DOM/`DOMParser` to inherit transforms for us.
+ * elements are folded into the node geometry, and inherited paint is resolved
+ * down the same chain. The scanner keeps a stack of group frames because this
+ * module also runs on the server, where there is no DOM/`DOMParser` to inherit
+ * transforms or paint for us.
  */
 export const parseSvgDocument = (svg: string): SvgImportResult => {
   const shapes: ImportedShape[] = [];
@@ -451,10 +533,17 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     if (w > 0 && h > 0) viewBox = { minX: 0, minY: 0, width: w, height: h };
   }
 
-  const groups: { name: string; matrix: SvgMatrix; hidden: boolean }[] = [];
+  const groups: {
+    name: string;
+    matrix: SvgMatrix;
+    hidden: boolean;
+    paint: ResolvedPaint;
+  }[] = [];
   let hiddenDepth = 0;
   const currentMatrix = (): SvgMatrix =>
     groups.length ? groups[groups.length - 1].matrix : IDENTITY;
+  const currentPaint = (): ResolvedPaint =>
+    groups.length ? groups[groups.length - 1].paint : INITIAL_PAINT;
 
   for (const token of tokens) {
     const { name, raw: tag, closing, selfClosing } = token;
@@ -494,10 +583,9 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
 
       const d = tagPathData(name, tag);
       if (d) {
-        const strokeWidthRaw = attr(tag, 'stroke-width');
-        const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
+        const paintState = applyPaint(currentPaint(), tag);
         if (
-          paint(tag, 'stroke') !== undefined &&
+          paintState.stroke !== null &&
           !isConformal(matrix) &&
           !skipped.includes('transform')
         ) {
@@ -508,20 +596,29 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
           shapes.push({
             nodes: transformPathNodes(sub.nodes, matrix),
             closed: sub.closed,
-            // SVG's initial fill is black; only an explicit `none` means unfilled.
-            fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
-            stroke: paint(tag, 'stroke'),
+            // `null` is an explicit `none` (or a paint server we cannot import);
+            // anything else, including the inherited initial black, is a colour.
+            fill: paintState.fill ?? undefined,
+            stroke: paintState.stroke ?? undefined,
             strokeWidth:
-              strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
+              paintState.strokeWidth === undefined
+                ? undefined
+                : paintState.strokeWidth * matrixScale(matrix),
           });
         }
       }
     }
 
-    // Only containers contribute a transform to their children. A sloppy,
-    // never-closed shape tag must not leak its transform onto later siblings.
+    // Only containers contribute a transform (and inherited paint) to their
+    // children. A sloppy, never-closed shape tag must not leak either onto
+    // later siblings.
     if (!SHAPE_TAGS.includes(name) && !selfClosing) {
-      groups.push({ name, matrix: subtreeHidden ? currentMatrix() : matrix, hidden: subtreeHidden });
+      groups.push({
+        name,
+        matrix: subtreeHidden ? currentMatrix() : matrix,
+        hidden: subtreeHidden,
+        paint: subtreeHidden ? currentPaint() : applyPaint(currentPaint(), tag),
+      });
       if (subtreeHidden) hiddenDepth += 1;
     }
   }
