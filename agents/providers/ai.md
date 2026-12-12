@@ -14,7 +14,7 @@ Defined in `libraries/providers/kernel/src/domains/ai.ts`, re-exported from `@po
 | `SpeechModel` | `SpeechModelV2` | |
 | `AiCapabilities` | `{ text, image, vision, embeddings, speech, tools: boolean }` | all six required |
 | `AiModelInfo` | `{ id, label, kind: 'text'\|'image'\|'embedding', dimension?, capabilities, reasoning? }` | one catalog entry |
-| `AiCredentialField` | `{ key, label, type: 'string'\|'password'\|'textarea'\|'select', required, options?, placeholder? }` | drives the Settings form |
+| `AiCredentialField` | `{ key, label, type: 'string'\|'password'\|'textarea'\|'select', required, options?, placeholder?, pattern? }` | drives the Settings form; `pattern` is an anchored regex source the settings service enforces before persisting (for host/path components) |
 | `AiModelOptions` | `{ temperature?, topP?, maxTokens? }` | |
 | `AiScope` | `'utility' \| 'generator' \| 'agent' \| 'mcp'` | see Surfaces below |
 | `AiProviderType` | `'hub' \| 'direct'` | |

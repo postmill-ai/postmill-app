@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
 
 const mockRepo = {
   upsert: vi.fn(),
@@ -253,6 +254,53 @@ describe('OrgAiSettingsService.upsert auto-activation', () => {
       }),
     ).rejects.toThrow('Base URL must be a public HTTPS URL');
     expect(mockRepo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects an Azure resourceName that is not a DNS label at upsert', async () => {
+    mockRepo.getByOrg.mockResolvedValue([]);
+    mockResolution.resolveAI.mockReturnValue({
+      identifier: 'azure',
+      credentialFields: [
+        { key: 'apiKey', required: true },
+        {
+          key: 'resourceName',
+          label: 'Azure Resource Name',
+          required: true,
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+        },
+      ],
+    });
+
+    for (const resourceName of ['127.0.0.1:8443/x#', 'evil.com/x', 'user@host', 'bad.name', 'a/b']) {
+      await expect(
+        service.upsert('org-1', 'azure', { credentials: { apiKey: 'sk', resourceName } }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(mockRepo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('persists a valid Azure resourceName', async () => {
+    mockRepo.getByOrg.mockResolvedValue([{ id: 'cfg-1', identifier: 'azure' }]);
+    mockRepo.getByIdentifier.mockResolvedValue(null);
+    mockRepo.upsert.mockResolvedValue({ id: 'cfg-1', identifier: 'azure', version: 'v1' });
+    mockResolution.resolveAI.mockReturnValue({
+      identifier: 'azure',
+      credentialFields: [
+        { key: 'apiKey', required: true },
+        {
+          key: 'resourceName',
+          label: 'Azure Resource Name',
+          required: true,
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+        },
+      ],
+    });
+
+    await service.upsert('org-1', 'azure', {
+      credentials: { apiKey: 'sk', resourceName: 'my-openai-resource' },
+    });
+
+    expect(mockRepo.upsert).toHaveBeenCalled();
   });
 
   it('seeds defaults and busts catalog cache after upsert (A-22)', async () => {

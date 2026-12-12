@@ -166,6 +166,7 @@ export class OrgAiSettingsService {
       throw new BadRequestException('Unknown provider');
     }
 
+    this._assertCredentialFieldsValid(adapter, data.credentials);
     await this._assertBaseURLSafe(data.credentials?.baseURL);
 
     const { version: requestedVersion, ...payload } = data;
@@ -362,6 +363,25 @@ export class OrgAiSettingsService {
     );
     this._budget?.invalidateOrgCaps(orgId);
     return after;
+  }
+
+  // Provider-declared structural validation for values that are not URLs (e.g. the
+  // Azure resource name, which becomes a request host). Save-time rejection keeps a
+  // hostile value out of storage; the adapters re-check on use for rows written by an
+  // older release.
+  private _assertCredentialFieldsValid(
+    adapter: AIProviderAdapter,
+    credentials: Record<string, string> | undefined,
+  ) {
+    if (!credentials) return;
+    for (const field of adapter.credentialFields) {
+      if (!field.pattern) continue;
+      const value = credentials[field.key];
+      if (typeof value !== 'string' || value.length === 0) continue;
+      if (!new RegExp(field.pattern).test(value)) {
+        throw new BadRequestException(`${field.label} is invalid`);
+      }
+    }
   }
 
   private async _assertBaseURLSafe(baseURL: string | undefined) {
