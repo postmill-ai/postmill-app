@@ -223,6 +223,25 @@ export class IntegrationRepository {
         // row, but move its live posts to the surviving channel so they stay
         // visible and publishable. Never soft-delete posts already attached to
         // the replacement.
+        //
+        // Per-post rows carry their own integrationId. Move them with the posts
+        // first: the comment sync upserts on (integrationId, platformCommentId),
+        // so leaving them on the retired row would re-create every stored
+        // comment on the live channel and duplicate threads in the inbox.
+        const movedPosts = {
+          integrationId: existing.id,
+          organizationId,
+          deletedAt: null,
+        };
+        await tx.socialComment.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+        await tx.postAnalyticsSnapshot.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+
         await tx.post.updateMany({
           where: {
             integrationId: existing.id,

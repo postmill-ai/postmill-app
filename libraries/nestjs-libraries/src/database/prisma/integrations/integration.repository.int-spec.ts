@@ -130,7 +130,7 @@ describe('IntegrationRepository.updateIntegration (integration)', () => {
           token: 'previous-token',
         },
       });
-      await prisma.post.create({
+      const previousPost = await prisma.post.create({
         data: {
           organizationId,
           integrationId: previousId,
@@ -146,6 +146,28 @@ describe('IntegrationRepository.updateIntegration (integration)', () => {
           group: replacementGroup,
         },
       });
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: previousPost.id,
+          integrationId: previousId,
+          platformCommentId: `comment-${suffix}`,
+          authorId: 'author-1',
+          authorName: 'Commenter',
+          content: 'A comment on the previous channel post',
+          platformCreatedAt: new Date(),
+        },
+      });
+      await prisma.postAnalyticsSnapshot.create({
+        data: {
+          organizationId,
+          postId: previousPost.id,
+          integrationId: previousId,
+          metric: 'likes',
+          value: 3,
+          date: new Date(),
+        },
+      });
 
       await repository.updateIntegration(replacementId, {
         organizationId,
@@ -154,12 +176,15 @@ describe('IntegrationRepository.updateIntegration (integration)', () => {
         inBetweenSteps: false,
       });
 
-      const [replacement, previous, posts] = await Promise.all([
-        prisma.integration.findUniqueOrThrow({ where: { id: replacementId } }),
-        prisma.integration.findUniqueOrThrow({ where: { id: previousId } }),
-        prisma.post.findMany({ where: { organizationId } }),
-      ]);
-      const previousPost = posts.find((p) => p.group === previousGroup);
+      const [replacement, previous, posts, comments, snapshots] =
+        await Promise.all([
+          prisma.integration.findUniqueOrThrow({ where: { id: replacementId } }),
+          prisma.integration.findUniqueOrThrow({ where: { id: previousId } }),
+          prisma.post.findMany({ where: { organizationId } }),
+          prisma.socialComment.findMany({ where: { organizationId } }),
+          prisma.postAnalyticsSnapshot.findMany({ where: { organizationId } }),
+        ]);
+      const movedPost = posts.find((p) => p.group === previousGroup);
       const replacementPost = posts.find((p) => p.group === replacementGroup);
 
       expect(replacement.deletedAt).toBeNull();
@@ -167,10 +192,16 @@ describe('IntegrationRepository.updateIntegration (integration)', () => {
       expect(replacement.inBetweenSteps).toBe(false);
       expect(previous.deletedAt).not.toBeNull();
       expect(previous.internalId).toMatch(/^deleted_/);
-      expect(previousPost?.integrationId).toBe(replacementId);
-      expect(previousPost?.deletedAt).toBeNull();
+      expect(movedPost?.integrationId).toBe(replacementId);
+      expect(movedPost?.deletedAt).toBeNull();
       expect(replacementPost?.integrationId).toBe(replacementId);
       expect(replacementPost?.deletedAt).toBeNull();
+      // Per-post rows move with the post so the next comment sync and the
+      // channel analytics queries do not re-create or split them.
+      expect(comments).toHaveLength(1);
+      expect(comments[0].integrationId).toBe(replacementId);
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0].integrationId).toBe(replacementId);
     } finally {
       await cleanup(prisma, organizationId);
     }
