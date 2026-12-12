@@ -329,13 +329,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 ## Last enabled Owner invariant
 
-- Every path that can remove an Owner — primary role assignment, the legacy role route, and
-  member removal — takes a transaction-scoped PostgreSQL advisory lock keyed by organization,
-  then re-reads the enabled-Owner count and mutates in the same transaction. Why: a standalone
-  count followed by a separate update/delete lets two concurrent requests each observe two
-  Owners and remove both, stranding the organization. Enforcement:
-  `database/prisma/owner-membership.guard.ts` used by `RolesRepository.assignRoleToMember`,
-  `OrganizationRepository.changeTeamMemberRole`, and `OrganizationRepository.deleteTeamMember`.
+- Every path that can remove an Owner — primary role assignment, the legacy role route,
+  member removal, and account self-deletion — takes a transaction-scoped PostgreSQL advisory
+  lock keyed by organization, then re-reads the enabled-Owner count and mutates in the same
+  transaction. Why: a standalone count followed by a separate update/delete lets two
+  concurrent requests each observe two Owners and remove both, stranding the organization.
+  Enforcement: `database/prisma/owner-membership.guard.ts` used by
+  `RolesRepository.assignRoleToMember`, `OrganizationRepository.changeTeamMemberRole`,
+  `OrganizationRepository.deleteTeamMember`, and `DeletionService.deleteUser`.
 
 ## Brand Kits and Knowledge isolation
 
