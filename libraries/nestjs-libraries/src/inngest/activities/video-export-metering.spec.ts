@@ -149,7 +149,7 @@ describe('MediaJobsActivity — video export metering', () => {
 
   it('does NOT charge a video_export credit for a NO_CREDIT template-preview render', async () => {
     // Template previews run the same pipeline but must be free: the job row
-    // carries creditType 'none' (not NULL — merge jobs are NULL and ARE charged).
+    // carries creditType 'none', the only value that suppresses the charge.
     const { activity, subscriptionService, videoRenderService, credits, aiSettings } =
       buildActivity();
     aiSettings.getMediaJobByIdUnscoped

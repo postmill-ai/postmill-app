@@ -167,8 +167,8 @@ export class MediaJobsActivity {
     // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, so a
     // completed job is charged exactly once.
     // `creditType: 'none'` (NO_CREDIT — template animated previews) is never charged. The
-    // sentinel exists because merge jobs run with a NULL creditType and ARE charged: a
-    // null-means-free rule would silently unmeter them.
+    // sentinel exists because every other local render (design exports and merges, both
+    // `video_export`) IS charged: a null-means-free rule would silently unmeter them.
     if (after.creditType !== NO_CREDIT) {
       await this._subscriptionService.recordCredit(org, 'video_export');
     }

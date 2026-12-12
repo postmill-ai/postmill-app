@@ -174,7 +174,10 @@ export class ReplicateStudioController {
   }
 
   @Post('/merge')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.MEDIA],
+    [AuthorizationActions.Create, Sections.VIDEO_EXPORTS]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async merge(
