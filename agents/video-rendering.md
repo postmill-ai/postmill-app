@@ -72,8 +72,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    - Track-level `muted` (audio tracks) is honored by both the preview engine and the
      FFmpeg mixer — a muted track's clips contribute nothing, not even to the ducking
      sidechain. Track-level `locked`/`hidden` (both optional-additive on doc v7):
-     `locked` refuses clip drag/trim/split/delete (gesture guards in the timeline,
-     store guards in `removeClips`/`rippleDeleteClip(s)`/`splitClip`); `hidden`
+     `locked` refuses clip drag/trim/split/delete and every Clip Inspector write
+     (gesture guards in the timeline, store guards in
+     `updateClipSilent`/`removeClips`/`rippleDeleteClip(s)`/`splitClip`; the
+     Inspector stays readable but its write wrappers and history commits no-op);
+     `hidden`
      excludes the track from EVERY renderer — `composeClipsAtPlayhead` in both the
      preview and the injected frame script, and the FFmpeg mixer treats a hidden
      track exactly like a muted one (it also feeds no ducking sidechain).

@@ -2479,6 +2479,50 @@ describe('track lock / hide, markers, and timeline view prefs', () => {
     expect(vo(store).tracks[0].clips).toHaveLength(1);
   });
 
+  it('updateClipSilent refuses every clip write on a locked track until it is unlocked', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 0, endMs: 4000, src: 'v.mp4', x: 10, rotation: 0, opacity: 1,
+    } as never);
+    store.getState().setTrackLocked(0, trackId, true);
+    const historyBefore = store.getState().historyIndex;
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { x: 40, opacity: 0.5 })).toBe(false);
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { text: 'blocked' })).toBe(false);
+    store.getState().updateClip(0, trackId, 'c1', { rotation: 45 });
+
+    const lockedClip = vo(store).tracks[0].clips[0];
+    expect(lockedClip).toMatchObject({ x: 10, opacity: 1, rotation: 0 });
+    expect(lockedClip.text).toBeUndefined();
+    expect(store.getState().historyIndex).toBe(historyBefore);
+
+    store.getState().setTrackLocked(0, trackId, false);
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { x: 40, opacity: 0.5 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0]).toMatchObject({ x: 40, opacity: 0.5 });
+  });
+
+  it('applyMagicGrabClip refuses to split a clip on a locked track', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'photo', startMs: 0, endMs: 4000, src: '/photo.png',
+    } as never);
+    store.getState().setTrackLocked(0, trackId, true);
+    const historyBefore = store.getState().historyIndex;
+    const before = vo(store).tracks[0].clips[0];
+
+    expect(store.getState().applyMagicGrabClip(
+      { outputIndex: 0, trackId, clipId: 'photo' },
+      { ...before, src: '/background.png' },
+      { ...before, id: '', src: '/photo.png', maskSrc: '/subject-mask.png' },
+    )).toBe(false);
+
+    expect(vo(store).tracks).toHaveLength(1);
+    expect(vo(store).tracks[0].clips[0].src).toBe('/photo.png');
+    expect(store.getState().historyIndex).toBe(historyBefore);
+  });
+
   it('removeClips skips only the locked-track refs in a mixed selection', () => {
     const store = videoStore();
     const t1 = vo(store).tracks[0].id;

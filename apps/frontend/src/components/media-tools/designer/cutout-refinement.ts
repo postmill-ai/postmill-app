@@ -42,16 +42,17 @@ export const updateCutoutTarget = (
   store: Store,
   id: string,
   update: { maskSrc?: string; maskFileId?: string; maskEnabled?: boolean }
-): void => {
+): boolean => {
   const state = store.getState();
   if (state.doc.mode === 'video') {
     const output = state.doc.outputs[state.currentOutput] as any;
     const track = output?.tracks?.find((candidate: any) =>
       candidate.clips.some((clip: CutoutTarget) => clip.id === id));
-    if (track) state.updateClipSilent(state.currentOutput, track.id, id, update);
-    return;
+    return track
+      ? state.updateClipSilent(state.currentOutput, track.id, id, update)
+      : false;
   }
-  state.updateElement(id, update);
+  return state.updateElement(id, update);
 };
 
 export const armCutoutRefinement = async (store: Store, id: string): Promise<boolean> => {
@@ -102,11 +103,11 @@ export const createCutoutMask = async ({
     },
     id,
   });
-  updateCutoutTarget(store, id, {
+  if (!updateCutoutTarget(store, id, {
     maskSrc: mask.src,
     maskFileId: mask.fileId,
     maskEnabled: true,
-  });
+  })) return false;
   store.getState().pushHistory('create_cutout_mask');
   return armCutoutRefinement(store, id);
 };

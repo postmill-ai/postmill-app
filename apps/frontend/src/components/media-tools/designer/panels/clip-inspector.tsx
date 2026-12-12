@@ -434,6 +434,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   }, [vo, trackId]);
 
   const clipTrackType = parentTrack?.type;
+  const locked = !!parentTrack?.locked;
   const arrangementRefs = useMemo(
     () => clipArrangementRefsForTarget(selectedClips, { trackId, clipId }),
     [selectedClips, trackId, clipId]
@@ -449,6 +450,9 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
   const updateClip = useCallback(
     (updates: Partial<VideoClip>) => {
+      // Locked tracks stay inspectable but read-only: no write, no toast, no
+      // empty history entry.
+      if (locked) return;
       const st = store.getState();
       // A rejected write used to vanish silently — the inspector looked alive
       // but nothing landed. Say so.
@@ -461,7 +465,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
       }
       st.pushHistory(clipPatchHistoryLabel(updates));
     },
-    [store, outputIndex, trackId, clipId, toaster, translate],
+    [locked, store, outputIndex, trackId, clipId, toaster, translate],
   );
 
   // Continuous controls (sliders, keyframe drags) write silently per tick and
@@ -469,17 +473,19 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   // `updateElementsSilent` gives the element inspector.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
+      if (locked) return;
       if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
         pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
       }
     },
-    [store, outputIndex, trackId, clipId],
+    [locked, store, outputIndex, trackId, clipId],
   );
 
   const commitClip = useCallback(() => {
+    if (locked) return;
     store.getState().pushHistory(pendingClipHistoryLabel.current || 'edit_clip');
     pendingClipHistoryLabel.current = null;
-  }, [store]);
+  }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
     if (commit) updateClip(updates);
     else updateClipSilent(updates);
@@ -490,6 +496,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
+      if (locked) return false;
       try {
         return await replaceClipImage({
           store,
@@ -816,7 +823,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
   const runBackgroundRemoval = useCallback(
     async (model?: string) => {
-      if (!clip?.src || bgRemovalRunning) return;
+      if (locked || !clip?.src || bgRemovalRunning) return;
       setBgRemovalRunning(true);
       try {
         await runClipTransformRequest({
@@ -833,13 +840,13 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         if (mountedRef.current) setBgRemovalRunning(false);
       }
     },
-    [clip?.src, bgRemovalRunning, store, outputIndex, trackId, clipId, fetch, translate, toaster],
+    [locked, clip?.src, bgRemovalRunning, store, outputIndex, trackId, clipId, fetch, translate, toaster],
   );
 
   const [imageBgRemovalRunning, setImageBgRemovalRunning] = useState(false);
   const [imageBgRemovalError, setImageBgRemovalError] = useState<string | null>(null);
   const runImageBackgroundRemoval = useCallback(async () => {
-    if (!clip?.src || imageBgRemovalRunning) return;
+    if (locked || !clip?.src || imageBgRemovalRunning) return;
     setImageBgRemovalRunning(true);
     setImageBgRemovalError(null);
     try {
@@ -885,10 +892,10 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     } finally {
       if (mountedRef.current) setImageBgRemovalRunning(false);
     }
-  }, [clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
+  }, [locked, clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
 
   const runMagicGrab = useCallback(async () => {
-    if (!clip?.src || imageBgRemovalRunning) return;
+    if (locked || !clip?.src || imageBgRemovalRunning) return;
     setImageBgRemovalRunning(true);
     setImageBgRemovalError(null);
     try {
@@ -919,7 +926,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     } finally {
       if (mountedRef.current) setImageBgRemovalRunning(false);
     }
-  }, [clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
+  }, [locked, clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
 
   const fitClipToFrame = () => updateClip({ fitMode: 'contain' });
   const fitClipToCanvas = () => {

@@ -2513,6 +2513,7 @@ export const createDesignerStore = (
         const trackIndex = vo.tracks.findIndex((track) => track.id === target.trackId);
         if (trackIndex < 0 || vo.tracks.length >= MAX_TRACKS) return false;
         const track = vo.tracks[trackIndex];
+        if (track.locked) return false;
         const clipIndex = track.clips.findIndex((clip) => clip.id === target.clipId);
         if (clipIndex < 0) return false;
         const subjectId = subject.id || genId();
@@ -2723,6 +2724,11 @@ export const createDesignerStore = (
         const track = vo.tracks.find((t) => t.id === trackId);
         const clip = track?.clips.find((c) => c.id === clipId);
         if (!clip) return false;
+        // A locked track protects its clips from every mutation path, not just
+        // the timeline drag/trim gesture. The Inspector keeps rendering values
+        // but its writes funnel through here, so reject them without touching
+        // the doc (and therefore without history or autosave).
+        if (track.locked) return false;
         let patched = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
