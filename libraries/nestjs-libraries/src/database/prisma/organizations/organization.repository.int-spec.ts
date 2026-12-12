@@ -60,3 +60,79 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
     }
   });
 });
+
+describe('OrganizationRepository downgrade pruning (integration)', () => {
+  it('does not let already-disabled members consume retention slots', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `prune-org-${suffix}`;
+    const ownerRoleId = `prune-owner-role-${suffix}`;
+    const memberRoleId = `prune-member-role-${suffix}`;
+    const members = [
+      { id: `prune-user-disabled-${suffix}`, disabled: true, createdAt: new Date(Date.now() - 4000) },
+      { id: `prune-user-a-${suffix}`, disabled: false, createdAt: new Date(Date.now() - 3000) },
+      { id: `prune-user-b-${suffix}`, disabled: false, createdAt: new Date(Date.now() - 2000) },
+      { id: `prune-user-c-${suffix}`, disabled: false, createdAt: new Date(Date.now() - 1000) },
+    ];
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Prune test org' } });
+      await prisma.appRole.create({
+        data: { id: ownerRoleId, key: 'owner', name: 'Owner', isSystem: true },
+      });
+      await prisma.appRole.create({
+        data: { id: memberRoleId, key: `member-${suffix}`, name: 'Member', organizationId },
+      });
+      for (const member of members) {
+        await prisma.user.create({
+          data: {
+            id: member.id,
+            email: `${member.id}@example.com`,
+            providerName: 'LOCAL',
+          },
+        });
+        await prisma.userOrganization.create({
+          data: {
+            userId: member.id,
+            organizationId,
+            roleId: memberRoleId,
+            disabled: member.disabled,
+            createdAt: member.createdAt,
+          },
+        });
+      }
+
+      await repository.disableExcessNonOwnerUsers(organizationId, 3);
+
+      const stored = await prisma.userOrganization.findMany({
+        where: { organizationId },
+        select: { userId: true, disabled: true },
+      });
+      const disabledById = Object.fromEntries(
+        stored.map((row) => [row.userId, row.disabled]),
+      );
+
+      expect(disabledById[members[0].id]).toBe(true);
+      expect(disabledById[members[1].id]).toBe(false);
+      expect(disabledById[members[2].id]).toBe(false);
+      expect(disabledById[members[3].id]).toBe(true);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      for (const member of members) {
+        await prisma.user.delete({ where: { id: member.id } }).catch(() => undefined);
+      }
+      await prisma.appRole.deleteMany({
+        where: { id: { in: [ownerRoleId, memberRoleId] } },
+      }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
