@@ -108,7 +108,7 @@ export const NotificationPreferencesPanel: React.FC = () => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const { data, isLoading, error, mutate } = useNotificationPreferences();
+  const { data, error, mutate } = useNotificationPreferences();
   const [local, setLocal] = useState<NotificationPreferences | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -201,31 +201,31 @@ export const NotificationPreferencesPanel: React.FC = () => {
     }));
   }, [local]);
 
-  if (isLoading || !local) {
+  if (!local) {
+    if (error) {
+      return (
+        <div className="flex flex-col gap-[16px]">
+          <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
+          <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] flex flex-col items-center gap-[12px]">
+            <span className="text-[14px] text-red-500">
+              {t('failed_to_load_preferences', 'Failed to load preferences')}
+            </span>
+            <button
+              className="text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] px-[16px] py-[8px] hover:bg-boxHover transition-colors"
+              onClick={() => mutate()}
+            >
+              {t('try_again', 'Try again')}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="flex flex-col gap-[16px]">
         <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] animate-pulse">
           {t('loading', 'Loading')}
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex flex-col gap-[16px]">
-        <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
-        <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] flex flex-col items-center gap-[12px]">
-          <span className="text-[14px] text-red-500">
-            {t('failed_to_load_preferences', 'Failed to load preferences')}
-          </span>
-          <button
-            className="text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] px-[16px] py-[8px] hover:bg-boxHover transition-colors"
-            onClick={() => window.location.reload()}
-          >
-            {t('try_again', 'Try again')}
-          </button>
         </div>
       </div>
     );
