@@ -47,8 +47,11 @@ export interface SvgImportResult {
   skipped: string[];
 }
 
-/** Elements that draw something we deliberately do not translate. */
-const UNSUPPORTED = ['text', 'image', 'use', 'foreignObject', 'symbol'];
+/**
+ * Elements that draw something we deliberately do not translate.
+ * Lower-case, matching the tokenised tag names they are compared with.
+ */
+const UNSUPPORTED = ['text', 'image', 'use', 'foreignobject', 'symbol'];
 
 /**
  * Containers whose children are definitions (or otherwise never painted)
@@ -471,8 +474,8 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     const hidden = hiddenDepth > 0;
     const unsupported = UNSUPPORTED.includes(name);
     // Unsupported containers are not rendered as shape geometry either, so
-    // their children must not leak into the import (for example a `<rect>`
-    // inside a `<text>` fallback).
+    // their children must not leak into the import (for example HTML inside
+    // `<foreignObject>`, or a `<rect>` inside a `<text>` fallback).
     const subtreeHidden = hidden || NON_RENDERED.has(name) || unsupported;
     if (!hidden && unsupported && !skipped.includes(name)) {
       // Disclose a visible element the importer cannot express. A defined

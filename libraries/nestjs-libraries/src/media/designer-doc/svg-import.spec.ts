@@ -150,6 +150,24 @@ describe('parseSvgDocument', () => {
     });
   });
 
+  it('reports and skips a foreignObject subtree in any casing', () => {
+    for (const tag of ['foreignObject', 'foreignobject', 'FOREIGNOBJECT']) {
+      const svg = `<svg viewBox="0 0 10 10">
+        <${tag} width="9" height="9"><rect width="9" height="9"/></${tag}>
+        <rect width="5" height="5"/>
+      </svg>`;
+      const result = parseSvgDocument(svg);
+      expect(result.shapes).toHaveLength(1);
+      expect(pathBounds(result.shapes[0].nodes)).toEqual({
+        minX: 0,
+        minY: 0,
+        maxX: 5,
+        maxY: 5,
+      });
+      expect(result.skipped).toContain('foreignobject');
+    }
+  });
+
   it('does not end a tag at a > inside a quoted attribute value', () => {
     const [shape] = parseSvgDocument(
       '<svg><rect width="9" height="9" data-label="a > b"/></svg>'
