@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { createPublicKey, KeyObject } from 'crypto';
 import { metadata as providerMetadata } from './metadata';
 import {
   ProviderModule,
@@ -44,6 +45,183 @@ interface AuthProviderRepoLike {
 const APPLE_AUDIENCE = 'https://appleid.apple.com';
 // Apple's documented maximum lifetime for the client-secret JWT.
 const CLIENT_SECRET_TTL_SECONDS = 60 * 60 * 24 * 180;
+
+// Apple signs the id_token returned by the code exchange with RS256. The
+// public half of the signing key lives in this JWKS document; verifying
+// against it is what makes the token trustworthy (the register endpoint also
+// accepts an id_token directly from the browser as `providerToken`, so the
+// signature check is a security boundary, not just a convenience).
+const APPLE_ISSUER = 'https://appleid.apple.com';
+const APPLE_JWKS_URL = 'https://appleid.apple.com/auth/keys';
+const ID_TOKEN_ALGORITHMS: jwt.Algorithm[] = ['RS256'];
+const JWKS_DEFAULT_TTL_MS = 60 * 60 * 1000;
+const JWKS_MIN_TTL_MS = 60 * 1000;
+const JWKS_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+// Never let an attacker force a JWKS round-trip on every bogus `kid`.
+const JWKS_MIN_REFRESH_INTERVAL_MS = 60 * 1000;
+const JWT_CLOCK_TOLERANCE_SECONDS = 30;
+
+interface AppleJwk {
+  kty?: string;
+  kid?: string;
+  use?: string;
+  alg?: string;
+  n?: string;
+  e?: string;
+}
+
+interface AppleJwksCache {
+  keys: Map<string, KeyObject>;
+  fetchedAt: number;
+  expiresAt: number;
+}
+
+let appleJwksCache: AppleJwksCache | null = null;
+let appleJwksInFlight: Promise<AppleJwksCache> | null = null;
+
+// Test hook: the cache is process-wide (provider instances are created per
+// request), so specs must be able to start from a clean slate.
+export function resetAppleJwksCache(): void {
+  appleJwksCache = null;
+  appleJwksInFlight = null;
+}
+
+function jwksTtlMs(response: Response): number {
+  const maxAge = response.headers
+    ?.get?.('cache-control')
+    ?.match(/(?:^|,)\s*max-age=(\d+)/i)?.[1];
+  if (!maxAge) {
+    return JWKS_DEFAULT_TTL_MS;
+  }
+
+  const ttl = Number(maxAge) * 1000;
+  return Math.min(Math.max(ttl, JWKS_MIN_TTL_MS), JWKS_MAX_TTL_MS);
+}
+
+async function loadAppleJwks(
+  ctx: ProviderRuntimeContext
+): Promise<AppleJwksCache> {
+  if (appleJwksInFlight) {
+    return appleJwksInFlight;
+  }
+
+  appleJwksInFlight = (async () => {
+    const response = await ctx.fetch(APPLE_JWKS_URL, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) {
+      throw new Error(`Apple JWKS request failed (${response.status})`);
+    }
+
+    const body = (await response.json()) as { keys?: AppleJwk[] };
+    const keys = new Map<string, KeyObject>();
+    for (const jwk of body?.keys ?? []) {
+      if (
+        !jwk?.kid ||
+        jwk.kty !== 'RSA' ||
+        !jwk.n ||
+        !jwk.e ||
+        (jwk.use && jwk.use !== 'sig') ||
+        (jwk.alg && jwk.alg !== 'RS256')
+      ) {
+        continue;
+      }
+
+      keys.set(
+        jwk.kid,
+        createPublicKey({ key: jwk as any, format: 'jwk' })
+      );
+    }
+
+    if (keys.size === 0) {
+      throw new Error('Apple JWKS contained no usable signing keys');
+    }
+
+    const fetchedAt = Date.now();
+    const cache = {
+      keys,
+      fetchedAt,
+      expiresAt: fetchedAt + jwksTtlMs(response),
+    };
+    appleJwksCache = cache;
+    return cache;
+  })().finally(() => {
+    appleJwksInFlight = null;
+  });
+
+  return appleJwksInFlight;
+}
+
+async function getAppleJwks(
+  ctx: ProviderRuntimeContext,
+  forceRefresh = false
+): Promise<AppleJwksCache> {
+  const now = Date.now();
+  if (!forceRefresh && appleJwksCache && appleJwksCache.expiresAt > now) {
+    return appleJwksCache;
+  }
+
+  // A key rotation can leave a valid token with a `kid` the cached document
+  // does not know about. Refresh at most once per interval so a bogus `kid`
+  // cannot amplify into unbounded outbound requests.
+  if (
+    forceRefresh &&
+    appleJwksCache &&
+    now - appleJwksCache.fetchedAt < JWKS_MIN_REFRESH_INTERVAL_MS
+  ) {
+    return appleJwksCache;
+  }
+
+  return loadAppleJwks(ctx);
+}
+
+async function verifyIdToken(
+  ctx: ProviderRuntimeContext,
+  idToken: string,
+  clientId: string
+): Promise<{ sub: string; email?: string } | null> {
+  let header: jwt.JwtHeader;
+  try {
+    header = jwt.decode(idToken, { complete: true })?.header as jwt.JwtHeader;
+  } catch {
+    return null;
+  }
+
+  if (
+    !header ||
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    !header.kid
+  ) {
+    return null;
+  }
+
+  let jwks = await getAppleJwks(ctx);
+  let key = jwks.keys.get(header.kid);
+  if (!key) {
+    jwks = await getAppleJwks(ctx, true);
+    key = jwks.keys.get(header.kid);
+  }
+  if (!key) {
+    return null;
+  }
+
+  const payload = jwt.verify(idToken, key, {
+    algorithms: ID_TOKEN_ALGORITHMS,
+    issuer: APPLE_ISSUER,
+    audience: clientId,
+    clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS,
+  }) as jwt.JwtPayload;
+
+  if (typeof payload.sub !== 'string' || !payload.sub) {
+    return null;
+  }
+
+  return {
+    sub: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+  };
+}
 
 const defaultRedirect = () => `${process.env.FRONTEND_URL}/auth/callback/apple`;
 
@@ -146,23 +324,34 @@ class AppleAuthCapability implements AuthCapability {
     return id_token;
   }
 
-  // The token returned by getToken is Apple's id_token (a JWT), obtained over
-  // TLS straight from appleid.apple.com during the code exchange — decoding
-  // the payload is sufficient, no JWKS round-trip. Apple only ships the
-  // user's name in the first-consent `user` form field, which we deliberately
-  // do not thread through, so `name` stays empty.
+  // `idToken` is an Apple id_token. During the normal callback flow it comes
+  // straight from the code exchange over TLS, but /auth/register also accepts
+  // it directly from the browser as `providerToken`, so it MUST be verified
+  // cryptographically (signature + issuer + audience + expiry) before its
+  // `sub` is used for an identity lookup. Apple only ships the user's name in
+  // the first-consent `user` form field, which we deliberately do not thread
+  // through, so `name` stays empty.
   async getUser(idToken: string): Promise<AuthUserInfo | false> {
-    const payload = jwt.decode(idToken) as {
-      sub?: string;
-      email?: string;
-    } | null;
-    if (!payload?.sub) {
+    const { clientId } = await resolveConfig(this.ctx);
+    let claims: { sub: string; email?: string } | null;
+    try {
+      claims = await verifyIdToken(this.ctx, idToken, clientId);
+    } catch (err) {
+      // A JWKS outage, unsupported algorithm, bad signature, or expired token
+      // all fail closed — no identity is ever built from unverified claims.
+      this.ctx.logger.warn('Apple id_token verification failed', {
+        reason: (err as Error)?.message ?? String(err),
+      });
+      return false;
+    }
+
+    if (!claims) {
       return false;
     }
 
     return {
-      id: String(payload.sub),
-      email: payload.email || undefined,
+      id: claims.sub,
+      email: claims.email,
       name: '',
     };
   }
