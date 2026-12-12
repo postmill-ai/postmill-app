@@ -941,8 +941,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     return { indexed };
   }
 
-  // Indexes one source for backfill: skips empties, skips unchanged content (contentHash),
-  // and tags embedding spend with scope='backfill' + the initiating admin (userId).
+  // Indexes one source for backfill: skips empties, skips unchanged content (contentHash)
+  // unless the source is dead-lettered, and tags embedding spend with scope='backfill'
+  // + the initiating admin (userId).
   private async _backfillOne(
     organizationId: string,
     sourceType: string,
@@ -972,7 +973,19 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
-    if (existing && existing.contentHash === contentHash) return 0;
+    let retryingDeadLetter = false;
+    if (existing && existing.contentHash === contentHash) {
+      // A dead-lettered source already committed its stored hash before the
+      // failed store write. Re-running the backfill must retry it instead of
+      // treating the same text as unchanged.
+      retryingDeadLetter = await this._hasDeadLetter({
+        organizationId,
+        sourceType,
+        sourceId: storedSourceId,
+        brandProfileId,
+      });
+      if (!retryingDeadLetter) return 0;
+    }
 
     const indexVersion = await this._aiRagRepository.allocateSourceVersion(
       organizationId,
@@ -980,7 +993,23 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
-    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
+    try {
+      await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
+    } catch (err) {
+      // A dead-lettered source that still fails must not abort the rest of the
+      // backfill. Its dead letter stays, so the Knowledge page keeps warning.
+      if (!retryingDeadLetter || err instanceof BudgetExceeded) throw err;
+      this._logger.warn(
+        `RAG backfill retry of dead-lettered ${sourceType}:${storedSourceId} failed: ${(err as Error).message}`,
+      );
+      return 0;
+    }
+    await this._clearDeadLetterForSource({
+      organizationId,
+      sourceType,
+      sourceId: storedSourceId,
+      brandProfileId,
+    });
     return 1;
   }
 
@@ -1429,6 +1458,23 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Request-path callers (backfill, delete) index directly
+  // instead of through the worker, so they clear the entry themselves. Use the
+  // shared client: the worker's duplicate may be blocked in BRPOPLPUSH.
+  private async _clearDeadLetterForSource(job: {
+    organizationId: string;
+    sourceType: string;
+    sourceId: string;
+    brandProfileId?: string;
+  }): Promise<void> {
+    if (!job.organizationId || !job.sourceType || !job.sourceId) return;
+    try {
+      await ioRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+    } catch (err) {
+      this._logger.warn(`RAG could not clear the dead letter: ${(err as Error).message}`);
+    }
+  }
+
   // A dead-lettered index job has already committed its content hash locally,
   // so re-saving the same text would otherwise look unchanged and never retry.
   // Read through the shared client: this runs on the request path, where the
@@ -1854,21 +1900,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // The source is gone, so a dead-lettered index job for it can never succeed
     // and its warning must not outlive the item. Best-effort: the warning is
     // user-facing only and must not fail the delete.
-    try {
-      await ioRedis.hdel(
-        this._DEAD_LETTER_KEY,
-        this._deadLetterField({
-          organizationId,
-          sourceType,
-          sourceId: storedSourceId,
-          brandProfileId,
-        }),
-      );
-    } catch (err) {
-      this._logger.warn(
-        `[RAG] could not clear the dead letter for ${sourceType}:${storedSourceId}: ${(err as Error).message}`,
-      );
-    }
+    await this._clearDeadLetterForSource({
+      organizationId,
+      sourceType,
+      sourceId: storedSourceId,
+      brandProfileId,
+    });
 
     // Remove the source's external points through the durable RAG queue. The job
     // retries until the store accepts the delete instead of being dropped after

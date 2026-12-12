@@ -258,10 +258,12 @@ Invariants:
   `rag:index:dead-letter` hash, which `GET /rag/status` surfaces as `failedJobs`/`failedSources`.
   Removal jobs never dead-letter: they retry at the capped 5-minute backoff until the store accepts
   the delete, because dropping one would leave deleted text searchable in the external store. A
-  successful retry clears that source's dead-letter entry, re-saving unchanged content retries a
-  dead-lettered source (the stored hash is committed before the failed store write), and deleting the
-  item clears its entry. Computed embeddings are cached in Redis for an hour, so a retry after the
-  vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
+  successful retry clears that source's dead-letter entry. Re-saving unchanged content and an admin
+  backfill retry a dead-lettered source even though the stored hash matches (the hash is committed
+  before the failed store write), and deleting the item clears its entry. A backfill retry that
+  fails again is logged and skipped, and the dead letter stays.
+  Computed embeddings are cached in Redis for an hour, so a retry after the vector store (not the
+  embedding provider) failed reuses the paid vectors instead of re-embedding.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
