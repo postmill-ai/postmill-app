@@ -271,6 +271,12 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
     throw new Error('ElevenLabs image generation timed out');
   }
 
+  // Only models whose Flows schema declares aspect_ratio can honour it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const model = options?.model || DEFAULT_VIDEO_MODEL;
+    return VIDEO_MODEL_FIELDS[model]?.includes('aspect_ratio') ?? false;
+  }
+
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model || DEFAULT_VIDEO_MODEL;
     // The defaults path carries the request image as `sourceUrl`; Veo reads the native

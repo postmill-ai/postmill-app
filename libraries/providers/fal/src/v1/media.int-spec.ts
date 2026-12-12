@@ -361,4 +361,23 @@ describe('fal video orientation', () => {
     expect(JSON.parse(recs[0].body).aspect_ratio).toBe('9:16');
     expect(JSON.parse(recs[1].body).aspect_ratio).toBe('16:9');
   });
+
+  it('does not send aspect_ratio to an image-to-video model', async () => {
+    const i2v = 'fal-ai/kling-video/v2.6/pro/image-to-video';
+    const { recs, ctx } = makeCtx(() => res({ request_id: 'req-1' }));
+    const adapter: any = falMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ model: KLING_MODEL })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: i2v })).toBe(false);
+
+    await adapter.generateVideo('she turns and waves', {
+      apiKey: 'fal-key',
+      model: i2v,
+      aspectRatio: '9:16',
+      input: { image_url: 'https://cdn.fal/source.png' },
+    });
+    const body = JSON.parse(recs[0].body);
+    expect(body.aspect_ratio).toBeUndefined();
+    expect(body.start_image_url).toBe('https://cdn.fal/source.png');
+  });
 });

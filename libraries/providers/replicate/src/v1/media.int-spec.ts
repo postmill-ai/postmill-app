@@ -472,4 +472,14 @@ describe('replicate video orientation', () => {
     expect(JSON.parse(recs[0].body).input.aspect_ratio).toBe('9:16');
     expect(JSON.parse(recs[1].body).input.aspect_ratio).toBe('16:9');
   });
+
+  it('reports orientation applicability per model from the declared input schema', () => {
+    const { ctx } = makeCtx(() => res({}));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ version: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'minimax/video-01' })).toBe(false);
+    expect(adapter.videoOrientationApplies({})).toBe(false);
+  });
 });
