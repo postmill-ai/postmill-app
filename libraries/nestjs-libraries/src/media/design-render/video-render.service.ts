@@ -112,6 +112,19 @@ function mergePayloadKey(jobId: string): string {
   return `video-render:merge:${jobId}`;
 }
 
+/**
+ * Short-lived single-winner marker for a merge. It only needs to outlive the
+ * window between the winner's `GETDEL` and its `processing` write: once the job
+ * is processing, a duplicate is rejected by the initial status check. If the
+ * winner dies before writing, the marker expires so the pending-job sweep can
+ * re-render instead of the job staying stuck until the payload's 24 h TTL.
+ */
+const MERGE_CLAIM_TTL_SECONDS = Math.ceil(LIVE_RUNNER_PROGRESS_WINDOW_MS / 1000);
+
+function mergeClaimKey(jobId: string): string {
+  return `video-render:merge-claim:${jobId}`;
+}
+
 /** Deterministic media/render event id so a re-dispatch inside the same minute dedups. */
 function renderEventId(jobId: string): string {
   return `media-render-${jobId}-${Math.floor(Date.now() / 60000)}`;
@@ -660,11 +673,30 @@ export class VideoRenderService {
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
+    let claimed = false;
 
     try {
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+      // Take the single-winner marker BEFORE consuming the payload. A duplicate
+      // that loses GETDEL cannot tell "another runner consumed it" from "the
+      // payload expired"; both used to read the runner's own `processing` write
+      // and skip, leaving a lost-payload job stuck. The marker expires on its
+      // own, so a crashed winner never strands the job behind it.
+      claimed =
+        (await ioRedis.set(
+          mergeClaimKey(jobId),
+          '1',
+          'EX',
+          MERGE_CLAIM_TTL_SECONDS,
+          'NX',
+        )) !== null;
+      if (!claimed) {
+        this.logger.log(
+          `Merge ${jobId} already claimed by another runner; skipping duplicate`,
+        );
+        return;
+      }
 
-      // Atomic single-winner claim (see processVideoRender): a loser skips silently.
+      // Atomic single-winner payload claim (see processVideoRender): a loser skips silently.
       const raw = await ioRedis.getdel(mergePayloadKey(jobId));
       if (!raw) {
         const current = await this._aiSettings.getMediaJobById(orgId, jobId);
@@ -676,6 +708,10 @@ export class VideoRenderService {
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
+      // Write `processing` only after the claim and payload are won. Writing it
+      // first made the status check above read this runner's own write, so a
+      // genuinely lost merge payload looked like a duplicate and never failed.
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
       const input = JSON.parse(raw) as {
         clips: Array<{ trimStart?: number; trimEnd?: number }>;
         transitions: Array<{ type: string; duration?: number }>;
@@ -726,6 +762,17 @@ export class VideoRenderService {
         error: (err as Error).message.slice(0, 1000),
       });
     } finally {
+      if (claimed) {
+        // Only the winner releases the marker; a loser must never delete the
+        // winner's claim. The TTL clears it if this delete fails.
+        try {
+          await ioRedis.del(mergeClaimKey(jobId));
+        } catch (err) {
+          this.logger.warn(
+            `Failed to release merge claim for ${jobId}: ${(err as Error).message}`,
+          );
+        }
+      }
       this.cleanupWorkDir(workDir);
     }
   }
