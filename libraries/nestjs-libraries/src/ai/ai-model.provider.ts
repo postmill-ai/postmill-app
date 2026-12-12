@@ -19,7 +19,7 @@ import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
 import { ProviderHealthService } from './governance/provider-health.service';
-import { CircuitBreakerService } from './governance/circuit-breaker.service';
+import { CircuitBreakerService, circuitBreakerKey } from './governance/circuit-breaker.service';
 import { BudgetService } from './governance/budget.service';
 import { GuardrailService } from './governance/guardrail.service';
 import { SemanticCacheService } from './governance/semantic-cache.service';
@@ -94,6 +94,17 @@ function toProviderError(
       },
       err,
     ) ?? err
+  );
+}
+
+// Only a provider OUTAGE may open the circuit breaker. Account problems (the
+// org's revoked key, exhausted quota, rate limiting), bad requests, and local
+// failures (e.g. "AI returned invalid JSON") say nothing about provider health
+// and must never pause that provider — least of all for other organizations.
+function countsTowardBreaker(err: unknown): boolean {
+  return (
+    err instanceof ProviderUpstreamError &&
+    (err.kind === 'unavailable' || err.kind === 'timeout')
   );
 }
 
@@ -374,17 +385,20 @@ export class AIModelProvider {
       const isGovernanceError = (e: unknown) =>
         e instanceof BudgetExceeded || e instanceof GuardrailViolation;
 
+      // Keyed by org + provider: org A's revoked BYOK key must not pause the
+      // provider for org B (Sentry POSTMILL-APP-2D).
+      const primaryKey = circuitBreakerKey(orgId, config.providerId);
       let primaryErr: unknown;
-      if (this._circuitBreaker.canAttempt(config.providerId)) {
+      if (this._circuitBreaker.canAttempt(primaryKey)) {
         try {
           const result = await fn(config);
-          this._circuitBreaker.recordSuccess(config.providerId);
+          this._circuitBreaker.recordSuccess(primaryKey);
           return result;
         } catch (err) {
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
-          if (!isGovernanceError(err)) {
-            this._circuitBreaker.recordFailure(config.providerId);
+          if (countsTowardBreaker(primaryErr)) {
+            this._circuitBreaker.recordFailure(primaryKey);
           }
         }
       } else {
@@ -413,7 +427,8 @@ export class AIModelProvider {
           orgId,
         });
         if (fallbackAdapter) {
-          if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
+          const fallbackKey = circuitBreakerKey(orgId, fallbackRef.providerId);
+          if (!this._circuitBreaker.canAttempt(fallbackKey)) {
             throw primaryErr;
           }
           attemptedFallbackProvider = globalSettings.fallbackProvider;
@@ -428,7 +443,7 @@ export class AIModelProvider {
           };
           try {
             const result = await fn(fallbackConfig);
-            this._circuitBreaker.recordSuccess(globalSettings.fallbackProvider);
+            this._circuitBreaker.recordSuccess(fallbackKey);
             return result;
           } catch (fallbackErrRaw) {
             const fallbackErr = toProviderError(
@@ -437,8 +452,8 @@ export class AIModelProvider {
               fallbackAdapter,
               fallbackRef.version,
             );
-            if (!isGovernanceError(fallbackErr)) {
-              this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
+            if (countsTowardBreaker(fallbackErr)) {
+              this._circuitBreaker.recordFailure(fallbackKey);
             }
             if (isGovernanceError(primaryErr)) {
               throw primaryErr;

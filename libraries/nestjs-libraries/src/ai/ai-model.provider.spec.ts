@@ -3,6 +3,7 @@ import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
 import { BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
 // AI SDK V2 result shape: text lives in a `content` array of parts, and usage uses
@@ -762,6 +763,90 @@ describe('AIModelProvider', () => {
       expect(caught.message).toBe(
         'OpenAI is unavailable right now: paused after repeated failures (circuit breaker open) — retry in a moment',
       );
+    });
+
+    it('does not let five auth failures for org A block org B', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(apiCallError(401, OPENAI_401));
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+
+      // Auth errors are the org's account problem, not a provider outage.
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+      // Org B still reaches the provider — on release this throws breaker-open.
+      await expect(provider.generateText('utility', 'Hello', { orgId: 'org-b' })).resolves.toBe(
+        'Generated response',
+      );
+    });
+
+    it('opens the breaker for the failing org only, after five unavailable failures', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(apiCallError(503, 'upstream overloaded'));
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+
+      // Org B still reaches the provider and its success does not close org A's breaker.
+      await expect(provider.generateText('utility', 'Hello', { orgId: 'org-b' })).resolves.toBe('Generated response');
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('counts timeouts toward the breaker but ignores rate limits', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          apiCallError(429, '{"error":{"message":"Rate limit reached, please retry later."}}'),
+        );
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+
+      for (let i = 0; i < 5; i++) {
+        const timeout = Object.assign(new Error('upstream timed out'), { name: 'TimeoutError' });
+        mockDoGenerate.mockRejectedValueOnce(timeout);
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('does not count a local invalid-JSON parse failure toward the breaker', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: 'this is not json' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+
+      await expect(
+        provider.generateObject<any>('utility', 'Extract', { title: 'x' }, { orgId: 'org-123' }),
+      ).rejects.toThrow('AI returned invalid JSON for structured output');
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
     });
 
     it('leaves governance and configuration errors untouched', async () => {
