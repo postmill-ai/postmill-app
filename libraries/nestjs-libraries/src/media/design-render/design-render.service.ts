@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import sharp from 'sharp';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 import {
   isLocalStorageUrl,
@@ -3541,9 +3542,14 @@ export class DesignRenderService {
       if (!res.ok) return null;
       const contentLength = res.headers.get('content-length');
       if (contentLength && parseInt(contentLength, 10) > MAX_IMAGE_BYTES) return null;
-      const arrayBuffer = await res.arrayBuffer();
-      if (arrayBuffer.byteLength > MAX_IMAGE_BYTES) return null;
-      return await this._decodeImage(Buffer.from(arrayBuffer), loadImage);
+      // content-length is advisory (absent on chunked, spoofable), so stream
+      // with a running byte cap instead of buffering the whole body first.
+      const buffer = await readResponseCapped(
+        res,
+        MAX_IMAGE_BYTES,
+        'Design image exceeds the size limit'
+      );
+      return await this._decodeImage(buffer, loadImage);
     } catch (err) {
       this._logger.warn(`Failed to load image: ${(err as Error)?.message}`);
       return null;
