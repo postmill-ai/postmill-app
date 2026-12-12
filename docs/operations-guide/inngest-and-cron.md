@@ -129,7 +129,7 @@ Rollup behaviour:
 | `SOCIAL_COMMENT_RETENTION_DAYS` | 90 days | Comments soft-deleted after this age |
 | `COMMENTS_SWEEP_INTERVAL_MINUTES` | 30 minutes | Interval between comment collection sweeps |
 
-A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` by the publishing/token-refresh lifecycle are skipped; comment sync does not change channel credential state. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync.
+A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` by the publishing/token-refresh lifecycle are skipped; comment sync does not change channel credential state. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync. `SOCIAL_COMMENT_RETENTION_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 90 days.
 
 ### Retention purge
 
@@ -150,6 +150,8 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | Configuration | Default | Effect |
 |---------------|---------|--------|
 | `CAMPAIGN_PURGE_DAYS` | 30 days | `CampaignItem` tags purged after this many days past `endDate` |
+
+`CAMPAIGN_PURGE_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 30 days.
 
 ## Local development
 

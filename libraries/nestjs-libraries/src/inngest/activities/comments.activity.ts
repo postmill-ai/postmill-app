@@ -4,6 +4,7 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import dayjs from 'dayjs';
 
 export const getCommentsSweepIntervalMinutes = (): number => {
@@ -117,9 +118,10 @@ export class CommentsActivity {
   }
 
   async pruneComments(orgId: string): Promise<void> {
-    const days = parseInt(process.env.SOCIAL_COMMENT_RETENTION_DAYS || '90', 10);
-    const validatedDays = Number.isFinite(days) && days > 0 ? days : 90;
-    const cutoff = dayjs().subtract(validatedDays, 'day').toDate();
+    const days = getRetentionDays('SOCIAL_COMMENT_RETENTION_DAYS', 90);
+    // dayjs rounds a fractional 'day' count, so subtract hours to honour
+    // fractional windows exactly (1.9 days = 45.6 hours).
+    const cutoff = dayjs().subtract(days * 24, 'hour').toDate();
 
     let batch = await this._socialCommentsService.findCommentsToPrune(
       orgId,

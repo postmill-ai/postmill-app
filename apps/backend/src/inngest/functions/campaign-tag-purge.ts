@@ -1,13 +1,11 @@
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { CampaignActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/campaign.activity';
 import { InngestRunService } from '@postmill-ai/nestjs-libraries/inngest/inngest-run.service';
+import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { trackRun } from './track-run';
 
-function getPurgeDays(): number {
-  const raw = process.env.CAMPAIGN_PURGE_DAYS;
-  if (!raw) return 30;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isNaN(parsed) || parsed < 1 ? 30 : parsed;
+export function getPurgeDays(): number {
+  return getRetentionDays('CAMPAIGN_PURGE_DAYS', 30);
 }
 
 export const createCampaignTagPurge = (

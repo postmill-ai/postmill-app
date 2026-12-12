@@ -65,6 +65,7 @@ describe('CommentsActivity', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     delete process.env.COMMENTS_SWEEP_INTERVAL_MINUTES;
     delete process.env.SOCIAL_COMMENT_RETENTION_DAYS;
   });
@@ -108,6 +109,31 @@ describe('CommentsActivity', () => {
       await activity.pruneComments('org-1');
       expect(socialCommentsService.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
+
+    it('honours a fractional retention window instead of truncating it', async () => {
+      vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+      process.env.SOCIAL_COMMENT_RETENTION_DAYS = '1.9';
+
+      await activity.pruneComments('org-1');
+
+      const [, cutoff] = socialCommentsService.findCommentsToPrune.mock.calls[0];
+      // 1.9 days = 45.6 hours before the fixed clock.
+      expect(cutoff.toISOString()).toBe('2026-12-10T14:24:00.000Z');
+      expect(cutoff.getTime()).toBeLessThan(Date.now());
+    });
+
+    it.each(['-1', 'abc', 'Infinity', '1e20'])(
+      'falls back to the 90-day default for an unusable retention value "%s"',
+      async (raw) => {
+        vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+        process.env.SOCIAL_COMMENT_RETENTION_DAYS = raw;
+
+        await activity.pruneComments('org-1');
+
+        const [, cutoff] = socialCommentsService.findCommentsToPrune.mock.calls[0];
+        expect(cutoff.toISOString()).toBe('2026-09-13T12:00:00.000Z');
+      }
+    );
   });
 
   describe('syncPostComments', () => {
