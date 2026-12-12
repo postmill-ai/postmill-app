@@ -214,29 +214,43 @@ function maskCommentsAndQuotes(sql) {
   return chars.join('');
 }
 
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) {
+    if (text[i] === '\n') line++;
+  }
+  return line;
+}
+
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
   // Mask comments and quoted content so a DROP keyword inside them is not a
   // finding, while real DROP statements (including Prisma's generated
   // formatting) still match.
-  const maskedLines = maskCommentsAndQuotes(sql).split(/\r?\n/);
+  const masked = maskCommentsAndQuotes(sql);
+  const maskedUpper = masked.toUpperCase();
 
-  // ADD COLUMN ... NOT NULL without DEFAULT may span lines; normalise statements
-  // by splitting on ';' for the ADD COLUMN check while keeping per-line detection
-  // for the DROP checks (which are line-scoped in Prisma's generated SQL).
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const upper = maskedLines[i].toUpperCase();
-
-    if (/\bDROP\s+TABLE\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP TABLE', text: line.trim() });
-    }
-    if (/\bDROP\s+COLUMN\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP COLUMN', text: line.trim() });
-    }
-    if (/\bDROP\s+CONSTRAINT\b/.test(upper)) {
-      findings.push({ line: i + 1, kind: 'DROP CONSTRAINT', text: line.trim() });
+  // Scan the whole masked text rather than each line: a valid statement may put
+  // the DROP keyword and the object keyword on separate lines (`DROP\nTABLE`),
+  // which a per-line test never matches. Masking preserves newlines, so the
+  // reported line is still the line where the DROP starts. Deduplicate per line
+  // and kind to keep one finding per statement line.
+  const seen = new Set();
+  const dropPatterns = [
+    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+  ];
+  for (const [pattern, kind] of dropPatterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(maskedUpper))) {
+      const line = lineNumberAt(maskedUpper, match.index);
+      const key = `${line}:${kind}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      findings.push({ line, kind, text: lines[line - 1].trim() });
     }
   }
 
