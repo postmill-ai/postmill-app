@@ -222,6 +222,31 @@ describe('ShortLinkService', () => {
       expect(result[0]).toContain('https://example.com/long');
     });
 
+    it('redacts destination URL secrets from shorten failure logs', async () => {
+      const warn = vi
+        .spyOn((service as any)._logger, 'warn')
+        .mockImplementation(() => undefined);
+      const destination = 'https://example.com/reset/abc?token=secret#frag';
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapter.createShortLink = async () => {
+        throw new Error(`provider rejected ${destination}`);
+      };
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [`check ${destination}`]);
+
+      // Publishing still falls back to the user's original message.
+      expect(result[0]).toContain(destination);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0][0]);
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('/reset/abc');
+      expect(logged).not.toContain('#frag');
+      expect(logged).toContain('https://example.com');
+    });
+
     it('handles ledger recording failure gracefully', async () => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',
