@@ -1,12 +1,21 @@
+import 'reflect-metadata';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { OrgImportController } from './org-import.controller';
 import { ImportChunkDto } from '@postmill-ai/nestjs-libraries/dtos/org-portability/org-import-upload.dto';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 describe('OrgImportController', () => {
+  it('gates import on organization:update so admins can reach it', () => {
+    expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, OrgImportController)).toEqual({
+      resource: 'organization',
+      action: 'update',
+    });
+  });
+
   it('delegates upload, validation, commit and status without business logic', async () => {
     const service = {
       createUpload: vi.fn(async () => ({ id: 'job-1' })),

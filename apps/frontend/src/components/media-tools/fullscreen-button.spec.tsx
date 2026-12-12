@@ -11,8 +11,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 const COLLAPSED = 'rounded-[12px] overflow-hidden';
 
 /** Stands in for a studio root: the class hook plus the toggle that drives it. */
-const Studio: FC = () => {
-  const surface = useFullscreenSurface(COLLAPSED);
+const Studio: FC<{ automatic?: boolean; onEscape?: () => boolean }> = ({ automatic, onEscape }) => {
+  const surface = useFullscreenSurface(COLLAPSED, { automatic, onEscape });
   return (
     <div data-testid="root" className={`flex flex-col h-full bg-studioBg ${surface}`}>
       <FullscreenButton />
@@ -31,11 +31,14 @@ const esc = (target: Document | HTMLElement = document) =>
 afterEach(cleanup);
 
 describe('full screen', () => {
-  it('starts collapsed', () => {
+  it('starts collapsed with a discoverable tooltip', () => {
     render(<Studio />);
     expect(root().className).toContain(COLLAPSED);
     expect(root().className).not.toContain('fixed inset-0');
     expect(toggle().getAttribute('aria-label')).toBe('Enter full screen');
+    expect(toggle().getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(toggle().getAttribute('data-tooltip-content')).toBe('Full screen');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
   });
 
   it('expands to cover the viewport, under the modal layer', () => {
@@ -48,6 +51,8 @@ describe('full screen', () => {
     // The base classes survive the swap.
     expect(root().className).toContain('bg-studioBg');
     expect(toggle().getAttribute('aria-label')).toBe('Exit full screen');
+    expect(toggle().getAttribute('data-tooltip-content')).toBe('Exit full screen (Esc)');
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
   });
 
   it('collapses again on a second click', () => {
@@ -160,5 +165,51 @@ describe('full screen', () => {
     fireEvent.click(toggle());
     expect(root().className).toContain('fixed inset-0');
     expect(toggle().getAttribute('aria-label')).toBe('Exit full screen');
+  });
+
+  it('enters and leaves automatically with the owning surface state', () => {
+    const view = render(<Studio automatic />);
+    expect(root().className).toContain('fixed inset-0 z-100');
+
+    view.rerender(<Studio automatic={false} />);
+    expect(root().className).toContain(COLLAPSED);
+    expect(root().className).not.toContain('fixed inset-0');
+  });
+
+  it('allows Escape and manual re-entry without an automatic render loop', () => {
+    const view = render(<Studio automatic />);
+    esc();
+    expect(root().className).toContain(COLLAPSED);
+
+    view.rerender(<Studio automatic />);
+    expect(root().className).toContain(COLLAPSED);
+    fireEvent.click(toggle());
+    expect(root().className).toContain('fixed inset-0');
+  });
+
+  it('lets a sheet consume Escape before collapsing the surface', () => {
+    const closeSheet = vi.fn(() => true);
+    const view = render(<Studio automatic onEscape={closeSheet} />);
+    esc();
+
+    expect(closeSheet).toHaveBeenCalledOnce();
+    expect(root().className).toContain('fixed inset-0');
+
+    view.rerender(<Studio automatic onEscape={() => false} />);
+    esc();
+    expect(root().className).toContain(COLLAPSED);
+  });
+
+  it('does not invoke the sheet Escape callback underneath dialogs, menus, or fields', () => {
+    const closeSheet = vi.fn(() => true);
+    render(
+      <>
+        <Studio automatic onEscape={closeSheet} />
+        <div role="menu" />
+      </>
+    );
+    esc();
+    expect(closeSheet).not.toHaveBeenCalled();
+    expect(root().className).toContain('fixed inset-0');
   });
 });

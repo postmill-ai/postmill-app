@@ -61,7 +61,7 @@ Files upload into the currently selected folder. Two upload methods are supporte
   images, videos, audio, and documents.
 - **File picker**: click the upload button in the toolbar to browse and select files.
 
-Default size limits are 10 MB per image, 1 GB per video, and 50 MB per audio file or document
+Default size limits are 50 MB per image, 1 GB per video, and 50 MB per audio file or document
 (PDF, TXT, Markdown, CSV, TSV, JSON); operators can change them (`UPLOAD_*_MAX_BYTES`).
 
 Uploads show progress indicators and complete with a success notification. A video's poster
@@ -154,8 +154,13 @@ The toolbar provides:
 
 - **Search bar** — searches by file name or tags. Results update with a 300ms debounce as you
   type.
-- **Type filter** — dropdown to filter by file type: Images, Videos, Audio, or Documents.
-- **Sort** — in list view, click any column header to sort. Click again to reverse sort order.
+- **Type tabs** — **All**, **Photos**, **Videos**, **Documents**, and **Audio** tabs above the
+  files filter by file type.
+- **Sort** — the sort menu offers Newest first, Oldest first, Name A–Z / Z–A, Largest first,
+  Smallest first, Type, **Recently used**, and **Most used**. A file counts as used when it is
+  inserted from the media picker, inserted, replaced, or dragged in the Designer, or opened with
+  **Open in Designer**. In list view you can also click any column header to sort; click again to
+  reverse the order.
 - **Pagination** — page navigation appears below the grid when results span multiple pages.
   Shows up to 7 page buttons with ellipsis for large result sets. 24 files per page.
 
@@ -183,4 +188,4 @@ cloud object storage.
 Configure storage providers in **Settings → File Storage**. See
 [Storage Setup](../operations-guide/storage.md) for provider configuration and quota management.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
