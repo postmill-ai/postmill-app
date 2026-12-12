@@ -966,7 +966,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         placeholder={t('describe_the_video_you_want_to_generate', 'Describe the video you want to generate...')}
         className="w-full bg-newBgColor border border-studioBorder rounded-sm p-2 text-[12px] text-textColor placeholder:text-textColor/40 outline-hidden min-h-[80px]"
       />
-      <p className="text-[10px] text-textColor/50">
+      <p className="text-[10px] text-newTableText">
         {t(
           'designer_video_text_baked_hint',
           "Text rendered inside a generated video is baked into the video — it can't be edited as text afterwards."
@@ -1543,7 +1543,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
      * its ORIGINAL track (clips never change track mid-drag); a cross-track
      * drop applies the same vertical track delta to every member on mouseup.
      */
-    group?: { trackId: string; clipId: string; origStart: number; origEnd: number }[];
+    group?: {
+      trackId: string;
+      clipId: string;
+      origStart: number;
+      origEnd: number;
+      freezeAtMs?: number;
+    }[];
   } | null>(null);
   // Set once a drag actually moved, so the click that follows mouseup does not
   // collapse a multi-selection the user just finished dragging.
@@ -2152,7 +2158,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       // Multi-clip move: snapshot every selected clip's geometry at pointerdown
       // so pointermove can apply one dx to all of them (silent writes, one
       // history entry on pointerup — the same discipline as a single drag).
-      let group: { trackId: string; clipId: string; origStart: number; origEnd: number }[] | undefined;
+      let group: {
+        trackId: string;
+        clipId: string;
+        origStart: number;
+        origEnd: number;
+        freezeAtMs?: number;
+      }[] | undefined;
       if (edge === 'move' && inSelection) {
         const state = store.getState();
         const groupVo = state.doc.outputs[currentOutput] as VideoOutput | undefined;
@@ -2162,7 +2174,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           if (memberTrack?.locked) return [];
           const member = memberTrack?.clips.find((c) => c.id === ref.clipId);
           return member
-            ? [{ trackId: ref.trackId, clipId: ref.clipId, origStart: member.startMs, origEnd: member.endMs }]
+            ? [{
+                trackId: ref.trackId,
+                clipId: ref.clipId,
+                origStart: member.startMs,
+                origEnd: member.endMs,
+                freezeAtMs: member.freezeAtMs,
+              }]
             : [];
         });
         if (snapshot.length > 1) group = snapshot;
@@ -2260,7 +2278,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         const clip = tracks
           .find((t) => t.id === m.trackId)
           ?.clips.find((c) => c.id === m.clipId);
-        return clip ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs }] : [];
+        return clip
+          ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs, freezeAtMs: clip.freezeAtMs }]
+          : [];
       });
     };
 
@@ -2331,10 +2351,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (dragging.edge === 'move') {
         if (dragging.group) {
           // Group clamp: the whole selection moves by one shared dx, bounded so
-          // the earliest clip cannot pass t=0 and the latest end cannot pass
-          // the output duration (same bounds a single drag respects).
+          // the earliest clip cannot pass t=0 and the latest visible end —
+          // freeze tail included — cannot pass the output duration (same bounds
+          // a single drag respects).
           const minStart = Math.min(...dragging.group.map((g) => g.origStart));
-          const maxEnd = Math.max(...dragging.group.map((g) => g.origEnd));
+          const maxEnd = Math.max(
+            ...dragging.group.map((g) => g.origEnd + (g.freezeAtMs || 0))
+          );
           let groupDx = Math.max(-minStart, Math.min(vo.durationMs - maxEnd, dx));
           // Snap guides apply to the primary clip only, then re-clamp so a
           // snap cannot push another member out of bounds.
@@ -2349,7 +2372,11 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           return;
         }
         const duration = dragging.origEnd - dragging.origStart;
-        let nextStart = Math.max(0, Math.min(vo.durationMs - duration, dragging.origStart + dx));
+        const visibleDuration = duration + (dragging.origClip.freezeAtMs || 0);
+        let nextStart = Math.max(
+          0,
+          Math.min(vo.durationMs - visibleDuration, dragging.origStart + dx)
+        );
         nextStart = snapEdges(nextStart, dragging.clipId);
         store.getState().updateClipSilent(currentOutput, dragging.trackId, dragging.clipId, {
           startMs: Math.round(nextStart),
@@ -2404,7 +2431,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
               endMs: m.origEnd,
             });
           }
-          state.pushHistory();
+          state.pushHistory('move_clip');
           toaster.show(
             translate('no_room_on_track_clip_overlaps', 'No room on that track — clip overlaps'),
             'warning'
@@ -2467,7 +2494,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
             );
             const resolved = resolveClipPlacement(
               obstacles,
-              { startMs: m.startMs, endMs: m.endMs, clipId: m.clipId },
+              {
+                startMs: m.startMs,
+                endMs: m.endMs,
+                freezeAtMs: m.freezeAtMs,
+                clipId: m.clipId,
+              },
               snapMs,
               liveVo.durationMs
             );
@@ -2491,7 +2523,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           }
         }
       }
-      state.pushHistory();
+      state.pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
 
     // A lost pointerup (pointercancel, lost capture, or window blur) ends the
@@ -2502,7 +2534,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       setDragging(null);
       setDragOverTrackId(null);
       setDragOverNewTrack(false);
-      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory();
+      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
     const handlePointerCancel = (e: PointerEvent) => handleCancel(e.pointerId);
     const handleBlur = () => handleCancel();
@@ -2528,7 +2560,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     setDragOverTrackId(null);
     setDragOverNewTrack(false);
     if (dragMovedRef.current) {
-      store.getState().pushHistory();
+      store.getState().pushHistory('edit_clip_timing');
       dragMovedRef.current = false;
     }
   }, [currentOutput, isVideo, store]);
@@ -3791,6 +3823,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const allTracksCollapsed = vo.tracks.length > 0 && vo.tracks.every(
     (track) => collapsedTrackIdSet.has(track.id)
   );
+  // Keep the transition popover inside the viewport when its handle sits near
+  // the bottom of a tall timeline; the popover grows further once a transition
+  // with duration/direction controls is selected.
+  const transitionPopoverTop = transitionPopover
+    ? Math.min(transitionPopover.y + 8, Math.max(8, window.innerHeight - 320))
+    : 0;
 
   return (
     <div
@@ -4465,11 +4503,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           <div
             role="dialog"
             aria-label={translate('transition', 'Transition')}
-            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px]"
+            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px] overflow-y-auto"
             style={{
               left: transitionPopover.x,
-              top: transitionPopover.y + 8,
+              top: transitionPopoverTop,
               transform: 'translateX(-50%)',
+              maxHeight: `calc(100vh - ${transitionPopoverTop}px - 8px)`,
             }}
           >
             <div className="text-[11px] font-medium text-textColor/60 mb-1.5 px-1">{translate('transition', 'Transition')}</div>

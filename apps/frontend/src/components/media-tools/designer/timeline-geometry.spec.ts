@@ -97,4 +97,27 @@ describe('moveClipPreservingDuration', () => {
       endMs: 10000,
     });
   });
+
+  it('keeps a freeze tail inside the composition when moving right', () => {
+    // Visible through 5000 + 2000 = 7000 at the head. The rightmost allowed
+    // start is 10000 - 5000 - 2000 = 3000, NOT 5000 (which would render
+    // through 12000).
+    expect(
+      moveClipPreservingDuration(
+        { startMs: 0, endMs: 5000, freezeAtMs: 2000 },
+        9000,
+        10000
+      )
+    ).toEqual({ startMs: 3000, endMs: 8000 });
+  });
+
+  it('still pins a freeze clip at t=0 without shortening it', () => {
+    expect(
+      moveClipPreservingDuration(
+        { startMs: 2000, endMs: 4000, freezeAtMs: 1000 },
+        -9000,
+        10000
+      )
+    ).toEqual({ startMs: 0, endMs: 2000 });
+  });
 });

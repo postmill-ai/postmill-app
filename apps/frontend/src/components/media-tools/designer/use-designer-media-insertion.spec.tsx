@@ -194,4 +194,26 @@ describe('useDesignerMediaInsertion', () => {
 
     expect(mocks.show).toHaveBeenCalledWith(expect.stringContaining('default duration'), 'warning');
   });
+
+  it('records a file only after it lands', async () => {
+    const store = createDesignerStore(400, 300);
+    const { result } = renderHook(() => useDesignerMediaInsertion(store));
+
+    await expect(result.current('image', item({ source: 'file', fileId: 'file-1' }))).resolves.toBe(true);
+
+    expect(mocks.fetch).toHaveBeenCalledWith('/files/file-1/usage', expect.objectContaining({
+      method: 'POST',
+      body: expect.stringContaining('"action":"insert"'),
+    }));
+  });
+
+  it('does not record a rejected timeline insertion', async () => {
+    const store = createDesignerStore(400, 300);
+    store.getState().setMode('video');
+    mocks.addMedia.mockResolvedValue(null);
+    const { result } = renderHook(() => useDesignerMediaInsertion(store));
+
+    await expect(result.current('video', item({ type: 'video', fileId: 'file-1' }))).resolves.toBe(false);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
 });

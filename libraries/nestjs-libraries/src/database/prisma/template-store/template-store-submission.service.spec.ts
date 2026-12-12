@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FormData } from 'undici';
-import { TemplateStoreSubmissionService } from './template-store-submission.service';
+import { TemplateStoreSubmissionService, TEMPLATE_STORE_QUEUED_TIMEOUT_MS } from './template-store-submission.service';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
@@ -59,6 +59,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const repository = {
     findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
+    stalledQueuedSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
     cleanupPendingSubmissions: vi.fn(async () => []),
     findSubmission: vi.fn(async () => submission),
@@ -699,6 +700,100 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.submission.status).toBe('cancelled');
     expect(f.submission.renders[0].status).toBe('rendering');
     expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
+  });
+
+  it('advances a queued image submission through packaging and upload to pending review', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('ready');
+    expect(f.exports.buildBundleForDoc).toHaveBeenCalledOnce();
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.submission.storeTemplateId).toBe('store-template-1');
+    expect(f.store.request).toHaveBeenCalledWith(
+      'org-1',
+      '/templates',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'idempotency-key': 'stable-key' },
+      }),
+    );
+  });
+
+  it('redispatches a recovered queued intent and stops after it reaches pending review', async () => {
+    inngestState.enabled = true;
+    const f = fixture({ status: 'queued', archivePath: null });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
+    expect(inngestState.sent).toHaveLength(1);
+    expect(inngestState.sent[0]).toMatchObject({
+      name: 'template-store/submit',
+      data: { submissionId: 'sub-1' },
+    });
+
+    f.submission.status = 'pending_review';
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('fails an unconsumed queued intent after the progress window and stops redispatching it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.nextAttemptAt).toBeNull();
+    expect(f.submission.errorMessage).toMatch(/re-sync/);
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('does not fail a queued intent that is still inside the progress window', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS + 60_000),
+    });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
+    expect(f.submission.status).toBe('queued');
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('resumes a failed unconsumed intent so an operator can recover it after re-syncing Inngest', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('queued');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(inngestState.sent).toHaveLength(1);
+    expect(inngestState.sent[0]).toMatchObject({
+      name: 'template-store/submit',
+      data: { submissionId: 'sub-1' },
+    });
   });
 
   it('still dispatches active intents when jobs are enabled', async () => {
