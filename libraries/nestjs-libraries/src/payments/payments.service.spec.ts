@@ -1057,7 +1057,27 @@ describe('operator plan grants', () => {
 
     await expect(
       service.grantSubscription('org-1', 'user-1', 'TEAM')
-    ).rejects.toThrow(/cannot be cancelled automatically/);
+    ).rejects.toThrow(/Postmill cannot cancel/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('tells the operator the customer must cancel a store subscription and waits for expiry', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ name: 'apple', cancelNow: undefined }),
+      { paymentProvider: 'apple', paymentId: '2000000123' }
+    );
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'active', cancelAt: new Date('2030-01-01') })
+    );
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(
+      'The organization has a live apple subscription that Postmill cannot cancel. The customer must cancel it in their apple subscription settings; grant the plan after it has expired.'
+    );
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: '2000000123',
+    });
     expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
   });
 

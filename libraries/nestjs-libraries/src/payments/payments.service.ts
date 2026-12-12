@@ -548,8 +548,10 @@ export class PaymentsService {
 
     const cancelNow = capability.cancelNow;
     if (!cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off, and auto-renew off still reads as live until expiry.
       throw new BadRequestException(
-        `The organization has a live ${providerId} subscription that cannot be cancelled automatically. Cancel it at ${providerId} before granting a plan.`
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings; grant the plan after it has expired.`
       );
     }
     try {
