@@ -759,11 +759,14 @@ export class PaymentsService {
         // recovery — never on unpaid/canceled, which would grant permanent access.
         // A re-bind (a lapsed org's fresh purchase) upserts the SAME row, whose
         // lapsed grace marker and deferred downgrade would otherwise survive and
-        // keep the newly paying org downgraded. A vendor can redeliver an older
-        // active snapshot after a newer failure, so the payload alone is not a
-        // recovery: confirm the live subscription is still paid first.
+        // keep the newly paying org downgraded. An update is different: a vendor
+        // can redeliver an older active snapshot after a newer failure, so its
+        // payload alone is not a recovery — confirm the live subscription is
+        // still paid first, and only when there is a marker to clear.
         const paid = state.status === 'active' || state.status === 'trialing';
-        if (paid && (event.type === 'subscription.updated' || rebound)) {
+        if (paid && rebound) {
+          await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
+        } else if (paid && event.type === 'subscription.updated') {
           const graceMarker = await this._paymentEventRepository.getGracePeriod(
             event.customerRef,
             providerId

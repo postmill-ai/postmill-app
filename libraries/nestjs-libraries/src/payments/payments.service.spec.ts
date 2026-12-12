@@ -611,10 +611,13 @@ describe('applyEvent — org resolution by hint', () => {
     const graceLapsed = build(fakeCapability({ name: 'google' }), { paymentId: 'tok_zombie', paymentProvider: 'google' });
     graceLapsed.subscriptionService.getSubscription.mockResolvedValue({ provider: 'google', gracePeriodEnd: new Date(Date.now() - DAY) });
     graceLapsed.paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() - DAY));
-    graceLapsed.capability.fetchSubscriptionState.mockResolvedValue(state());
+    // A re-bind is a fresh purchase on a new ref, not a replayed update: it clears the lapsed
+    // marker even when the store's live lookup finds nothing.
+    graceLapsed.capability.fetchSubscriptionState.mockResolvedValue(null);
     await graceLapsed.service.applyEvent('google', activated({ customerRef: 'tok_fresh', orgIdHint: 'org-1' }));
     expect(graceLapsed.subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'tok_fresh', 'google');
     expect(graceLapsed.paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('tok_fresh', 'google', null);
+    expect(graceLapsed.capability.fetchSubscriptionState).not.toHaveBeenCalled();
     expect(graceLapsed.subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
     expect(graceLapsed.subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
 
