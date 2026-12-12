@@ -272,6 +272,57 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
     ).rejects.toThrow(/does not support polls/);
     expect(postSpy).not.toHaveBeenCalled();
   });
+
+  it('forwards the stable publish time as publishedAt for post and comment payloads (KAN-1472)', async () => {
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+      publishDate: new Date('2026-12-12T10:00:00.000Z'),
+    };
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const commentSpy = vi.fn().mockResolvedValue([{ postId: 'x2', id: 'p1' }]);
+    const { activity } = build({
+      ...baseDeps(post),
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          post: postSpy,
+          comment: commentSpy,
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+    } as any;
+
+    await activity.postSocial(integration, [post as any]);
+    await activity.postComment('root-release-id', undefined, integration, [
+      post as any,
+    ]);
+    await activity.postFirstComment(
+      'root-release-id',
+      integration,
+      'first!',
+      {},
+      '2026-12-12T10:00:00.000Z'
+    );
+
+    expect(postSpy.mock.calls[0][2][0].publishedAt).toBe(
+      '2026-12-12T10:00:00.000Z'
+    );
+    expect(commentSpy.mock.calls[0][4][0].publishedAt).toBe(
+      '2026-12-12T10:00:00.000Z'
+    );
+    expect(commentSpy.mock.calls[1][4][0].publishedAt).toBe(
+      '2026-12-12T10:00:00.000Z'
+    );
+  });
 });
 
 describe('postSocial/postComment delete-after-claim guard', () => {

@@ -442,7 +442,8 @@ describe('runPostPublish handler', () => {
       expect.anything(),
       expect.anything(),
       'hi',
-      expect.objectContaining({ firstComment: 'hi' })
+      expect.objectContaining({ firstComment: 'hi' }),
+      expect.any(String)
     );
   });
 

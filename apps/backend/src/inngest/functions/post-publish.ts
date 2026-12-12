@@ -435,7 +435,10 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[0].postId,
             post.integration,
             firstComment,
-            JSON.parse(post.settings || '{}')
+            JSON.parse(post.settings || '{}'),
+            post.publishDate
+              ? new Date(post.publishDate).toISOString()
+              : undefined
           );
           const postedComment = Array.isArray(firstCommentResult)
             ? firstCommentResult[0]

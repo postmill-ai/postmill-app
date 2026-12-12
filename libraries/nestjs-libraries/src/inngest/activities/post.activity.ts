@@ -391,6 +391,11 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Same stable timestamp as the root post, so a comment retry reuses
+          // its signed event id instead of creating a duplicate.
+          ...(p.publishDate
+            ? { publishedAt: new Date(p.publishDate).toISOString() }
+            : {}),
           // 2.2: lift the composer's poll (stored in settings) to the top level.
           ...(settings.poll ? { poll: settings.poll } : {}),
         };
@@ -416,7 +421,8 @@ export class PostActivity {
     postId: string,
     integration: Integration,
     firstComment: string,
-    originalSettings?: Record<string, unknown>
+    originalSettings?: Record<string, unknown>,
+    publishedAt?: string
   ) {
     // 2.5: re-read the decrypted token (slimmed out of step state).
     integration = await this._withDecryptedIntegration(integration);
@@ -454,6 +460,7 @@ export class PostActivity {
           // see it — an empty settings object 404s the thread creation.
           settings: originalSettings || {},
           media: [],
+          ...(publishedAt ? { publishedAt } : {}),
         },
       ],
       integration,
@@ -565,6 +572,11 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // A stable publication timestamp lets providers that sign/hash the
+          // payload (Nostr) produce the same id on an Inngest retry.
+          ...(p.publishDate
+            ? { publishedAt: new Date(p.publishDate).toISOString() }
+            : {}),
           // 2.2: lift the composer's poll (stored in settings) up to the
           // top-level `poll` the adapter reads.
           ...(settings.poll ? { poll: settings.poll } : {}),

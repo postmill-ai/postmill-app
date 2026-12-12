@@ -27,6 +27,10 @@ const list = [
   'wss://vault.iris.to',
 ];
 
+// Matches the per-relay publish acknowledgement window in nostr-tools
+// (publishTimeout = 4400ms) so a stalled handshake can never outlive a publish.
+const CONNECT_TIMEOUT_MS = 4000;
+
 export class NostrProvider extends SocialAbstract implements SocialProvider {
   private _pool: SimplePool | undefined;
   private get pool(): SimplePool {
@@ -128,7 +132,13 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
     for (const relay of list) {
       let relayInstance: Relay | undefined;
       try {
-        relayInstance = await Relay.connect(relay);
+        // nostr-tools' static Relay.connect() forwards options to the relay
+        // constructor but not to .connect() (2.23.5), so the timeout must be
+        // passed on the instance call. Without it a relay that accepts the
+        // socket but never completes the WebSocket/TLS handshake hangs until
+        // the OS socket timeout.
+        relayInstance = new Relay(relay);
+        await relayInstance.connect({ timeout: CONNECT_TIMEOUT_MS });
         // Relay.publish resolves only after the relay acknowledges the event
         // with an OK message (and rejects on rejection or timeout), so a
         // resolved publish is evidence that this relay accepted it.
@@ -196,6 +206,19 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
       : post.message;
   }
 
+  // A Nostr event id is the hash of its content, tags, author, and created_at.
+  // Using the post's stable intended publication time (rather than the current
+  // clock) keeps that id identical when Inngest retries the publish step, so
+  // relays that already accepted the first attempt dedupe the retry.
+  private eventCreatedAt(post: PostDetails): number {
+    const publishedAt = post.publishedAt
+      ? Date.parse(post.publishedAt)
+      : Number.NaN;
+    return Number.isFinite(publishedAt)
+      ? Math.floor(publishedAt / 1000)
+      : Math.floor(Date.now() / 1000);
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -209,7 +232,7 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
         kind: 1, // Text note
         content: this.buildContent(firstPost),
         tags: [],
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: this.eventCreatedAt(firstPost),
       },
       password
     );
@@ -246,7 +269,7 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
           ['e', replyToId, '', 'reply'],
           ['p', id],
         ],
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: this.eventCreatedAt(commentPost),
       },
       password
     );

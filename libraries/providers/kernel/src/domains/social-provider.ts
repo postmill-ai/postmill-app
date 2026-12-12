@@ -171,6 +171,12 @@ export type PostDetails<T = any> = {
   media?: MediaContent[];
   poll?: PollDetails;
   firstComment?: string;
+  /**
+   * Stable intended publication time (ISO date string). Providers that derive
+   * or sign an id from the payload (Nostr) must use this instead of the wall
+   * clock, so an Inngest retry re-sends the same event instead of a new one.
+   */
+  publishedAt?: string;
 };
 
 export type PollDetails = {
