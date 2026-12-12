@@ -29,12 +29,13 @@ const Swatch: FC<{
   <button
     type="button"
     aria-label={label}
+    aria-pressed={selected}
     title={label}
     onClick={onClick}
     style={{ backgroundColor: color }}
     className={clsx(
-      'w-[28px] h-[28px] rounded-full flex items-center justify-center transition-transform hover:scale-110 outline-hidden',
-      selected && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-[#2B5CD3]'
+      'w-[28px] h-[28px] rounded-full flex items-center justify-center transition-transform hover:scale-110 outline-hidden focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary',
+      selected && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-btnPrimary'
     )}
   >
     {selected && (
@@ -58,7 +59,7 @@ export const ColorPicker: FC<{
     !!normalized && PRESET_COLORS.map((c) => c.toLowerCase()).includes(normalized);
 
   return (
-    <div className="flex flex-col gap-[14px]">
+    <div className="flex flex-col gap-[14px]" role="group" aria-label={t('color', 'Color')}>
       <div className="flex flex-col gap-[8px]">
         <div className="text-[12px] font-[600] text-newTableText">
           {label || t('color', 'Color')}
@@ -85,16 +86,17 @@ export const ColorPicker: FC<{
       <label className="flex items-center gap-[10px] text-[13px] text-textColor cursor-pointer">
         <span
           className={clsx(
-            'w-[28px] h-[28px] rounded-full border border-newTableBorder overflow-hidden flex items-center justify-center',
-            normalized && !isPreset && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-[#2B5CD3]'
+            'w-[28px] h-[28px] rounded-full border border-newTableBorder overflow-hidden flex items-center justify-center focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-btnPrimary',
+            normalized && !isPreset && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-btnPrimary'
           )}
           style={{ backgroundColor: normalized && !isPreset ? normalized : 'transparent' }}
         >
           <input
             type="color"
+            aria-label={t('custom_color', 'Custom color')}
             value={normalized || DEFAULT_POST_COLOR}
             onChange={(e) => onChange(e.target.value)}
-            className="w-[40px] h-[40px] cursor-pointer opacity-0"
+            className="w-[40px] h-[40px] cursor-pointer opacity-0 focus:outline-hidden"
           />
         </span>
         {t('custom_color', 'Custom color')}
