@@ -4,6 +4,8 @@ import type { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/
 import type { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { MAX_INLINE_SRC_LEN } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { parseDataUrl } from '@postmill-ai/nestjs-libraries/upload/data.url';
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 
 const MAX_INLINE_ASSET_BYTES = 20 * 1024 * 1024;
 const INLINE_RASTER_RE = /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp|tiff);base64,/i;
@@ -56,28 +58,42 @@ export const materializeDesignerInlineAssets = async (
     if (!parsed || parsed.buffer.length > MAX_INLINE_ASSET_BYTES) {
       throw new BadRequestException('An inline design image is invalid or too large');
     }
-    const hash = createHash('sha256').update(parsed.buffer).digest('hex');
+    let buffer = parsed.buffer;
+    let mime = parsed.mime.toLowerCase();
+    // The data URL's declared mime is caller-controlled, so detect TIFF from
+    // the bytes too. Browsers cannot draw TIFF and nothing serves raw TIFF
+    // (KAN-988), so convert inline TIFF sources at store time like every upload.
+    if (mime === 'image/tiff' || (await fromBuffer(buffer))?.mime === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        mime = 'image/png';
+      } catch {
+        throw new BadRequestException('An inline design image is invalid or too large');
+      }
+    }
+    const hash = createHash('sha256').update(buffer).digest('hex');
     const existing = await fileService.findInlineAssetByHash(orgId, hash);
     if (existing) return existing;
 
     const adapter = await storageService.getLocalAdapterForOrg(orgId, true);
     let path: string;
     try {
-      path = await adapter.writeBuffer(parsed.buffer, parsed.mime);
+      path = await adapter.writeBuffer(buffer, mime);
     } catch {
       throw new BadRequestException('An inline design image could not be stored');
     }
     try {
       const file = await fileService.saveGeneratedMedia(orgId, {
-        name: `designer-inline-${hash.slice(0, 16)}.${EXTENSIONS[parsed.mime] || 'bin'}`,
+        name: `designer-inline-${hash.slice(0, 16)}.${EXTENSIONS[mime] || 'bin'}`,
         path,
         type: 'image',
-        fileSize: parsed.buffer.length,
+        fileSize: buffer.length,
         metadata: {
           internal: 'design-asset',
           source: 'designer-inline',
           designerInlineSha256: hash,
-          mime: parsed.mime,
+          mime,
         },
       });
       createdFileIds.push(file.id);
