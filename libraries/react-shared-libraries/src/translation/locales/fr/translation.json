@@ -3815,6 +3815,7 @@
   "designer_couldnt_load_files": "Impossible de charger les fichiers",
   "designer_failed_save_brand_kit": "Échec de l'enregistrement du kit de marque",
   "designer_brand_kit_saved": "Kit de marque enregistré",
+  "designer_import_stale": "L'importation est terminée, mais l'éditeur a changé entre-temps. Le design importé n'a pas été ouvert.",
   "designer_invalid_font_file_type": "Type de fichier invalide. Accepté : .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Le fichier de police doit faire moins de 5 Mo",
   "designer_upload_failed": "Échec de l'import",

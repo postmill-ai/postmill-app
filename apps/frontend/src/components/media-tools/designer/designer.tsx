@@ -63,6 +63,7 @@ import {
 import { HistoryIcon, VersionsIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { useMediaPicker } from '../use-media-picker';
 import { StartDialog } from './start-dialog';
+import { beginDesignImport, settleDesignImport } from './design-import-guard';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
@@ -1112,6 +1113,8 @@ const DesignerContent: FC<
 
   // --- .pdesign import/export (stage 2: bundled interchange file) ---
   const importInputRef = useRef<HTMLInputElement>(null);
+  // Newer file selections supersede responses from imports still in flight.
+  const importSequenceRef = useRef(0);
   const [pdesignExporting, setPdesignExporting] = useState(false);
   const syncDesignLocation = useCallback((id: string) => {
     if (setMedia || closeModal) return;
@@ -1191,7 +1194,11 @@ const DesignerContent: FC<
         );
         return;
       }
+      const importSequence = ++importSequenceRef.current;
       if (!(await confirmDiscardIfDirty())) return;
+      // A newer selection may have started while the discard dialog was open.
+      if (importSequence !== importSequenceRef.current) return;
+      const importToken = beginDesignImport(store, importSequence);
       try {
         const form = new FormData();
         form.append('file', file, file.name);
@@ -1199,6 +1206,24 @@ const DesignerContent: FC<
         const data = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+        }
+        const outcome = await settleDesignImport(
+          store,
+          importToken,
+          () => importSequenceRef.current,
+          confirmDiscardIfDirty
+        );
+        if (outcome !== 'adopt') {
+          if (outcome === 'session-changed' || outcome === 'document-changed') {
+            toaster.show(
+              translate(
+                'designer_import_stale',
+                'Import finished, but the editor moved on. The imported design was not opened.'
+              ),
+              'warning'
+            );
+          }
+          return;
         }
         store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
           folder: data.folder,

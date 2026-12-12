@@ -3812,6 +3812,7 @@
   "designer_couldnt_load_files": "Dosyalar yüklenemedi",
   "designer_failed_save_brand_kit": "Marka kiti kaydedilemedi",
   "designer_brand_kit_saved": "Marka kiti kaydedildi",
+  "designer_import_stale": "İçe aktarma tamamlandı, ancak düzenleyici başka bir işleme geçti. İçe aktarılan tasarım açılmadı.",
   "designer_invalid_font_file_type": "Geçersiz dosya türü. Kabul edilenler: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Yazı tipi dosyası 5MB'den küçük olmalı",
   "designer_upload_failed": "Yükleme başarısız oldu",

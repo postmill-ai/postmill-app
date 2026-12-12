@@ -3839,6 +3839,7 @@
   "designer_couldnt_load_files": "Tidak dapat memuat file",
   "designer_failed_save_brand_kit": "Gagal menyimpan brand kit",
   "designer_brand_kit_saved": "Brand kit disimpan",
+  "designer_import_stale": "Impor selesai, tetapi editor telah beralih ke tindakan lain. Desain yang diimpor tidak dibuka.",
   "designer_invalid_font_file_type": "Jenis file tidak valid. Diterima: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "File font harus di bawah 5MB",
   "designer_upload_failed": "Unggahan gagal",

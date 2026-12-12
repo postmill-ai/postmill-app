@@ -9,6 +9,7 @@ import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference }
 import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
+import { beginDesignImport, settleDesignImport } from './design-import-guard';
 import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -47,6 +48,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const [ch, setCh] = useState('1080');
   const importInputRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
+  // Any newer start/open action must beat an import response that was already
+  // in flight; a second import selection also supersedes the first.
+  const intentSequenceRef = useRef(0);
+  const importSequenceRef = useRef(0);
   const { activeBrand } = useBrandKit();
 
   const presets = useMemo(() => {
@@ -61,6 +66,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
+    intentSequenceRef.current += 1;
     setMode(m);
     const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
       .filter((id) => m === 'video' ? id !== 'custom' : id !== 'custom' && !VIDEO_SURFACE_IDS.has(id));
@@ -81,6 +87,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   );
 
   const createFromFormats = useCallback(() => {
+    intentSequenceRef.current += 1;
     const found = selected
       .map((id) => presets.find((p) => p.id === id))
       .filter(Boolean) as typeof presets;
@@ -102,6 +109,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   }, [selected, presets, mode, store, onDone]);
 
   const createCustom = useCallback(() => {
+    intentSequenceRef.current += 1;
     const w = parseInt(cw, 10);
     const h = parseInt(ch, 10);
     if (!(w > 0 && h > 0)) return;
@@ -116,6 +124,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
 
   const openDesign = useCallback(
     async (d: { id: string }) => {
+      intentSequenceRef.current += 1;
       const res = await fetchFn(`/media/designs/${d.id}`);
       if (!res.ok) return;
       const full = await res.json();
@@ -131,6 +140,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   );
 
   const openBulkDesign = useCallback(async (design: { id: string }) => {
+    intentSequenceRef.current += 1;
     const response = await fetchFn(`/media/designs/${design.id}`);
     if (!response.ok) return;
     const full = await response.json();
@@ -146,6 +156,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   }, [fetchFn, onBulkCreate, onDone, onImportSuccess, store]);
 
   const openBulkTemplate = useCallback((source: BulkCreateSource) => {
+    intentSequenceRef.current += 1;
     if (source.doc) {
       store.getState().loadDesign(source.doc, null, source.name, source.id);
     }
@@ -166,6 +177,9 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         );
         return;
       }
+      const importSequence = ++importSequenceRef.current;
+      const intentSequence = ++intentSequenceRef.current;
+      const importToken = beginDesignImport(store, intentSequence);
       setImporting(true);
       try {
         const form = new FormData();
@@ -174,6 +188,26 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
         const data = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+        }
+        const outcome = await settleDesignImport(
+          store,
+          importToken,
+          () => intentSequenceRef.current
+        );
+        if (outcome !== 'adopt') {
+          // A newer file selection owns this response and stays silent; any
+          // other action that overtook the import still warns, because the
+          // server already created the design.
+          if (outcome !== 'superseded' || importSequenceRef.current === importSequence) {
+            toaster.show(
+              translate(
+                'designer_import_stale',
+                'Import finished, but the editor moved on. The imported design was not opened.'
+              ),
+              'warning'
+            );
+          }
+          return;
         }
         store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
           folder: data.folder,
@@ -189,7 +223,9 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
           'warning'
         );
       } finally {
-        setImporting(false);
+        // A newer selection owns the pending state; an older response must not
+        // re-enable the import button while that one is still running.
+        if (importSequenceRef.current === importSequence) setImporting(false);
       }
     },
     [fetchFn, store, onImportSuccess, onDone, toaster, translate]
@@ -231,6 +267,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               </button>
               <button
                 onClick={() => {
+                  intentSequenceRef.current += 1;
                   setTab('my-designs');
                   setStep('bulk');
                 }}

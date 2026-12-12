@@ -3851,6 +3851,7 @@
   "designer_couldnt_load_files": "Nie udało się wczytać plików",
   "designer_failed_save_brand_kit": "Nie udało się zapisać zestawu marki",
   "designer_brand_kit_saved": "Zapisano zestaw marki",
+  "designer_import_stale": "Import zakończył się, ale edytor poszedł dalej. Zaimportowany projekt nie został otwarty.",
   "designer_invalid_font_file_type": "Nieprawidłowy typ pliku. Akceptowane: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Plik czcionki musi mieć mniej niż 5MB",
   "designer_upload_failed": "Przesyłanie nie powiodło się",

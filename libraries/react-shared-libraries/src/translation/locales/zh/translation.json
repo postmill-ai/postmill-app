@@ -3812,6 +3812,7 @@
   "designer_couldnt_load_files": "无法加载文件",
   "designer_failed_save_brand_kit": "保存品牌资源包失败",
   "designer_brand_kit_saved": "品牌资源包已保存",
+  "designer_import_stale": "导入已完成，但编辑器已经继续了其他操作。导入的设计未打开。",
   "designer_invalid_font_file_type": "文件类型无效。支持的类型：.ttf、.otf、.woff2",
   "designer_font_file_too_large": "字体文件必须小于 5MB",
   "designer_upload_failed": "上传失败",

@@ -3812,6 +3812,7 @@
   "designer_couldnt_load_files": "파일을 불러올 수 없습니다",
   "designer_failed_save_brand_kit": "브랜드 키트를 저장하지 못했습니다",
   "designer_brand_kit_saved": "브랜드 키트가 저장됨",
+  "designer_import_stale": "가져오기가 완료되었지만 편집기가 다른 작업으로 넘어갔습니다. 가져온 디자인은 열리지 않았습니다.",
   "designer_invalid_font_file_type": "잘못된 파일 형식입니다. 허용되는 형식: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "글꼴 파일은 5MB 미만이어야 합니다",
   "designer_upload_failed": "업로드 실패",

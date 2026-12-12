@@ -3839,6 +3839,7 @@
   "designer_couldnt_load_files": "Bestanden konden niet worden geladen",
   "designer_failed_save_brand_kit": "Brandkit opslaan mislukt",
   "designer_brand_kit_saved": "Brandkit opgeslagen",
+  "designer_import_stale": "De import is voltooid, maar de editor is verdergegaan. Het geïmporteerde ontwerp is niet geopend.",
   "designer_invalid_font_file_type": "Ongeldig bestandstype. Toegestaan: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Lettertypebestand moet kleiner zijn dan 5MB",
   "designer_upload_failed": "Uploaden mislukt",
