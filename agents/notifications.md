@@ -126,6 +126,11 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
     A category whose email toggle is now off is omitted from the email, and its
     withheld items are deleted together with the claimed batch. This prevents mail to
     former members or to users who opted out after the item was queued.
+  - **Queue rows are membership-scoped.** `OrganizationRepository.deleteTeamMember`
+    deletes the member's `notificationDigestQueue` rows for that organization in the
+    same transaction as the `UserOrganization` row, so re-inviting the user cannot
+    deliver items queued before the removal. Rows for the user's other organizations
+    are kept.
 
 ## Email delivery path
 
