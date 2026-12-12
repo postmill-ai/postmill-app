@@ -82,6 +82,9 @@ describe('ReconnectButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
 
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ title: 'Reconnect' }));
+    expect(mockOpenModal.mock.calls[0][0].children.props).toEqual(
+      expect.objectContaining({ integrationId: 'i1' })
+    );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).not.toHaveBeenCalled();
   });

@@ -40,6 +40,7 @@ export const ReconnectButton: FC<ReconnectButtonProps> = ({
         children: (
           <CustomVariables
             identifier={identifier}
+            integrationId={integrationId}
             variables={customFields}
             gotoUrl={(url) => window.location.assign(url)}
           />

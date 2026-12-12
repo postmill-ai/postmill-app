@@ -164,12 +164,13 @@ export const CustomVariables: FC<{
   }>;
   close?: () => void;
   identifier: string;
+  integrationId?: string;
   gotoUrl(url: string): void;
   onboarding?: boolean;
   config?: string;
   campaign?: string;
 }> = (props) => {
-  const { close, gotoUrl, identifier, variables, onboarding, config, campaign } = props;
+  const { close, gotoUrl, identifier, integrationId, variables, onboarding, config, campaign } = props;
   const fetch = useFetch();
   const modals = useModals();
   const toaster = useToaster();
@@ -213,6 +214,9 @@ export const CustomVariables: FC<{
           onboarding ? 'onboarding=true' : '',
           config ? `config=${config}` : '',
           campaign ? `campaign=${campaign}` : '',
+          integrationId
+            ? `refresh=${encodeURIComponent(integrationId)}`
+            : '',
         ]
           .filter(Boolean)
           .join('&');
@@ -225,7 +229,11 @@ export const CustomVariables: FC<{
         gotoUrl(
           `/integrations/social/${identifier}?state=${url}&code=${btoa(
             JSON.stringify(data)
-          )}${onboarding ? '&onboarding=true' : ''}`
+          )}${onboarding ? '&onboarding=true' : ''}${
+            integrationId
+              ? `&refresh=${encodeURIComponent(integrationId)}`
+              : ''
+          }`
         );
       } catch {
         toaster.show(
@@ -234,7 +242,7 @@ export const CustomVariables: FC<{
         );
       }
     },
-    [variables, onboarding, config, campaign, gotoUrl, identifier, fetch, modals, toaster]
+    [variables, onboarding, config, campaign, integrationId, gotoUrl, identifier, fetch, modals, toaster]
   );
 
   return (
