@@ -119,7 +119,7 @@ deletePost(id: string): Promise<Response>
 ```
 
 - **Endpoint**: `DELETE /public/v1/posts/:id`
-- **Returns**: Raw `Response` object
+- **Returns**: Raw `Response` object — this is the only method that does not reject on a non-2xx status; check `response.ok` yourself
 
 #### Other methods
 
@@ -141,6 +141,28 @@ deletePost(id: string): Promise<Response>
 | `generateVideoAndWait(body, opts?)` | Starts a video job and polls until `completed`/`failed` (defaults: 3 s interval, 5 min timeout) |
 | `loadVoices(identifier)` | `POST /public/v1/video/function` |
 
+## Error handling
+
+Every method except `deletePost` rejects when the API responds with a non-2xx status. The rejection is a `PostmillApiError` carrying the HTTP status and the parsed error body, so failures cannot be mistaken for successful results:
+
+```typescript
+import Postmill, { PostmillApiError } from '@postmill-ai/postmill-sdk';
+
+const client = new Postmill('your-api-key');
+
+try {
+  await client.post({ /* ... */ });
+} catch (error) {
+  if (error instanceof PostmillApiError) {
+    console.error(error.status); // e.g. 401
+    console.error(error.body);   // e.g. { msg: 'Invalid API key' }
+    console.error(error.message); // "Postmill API request failed (HTTP 401 Unauthorized): Invalid API key"
+  }
+}
+```
+
+`generateVideoAndWait` uses the same contract: an HTTP error while starting the job or polling it rejects instead of being returned as a `VideoJobResponse`. A successfully fetched job still reports provider failures as a terminal `{ status: 'failed', error }` result.
+
 ## API key setup
 
 1. Go to **Settings → Developers** in the Postmill app.
@@ -150,7 +172,7 @@ deletePost(id: string): Promise<Response>
 ## Package details
 
 - **Package name**: `@postmill-ai/postmill-sdk`
-- **Version**: 2.0.1
+- **Version**: 2.0.2
 - **License**: AGPL-3.0
 - **Build**: Uses `tsup` for bundling.
 - **Dependencies**: none at runtime (types are local to `apps/sdk/src/types.ts`)
