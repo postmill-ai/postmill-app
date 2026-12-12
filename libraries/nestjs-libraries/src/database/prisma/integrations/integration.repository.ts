@@ -178,6 +178,7 @@ export class IntegrationRepository {
   }
 
   async updateIntegration(id: string, params: Partial<Integration>) {
+    const organizationId = params.organizationId!;
     const data: Partial<Integration> = {
       ...params,
       // Token-bearing writes must match the create path (v2: via
@@ -194,34 +195,49 @@ export class IntegrationRepository {
       deletedAt: null,
     };
 
-    // The duplicate lookup and all three writes are one unit of work: a failed
-    // page replacement must not leave posts soft-deleted or the previous
-    // matching channel renamed while the replacement stays uninstalled.
+    // The duplicate lookup and every write are one unit of work: a failed
+    // page replacement must not leave posts moved or the previous matching
+    // channel renamed while the replacement stays uninstalled.
     return this._transaction.model.$transaction(async (tx) => {
       const existing = await tx.integration.findUnique({
         where: {
           organizationId_internalId: {
-            organizationId: params.organizationId!,
+            organizationId,
             internalId: params.internalId,
           },
         },
       });
 
+      // Re-selecting the page this channel already points at is a refresh (for
+      // example after a failed token refresh), not a replacement. Touch no
+      // posts and keep the channel live.
+      if (existing && existing.id === id) {
+        return tx.integration.update({
+          where: { id, organizationId },
+          data,
+        });
+      }
+
       if (existing) {
+        // The page belongs to another channel row (a replacement). Retire that
+        // row, but move its live posts to the surviving channel so they stay
+        // visible and publishable. Never soft-delete posts already attached to
+        // the replacement.
         await tx.post.updateMany({
           where: {
-            integrationId: id,
-            organizationId: params.organizationId!,
+            integrationId: existing.id,
+            organizationId,
+            deletedAt: null,
           },
           data: {
-            deletedAt: new Date(),
+            integrationId: id,
           },
         });
 
         await tx.integration.update({
           where: {
             id: existing.id,
-            organizationId: params.organizationId!,
+            organizationId,
           },
           data: {
             internalId: `deleted_${params.internalId}_${makeId(10)}`,
@@ -233,7 +249,7 @@ export class IntegrationRepository {
       return tx.integration.update({
         where: {
           id,
-          organizationId: params.organizationId!,
+          organizationId,
         },
         data,
       });
