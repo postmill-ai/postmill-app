@@ -66,7 +66,10 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
-import { buildTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import {
+  buildTemplateContent,
+  buildTemplatePayload,
+} from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -935,6 +938,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const shortLink = !dummy && shortLinkEnabled;
 
       const data = {
+        // Settings → Templates stores this payload verbatim, so persist the
+        // composer's shared/per-channel split in the same v2 format its own
+        // "Save as Template" path writes. Without it, reopening the template
+        // treats the effective per-channel values as a legacy template and
+        // loses the shared draft.
+        ...(addEditSets
+          ? buildTemplatePayload({ posts, global, internal })
+          : {}),
         type,
         ...(repeater ? { inter: repeater } : {}),
         tags,
@@ -1036,6 +1047,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
+      internal,
       props.dateExplicit,
       t,
       toaster,

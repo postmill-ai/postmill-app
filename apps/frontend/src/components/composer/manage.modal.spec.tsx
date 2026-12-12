@@ -17,6 +17,7 @@ import {
 } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { resolveTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 import { createRoot } from 'react-dom/client';
 import { EditorContent, useEditor } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -657,6 +658,54 @@ describe('ManageModal', () => {
       width: 800,
       height: 600,
     });
+  });
+
+  // KAN-1519 — Settings → Templates stores the `addEditSets` payload verbatim.
+  // It must carry the v2 envelope, or editing a template loses the shared draft
+  // and turns every channel's effective content into a per-channel override.
+  it('saves Settings → Templates payloads with the v2 shared/per-channel split', async () => {
+    h.state.global = [
+      { id: 'g1', content: '<p>Shared</p>', delay: 0, media: [] },
+    ];
+    h.state.internal = [
+      {
+        integration: { id: 'int1', providerName: 'X' },
+        integrationValue: [
+          { id: 'i1', content: '<p>Only X</p>', delay: 5, media: [] },
+        ],
+      },
+    ];
+    const addEditSets = vi.fn();
+
+    renderModal({ addEditSets });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Set' }));
+    });
+
+    await waitFor(() => expect(addEditSets).toHaveBeenCalledTimes(1));
+    const payload = addEditSets.mock.calls[0][0];
+
+    expect(payload.version).toBe(2);
+    expect(payload.global).toEqual([
+      expect.objectContaining({ content: '<p>Shared</p>', delay: 0 }),
+    ]);
+    expect(payload.internal).toEqual([
+      expect.objectContaining({
+        integration: { id: 'int1' },
+        value: [
+          expect.objectContaining({ content: '<p>Only X</p>', delay: 5 }),
+        ],
+      }),
+    ]);
+
+    const plan = resolveTemplateContent(JSON.stringify(payload));
+    expect(plan.global.map((value) => value.content)).toEqual(['<p>Shared</p>']);
+    expect(
+      plan.internal.map((entry) => [
+        entry.integrationId,
+        entry.values[0].content,
+      ])
+    ).toEqual([['int1', '<p>Only X</p>']]);
   });
 
   it('saves global content without a channel or fallback date', async () => {
