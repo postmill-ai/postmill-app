@@ -2004,6 +2004,34 @@ describe('AnalyticsActivity', () => {
       });
     });
 
+    it('averages multi-row percent metrics before computing the point difference', async () => {
+      // Three 60% rows this week against three 50% rows last week. Aggregation
+      // must average to 60 (not sum to 180) before the +10 point difference.
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 60),
+          snap('i2', 'avg_view_percentage', 60),
+          snap('i1', 'avg_view_percentage', 60),
+        ])
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 50),
+          snap('i2', 'avg_view_percentage', 50),
+          snap('i1', 'avg_view_percentage', 50),
+        ]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      expect(percent).toMatchObject({
+        format: 'percent',
+        thisWeek: 60,
+        lastWeek: 50,
+        changePct: 10,
+      });
+    });
+
     it('yields null changePct when last week has no data', async () => {
       analyticsRepository.getSnapshots
         .mockResolvedValueOnce([snap('i1', 'impressions', 200)])
