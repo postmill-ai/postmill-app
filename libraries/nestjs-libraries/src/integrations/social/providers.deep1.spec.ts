@@ -536,7 +536,14 @@ describe('instagram deep', () => {
     expect(provider.handleErrors('2207042', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('Not enough permissions to post', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('36003', 400)?.type).toBe('bad-body');
-    expect(provider.handleErrors('190,', 400)?.type).toBe('bad-body');
+    // Graph reports dead Instagram tokens as code 190, not as a permissions
+    // problem. The previous substring match classified this as bad-body.
+    expect(
+      provider.handleErrors(
+        '{"error":{"code":190,"type":"OAuthException","message":"Invalid OAuth access token - Cannot parse access token"}}',
+        400
+      )?.type
+    ).toBe('refresh-token');
     expect(provider.handleErrors('36001', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('2207051', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('2207001', 400)?.type).toBe('bad-body');
