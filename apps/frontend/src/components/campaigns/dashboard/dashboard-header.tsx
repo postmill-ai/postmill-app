@@ -137,10 +137,21 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
     toast.show(t('share_removed', 'Public share link removed'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
-  const copyPublicUrl = useCallback(() => {
+  const copyPublicUrl = useCallback(async () => {
     if (!publicUrl) return;
-    navigator.clipboard.writeText(publicUrl);
-    toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    // navigator.clipboard is undefined on non-HTTPS origins, and writeText can
+    // reject when the browser denies permission — report success only after
+    // the write actually resolves.
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(publicUrl);
+      toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    } catch {
+      toast.show(
+        t('link_copy_manual', 'Could not copy automatically — select the link and copy it manually'),
+        'warning'
+      );
+    }
   }, [publicUrl, toast, t]);
 
   const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
