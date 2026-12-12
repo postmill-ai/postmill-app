@@ -29,6 +29,11 @@ describe('parseSvgDocument', () => {
       width: 48,
       height: 32,
     });
+    // A malformed origin must fall back to width/height instead of carrying a
+    // NaN into the import translation.
+    expect(
+      parseSvgDocument('<svg viewBox="x 0 24 24" width="48" height="32"></svg>').viewBox
+    ).toEqual({ minX: 0, minY: 0, width: 48, height: 32 });
     expect(parseSvgDocument('<svg></svg>').viewBox).toBeNull();
   });
 
@@ -110,6 +115,21 @@ describe('svgToPathElements', () => {
     expect(elements[0].y).toBeCloseTo(100, 3);
     expect(elements[0].width).toBeCloseTo(200, 3);
     expect(elements[0].height).toBeCloseTo(200, 3);
+  });
+
+  it('keeps shapes in the right places inside a negative-origin viewBox', () => {
+    const svg = `<svg viewBox="-50 -50 100 100">
+      <rect x="-50" y="-50" width="10" height="10"/>
+      <rect x="40" y="40" width="10" height="10"/>
+    </svg>`;
+    const { elements } = svgToPathElements(svg, box);
+    expect(elements).toHaveLength(2);
+    // Scaled 2× inside the 200px box; the top-left square sits at the box
+    // origin and the bottom-right square at its far corner.
+    expect(elements[0].x).toBeCloseTo(100, 3);
+    expect(elements[0].y).toBeCloseTo(100, 3);
+    expect(elements[1].x).toBeCloseTo(280, 3);
+    expect(elements[1].y).toBeCloseTo(280, 3);
   });
 
   it('scales uniformly, so nothing is distorted by a non-square box', () => {

@@ -142,7 +142,14 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
   let viewBox: SvgImportResult['viewBox'] = null;
   if (viewBoxRaw) {
     const parts = viewBoxRaw.trim().split(/[\s,]+/).map(parseFloat);
-    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+    // Reject a malformed origin too: otherwise a non-numeric min-x/min-y would
+    // flow into the translation as NaN and make every imported element vanish.
+    if (
+      parts.length === 4 &&
+      parts.every(Number.isFinite) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
       viewBox = { minX: parts[0], minY: parts[1], width: parts[2], height: parts[3] };
     }
   }
