@@ -354,7 +354,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }),
     );
     return (
-      allProducts.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
+      allProducts.find(
+        (p) =>
+          p.name.toUpperCase() === name.toUpperCase() && p.metadata?.service === SERVICE_TAG,
+      ) ||
       (await this.stripe.products.create({
         active: true,
         name,
@@ -379,6 +382,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       prices.find(
         (p) =>
           p?.recurring?.interval?.toLowerCase() === interval &&
+          p?.recurring?.interval_count === 1 &&
+          p?.recurring?.usage_type === 'licensed' &&
           p?.unit_amount === unitAmount &&
           p?.currency?.toLowerCase() === plan.currency.toLowerCase(),
       ) ||
@@ -408,6 +413,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       prices.find(
         (p) =>
           p.recurring?.interval?.toLowerCase() === 'month' &&
+          p.recurring?.interval_count === 1 &&
+          p.recurring?.usage_type === 'licensed' &&
           p.unit_amount === addon.unitAmountCents &&
           p.currency?.toLowerCase() === addon.currency.toLowerCase(),
       ) ||

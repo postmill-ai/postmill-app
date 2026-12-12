@@ -511,7 +511,84 @@ describe('catalog + checkout', () => {
     );
   });
 
+  it('creates a tagged product instead of reusing a foreign same-name product (KAN-1378)', async () => {
+    mockStripe.products.list.mockResolvedValue({
+      data: [{ id: 'prod_foreign', name: 'PRO', metadata: { service: 'other-app' } }],
+    });
+    mockStripe.products.create.mockResolvedValue({ id: 'prod_postmill' });
+    mockStripe.prices.list.mockResolvedValue({ data: [] });
+    mockStripe.prices.create.mockResolvedValue({ id: 'price_new' });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
 
+    await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'YEARLY',
+      allowTrial: false,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'hosted',
+    });
+
+    expect(mockStripe.products.create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'PRO', metadata: { service: 'postmill' } }),
+    );
+    expect(mockStripe.prices.create).toHaveBeenCalledWith(
+      expect.objectContaining({ product: 'prod_postmill', unit_amount: 29000 }),
+    );
+    expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ line_items: [{ price: 'price_new', quantity: 1 }] }),
+    );
+  });
+
+  it('does not reuse quarterly or metered same-amount prices for a plan (KAN-1378)', async () => {
+    mockStripe.products.list.mockResolvedValue({
+      data: [{ id: 'prod_1', name: 'PRO', metadata: { service: 'postmill' } }],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_quarterly',
+          currency: 'usd',
+          unit_amount: 2900,
+          recurring: { interval: 'month', interval_count: 3, usage_type: 'licensed' },
+        },
+        {
+          id: 'price_metered',
+          currency: 'usd',
+          unit_amount: 2900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' },
+        },
+      ],
+    });
+    mockStripe.prices.create.mockResolvedValue({ id: 'price_m' });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
+
+    await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'MONTHLY',
+      allowTrial: false,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'hosted',
+    });
+
+    expect(mockStripe.prices.create).toHaveBeenCalledWith(
+      expect.objectContaining({ currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }),
+    );
+    expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ line_items: [{ price: 'price_m', quantity: 1 }] }),
+    );
+  });
 
   it('ensureCustomer returns the existing ref or creates one', async () => {
     expect(await adapter.ensureCustomer({ orgId: 'o', orgName: 'Org', email: 'x', existingRef: 'cus_9' })).toBe('cus_9');
@@ -682,6 +759,45 @@ describe('discounts, add-ons, charges', () => {
     );
   });
 
+  it('does not reuse quarterly or metered same-amount add-on prices (KAN-1378)', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon_quarterly',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 3, usage_type: 'licensed' },
+        },
+        {
+          id: 'price_addon_metered',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' },
+        },
+      ],
+    });
+    mockStripe.prices.create.mockResolvedValue({ id: 'price_addon_new' });
+
+    await adapter.upsertAddon('cus_1', addon, 1);
+
+    expect(mockStripe.prices.create).toHaveBeenCalledWith(
+      expect.objectContaining({ currency: 'usd', unit_amount: 1900, recurring: { interval: 'month' } }),
+    );
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ items: [{ price: 'price_addon_new', quantity: 1 }] }),
+    );
+  });
 
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {
     mockStripe.charges.list.mockResolvedValue({
