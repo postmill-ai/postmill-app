@@ -313,6 +313,21 @@ describe('AIModelProvider', () => {
       }
     });
 
+    it('returns null (AI off) when the active row is switched off, even with retained credentials', async () => {
+      // Disabling keeps `isActive` so re-enabling restores the primary, but the
+      // retained (decrypted) credentials must not keep AI running.
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        isActive: true,
+        defaultModel: 'gpt-4.1',
+        credentials: { apiKey: 'sk-disabled-key' },
+      });
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+      expect(resolved).toBeNull();
+    });
+
     it('returns the resolved config with active provider credentials', async () => {
       mockGetActiveProvider.mockResolvedValue({
         identifier: 'openai',
@@ -524,6 +539,47 @@ describe('AIModelProvider', () => {
         { apiKey: 'sk-openai-own' },
         'chatgpt-image-latest',
       );
+    });
+
+    it('skips a switched-off fallback image provider instead of using its retained credentials', async () => {
+      const createFallbackImageModel = vi.fn();
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey' }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey' }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        credentials: { apiKey: 'sk-disabled-openai' },
+      });
+
+      await expect(provider.imageModel('utility', 'org-123')).rejects.toThrow(
+        'Image generation is not available',
+      );
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
     });
 
     it('normalizes an upstream failure from the fallback image provider', async () => {
@@ -977,6 +1033,29 @@ describe('AIModelProvider', () => {
         'gpt-4o-mini',
         expect.any(Object),
       );
+    });
+
+    it('skips a switched-off fallback provider instead of using its retained credentials', async () => {
+      const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'gateway',
+        defaultModel: 'openai/gpt-4o',
+        credentials: { apiKey: 'gw-key' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        isActive: false,
+        credentials: { apiKey: 'sk-disabled-openai' },
+        defaultModel: 'gpt-4o-mini',
+      });
+
+      await expect(
+        provider.generateText('utility', 'Hello world', { orgId: 'org-123' }),
+      ).rejects.toThrow('gateway down');
+
+      // Disabled means no fallback execution at all — not with the retained key.
+      expect(createOpenaiLanguageModel).not.toHaveBeenCalled();
     });
 
     it('reuses the active provider credentials when the active provider IS the fallback', async () => {

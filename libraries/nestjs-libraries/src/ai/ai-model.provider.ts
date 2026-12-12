@@ -206,7 +206,10 @@ export class AIModelProvider {
     version?: string,
   ): Promise<Record<string, string> | null> {
     const config = await this._orgAiSettings.getByIdentifier(orgId, providerId, version);
-    return config?.credentials ?? null;
+    // Category defaults already exclude disabled providers; this guard keeps a
+    // stale/racing resolution from falling back to a switched-off row's secrets.
+    if (!config || config.enabled === false) return null;
+    return config.credentials ?? null;
   }
 
   private _parseProviderRef(ref: string): { providerId: string; version?: string } {
@@ -277,7 +280,11 @@ export class AIModelProvider {
     // must NEVER be silently used as a tenant's AI. Callers
     // (resolveConfigForScope) get null and surface "AI not configured"; the UI
     // routes the user to Settings → AI to configure a provider.
-    if (!orgActive) {
+    //
+    // A switched-off row keeps its `isActive` flag (so re-enabling restores it),
+    // but it is not usable: treat `enabled: false` exactly like no active
+    // provider instead of executing with its retained credentials.
+    if (!orgActive || orgActive.enabled === false) {
       throw new Error(AI_NOT_CONFIGURED_MESSAGE);
     }
 
@@ -350,15 +357,21 @@ export class AIModelProvider {
   private async _fallbackProviderConfig(
     orgId: string | undefined,
     fallbackRef: { providerId: string; version?: string },
-  ): Promise<{ isActiveProvider: boolean; config: any | null }> {
+  ): Promise<{ isActiveProvider: boolean; config: any | null; enabled: boolean }> {
     const orgActive = orgId ? await this._orgAiSettings.getActiveProvider(orgId) : null;
-    if (orgActive?.identifier === fallbackRef.providerId) {
-      return { isActiveProvider: true, config: orgActive };
+    if (
+      orgActive?.identifier === fallbackRef.providerId &&
+      orgActive.enabled !== false
+    ) {
+      return { isActiveProvider: true, config: orgActive, enabled: true };
     }
     const own = orgId
       ? await this._orgAiSettings.getByIdentifier(orgId, fallbackRef.providerId, fallbackRef.version)
       : null;
-    return { isActiveProvider: false, config: own };
+    // A configured-but-switched-off fallback is not a fallback candidate: never
+    // invoke it with its retained credentials. `enabled === false` only (missing
+    // rows keep the pre-existing missing-credentials handling).
+    return { isActiveProvider: false, config: own, enabled: own?.enabled !== false };
   }
 
   private async _withFallback<T>(
@@ -405,14 +418,14 @@ export class AIModelProvider {
       const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
       if (globalSettings?.fallbackProvider && globalSettings.fallbackProvider !== config.providerId) {
         const fallbackRef = this._parseProviderRef(globalSettings.fallbackProvider);
-        const { config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
+        const { config: fallbackOrgConfig, enabled: fallbackEnabled } = await this._fallbackProviderConfig(orgId, fallbackRef);
         const fallbackCreds = fallbackOrgConfig?.credentials || {};
         const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
           version: fallbackRef.version,
           credentials: fallbackCreds,
           orgId,
         });
-        if (fallbackAdapter) {
+        if (fallbackAdapter && fallbackEnabled) {
           if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
             throw primaryErr;
           }
@@ -577,14 +590,14 @@ export class AIModelProvider {
           const fallbackImageProvider = globalSettings?.fallbackImageProvider;
           if (fallbackImageProvider && fallbackImageProvider !== config.providerId) {
             const fallbackRef = this._parseProviderRef(fallbackImageProvider);
-            const { isActiveProvider, config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
+            const { isActiveProvider, config: fallbackOrgConfig, enabled: fallbackEnabled } = await this._fallbackProviderConfig(orgId, fallbackRef);
             const fallbackCreds = fallbackOrgConfig?.credentials || {};
             const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
               version: fallbackRef.version,
               credentials: fallbackCreds,
               orgId,
             });
-            if (fallbackAdapter?.createImageModel) {
+            if (fallbackAdapter?.createImageModel && fallbackEnabled) {
               const fallbackModelId =
                 (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
                 SURFACE_DEFAULTS[scope].imageModel ||

@@ -50,10 +50,10 @@ describe('OrgAiSettingsRepository', () => {
     });
   });
 
-  it('getActive filters on isActive', () => {
+  it('getActive requires both isActive and enabled', () => {
     repository.getActive('org1');
     expect(providerConfig.findFirst).toHaveBeenCalledWith({
-      where: { organizationId: 'org1', isActive: true },
+      where: { organizationId: 'org1', isActive: true, enabled: true },
     });
   });
 

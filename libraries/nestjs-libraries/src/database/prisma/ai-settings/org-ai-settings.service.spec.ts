@@ -395,6 +395,23 @@ describe('OrgAiSettingsService reads/mutations', () => {
 
       expect(await service.getProviders('org-1')).toHaveLength(0);
     });
+
+    it('does not report a switched-off row as Primary', async () => {
+      mockKernel.listManifests.mockReturnValue([{ providerId: 'openai', version: 'v1' }]);
+      mockResolution.resolveAI.mockReturnValue(adapter);
+      mockRepo.getByOrg.mockResolvedValue([
+        {
+          identifier: 'openai',
+          enabled: false,
+          isActive: true,
+          credentials: 'enc:{"apiKey":"sk-x"}',
+          version: 'v1',
+        },
+      ]);
+
+      const res = await service.getProviders('org-1');
+      expect(res[0]).toMatchObject({ enabled: false, isActive: false });
+    });
   });
 
   describe('getActiveProvider', () => {
@@ -430,6 +447,20 @@ describe('OrgAiSettingsService reads/mutations', () => {
         name: 'OpenAI',
         credentials: { apiKey: 'sk-x' },
       });
+    });
+
+    it('returns null for a switched-off row that still has isActive set', async () => {
+      mockRepo.getActive.mockResolvedValue({
+        identifier: 'openai',
+        version: 'v1',
+        enabled: false,
+        isActive: true,
+        defaultModel: 'gpt-4',
+        credentials: 'enc:{"apiKey":"sk-x"}',
+      });
+      mockResolution.resolveAI.mockReturnValue(adapter);
+
+      expect(await service.getActiveProvider('org-1')).toBeNull();
     });
   });
 
