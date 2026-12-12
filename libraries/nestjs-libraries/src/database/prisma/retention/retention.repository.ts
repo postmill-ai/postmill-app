@@ -106,7 +106,14 @@ export class RetentionRepository {
       });
       if (!rows.length) break;
       const r = await this._prisma.file.deleteMany({
-        where: { id: { in: rows.map((f) => f.id) } },
+        where: {
+          id: { in: rows.map((f) => f.id) },
+          // Re-assert the candidate predicate in the destructive write. The
+          // read above is not locked, so an owner can restore one of these
+          // rows (deletedAt = null) before this statement executes; an id-only
+          // delete would then hard-delete the restored, live file.
+          deletedAt: { not: null, lt: cutoff },
+        },
       });
       total += r.count;
       if (rows.length < RetentionRepository.BATCH) break;
