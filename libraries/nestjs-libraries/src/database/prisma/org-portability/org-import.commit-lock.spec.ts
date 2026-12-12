@@ -62,7 +62,7 @@ describe('orgPortabilityTablesWithoutOrganizationForeignKey', () => {
     const tables = orgPortabilityTablesWithoutOrganizationForeignKey();
 
     expect(tables).toEqual(expect.arrayContaining(['AnalyticsAlertRule', 'AnalyticsShare']));
-    expect(tables).not.toEqual(expect.arrayContaining([
+    for (const parented of [
       'AnalyticsSnapshot',
       'PostAnalyticsSnapshot',
       'AnalyticsAnomaly',
@@ -70,6 +70,8 @@ describe('orgPortabilityTablesWithoutOrganizationForeignKey', () => {
       'CampaignNote',
       'CampaignNoteReaction',
       'CampaignItem',
-    ]));
+    ]) {
+      expect(tables).not.toContain(parented);
+    }
   });
 });
