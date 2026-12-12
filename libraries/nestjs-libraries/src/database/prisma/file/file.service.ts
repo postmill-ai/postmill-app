@@ -298,6 +298,7 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      mimeType?: string;
     }
   ) {
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
