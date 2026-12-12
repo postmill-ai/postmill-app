@@ -427,11 +427,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return contentId;
   }
 
-  private async publishThread(
+  private async publishContainer(
     userId: string,
     accessToken: string,
     creationId: string
-  ): Promise<{ threadId: string; permalink: string }> {
+  ): Promise<string> {
     await this.checkLoaded(creationId, accessToken);
 
     const { id: threadId } = await (
@@ -442,6 +442,20 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    return threadId;
+  }
+
+  private async publishThread(
+    userId: string,
+    accessToken: string,
+    creationId: string
+  ): Promise<{ threadId: string; permalink: string }> {
+    const threadId = await this.publishContainer(
+      userId,
+      accessToken,
+      creationId
+    );
 
     const { permalink } = await (
       await this.fetch(
@@ -853,7 +867,10 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         parentCommentId
       );
 
-      const { threadId } = await this.publishThread(
+      // Publish only; the reply does not need the permalink that
+      // `publishThread` fetches for regular posts. Failing there would report
+      // an already-published reply as failed and a retry would duplicate it.
+      const threadId = await this.publishContainer(
         id,
         accessToken,
         containerId

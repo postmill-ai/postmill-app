@@ -245,6 +245,41 @@ describe('ThreadsProvider.replyToComment', () => {
     ).toBe(false);
   });
 
+  it('returns the published reply id without fetching its permalink', async () => {
+    const calls: string[] = [];
+    (provider as any).fetch = vi.fn(async (url: string, init?: any) => {
+      calls.push(url);
+
+      if (url.includes('/threads_publish?')) {
+        return ok({ id: 'reply-1' });
+      }
+      if (url.includes('fields=status,error_message')) {
+        return ok({ status: 'FINISHED' });
+      }
+      if (init?.method === 'POST' && url.endsWith('/threads')) {
+        return ok({ id: 'container-1' });
+      }
+
+      throw new Error(`Unexpected Threads request: ${url}`);
+    });
+
+    const promise = provider.replyToComment(
+      'user-1',
+      'access-token',
+      'post-1',
+      'comment-1',
+      'hello there',
+      {} as any
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    const result = await promise;
+
+    expect(result.platformCommentId).toBe('reply-1');
+    expect(
+      calls.some((url) => url.includes('fields=id,permalink'))
+    ).toBe(false);
+  });
+
   it('propagates a failed container publish instead of returning a fabricated comment', async () => {
     (provider as any).fetch = vi.fn(async (url: string, init?: any) => {
       if (url.includes('fields=status,error_message')) {
