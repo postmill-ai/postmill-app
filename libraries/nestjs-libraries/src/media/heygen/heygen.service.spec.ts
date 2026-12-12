@@ -66,6 +66,7 @@ function makeService() {
   const storage = {
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: storageAdapter, configId: null }),
   };
   const service = new HeyGenService(
     orgMediaProviderSettings as never,

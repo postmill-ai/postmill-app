@@ -338,6 +338,7 @@ export class FileRepository {
         id: true,
         path: true,
         folderId: true,
+        storageProviderId: true,
         fileSize: true,
         metadata: true,
       },

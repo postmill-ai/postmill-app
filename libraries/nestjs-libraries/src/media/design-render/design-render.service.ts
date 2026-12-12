@@ -3495,7 +3495,7 @@ export class DesignRenderService {
         try {
           const file = await this._fileService!.getFileById(orgId, bg.fileId!);
           if (!file) return null;
-          const adapter = await this._storageService!.resolveAdapterForFolder(file.folderId, orgId);
+          const { adapter } = await this._storageService!.resolveAdapterForFile(file, orgId);
           const buffer = await adapter.readFile(file.path);
           if (buffer.byteLength > MAX_IMAGE_BYTES) return null;
           const { loadImage } = await loadCanvasModule();

@@ -13,6 +13,9 @@ import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/pri
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
+const UNMOUNTED_FOLDER_WRITE =
+  'This folder belongs to an unmounted storage provider. Remount it or move the files first.';
+
 type StorageConfigRow = {
   id: string;
   organizationId: string;
@@ -610,10 +613,14 @@ export class StorageService {
     const targetAdapter = this.#buildAdapter(target);
 
     // Where migrated files land in the folder tree (#52), and the provenance to
-    // stamp on each moved File row (null = platform base).
+    // stamp on each moved File row (null = platform base). A LOCAL target is the
+    // platform base when local disk is the platform, so normalize it the same way
+    // writes do.
     let targetFolderId: string | null = null;
-    const targetStorageProviderId =
-      target.type === StorageProviderType.LOCAL ? null : targetId;
+    const targetStorageProviderId = await this.normalizeStorageProviderId(
+      orgId,
+      target.type === StorageProviderType.LOCAL ? null : targetId
+    );
     if (target.type !== StorageProviderType.LOCAL) {
       const existing = await this._storageRepository.findMountFolder(
         orgId,
@@ -881,24 +888,35 @@ export class StorageService {
   // or null folder → the operator-selected platform base. Never returns null.
   async resolveAdapterForFolder(
     folderId: string | null | undefined,
-    orgId: string
+    orgId: string,
+    options?: { forWrite?: boolean }
   ): Promise<IStorageAdapter> {
-    const { adapter } = await this.resolveAdapterForFolderWithConfigId(folderId, orgId);
+    const { adapter } = await this.resolveAdapterForFolderWithConfigId(
+      folderId,
+      orgId,
+      options
+    );
     return adapter;
   }
 
   /**
    * Same as `resolveAdapterForFolder`, but also returns the resolved config id
    * so callers can do stable quota/identity lookups without relying on class
-   * identity.
+   * identity. Write paths pass `forWrite` so a folder belonging to an unmounted
+   * provider is refused instead of silently writing to a bucket the org has
+   * detached (e.g. after revoking its key).
    */
   async resolveAdapterForFolderWithConfigId(
     folderId: string | null | undefined,
-    orgId: string
+    orgId: string,
+    options?: { forWrite?: boolean }
   ): Promise<{ adapter: IStorageAdapter; configId: string | null }> {
-    const configId = await this.resolveStorageConfigIdForFolder(folderId, orgId);
-    if (configId) {
-      const config = await this._storageRepository.findById(orgId, configId);
+    const binding = await this.resolveFolderBinding(folderId, orgId);
+    if (binding.configId) {
+      if (options?.forWrite && !binding.mounted) {
+        throw new BadRequestException(UNMOUNTED_FOLDER_WRITE);
+      }
+      const config = await this._storageRepository.findById(orgId, binding.configId);
       if (config) {
         return {
           adapter: this.#buildAdapter(config as StorageConfigRow),
@@ -917,9 +935,26 @@ export class StorageService {
    */
   async resolveStorageConfigIdForFolder(
     folderId: string | null | undefined,
-    orgId: string
+    orgId: string,
+    options?: { forWrite?: boolean }
   ): Promise<string | null> {
-    if (!folderId) return null;
+    const binding = await this.resolveFolderBinding(folderId, orgId);
+    if (options?.forWrite && binding.configId && !binding.mounted) {
+      throw new BadRequestException(UNMOUNTED_FOLDER_WRITE);
+    }
+    return binding.configId;
+  }
+
+  /**
+   * The folder's provider id plus its mount state. Non-empty mount roots stay
+   * attached to their config after an unmount (so their files keep resolving to
+   * the right backend), but writes into that folder must be refused.
+   */
+  async resolveFolderBinding(
+    folderId: string | null | undefined,
+    orgId: string
+  ): Promise<{ configId: string | null; mounted: boolean }> {
+    if (!folderId) return { configId: null, mounted: true };
 
     const seen = new Set<string>();
     let currentId: string | null = folderId;
@@ -943,13 +978,34 @@ export class StorageService {
           orgId,
           folder.storageProviderId
         );
-        return config ? config.id : null;
+        return config
+          ? { configId: config.id, mounted: config.mounted }
+          : { configId: null, mounted: true };
       }
 
       currentId = folder.parentId;
     }
 
-    return null;
+    return { configId: null, mounted: true };
+  }
+
+  /**
+   * Canonical provenance for a config id. The org's LOCAL config is the platform
+   * base when the deployment stores the platform base on local disk, so it is
+   * recorded as `null` (the same backend). With an S3 platform base, LOCAL is a
+   * distinct backend and keeps its id.
+   */
+  async normalizeStorageProviderId(
+    orgId: string,
+    storageProviderId: string | null | undefined
+  ): Promise<string | null> {
+    if (!storageProviderId) return null;
+    const config = await this._storageRepository.findById(orgId, storageProviderId);
+    if (!config) return storageProviderId;
+    return config.type === StorageProviderType.LOCAL &&
+      getPlatformStorageConfig().provider !== 's3'
+      ? null
+      : storageProviderId;
   }
 
   /**

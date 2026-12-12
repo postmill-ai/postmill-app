@@ -149,6 +149,11 @@ const makeService = () => {
   const storageService = {
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
     resolveAdapterForFolder: vi.fn(async () => ({ readFile })),
+    resolveAdapterForFolderWithConfigId: vi.fn(async () => ({
+      adapter: localAdapter,
+      configId: null,
+    })),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter: localAdapter, configId: null })),
   };
   const aiMediaService = {
     saveUrlToFile: vi.fn(async (_org: string, url: string) => {

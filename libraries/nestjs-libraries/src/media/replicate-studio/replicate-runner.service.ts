@@ -205,27 +205,39 @@ export class ReplicateRunnerService {
   private async _getFileRecord(
     fileId: string,
     orgId: string,
-  ): Promise<{ path: string; publicUrl: string; folderId: string | null } | null> {
+  ): Promise<{
+    path: string;
+    publicUrl: string;
+    folderId: string | null;
+    storageProviderId: string | null;
+  } | null> {
     const file = await this._fileService.getFileById(orgId, fileId);
     if (!file || file.organizationId !== orgId) {
       throw new ForbiddenException('File not found');
     }
 
     const publicUrl = await this._resolvePublicUrl(file, orgId);
-    return { path: file.path, publicUrl, folderId: file.folderId };
+    return {
+      path: file.path,
+      publicUrl,
+      folderId: file.folderId,
+      storageProviderId: file.storageProviderId ?? null,
+    };
   }
 
   private async _resolvePublicUrl(
-    file: { path: string; folderId: string | null },
+    file: {
+      path: string;
+      folderId: string | null;
+      storageProviderId?: string | null;
+    },
     orgId: string,
   ): Promise<string> {
     if (file.path.startsWith('https://')) {
       return file.path;
     }
 
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
 
     return adapter.getFileUrl(file.path);
   }
@@ -233,7 +245,7 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<string> {
+  ): Promise<{ path: string; folderId: string | null; storageProviderId: string | null }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -241,7 +253,11 @@ export class ReplicateRunnerService {
     if (!record) {
       throw new Error(`File not found: ${fileId}`);
     }
-    return record.path;
+    return {
+      path: record.path,
+      folderId: record.folderId,
+      storageProviderId: record.storageProviderId,
+    };
   }
 
   // riffusion's CLIP text encoder hard-caps prompts at 77 tokens (prod failure:

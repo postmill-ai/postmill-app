@@ -131,7 +131,7 @@ export class FilesController {
   ) {
     const folderId = body.folderId;
     try {
-      const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id);
+      const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
       await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
       const originalName = file?.originalname || '';
       const uploadedFile = await adapter.uploadFile(file).catch((err) => {
@@ -198,7 +198,7 @@ export class FilesController {
   ) {
     const folderId = body.folderId;
     const preventSave = body.preventSave ?? false;
-    const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id);
+    const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
     await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
     const originalName = file.originalname;
     const getFile = await adapter.uploadFile(file).catch((err) => {

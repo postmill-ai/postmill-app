@@ -120,6 +120,9 @@ function makeService() {
   const storageService = {
     getAdapter: vi.fn().mockResolvedValue(storageAdapter),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
+    normalizeStorageProviderId: vi
+      .fn()
+      .mockImplementation((_orgId: string, id: string | null) => Promise.resolve(id ?? null)),
   };
 
   const mediaRepository = {
@@ -1456,5 +1459,33 @@ describe('MediaJobLifecycleService — storage provenance (KAN-1171)', () => {
       expect.objectContaining({ folderId: 'client-folder', storageProviderId: 'r2-1' })
     );
     expect(ctx.orgSettings.getStandardFolderId).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a LOCAL config binding to platform provenance and keeps platform folders', async () => {
+    const ctx = makeService();
+    completedJob(ctx);
+    ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+      credentials: { apiKey: 'luma-key' },
+      storageProviderId: 'local-1',
+      storageRootFolderId: null,
+      version: 'v1',
+    });
+    ctx.storageService.normalizeStorageProviderId.mockResolvedValue(null);
+    ctx.mediaRepository.resolveFolderOnStorage.mockResolvedValue('platform-folder');
+
+    expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+    expect(ctx.mediaRepository.resolveFolderOnStorage).toHaveBeenCalledWith(
+      'org-1',
+      undefined,
+      null
+    );
+    expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({
+        folderId: 'platform-folder',
+        storageProviderId: null,
+      })
+    );
   });
 });

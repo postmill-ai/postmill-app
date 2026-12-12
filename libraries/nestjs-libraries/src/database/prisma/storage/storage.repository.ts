@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
 @Injectable()
 export class StorageRepository {
@@ -115,10 +116,21 @@ export class StorageRepository {
     orgId: string,
     source: { id: string; type: StorageProviderType }
   ): Prisma.FileWhereInput {
+    // A LOCAL source is the platform base when the deployment stores the
+    // platform on local disk; new rows normalize to null, and `source.id` covers
+    // rows written before that normalization. With an S3 platform base, LOCAL is
+    // a distinct backend, so only its own id belongs to it.
+    const storageProviderId =
+      source.type === StorageProviderType.LOCAL
+        ? getPlatformStorageConfig().provider === 's3'
+          ? source.id
+          : { in: [null, source.id] }
+        : source.id;
+
     return {
       organizationId: orgId,
       deletedAt: null,
-      storageProviderId: source.type === StorageProviderType.LOCAL ? null : source.id,
+      storageProviderId,
     };
   }
 

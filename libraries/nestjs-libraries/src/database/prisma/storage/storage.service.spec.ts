@@ -1166,4 +1166,47 @@ describe('StorageService — file storage provenance (KAN-1171)', () => {
     });
     expect(repo.delete).not.toHaveBeenCalled();
   });
+
+  it('refuses writes into a non-empty mount root after unmount, but keeps reads working', async () => {
+    const unmounted = { ...cloud, mounted: false };
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(unmounted),
+      findFolderWithProvider: vi.fn().mockResolvedValue({
+        id: 'root-1',
+        organizationId: 'org-1',
+        parentId: null,
+        storageProviderId: 'r2-1',
+      }),
+      // Non-empty root: the repository keeps it attached.
+      removeEmptyMountFolders: vi.fn().mockResolvedValue(undefined),
+      update: vi.fn().mockResolvedValue(unmounted),
+    });
+    const service = makeStorageService(repo);
+
+    await service.unmount('r2-1', 'org-1');
+
+    await expect(
+      service.resolveAdapterForFolderWithConfigId('root-1', 'org-1', { forWrite: true })
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.resolveStorageConfigIdForFolder('root-1', 'org-1', { forWrite: true })
+    ).rejects.toMatchObject({ status: 400 });
+    // Reads and moves out still resolve the real backend.
+    await expect(
+      service.resolveStorageConfigIdForFolder('root-1', 'org-1')
+    ).resolves.toBe('r2-1');
+  });
+
+  it('normalizes a LOCAL config to platform provenance when the base is local', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : id === 'r2-1' ? cloud : undefined)
+      ),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(service.normalizeStorageProviderId('org-1', 'local-1')).resolves.toBeNull();
+    await expect(service.normalizeStorageProviderId('org-1', 'r2-1')).resolves.toBe('r2-1');
+    await expect(service.normalizeStorageProviderId('org-1', null)).resolves.toBeNull();
+  });
 });

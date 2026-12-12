@@ -72,6 +72,8 @@ function makeService(fileRepo: FileRepository) {
       configId: null,
     }),
     resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    resolveFolderBinding: vi.fn().mockResolvedValue({ configId: null, mounted: true }),
+    normalizeStorageProviderId: vi.fn().mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
   };
@@ -621,7 +623,7 @@ describe('FileService — design metadata backfill', () => {
     };
     readFile.mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image')));
     const storage = {
-      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
     };
     return {
       service: new FileService(repository as any, storage as any),
@@ -646,7 +648,10 @@ describe('FileService — design metadata backfill', () => {
       skipped: 0,
       failed: 0,
     });
-    expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+    expect(storage.resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({ folderId: 'folder-1' }),
+      'org-1'
+    );
     expect(repository.updateFileMetadata).toHaveBeenCalledWith('org-1', 'file-1', {
       source: 'design-export',
       kind: 'design',
@@ -696,7 +701,7 @@ describe('FileService — design metadata backfill', () => {
       skipped: 1,
       failed: 0,
     });
-    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFile).not.toHaveBeenCalled();
     expect(repository.updateFileMetadata).not.toHaveBeenCalled();
   });
 
@@ -712,8 +717,11 @@ describe('FileService — design metadata backfill', () => {
       updateFileMetadata: vi.fn().mockResolvedValue({ count: 1 }),
     };
     const storage = {
-      resolveAdapterForFolder: vi.fn().mockResolvedValue({
-        readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+        },
+        configId: null,
       }),
     };
     const service = new FileService(repository as any, storage as any);
@@ -749,13 +757,19 @@ describe('FileService — media reclassification', () => {
 });
 
 describe('FileService — generated media storage provenance (KAN-1171)', () => {
-  function makeProvenanceService(folderProviderId: string | null) {
+  function makeProvenanceService(folderProviderId: string | null, mounted = true) {
     const { fileRepo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'file-1', path: 'p' });
     model.fileFolder.findFirst.mockResolvedValue({ id: 'folder-1' });
     const storageService = {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      resolveFolderBinding: vi
+        .fn()
+        .mockResolvedValue({ configId: folderProviderId, mounted }),
       resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(folderProviderId),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
     };
     return { service: new FileService(fileRepo, storageService as any), model };
   }
@@ -805,6 +819,16 @@ describe('FileService — generated media storage provenance (KAN-1171)', () => 
 
   it('does not attach a platform folder to a BYO write', async () => {
     const { service, model } = makeProvenanceService(null);
+
+    await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
+
+    const created = model.file.create.mock.calls[0][0].data;
+    expect(created).not.toHaveProperty('folder');
+    expect(created.storageProvider).toEqual({ connect: { id: 'r2-1' } });
+  });
+
+  it('drops a folder whose provider was unmounted', async () => {
+    const { service, model } = makeProvenanceService('r2-1', false);
 
     await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
 

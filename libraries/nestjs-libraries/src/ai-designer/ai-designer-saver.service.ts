@@ -256,7 +256,8 @@ export class AiDesignerSaverService {
     const { adapter, configId } =
       await this._storageService.resolveAdapterForFolderWithConfigId(
         options.saveFolderId ?? null,
-        orgId
+        orgId,
+        { forWrite: true }
       );
     const register = options.registerPreviews !== false;
 

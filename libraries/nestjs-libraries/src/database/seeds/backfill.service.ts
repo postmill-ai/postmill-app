@@ -8,6 +8,8 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
@@ -77,6 +79,14 @@ export class BackfillService {
     await this._runStep(
       'file size zero rows',
       (tx) => this.backfillFileSize(tx),
+      true,
+    );
+    // KAN-1171: repair the folder-derived provenance migration for generated
+    // media that was moved (or attached to a folder on another backend) after
+    // it was written. The stored path is authoritative; metadata is not.
+    await this._runStep(
+      'file storage provenance',
+      (tx) => this.backfillFileStorageProvenance(tx),
       true,
     );
     await this._runStep(
@@ -546,6 +556,66 @@ export class BackfillService {
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
+    }
+  }
+
+  /**
+   * KAN-1171: resolve legacy `File.storageProviderId` from the file's stored path
+   * (rewritten by every move) against each storage config's public URL / bucket
+   * plus the platform prefixes. This corrects rows the SQL migration got wrong
+   * because `metadata.storageProviderId` is not maintained on move:
+   * - generated on platform, then moved into a BYO folder → path is the BYO URL;
+   * - generated into BYO, then moved to the Files root → path is the platform URL.
+   * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
+   * are written.
+   */
+  private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
+    const configs = await tx.storageProviderConfig.findMany({
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        publicUrl: true,
+        bucket: true,
+        region: true,
+      },
+    });
+    const resolve = createStorageProvenanceResolver(
+      configs,
+      getPlatformStorageConfig(),
+      process.env.FRONTEND_URL || '',
+    );
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: {
+          deletedAt: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        await tx.file.update({
+          where: { id: row.id },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
     }
   }
 }

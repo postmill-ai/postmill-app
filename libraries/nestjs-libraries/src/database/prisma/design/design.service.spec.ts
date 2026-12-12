@@ -83,6 +83,7 @@ describe('DesignService', () => {
   let storageService: {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     resolveAdapterForFolder: ReturnType<typeof vi.fn>;
+    resolveAdapterForFile: ReturnType<typeof vi.fn>;
   };
   let brandsService: {
     getCustomFonts: ReturnType<typeof vi.fn>;
@@ -150,6 +151,7 @@ describe('DesignService', () => {
     storageService = {
       getLocalAdapterForOrg: vi.fn(),
       resolveAdapterForFolder: vi.fn(),
+      resolveAdapterForFile: vi.fn(),
     };
     brandsService = {
       getCustomFonts: vi.fn().mockResolvedValue([]),
@@ -1802,7 +1804,7 @@ describe('DesignService', () => {
 
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toBeInstanceOf(NotFoundException);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('rejects non-pdesign and over-1GB files', async () => {
@@ -1818,13 +1820,13 @@ describe('DesignService', () => {
       });
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toThrow(/max 1 GB/);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('reads through the folder adapter and creates a new design from the snapshot', async () => {
       const bytes = snapshot();
       const readFile = vi.fn().mockResolvedValue(bytes);
-      storageService.resolveAdapterForFolder.mockResolvedValue({ readFile });
+      storageService.resolveAdapterForFile.mockResolvedValue({ adapter: { readFile }, configId: null });
       fileService.getFileById.mockResolvedValue({
         id: 'file-1',
         name: 'generated-storage-name',
@@ -1837,7 +1839,10 @@ describe('DesignService', () => {
 
       const created = await service.importLibraryDesign('org-1', 'user-1', 'file-1');
 
-      expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+      expect(storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+        expect.objectContaining({ folderId: 'folder-1' }),
+        'org-1'
+      );
       expect(readFile).toHaveBeenCalledWith('org/file.zip');
       expect(created.id).toBe('new-design');
       expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({

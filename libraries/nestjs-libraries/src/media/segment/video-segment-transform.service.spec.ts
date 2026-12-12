@@ -65,6 +65,7 @@ function makeService() {
   };
   const storage = {
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
   };
   const fileService = {
@@ -204,7 +205,7 @@ describe('VideoSegmentTransformService', () => {
     const { service, mocks } = makeService();
     const adapter = { readFile: vi.fn().mockResolvedValue(Buffer.from('stored-video')) };
     mocks.fileService.getFileByPath.mockResolvedValue({ path: '/uploads/v.mp4', folderId: null });
-    mocks.storage.getLocalAdapterForOrg.mockResolvedValue(adapter);
+    mocks.storage.resolveAdapterForFile.mockResolvedValue({ adapter, configId: null });
 
     await service.transformSegment('org-1', {
       videoUrl: 'https://app.postmill.ai/uploads/v.mp4',

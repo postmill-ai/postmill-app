@@ -442,7 +442,7 @@ export class OrgPortabilityService {
           declaredSize: BigInt(file.fileSize),
           mime: String(metadata.mime || metadata.mimeType || file.type || 'application/octet-stream'),
           kind: 'file',
-          adapter: await this._storageService.resolveAdapterForFolder(file.folderId, job.organizationId),
+          adapter: (await this._storageService.resolveAdapterForFile(file, job.organizationId)).adapter,
         });
       }
       const fontAdapter = await this._storageService.getLocalAdapterForOrg(job.organizationId, true);

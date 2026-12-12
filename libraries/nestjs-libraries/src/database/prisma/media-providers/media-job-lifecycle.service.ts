@@ -885,8 +885,12 @@ export class MediaJobLifecycleService {
     // backend the bytes were just written to. Attaching a platform write to a
     // BYO-mounted folder (or vice versa) records a file under an adapter that
     // cannot read or delete it, so a mismatched folder falls through to the
-    // org's standard folder below.
-    const storageProviderId = config?.storageProviderId || null;
+    // org's standard folder below. A LOCAL config that *is* the local platform
+    // base normalizes to null provenance, matching platform folders.
+    const storageProviderId = await this._storageService.normalizeStorageProviderId(
+      params.organizationId,
+      config?.storageProviderId || null,
+    );
     const ownedFolderId = await this._fileService.resolveFolderOnStorage(
       params.organizationId,
       params.folderId,

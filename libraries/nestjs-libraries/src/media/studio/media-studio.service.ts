@@ -334,9 +334,7 @@ export class MediaStudioService {
       throw new ForbiddenException('File not found');
     }
     if (file.path.startsWith('https://')) return file.path;
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
     return adapter.getFileUrl(file.path);
   }
 

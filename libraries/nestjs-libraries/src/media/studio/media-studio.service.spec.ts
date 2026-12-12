@@ -48,6 +48,7 @@ function makeService() {
 
   const storage = {
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
   };
 
