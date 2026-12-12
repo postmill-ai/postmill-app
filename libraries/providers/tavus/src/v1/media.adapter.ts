@@ -55,6 +55,31 @@ export class TavusAdapter implements MediaProviderAdapter {
   }
 
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
+    // Tavus generates replica/avatar videos from a trained replica, not from an arbitrary
+    // source image. Reject a source-driven request before the paid submit instead of
+    // silently dropping the image (KAN-1460). Avatar generation keeps its replica contract
+    // through `generateAvatar` below.
+    if (typeof options?.sourceUrl === 'string' && options.sourceUrl.trim()) {
+      throw new Error(
+        'Tavus does not support image-to-video; choose an image-capable provider (D-ID or Hedra) or use Tavus avatar generation.',
+      );
+    }
+    return this._generateReplica(prompt, options);
+  }
+
+  async generateAudio(_prompt: string, _options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
+    throw new Error('Tavus does not support standalone audio generation');
+  }
+
+  generateAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
+    // Avatar videos are replica-driven: a caller-supplied source image is not a Tavus input.
+    return this._generateReplica(prompt, options);
+  }
+
+  private async _generateReplica(
+    prompt: string,
+    options?: MediaGenerateOptions,
+  ): Promise<MediaJobSubmission> {
     // The studio supplies the replica id as a descriptor field in `options.input`; legacy
     // callers pass it via top-level options/credentials.
     const input = (options?.input || {}) as Record<string, MediaInputValue>;
@@ -78,14 +103,6 @@ export class TavusAdapter implements MediaProviderAdapter {
     const data = (await res.json()) as TavusVideoResponse;
     if (!data.video_id) throw new Error('Tavus returned no video id');
     return { jobId: data.video_id };
-  }
-
-  async generateAudio(_prompt: string, _options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
-    throw new Error('Tavus does not support standalone audio generation');
-  }
-
-  generateAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
-    return this.generateVideo(prompt, options);
   }
 
   async pollJob(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
