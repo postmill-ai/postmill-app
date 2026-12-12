@@ -410,6 +410,234 @@ describe('AIModelProvider', () => {
     });
   });
 
+  describe('deferred fallback and failure accounting', () => {
+    function wireDeferredFallback(primaryModel: any, fallbackModel: any) {
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(primaryModel),
+        createLangchainModel: vi.fn().mockReturnValue(primaryModel),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(fallbackModel),
+        createLangchainModel: vi.fn().mockReturnValue(fallbackModel),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o-mini' }
+          : null,
+      );
+      return { primaryAdapter, fallbackAdapter };
+    }
+
+    it('does not record model construction as a provider success', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const success = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.languageModel('utility', 'org-123');
+      await provider.langchainModel('utility', 'org-123');
+      expect(success).not.toHaveBeenCalled();
+
+      const model = await provider.languageModel('utility', 'org-123');
+      await (model as any).doGenerate({ prompt: [] });
+      expect(success).toHaveBeenCalledWith('openai');
+    });
+
+    it('opens the breaker after repeated deferred doGenerate failures', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const model: any = await provider.languageModel('utility', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(new Error('primary down'));
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('primary down');
+      }
+
+      expect(breaker.getState('openai')).toBe('open');
+    });
+
+    it('falls back for deferred LanguageModel doGenerate failures', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const result = await model.doGenerate({ prompt: [] });
+
+      expect(result.content[0].text).toBe('Fallback response');
+      expect(primaryModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackAdapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-openai-own' },
+        'gpt-4o-mini',
+        expect.any(Object),
+      );
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LanguageModel doStream failures', async () => {
+      const primaryModel = {
+        doStream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        doStream: vi.fn().mockResolvedValue({
+          stream: new ReadableStream({ start(controller) { controller.close(); } }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const response = await model.doStream({ prompt: [] });
+
+      expect(response.stream).toBeInstanceOf(ReadableStream);
+      expect(primaryModel.doStream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doStream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain invoke failures', async () => {
+      const primaryModel = {
+        invoke: vi.fn().mockRejectedValue(new Error('primary invoke down')),
+      };
+      const fallbackModel = {
+        invoke: vi.fn().mockResolvedValue({
+          content: 'Fallback response',
+          usage_metadata: { input_tokens: 4, output_tokens: 6 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const result: any = await model.invoke([{ role: 'user', content: 'hi' }]);
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.invoke).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.invoke).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain stream failures', async () => {
+      const primaryModel = {
+        stream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        stream: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            yield { content: 'Fallback ' };
+            yield { content: 'response' };
+          },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const stream: any = await model.stream([{ role: 'user', content: 'hi' }]);
+      const chunks: any[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe('Fallback response');
+      expect(primaryModel.stream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.stream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for Runnables returned by bindTools (AgentGraphService path)', async () => {
+      const primaryModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('bound primary down')),
+        }),
+      };
+      const fallbackModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({
+            content: 'Fallback response',
+            usage_metadata: { input_tokens: 1, output_tokens: 1 },
+          }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const bound: any = model.bindTools([]);
+      const result: any = await bound.invoke('hello');
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.bindTools).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.bindTools).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back for Runnables returned by withStructuredOutput', async () => {
+      const primaryModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('structured primary down')),
+        }),
+      };
+      const fallbackModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({ category: 'technology' }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const structured: any = model.withStructuredOutput({ name: 'category' });
+      const result = await structured.invoke('classify this');
+
+      expect(result).toEqual({ category: 'technology' });
+      expect(primaryModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not call an unconfigured deferred fallback, even with OPENAI_API_KEY in the environment', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = { doGenerate: vi.fn() };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+      mockGetByIdentifier.mockResolvedValue(null);
+
+      const prev = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-deployment-env';
+      try {
+        const model: any = await provider.languageModel('utility', 'org-123');
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('primary down');
+      } finally {
+        if (prev === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prev;
+      }
+
+      expect(fallbackAdapter.createLanguageModel).not.toHaveBeenCalled();
+    });
+  });
+
   describe('languageModel stream usage recording', () => {
     const partsStream = (parts: any[]) =>
       new ReadableStream({

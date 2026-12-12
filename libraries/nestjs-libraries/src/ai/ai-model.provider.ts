@@ -361,99 +361,147 @@ export class AIModelProvider {
     return { isActiveProvider: false, config: own };
   }
 
+  private _isGovernanceError(err: unknown): boolean {
+    return err instanceof BudgetExceeded || err instanceof GuardrailViolation;
+  }
+
+  private _circuitOpenError(config: ResolvedConfig): ProviderUpstreamError {
+    // The breaker opened because the provider kept failing — still the
+    // provider's problem (retryable), never a Postmill 500.
+    return new ProviderUpstreamError(
+      {
+        domain: 'ai',
+        providerId: config.providerId,
+        providerName: config.adapter?.name || config.providerId,
+        ...(config.version ? { version: config.version } : {}),
+      },
+      'unavailable',
+      'paused after repeated failures (circuit breaker open) — retry in a moment',
+    );
+  }
+
+  /**
+   * Build the configured fallback provider for an operation that already
+   * resolved its primary config. Returning null means there is no usable
+   * fallback (unset, same provider, unregistered, missing org credentials, or
+   * breaker open), so callers should surface the primary failure unchanged.
+   *
+   * Credentials must come from the fallback provider's OWN org config: the
+   * active provider's key would 401, and `{}` would let an SDK read a
+   * deployment env key (KAN-1230). Fail closed instead.
+   */
+  private async _fallbackConfigFor(
+    config: ResolvedConfig,
+    scope: AIScope,
+    orgId?: string,
+  ): Promise<ResolvedConfig | null> {
+    const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
+    const fallbackProvider = globalSettings?.fallbackProvider;
+    if (!fallbackProvider || fallbackProvider === config.providerId) return null;
+
+    const fallbackRef = this._parseProviderRef(fallbackProvider);
+    const { config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
+    const fallbackCreds = fallbackOrgConfig?.credentials || {};
+    const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
+      version: fallbackRef.version,
+      credentials: fallbackCreds,
+      orgId,
+    });
+    if (!fallbackAdapter) return null;
+
+    const fallbackConfig: ResolvedConfig = {
+      adapter: fallbackAdapter,
+      modelId: fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel,
+      creds: fallbackCreds,
+      providerId: fallbackProvider,
+      version: fallbackRef.version,
+      defaultSurface: SURFACE_DEFAULTS[scope],
+      settings: globalSettings,
+    };
+
+    if (!this._hasRequiredCredentials(fallbackConfig)) {
+      this._logger.warn(
+        `Skipping AI fallback provider "${fallbackProvider}" for scope "${scope}": ` +
+        `the organization has not configured its required credentials.`,
+      );
+      return null;
+    }
+    if (!this._circuitBreaker.canAttempt(fallbackProvider)) return null;
+    return fallbackConfig;
+  }
+
+  private _combineFallbackError(
+    scope: AIScope,
+    primaryErr: unknown,
+    fallbackErr: unknown,
+  ): Error {
+    const combined =
+      `AI provider call failed for scope "${scope}" ` +
+      `(primary: ${(primaryErr as Error).message}; ` +
+      `fallback: ${(fallbackErr as Error).message})`;
+    // Keep the primary's classification so the response is still the
+    // provider's failure (502 + kind), with both attempts in the text.
+    if (primaryErr instanceof ProviderUpstreamError) {
+      return ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
+    }
+    return new Error(combined);
+  }
+
   private async _withFallback<T>(
     fn: (config: ResolvedConfig) => Promise<T>,
     scope: AIScope,
     orgId?: string,
     options?: ReasoningOptions,
+    deferSuccessAccounting = false,
   ): Promise<T> {
     let attemptedFallbackProvider: string | null = null;
     try {
       const config = await this._resolveWithRetry(scope, orgId, options);
 
-      const isGovernanceError = (e: unknown) =>
-        e instanceof BudgetExceeded || e instanceof GuardrailViolation;
-
       let primaryErr: unknown;
       if (this._circuitBreaker.canAttempt(config.providerId)) {
         try {
           const result = await fn(config);
-          this._circuitBreaker.recordSuccess(config.providerId);
+          // Model construction is not a provider request. Deferred callers
+          // record success only when doGenerate/doStream/invoke/stream succeeds.
+          if (!deferSuccessAccounting) {
+            this._circuitBreaker.recordSuccess(config.providerId);
+          }
           return result;
         } catch (err) {
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
-          if (!isGovernanceError(err)) {
+          if (!this._isGovernanceError(err)) {
             this._circuitBreaker.recordFailure(config.providerId);
           }
         }
       } else {
-        // The breaker opened because the provider kept failing — still the
-        // provider's problem (retryable), never a Postmill 500.
-        primaryErr = new ProviderUpstreamError(
-          {
-            domain: 'ai',
-            providerId: config.providerId,
-            providerName: config.adapter?.name || config.providerId,
-            ...(config.version ? { version: config.version } : {}),
-          },
-          'unavailable',
-          'paused after repeated failures (circuit breaker open) — retry in a moment',
-        );
+        primaryErr = this._circuitOpenError(config);
       }
 
-      const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
-      if (globalSettings?.fallbackProvider && globalSettings.fallbackProvider !== config.providerId) {
-        const fallbackRef = this._parseProviderRef(globalSettings.fallbackProvider);
-        const { config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
-        const fallbackCreds = fallbackOrgConfig?.credentials || {};
-        const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
-          version: fallbackRef.version,
-          credentials: fallbackCreds,
-          orgId,
-        });
-        if (fallbackAdapter) {
-          if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
+      const fallbackConfig = await this._fallbackConfigFor(config, scope, orgId);
+      if (fallbackConfig) {
+        attemptedFallbackProvider = fallbackConfig.providerId;
+        try {
+          const result = await fn(fallbackConfig);
+          if (!deferSuccessAccounting) {
+            this._circuitBreaker.recordSuccess(fallbackConfig.providerId);
+          }
+          return result;
+        } catch (fallbackErrRaw) {
+          const fallbackErr = toProviderError(
+            fallbackErrRaw,
+            fallbackConfig.providerId,
+            fallbackConfig.adapter,
+            fallbackConfig.version,
+          );
+          if (!this._isGovernanceError(fallbackErrRaw)) {
+            this._circuitBreaker.recordFailure(fallbackConfig.providerId);
+          }
+          if (this._isGovernanceError(primaryErr)) {
             throw primaryErr;
           }
-          attemptedFallbackProvider = globalSettings.fallbackProvider;
-
-          const fallbackModel = fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
-          const fallbackConfig: ResolvedConfig = {
-            adapter: fallbackAdapter,
-            modelId: fallbackModel,
-            creds: fallbackCreds,
-            providerId: globalSettings.fallbackProvider,
-            defaultSurface: SURFACE_DEFAULTS[scope],
-          };
-          try {
-            const result = await fn(fallbackConfig);
-            this._circuitBreaker.recordSuccess(globalSettings.fallbackProvider);
-            return result;
-          } catch (fallbackErrRaw) {
-            const fallbackErr = toProviderError(
-              fallbackErrRaw,
-              globalSettings.fallbackProvider,
-              fallbackAdapter,
-              fallbackRef.version,
-            );
-            if (!isGovernanceError(fallbackErr)) {
-              this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
-            }
-            if (isGovernanceError(primaryErr)) {
-              throw primaryErr;
-            }
-            const combined =
-              `AI provider call failed for scope "${scope}" ` +
-              `(primary: ${(primaryErr as Error).message}; ` +
-              `fallback: ${(fallbackErr as Error).message})`;
-            // Keep the primary's classification so the response is still the
-            // provider's failure (502 + kind), with both attempts in the text.
-            if (primaryErr instanceof ProviderUpstreamError) {
-              throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
-            }
-            throw new Error(combined);
-          }
+          throw this._combineFallbackError(scope, primaryErr, fallbackErr);
         }
       }
       throw primaryErr;
@@ -463,6 +511,65 @@ export class AIModelProvider {
       }
       throw err;
     }
+  }
+
+  /**
+   * Run a deferred provider operation (LanguageModel doGenerate/doStream or
+   * LangChain invoke/stream) with the same primary → fallback → accounting
+   * contract as immediate generation. `execute` must perform its own budget
+   * check and build the model for the config it is handed.
+   */
+  private async _withDeferredFallback<T>(
+    primaryConfig: ResolvedConfig,
+    execute: (config: ResolvedConfig) => Promise<T>,
+    scope: AIScope,
+    orgId?: string,
+  ): Promise<T> {
+    let primaryErr: unknown;
+
+    if (this._circuitBreaker.canAttempt(primaryConfig.providerId)) {
+      try {
+        const result = await execute(primaryConfig);
+        this._circuitBreaker.recordSuccess(primaryConfig.providerId);
+        this._health.recordSuccess(primaryConfig.providerId);
+        return result;
+      } catch (err) {
+        primaryErr = toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
+        this._health.recordError(primaryConfig.providerId);
+        if (!this._isGovernanceError(err)) {
+          this._circuitBreaker.recordFailure(primaryConfig.providerId);
+        }
+      }
+    } else {
+      primaryErr = this._circuitOpenError(primaryConfig);
+    }
+
+    const fallbackConfig = await this._fallbackConfigFor(primaryConfig, scope, orgId);
+    if (fallbackConfig) {
+      try {
+        const result = await execute(fallbackConfig);
+        this._circuitBreaker.recordSuccess(fallbackConfig.providerId);
+        this._health.recordSuccess(fallbackConfig.providerId);
+        return result;
+      } catch (fallbackErrRaw) {
+        const fallbackErr = toProviderError(
+          fallbackErrRaw,
+          fallbackConfig.providerId,
+          fallbackConfig.adapter,
+          fallbackConfig.version,
+        );
+        this._health.recordError(fallbackConfig.providerId);
+        if (!this._isGovernanceError(fallbackErrRaw)) {
+          this._circuitBreaker.recordFailure(fallbackConfig.providerId);
+        }
+        if (this._isGovernanceError(primaryErr)) {
+          throw primaryErr;
+        }
+        throw this._combineFallbackError(scope, primaryErr, fallbackErr);
+      }
+    }
+
+    throw primaryErr;
   }
 
   // The scope image model: prefer the org's resolved `text-to-image` media
@@ -504,7 +611,7 @@ export class AIModelProvider {
             const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
               temperature: config.defaultSurface?.temperature,
             });
-            return this._wrapLanguageModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId, config.adapter?.name);
+            return this._wrapLanguageModelWithBudget(model, config, span, scope, orgId);
           },
           { 'ai.scope': scope },
         );
@@ -512,6 +619,7 @@ export class AIModelProvider {
       scope,
       orgId,
       options,
+      true,
     );
   }
 
@@ -545,7 +653,7 @@ export class AIModelProvider {
             const model = config.adapter.createLangchainModel(config.creds, config.modelId, {
               temperature: config.defaultSurface?.temperature,
             });
-            return this._wrapLangchainModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId);
+            return this._wrapLangchainModelWithBudget(model, config, span, scope, orgId);
           },
           { 'ai.scope': scope },
         );
@@ -553,6 +661,7 @@ export class AIModelProvider {
       scope,
       orgId,
       options,
+      true,
     );
   }
 
@@ -699,52 +808,47 @@ export class AIModelProvider {
 
   private _wrapLanguageModelWithBudget(
     raw: LanguageModel,
+    config: ResolvedConfig,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
-    providerName?: string,
   ): LanguageModel {
-    const generate = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const modelFor = (attempt: ResolvedConfig): LanguageModel => {
+      if (attempt === config) return raw;
+      return attempt.adapter.createLanguageModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      }) as LanguageModel;
+    };
+
+    const generateWith = async (attempt: ResolvedConfig, opts: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      let result: any;
-      try {
-        result = await (raw as any).doGenerate({
-          ...opts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
-        });
-      } catch (err) {
-        throw toProviderError(err, providerId, { name: providerName }, undefined);
-      }
+      const result: any = await (modelFor(attempt) as any).doGenerate({
+        ...opts,
+        prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+      });
       await this._recordUsage({
         usage: result?.usage,
         span,
         orgId,
-        providerId,
-        modelId,
+        providerId: attempt.providerId,
+        modelId: attempt.modelId,
         scope,
       });
       return result;
     };
 
-    const stream = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const streamWith = async (attempt: ResolvedConfig, opts: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      let response: any;
-      try {
-        response = await (raw as any).doStream({
-          ...opts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
-        });
-      } catch (err) {
-        throw toProviderError(err, providerId, { name: providerName }, undefined);
-      }
+      const response: any = await (modelFor(attempt) as any).doStream({
+        ...opts,
+        prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+      });
       // Record exactly once per stream, whichever way the consumer drains it:
       // Mastra calls `consumeStream()`; Vercel `streamText` (CopilotKit's
       // BuiltInAgent on /copilot/chat) reads `stream` directly and never calls
@@ -753,7 +857,14 @@ export class AIModelProvider {
       const recordOnce = async (usage: any) => {
         if (recorded) return;
         recorded = true;
-        await this._recordUsage({ usage, span, orgId, providerId, modelId, scope });
+        await this._recordUsage({
+          usage,
+          span,
+          orgId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
+          scope,
+        });
       };
       const originalConsume = response?.consumeStream?.bind(response);
       if (originalConsume) {
@@ -779,6 +890,11 @@ export class AIModelProvider {
       }
       return response;
     };
+
+    const generate = (opts: any) =>
+      this._withDeferredFallback(config, (attempt) => generateWith(attempt, opts), scope, orgId);
+    const stream = (opts: any) =>
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, opts), scope, orgId);
 
     return new Proxy(raw as object, {
       get(target, prop) {
@@ -876,56 +992,161 @@ export class AIModelProvider {
   }
 
 
-  private _wrapLangchainModelWithBudget(
-    raw: BaseChatModel,
+  private async _recordLangchainUsage(
+    result: any,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+  ): Promise<void> {
+    const usage = result?.usage_metadata;
+    if (!usage) return;
+    await this._recordUsage({
+      usage: {
+        inputTokens: usage.input_tokens,
+        outputTokens: usage.output_tokens,
+      },
+      span,
+      orgId,
+      providerId,
+      modelId,
+      scope,
+    });
+  }
+
+  private _wrapLangchainModelWithBudget(
+    raw: BaseChatModel,
+    config: ResolvedConfig,
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
   ): BaseChatModel {
-    const invoke = async (input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const modelFor = (attempt: ResolvedConfig): BaseChatModel => {
+      if (attempt === config) return raw;
+      return attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      });
+    };
+
+    const invokeWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const result = await (raw as any).invoke(input, options);
-      const usage = result?.usage_metadata;
-      if (usage) {
-        await this._recordUsage({
-          usage: {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-          },
-          span,
-          orgId,
-          providerId,
-          modelId,
-          scope,
-        });
-      }
+      const result = await (modelFor(attempt) as any).invoke(input, options);
+      await this._recordLangchainUsage(result, span, scope, orgId, attempt.providerId, attempt.modelId);
       return result;
     };
 
-    const stream = async (input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const streamWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const streamResult = await (raw as any).stream(input, options);
+      const streamResult = await (modelFor(attempt) as any).stream(input, options);
       if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
         return streamResult;
       }
-      return this._wrapLangchainStream(streamResult, span, scope, orgId, providerId, modelId);
+      return this._wrapLangchainStream(
+        streamResult, span, scope, orgId, attempt.providerId, attempt.modelId,
+      );
     };
 
+    const invoke = (input: any, options?: any) =>
+      this._withDeferredFallback(config, (attempt) => invokeWith(attempt, input, options), scope, orgId);
+    const stream = (input: any, options?: any) =>
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, input, options), scope, orgId);
+
     return new Proxy(raw as object, {
+      get: (target, prop) => {
+        if (prop === 'invoke') return invoke;
+        if (prop === 'stream') return stream;
+        // These return a NEW Runnable bound to the raw model (withConfig/
+        // bindTools clone the model), so the model-level proxy would otherwise
+        // be bypassed by the AgentGraphService path (`bindTools` →
+        // `withStructuredOutput` → `.invoke()`). Wrap the returned runnable so
+        // its deferred calls keep fallback and failure accounting.
+        if (
+          (prop === 'bindTools' || prop === 'withStructuredOutput' || prop === 'withConfig') &&
+          typeof (target as any)[prop] === 'function'
+        ) {
+          return (...args: any[]) =>
+            this._wrapLangchainRunnable(
+              (target as any)[prop](...args),
+              config,
+              prop,
+              args,
+              span,
+              scope,
+              orgId,
+            );
+        }
+        return (target as any)[prop];
+      },
+    }) as BaseChatModel;
+  }
+
+  private _wrapLangchainRunnable(
+    runnable: any,
+    config: ResolvedConfig,
+    boundMethod: 'bindTools' | 'withStructuredOutput' | 'withConfig',
+    boundArgs: any[],
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
+  ): any {
+    const runnableFor = (attempt: ResolvedConfig): any => {
+      if (attempt === config) return runnable;
+      const model = attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      });
+      return (model as any)[boundMethod](...boundArgs);
+    };
+
+    const invoke = (input: any, options?: any) =>
+      this._withDeferredFallback(
+        config,
+        async (attempt) => {
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          if (!budgetCheck.allowed) {
+            throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+          }
+          const result = await runnableFor(attempt).invoke(input, options);
+          await this._recordLangchainUsage(result, span, scope, orgId, attempt.providerId, attempt.modelId);
+          return result;
+        },
+        scope,
+        orgId,
+      );
+
+    const stream = (input: any, options?: any) =>
+      this._withDeferredFallback(
+        config,
+        async (attempt) => {
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          if (!budgetCheck.allowed) {
+            throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+          }
+          const streamResult = await runnableFor(attempt).stream(input, options);
+          if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+            return streamResult;
+          }
+          return this._wrapLangchainStream(
+            streamResult, span, scope, orgId, attempt.providerId, attempt.modelId,
+          );
+        },
+        scope,
+        orgId,
+      );
+
+    return new Proxy(runnable as object, {
       get(target, prop) {
         if (prop === 'invoke') return invoke;
         if (prop === 'stream') return stream;
         return (target as any)[prop];
       },
-    }) as BaseChatModel;
+    });
   }
 
   private _wrapLangchainStream(
@@ -1640,10 +1861,11 @@ export class AIModelProvider {
     orgId?: string,
   ): LanguageModel {
     // NOTE: `raw` always comes from `languageModel()`, which already wrapped it in
-    // `_wrapLanguageModelWithBudget` — usage is recorded there exactly once with the
-    // same provider/model/scope. This wrapper must NOT record again (that would
-    // double-charge the budget ledger); it only adds budget gating, guardrails,
-    // health, and telemetry.
+    // `_wrapLanguageModelWithBudget` — usage and success/failure accounting are
+    // recorded there exactly once with the provider that actually served the
+    // request (including a fallback). This wrapper must NOT record again: doing
+    // so would double-charge the budget ledger and mark the primary provider
+    // healthy after a fallback succeeded. It only adds guardrails and telemetry.
     const guardAndGenerate = async (opts: any) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
       if (!budgetCheck.allowed) {
@@ -1660,9 +1882,7 @@ export class AIModelProvider {
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
           const result = await (raw as any).doGenerate({ ...opts, prompt: guardedPrompt });
-          const guardedResult = await this._applyOutputGuardrails(result, orgId);
-          this._health.recordSuccess(config.providerId);
-          return guardedResult;
+          return this._applyOutputGuardrails(result, orgId);
         },
         { 'ai.scope': scope },
       );
@@ -1683,16 +1903,7 @@ export class AIModelProvider {
           span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
-          const response = await (raw as any).doStream({ ...opts, prompt: guardedPrompt });
-          const originalConsume = response?.consumeStream?.bind(response);
-          if (originalConsume) {
-            response.consumeStream = async () => {
-              const consumed = await originalConsume();
-              this._health.recordSuccess(config.providerId);
-              return consumed;
-            };
-          }
-          return response;
+          return (raw as any).doStream({ ...opts, prompt: guardedPrompt });
         },
         { 'ai.scope': scope },
       );
