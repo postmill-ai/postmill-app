@@ -69,8 +69,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      silently shipped. `DesignService.importDesign` applies the same resolution to a
      raw `.json` doc before persisting it, so an imported clip is renderable in the
      editor and previews too (an unresolvable v1 cross-org reference stays verbatim
-     rather than failing the import). Hidden/audio tracks and sticker clips with
-     frames are left untouched.
+     rather than failing the import). A resolved clip also inherits its `mediaType`
+     hint from the File row's type (`video*`/`image*`) when it has none, so a
+     generated video at an extensionless URL is drawn as video instead of an image.
+     Hidden/audio tracks and sticker clips with frames are left untouched.
    - Validates the composition: **180 s duration cap** (`MAX_DURATION_MS`, lockstep with
      `MAX_VIDEO_DURATION_MS` in `media/designer-doc/designer-doc.limits.ts` and the
      frontend store clamp — enforced by `designer-doc.drift.spec.ts`),

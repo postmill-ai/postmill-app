@@ -38,7 +38,24 @@ export interface ResolvedCompositionFileSources {
   unresolved: UnresolvedCompositionFileSource[];
 }
 
-type FilePathResolver = (fileId: string) => Promise<string | null | undefined>;
+/** A File row's renderable source: `path` plus its stored media `type`. */
+export interface CompositionFileSource {
+  path: string;
+  /** `File.type`: either a bare category (`video`) or a full MIME type. */
+  type?: string | null;
+}
+
+type FileSourceResolver = (
+  fileId: string
+) => Promise<CompositionFileSource | null | undefined>;
+
+/** Map `File.type` to the clip's `mediaType` hint, or none for other media. */
+function mediaTypeHint(type: string | null | undefined): 'video' | 'image' | undefined {
+  const normalized = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  if (normalized.startsWith('video')) return 'video';
+  if (normalized.startsWith('image')) return 'image';
+  return undefined;
+}
 
 /** A media clip needs resolution when it is drawable but carries no `src`. */
 function needsFileSource(trackType: string, clip: any): clip is { fileId: string; id?: string } {
@@ -53,7 +70,7 @@ function needsFileSource(trackType: string, clip: any): clip is { fileId: string
 
 export async function resolveCompositionFileSources(
   composition: any,
-  resolveFilePath: FilePathResolver
+  resolveFile: FileSourceResolver
 ): Promise<ResolvedCompositionFileSources> {
   if (!composition || typeof composition !== 'object') {
     return { composition, resolved: 0, unresolved: [] };
@@ -63,9 +80,10 @@ export async function resolveCompositionFileSources(
   let resolved = 0;
   let changed = false;
 
-  const lookup = async (fileId: string): Promise<string | null> => {
-    const path = await resolveFilePath(fileId);
-    return typeof path === 'string' && path.length > 0 ? path : null;
+  const lookup = async (fileId: string): Promise<CompositionFileSource | null> => {
+    const file = await resolveFile(fileId);
+    if (!file || typeof file.path !== 'string' || file.path.length === 0) return null;
+    return file;
   };
 
   let background = composition.bg;
@@ -76,9 +94,9 @@ export async function resolveCompositionFileSources(
     typeof background.fileId === 'string' &&
     background.fileId.length > 0
   ) {
-    const src = await lookup(background.fileId);
-    if (src) {
-      background = { ...background, src };
+    const file = await lookup(background.fileId);
+    if (file) {
+      background = { ...background, src: file.path };
       changed = true;
       resolved++;
     } else {
@@ -96,12 +114,19 @@ export async function resolveCompositionFileSources(
       const clips = await Promise.all(
         track.clips.map(async (clip: any) => {
           if (!needsFileSource(track.type, clip)) return clip;
-          const src = await lookup(clip.fileId);
-          if (src) {
+          const file = await lookup(clip.fileId);
+          if (file) {
             trackChanged = true;
             changed = true;
             resolved++;
-            return { ...clip, src };
+            // The resolved `src` may be extensionless (generated videos), so
+            // carry the File row's media category as the renderer's hint.
+            const mediaType = clip.mediaType ?? mediaTypeHint(file.type);
+            return {
+              ...clip,
+              src: file.path,
+              ...(mediaType ? { mediaType } : {}),
+            };
           }
           unresolved.push({ fileId: clip.fileId, clipId: clip.id, trackId: track.id });
           return clip;

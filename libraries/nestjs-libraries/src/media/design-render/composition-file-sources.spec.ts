@@ -23,7 +23,7 @@ const clip = (overrides: Record<string, any> = {}) => ({
 
 describe('resolveCompositionFileSources', () => {
   it('resolves a fileId-only clip to the File row path and keeps the fileId', async () => {
-    const resolver = vi.fn().mockResolvedValue('/uploads/org/clip.png');
+    const resolver = vi.fn().mockResolvedValue({ path: '/uploads/org/clip.png', type: 'image/png' });
     const composition = video([clip({ fileId: 'file-1' })]);
 
     const result = await resolveCompositionFileSources(composition, resolver);
@@ -38,6 +38,53 @@ describe('resolveCompositionFileSources', () => {
     });
     // The caller's document is never mutated.
     expect(composition.tracks[0].clips[0]).not.toHaveProperty('src');
+  });
+
+  it('hints mediaType from the File row when the resolved source has no extension', async () => {
+    const composition = {
+      ...video([]),
+      tracks: [{ id: 'track-video', type: 'video', clips: [clip({ fileId: 'file-1' })] }],
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: '/uploads/org/2026/abc123',
+      type: 'video/mp4',
+    }));
+
+    expect(result.composition.tracks[0].clips[0]).toMatchObject({
+      fileId: 'file-1',
+      src: '/uploads/org/2026/abc123',
+      mediaType: 'video',
+    });
+  });
+
+  it('keeps an explicit clip mediaType over the File row type', async () => {
+    const composition = video([clip({ fileId: 'file-1', mediaType: 'image' })]);
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: '/uploads/org/2026/abc123',
+      type: 'video/mp4',
+    }));
+
+    expect(result.composition.tracks[0].clips[0]).toMatchObject({
+      src: '/uploads/org/2026/abc123',
+      mediaType: 'image',
+    });
+  });
+
+  it('leaves mediaType off when the File row carries no visual type', async () => {
+    const composition = {
+      ...video([]),
+      tracks: [{ id: 'track-image', type: 'image', clips: [clip({ fileId: 'file-1' })] }],
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: '/uploads/org/2026/abc123',
+      type: 'application/octet-stream',
+    }));
+
+    expect(result.composition.tracks[0].clips[0].src).toBe('/uploads/org/2026/abc123');
+    expect(result.composition.tracks[0].clips[0]).not.toHaveProperty('mediaType');
   });
 
   it('returns the same composition reference when every clip already has a src', async () => {
@@ -106,7 +153,7 @@ describe('resolveCompositionFileSources', () => {
 
     const result = await resolveCompositionFileSources(
       composition,
-      async (fileId) => (fileId === 'bg-file' ? '/uploads/org/bg.png' : null),
+      async (fileId) => (fileId === 'bg-file' ? { path: '/uploads/org/bg.png', type: 'image/png' } : null),
     );
 
     expect(result.resolved).toBe(1);
@@ -134,7 +181,7 @@ describe('resolveCompositionFileSources', () => {
 
     const result = await resolveCompositionFileSources(
       composition,
-      async () => '/uploads/org/clip.png',
+      async () => ({ path: '/uploads/org/clip.png', type: 'image/png' }),
     );
 
     expect(result.composition.tracks[0].clips[0].src).toBe('/uploads/org/clip.png');

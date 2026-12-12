@@ -1075,7 +1075,7 @@ export class DesignService {
           output,
           async (fileId) => {
             const file = await this._fileService.getFileById(orgId, fileId);
-            return file?.path ?? null;
+            return file ? { path: file.path, type: file.type } : null;
           }
         );
         if (composition !== output) changed = true;

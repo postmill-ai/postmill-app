@@ -207,7 +207,7 @@ export class VideoRenderService {
       composition,
       async (fileId) => {
         const file = await this._fileService.getFileById(orgId, fileId);
-        return file?.path ?? null;
+        return file ? { path: file.path, type: file.type } : null;
       },
     );
     if (unresolved.length) {
