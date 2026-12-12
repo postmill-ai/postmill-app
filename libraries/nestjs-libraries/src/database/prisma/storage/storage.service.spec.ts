@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 
 const adapterMock = {
@@ -140,6 +140,58 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     expect(error).toMatchObject({ status: 404 });
     expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageService — expected refusals answer 400 (KAN-1456)', () => {
+  const cases: Array<
+    [
+      string,
+      Record<string, any>,
+      (service: StorageService) => Promise<unknown>,
+      string,
+    ]
+  > = [
+    [
+      'deleting the LOCAL provider',
+      { findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }) },
+      (service) => service.deleteConfig('local-1', 'org-1', 'user-1'),
+      'Cannot delete the local storage provider.',
+    ],
+    [
+      'deleting a mounted provider',
+      {
+        findById: vi.fn().mockResolvedValue({
+          ...localConfig,
+          id: 's3-1',
+          type: StorageProviderType.S3,
+          mounted: true,
+        }),
+      },
+      (service) => service.deleteConfig('s3-1', 'org-1', 'user-1'),
+      'Cannot delete a mounted storage provider. Unmount first.',
+    ],
+    [
+      'unmounting LOCAL',
+      { findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }) },
+      (service) => service.unmount('local-1', 'org-1'),
+      'Cannot unmount the local storage provider.',
+    ],
+  ];
+
+  it.each(cases)('returns 400 when %s without mutating', async (_case, repoOverrides, run, message) => {
+    const repo = makeRepo(repoOverrides);
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const error = await run(service).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(error).toMatchObject({ status: 400, message });
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
   });
 });
 
