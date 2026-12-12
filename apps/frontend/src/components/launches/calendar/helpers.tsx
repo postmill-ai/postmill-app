@@ -7,6 +7,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useCalendar } from './context';
 import type { Integrations } from './context';
 import dayjs from 'dayjs';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import clsx from 'clsx';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -18,13 +19,18 @@ import { ColorPicker } from '@postmill-ai/frontend/components/ui/color-picker';
 import { PostAnalyticsDrawer } from '@postmill-ai/frontend/components/analytics/post-analytics.drawer';
 import { MissingReleaseModal } from '@postmill-ai/frontend/components/launches/missing-release.modal';
 import { PostDetailModal } from '@postmill-ai/frontend/components/launches/post-detail/post.detail.modal';
+import { TagsComponent } from '@postmill-ai/frontend/components/launches/tags.component';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import copy from 'copy-to-clipboard';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { DeletePostModal } from '@postmill-ai/frontend/components/launches/delete-post.modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
+import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/helpers/post-platform';
 
 export const convertTimeFormatBasedOnLocality = (time: number) => {
   if (isUSCitizen()) {
-    return `${time === 12 ? 12 : time % 12}:00 ${time >= 12 ? 'PM' : 'AM'}`;
+    return `${time % 12 || 12}:00 ${time >= 12 ? 'PM' : 'AM'}`;
   } else {
     return `${time}:00`;
   }
@@ -38,19 +44,19 @@ export const hours = Array.from({ length: 24 }, (_, i) => i);
 export { formatCompactNumber } from '@postmill-ai/frontend/components/analytics/utils';
 
 export const ViewsIcon = () => (
-  <svg width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <svg aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path d="M30.9137 15.595C30.87 15.4963 29.8112 13.1475 27.4575 10.7937C24.3212 7.6575 20.36 6 16 6C11.64 6 7.67874 7.6575 4.54249 10.7937C2.18874 13.1475 1.12499 15.5 1.08624 15.595C1.02938 15.7229 1 15.8613 1 16.0012C1 16.1412 1.02938 16.2796 1.08624 16.4075C1.12999 16.5062 2.18874 18.8538 4.54249 21.2075C7.67874 24.3425 11.64 26 16 26C20.36 26 24.3212 24.3425 27.4575 21.2075C29.8112 18.8538 30.87 16.5062 30.9137 16.4075C30.9706 16.2796 31 16.1412 31 16.0012C31 15.8613 30.9706 15.7229 30.9137 15.595ZM16 24C12.1525 24 8.79124 22.6012 6.00874 19.8438C4.86704 18.7084 3.89572 17.4137 3.12499 16C3.89551 14.5862 4.86686 13.2915 6.00874 12.1562C8.79124 9.39875 12.1525 8 16 8C19.8475 8 23.2087 9.39875 25.9912 12.1562C27.1352 13.2912 28.1086 14.5859 28.8812 16C27.98 17.6825 24.0537 24 16 24ZM16 10C14.8133 10 13.6533 10.3519 12.6666 11.0112C11.6799 11.6705 10.9108 12.6075 10.4567 13.7039C10.0026 14.8003 9.88377 16.0067 10.1153 17.1705C10.3468 18.3344 10.9182 19.4035 11.7573 20.2426C12.5965 21.0818 13.6656 21.6532 14.8294 21.8847C15.9933 22.1162 17.1997 21.9974 18.2961 21.5433C19.3924 21.0892 20.3295 20.3201 20.9888 19.3334C21.6481 18.3467 22 17.1867 22 16C21.9983 14.4092 21.3657 12.884 20.2408 11.7592C19.1159 10.6343 17.5908 10.0017 16 10Z" fill="currentColor" />
   </svg>
 );
 
 export const LikesIcon = () => (
-  <svg width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <svg aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path d="M22.5 4C19.48 4 16.92 5.84 16 8.26C15.08 5.84 12.52 4 9.5 4C5.92 4 3 6.92 3 10.5C3 17.32 9.08 22.46 15.08 27.48L16 28.28L16.92 27.46C22.92 22.46 29 17.32 29 10.5C29 6.92 26.08 4 22.5 4ZM16 25.12C11.02 20.88 5 16.3 5 10.5C5 7.98 6.98 6 9.5 6C12.24 6 14.12 7.94 14.12 10.5H17.88C17.88 7.94 19.76 6 22.5 6C25.02 6 27 7.98 27 10.5C27 16.3 20.98 20.88 16 25.12Z" fill="currentColor" />
   </svg>
 );
 
 export const CommentsIcon = () => (
-  <svg width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <svg aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path d="M27 2H5C3.35 2 2 3.35 2 5V30L8 24H27C28.65 24 30 22.65 30 21V5C30 3.35 28.65 2 27 2ZM27 21H7L4 24V5H27V21Z" fill="currentColor" />
   </svg>
 );
@@ -195,13 +201,32 @@ export const DeletePost = () => {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       data-tooltip-id="tooltip"
-      data-tooltip-content={t('delete_post', 'Delete Post')}
+      data-tooltip-content={t('remove_from_postmill_only', 'Remove from Postmill only')}
     >
       <path
         d="M15 10V18H9V10H15ZM14 4H9.9L8.9 5H6V7H18V5H15L14 4ZM17 8H7V18C7 19.1 7.9 20 9 20H15C16.1 20 17 19.1 17 18V8Z"
         fill="currentColor"
       />
     </svg>
+  );
+};
+
+const EditTagsModalBody: FC<{
+  initial: { value: string; label: string }[];
+  onApply: (tags: { value: string; label: string }[]) => void;
+}> = ({ initial, onApply }) => {
+  const t = useT();
+  const [tags, setTags] = useState(initial);
+  return (
+    <div className="flex flex-col gap-[18px] min-w-[280px]">
+      <TagsComponent
+        name="tags"
+        label={t('tags', 'Tags')}
+        initial={initial}
+        onChange={(event) => setTags(event.target.value)}
+      />
+      <Button onClick={() => onApply(tags)}>{t('save_tags', 'Save tags')}</Button>
+    </div>
   );
 };
 
@@ -225,19 +250,28 @@ export const usePostActions = (onMutate?: () => void) => {
   const modal = useModals();
   const toaster = useToaster();
   const router = useRouter();
-  const { integrations, posts, reloadCalendarView } = useCalendar();
+  const permissions = usePermissions();
+  const canDeletePosts = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
+  const { integrations, posts, reloadCalendarView, timezone, activeBrandId } = useCalendar();
   const [statsPostId, setStatsPostId] = useState<string | null>(null);
 
   const mutate = useCallback(() => {
     reloadCalendarView();
     onMutate?.();
   }, [reloadCalendarView, onMutate]);
+  const { retryPost, reconnectChannel } = usePostRecovery(mutate);
 
   const editPost = useCallback(
-    (loadPost: Post & { actualDate?: string }, isDuplicate?: boolean) =>
+    (
+      loadPost: Post & { actualDate?: string },
+      isDuplicate?: boolean,
+      duplicateAt?: string
+    ) =>
       async () => {
+      const params = new URLSearchParams({ timezone });
+      if (activeBrandId) params.set('brandId', activeBrandId);
       if (!isDuplicate) {
-        router.push(`/posts/post/${loadPost.group}`);
+        router.push(`/posts/post/${loadPost.group}?${params.toString()}`);
         return;
       }
 
@@ -247,8 +281,11 @@ export const usePostActions = (onMutate?: () => void) => {
       };
 
       const data = await (await fetch(`/posts/group/${post.group}`)).json();
-      const date = (await (await fetch('/posts/find-slot')).json()).date;
-      const publishDate = dayjs.utc(date).local();
+      const publishDate = duplicateAt
+        ? dayjs.utc(duplicateAt).local()
+        : dayjs.utc(
+            (await (await fetch('/posts/find-slot')).json()).date
+          ).local();
       modal.openModal({
         id: 'add-edit-modal',
         closeOnClickOutside: false,
@@ -275,9 +312,13 @@ export const usePostActions = (onMutate?: () => void) => {
                 })
               )}
               allIntegrations={integrations.map((p) => ({ ...p }))}
-              reopenModal={() => router.push(`/posts/post/${post.group}`)}
+              reopenModal={() =>
+                router.push(`/posts/post/${post.group}?${params.toString()}`)
+              }
               mutate={mutate}
               integrations={integrations}
+              timezone={timezone}
+              brandId={activeBrandId}
               date={publishDate}
             />
           </Fragment>
@@ -286,7 +327,7 @@ export const usePostActions = (onMutate?: () => void) => {
         title: ``,
       });
     },
-    [integrations, fetch, modal, mutate, router]
+    [integrations, fetch, modal, mutate, router, timezone, activeBrandId]
   );
 
   const copyDebugJson = useCallback(
@@ -311,49 +352,101 @@ export const usePostActions = (onMutate?: () => void) => {
   );
 
   const deletePost = useCallback(
-    (post: any) => async () => {
-      // Deleting one card removes the whole group (`/posts/:group`) — every
-      // channel it publishes to. Disclose that scope when the group spans more
-      // than one integration.
-      const distinctIntegrations = new Set(
-        (posts || [])
-          .filter((p: any) => p.group === post.group)
-          .map((p: any) => p.integration?.id)
-      );
-      const confirmMessage =
-        distinctIntegrations.size > 1
-          ? t(
-              'delete_post_group_scope',
-              'This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?'
-            )
-          : t(
-              'are_you_sure_you_want_to_delete_post',
-              'Are you sure you want to delete this post?'
-            );
-      if (!(await deleteDialog(confirmMessage))) {
-        return;
-      }
-
-      const res = await fetch(`/posts/${post.group}`, {
-        method: 'DELETE',
-      });
-
-      if (!res.ok) {
-        toaster.show(
-          t('post_delete_failed', 'Failed to delete post'),
-          'warning'
+    (post: any) => {
+      if (!canDeletePosts) return undefined;
+      return async () => {
+        // Deleting one card removes the whole group (`/posts/:group`) — every
+        // channel it publishes to. Disclose that scope when the group spans more
+        // than one integration.
+        const groupPosts = (posts || []).filter((p: any) => p.group === post.group);
+        const distinctIntegrations = new Set(
+          groupPosts.map((p: any) => p.integration?.id)
         );
-        return;
-      }
+        const hasPublished =
+          post.state === 'PUBLISHED' ||
+          groupPosts.some((p: any) => p.state === 'PUBLISHED');
+        const platform = getPostPlatformName(post.integration?.providerIdentifier);
+        const confirmMessage = hasPublished
+          ? distinctIntegrations.size > 1
+            ? t(
+                'remove_published_group_scope',
+                'Remove this post from Postmill only? It stays live on every platform, and this removes all of its channels from Postmill.'
+              )
+            : t(
+                'remove_published_post_only',
+                'Remove this post from Postmill only? It stays live on {{platform}}.',
+                { platform }
+              )
+          : distinctIntegrations.size > 1
+            ? t(
+                'delete_post_group_scope',
+                'This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?'
+              )
+            : t(
+                'are_you_sure_you_want_to_delete_post',
+                'Are you sure you want to delete this post?'
+              );
+        if (!(await deleteDialog(confirmMessage))) {
+          return;
+        }
 
+        const res = await fetch(`/posts/${post.group}`, {
+          method: 'DELETE',
+        });
+
+        if (!res.ok) {
+          toaster.show(
+            t('post_delete_failed', 'Failed to delete post'),
+            'warning'
+          );
+          return;
+        }
       toaster.show(
-        t('post_deleted_successfully', 'Post deleted successfully'),
+        hasPublished
+          ? t('removed_from_postmill', 'Removed from Postmill')
+          : t('post_deleted_successfully', 'Post deleted successfully'),
         'success'
       );
 
       mutate();
+    };
+  },
+  [canDeletePosts, toaster, t, fetch, mutate, posts]
+);
+
+  const deletePostFromPlatforms = useCallback(
+    (post: any) => {
+      const hasPublishedRelease = (posts || []).some(
+        (candidate: any) =>
+          candidate.group === post.group &&
+          candidate.releaseId &&
+          candidate.releaseId !== 'missing'
+      );
+      if (!canDeletePosts || !hasPublishedRelease) return undefined;
+
+      return () => {
+        modal.openModal({
+          title: t('delete_from_platforms_too', 'Delete from platforms too?'),
+          size: 600,
+          closeOnClickOutside: false,
+          children: (close) => (
+            <DeletePostModal
+              group={post.group}
+              close={close}
+              onDeleted={() => {
+                mutate();
+                close();
+              }}
+              onRemoveLocal={() => {
+                close();
+                void deletePost(post)();
+              }}
+            />
+          ),
+        });
+      };
     },
-    [toaster, t, fetch, mutate, posts]
+    [canDeletePosts, deletePost, modal, mutate, posts, t]
   );
 
   const openStatistics = useCallback(
@@ -384,6 +477,43 @@ export const usePostActions = (onMutate?: () => void) => {
       });
     },
     [modal, t, mutate]
+  );
+
+  const editTags = useCallback(
+    (post: any) => () => {
+      const initial = (post.tags || []).map((entry: any) => ({
+        value: entry.tag.name,
+        label: entry.tag.name,
+      }));
+      modal.openModal({
+        title: t('edit_tags', 'Edit tags'),
+        withCloseButton: true,
+        children: (
+          <EditTagsModalBody
+            initial={initial}
+            onApply={async (tags) => {
+              const res = await fetch(`/posts/${post.id}/tags`, {
+                method: 'PUT',
+                body: JSON.stringify({ tags }),
+              });
+
+              if (!res.ok) {
+                toaster.show(
+                  t('tags_update_failed', 'Failed to update tags'),
+                  'warning'
+                );
+                return;
+              }
+
+              modal.closeAll();
+              toaster.show(t('tags_updated', 'Tags updated'), 'success');
+              mutate();
+            }}
+          />
+        ),
+      });
+    },
+    [modal, fetch, mutate, toaster, t]
   );
 
   const changeColor = useCallback(
@@ -422,6 +552,7 @@ export const usePostActions = (onMutate?: () => void) => {
   const openPostDetail = useCallback(
     (post: any) => (e: React.MouseEvent) => {
       e.stopPropagation();
+      const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
         closeOnClickOutside: true,
@@ -437,16 +568,26 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
-            onEdit={editPost(post, false)}
+            onEdit={isImported ? undefined : editPost(post, false)}
+            onEditTags={isImported ? editTags(post) : undefined}
             onDuplicate={editPost(post, true)}
-            onDelete={deletePost(post)}
-            onChangeColor={changeColor(post)}
+            onDelete={
+              isImported
+                ? undefined
+                : canDeletePosts
+                  ? deletePost(post)
+                  : undefined
+            }
+            onDeleteFromPlatforms={
+              isImported ? undefined : deletePostFromPlatforms(post)
+            }
+            onChangeColor={isImported ? undefined : changeColor(post)}
           />
         ),
         size: '80%',
       });
     },
-    [modal, editPost, deletePost, changeColor]
+    [modal, editPost, editTags, deletePost, deletePostFromPlatforms, changeColor, canDeletePosts]
   );
 
   const postAnalyticsDrawer = (
@@ -457,5 +598,18 @@ export const usePostActions = (onMutate?: () => void) => {
     />
   );
 
-  return { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, postAnalyticsDrawer };
+  return {
+    editPost,
+    editTags,
+    deletePost,
+    deletePostFromPlatforms,
+    copyDebugJson,
+    openStatistics,
+    openMissingRelease,
+    openPostDetail,
+    changeColor,
+    retryPost,
+    reconnectChannel,
+    postAnalyticsDrawer,
+  };
 };

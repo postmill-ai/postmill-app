@@ -38,6 +38,8 @@ describe('addImageElementFromMedia', () => {
     expect(el.x).toBe((1080 - 864) / 2);
     expect(el.naturalWidth).toBe(3000);
     expect(el.naturalHeight).toBe(2000);
+    expect(el.fitMode).toBe('cover');
+    expect(el.focalPoint).toEqual({ x: 0.5, y: 0.5 });
     // Known dims never trigger a probe.
     expect(probeImageNaturalSize).not.toHaveBeenCalled();
   });
@@ -116,6 +118,21 @@ describe('addImageElementFromMedia', () => {
     expect(el.width).toBe(864);
     expect(el.height).toBe(864);
     expect(el.naturalWidth).toBeUndefined();
+  });
+
+  it('uses the picker media name and falls back without exposing internal ids', () => {
+    const namedStore = createDesignerStore();
+    addImageElementFromMedia(namedStore, {
+      url: '/uploads/photo.png', name: 'Background photo.png', fileId: 'private-file-id', width: 100, height: 100,
+    });
+    expect(imagesOf(namedStore)[0].name).toBe('Background photo');
+
+    const fallbackStore = createDesignerStore();
+    addImageElementFromMedia(fallbackStore, {
+      url: '/uploads/photo.png', name: 'file_abcdef1234567890.png', fileId: 'private-file-id', width: 100, height: 100,
+    });
+    expect(imagesOf(fallbackStore)[0].name).toBe('Image 1');
+    expect(imagesOf(fallbackStore)[0].name).not.toContain('private-file-id');
   });
 
   it('does not resurrect an element that was removed before the probe resolved', async () => {

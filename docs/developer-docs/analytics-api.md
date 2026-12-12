@@ -38,7 +38,7 @@ All date-range endpoints validate:
 
 Params: `from`, `to`, `integrations?`, `compare?`, `campaigns?`
 
-Returns aggregated metrics across all or filtered integrations for a date range with optional period-over-period comparison. Results are **cached in Redis for 60s** using key `analytics:overview:{orgId}:{sha256(JSON params)}`. No cache in dev mode.
+Returns aggregated metrics across all or filtered integrations for a date range with optional period-over-period comparison, plus an optional `groups` array of plain-language metric groups (e.g. `followers_gained`, `views`, `engagement`, `posts_published`) with their own series and per-channel values. Results are **cached in Redis for 60s** using key `analytics:overview:{orgId}:{sha256(JSON params)}`. No cache in dev mode.
 
 ## Channel analytics
 
@@ -58,10 +58,10 @@ Returns channel-level analytics with daily breakdowns. The metric detail variant
 | GET | `/public/v1/analytics/posts` | Paginated post list with metrics |
 | GET | `/public/v1/analytics/post/:postId` | Single post detail |
 
-Params (`posts`): `from`, `to`, `integrations?`, `campaigns?`, `sort?`, `dir?`, `page?`, `limit?`  
+Params (`posts`): `from`, `to`, `integrations?`, `campaigns?`, `sort?`, `dir?`, `page?`, `limit?`, `tz?`  
 Params (`post`): `date?`
 
-- **Posts list**: paginated list of posts with aggregated metrics. Sort by engagement, views, date, etc. Max 100 per page.
+- **Posts list**: paginated list of published (non-deleted) posts with aggregated metrics. Posts published before `from` that have snapshots inside the window are included with `publishedEarlier: true`; `total` uses the same predicate. `tz` (IANA) sets the local-day publish boundaries. Sort by engagement, views, date, etc. Max 100 per page.
 - **Post detail**: returns post KPI header plus daily metric breakdown. Has a **live fallback** — if no `PostAnalyticsSnapshot` exists for the post, it fetches from the live provider using the `checkPostAnalytics()` path.
 
 ## Metric and day detail
@@ -74,7 +74,7 @@ Params (`post`): `date?`
 Params (`metric`): `from`, `to`, `integrations?`, `compare?`, `campaigns?`  
 Params (`day`): `date`, `metric`, `integrations`, `campaigns?`
 
-The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date.
+The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date. Both also accept a metric-group id from the overview `groups` (`libraries/nestjs-libraries/src/analytics/analytics-groups.ts`) in place of a metric.
 
 ## Insights
 
@@ -85,8 +85,8 @@ The metric endpoint provides cross-channel detail for a single metric. The day e
 | GET | `/public/v1/analytics/content-insights` | Content-attribute intelligence |
 | POST | `/public/v1/analytics/narrate` | LLM-narrated summary |
 
-- **Best time**: `?integrations=&integration=&tz=` returns a structured day × hour engagement heatmap plus a list of `bestSlots`. Pass `tz` as an IANA timezone; without it, post dates are interpreted as UTC.
-- **Recommendations**: returns prioritized actions (underperforming channels, top patterns, best-time opportunities, missing coverage, comment backlog), each deep-linking to the relevant view.
+- **Best time**: `?integrations=&integration=&tz=` returns a structured day × hour engagement heatmap plus a list of `bestSlots`. Only published posts up to now are counted. Pass `tz` as an IANA timezone; without it, post dates are interpreted as UTC.
+- **Recommendations**: `?tz=` (IANA) applies the same timezone to its best-time slot; returns prioritized actions (underperforming channels, top patterns, best-time opportunities, missing coverage, comment backlog), each deep-linking to the relevant view.
 - **Content insights**: surfaces which post attributes are correlated with performance.
 - **Narrate**: budget-gated (returns 429 if AI budget exceeded). Requires `analytics:read` for cookie callers. The no-provider rule is enforced in the service.
 
@@ -221,4 +221,4 @@ Connecting a new social channel emits an `analytics/backfill` Inngest event, gat
 | `ANALYTICS_DAILY_RETENTION_DAYS` | `548` | Keep raw daily channel snapshots this long before weekly rollup |
 | `ANALYTICS_POST_RETENTION_DAYS` | `90` | Prune per-post daily snapshots older than this |
 
-> Verified against v1.6.0
+> Verified against v1.7.0
