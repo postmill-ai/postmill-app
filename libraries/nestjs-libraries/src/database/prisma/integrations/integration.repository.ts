@@ -1,7 +1,7 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { Integration } from '@prisma/client';
+import { Integration, Prisma } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
@@ -10,6 +10,7 @@ import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
+import { effectiveChannelLimit } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 @Injectable()
 export class IntegrationRepository {
@@ -20,6 +21,69 @@ export class IntegrationRepository {
     private _mentions: PrismaRepository<'mentions'>,
     private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * The same population the CHANNEL entitlement gate counts: every live row
+   * that is not waiting on re-authentication. Disabled rows still occupy a
+   * stored channel until the user deletes them, so they count here too.
+   */
+  private _channelSlotsInUse(tx: Prisma.TransactionClient, org: string) {
+    return tx.integration.count({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        refreshNeeded: false,
+      },
+    });
+  }
+
+  private async _effectiveChannelLimit(
+    tx: Prisma.TransactionClient,
+    org: string
+  ) {
+    const subscription = await tx.subscription.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+      },
+      select: {
+        subscriptionTier: true,
+        totalChannels: true,
+        extraStorageGb: true,
+        extraVideoExports: true,
+        extraChannels: true,
+        extraTeamMembers: true,
+        extraPosts: true,
+        extraBrandKits: true,
+        extraWebhooks: true,
+        extraCompetitors: true,
+        limitOverrides: true,
+        gracePeriodEnd: true,
+        deletedAt: true,
+      },
+    });
+    return effectiveChannelLimit(subscription);
+  }
+
+  /**
+   * Fail (and roll back the write) only when this transaction pushed the org
+   * over its cap. A pre-existing over-cap state is left alone so a re-auth or
+   * page save of a channel that was already counted never fails needlessly.
+   */
+  private async _assertNoChannelOvershoot(
+    tx: Prisma.TransactionClient,
+    org: string,
+    occupiedBefore: number
+  ) {
+    const occupiedAfter = await this._channelSlotsInUse(tx, org);
+    if (occupiedAfter <= occupiedBefore) {
+      return;
+    }
+    const limit = await this._effectiveChannelLimit(tx, org);
+    if (occupiedAfter > limit) {
+      throw new QuotaExceededException('channel');
+    }
+  }
 
   getMentions(platform: string, q: string) {
     return this._mentions.model.mentions.findMany({
@@ -178,58 +242,81 @@ export class IntegrationRepository {
   }
 
   async updateIntegration(id: string, params: Partial<Integration>) {
-    const existing = await this._integration.model.integration.findUnique({
-      where: {
-        organizationId_internalId: {
-          organizationId: params.organizationId!,
-          internalId: params.internalId,
-        },
-      },
-    });
+    return this._transaction.model.$transaction(async (tx) => {
+      // A page-selection save can revive a soft-deleted row (and clears
+      // `disabled`), which would add a live channel. Do it under the same
+      // channel lock as a fresh connect so a page save cannot race the cap.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, params.organizationId!, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, params.organizationId!)
+        : 0;
 
-    if (existing) {
-      await this._posts.model.post.updateMany({
+      const existing = await tx.integration.findUnique({
         where: {
-          integrationId: id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          deletedAt: new Date(),
+          organizationId_internalId: {
+            organizationId: params.organizationId!,
+            internalId: params.internalId,
+          },
         },
       });
 
-      await this._integration.model.integration.update({
+      if (existing) {
+        await tx.post.updateMany({
+          where: {
+            integrationId: id,
+            organizationId: params.organizationId!,
+          },
+          data: {
+            deletedAt: new Date(),
+          },
+        });
+
+        await tx.integration.update({
+          where: {
+            id: existing.id,
+            organizationId: params.organizationId!,
+          },
+          data: {
+            internalId: `deleted_${params.internalId}_${makeId(10)}`,
+            deletedAt: new Date(),
+          },
+        });
+      }
+
+      const updated = await tx.integration.update({
         where: {
-          id: existing.id,
+          id,
           organizationId: params.organizationId!,
         },
         data: {
-          internalId: `deleted_${params.internalId}_${makeId(10)}`,
-          deletedAt: new Date(),
+          ...params,
+          // Token-bearing writes must match the create path (v2: via
+          // fixedEncryption) — a plaintext token bricks every reader through
+          // fixedDecryption (observed live: /integrations/list 500'd after a
+          // page save wrote the raw provider token here).
+          ...(params.token
+            ? { token: AuthService.fixedEncryption(params.token) }
+            : {}),
+          ...(params.refreshToken
+            ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
+            : {}),
+          disabled: false,
+          deletedAt: null,
         },
       });
-    }
 
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: params.organizationId!,
-      },
-      data: {
-        ...params,
-        // Token-bearing writes must match the create path (v2: via
-        // fixedEncryption) — a plaintext token bricks every reader through
-        // fixedDecryption (observed live: /integrations/list 500'd after a
-        // page save wrote the raw provider token here).
-        ...(params.token
-          ? { token: AuthService.fixedEncryption(params.token) }
-          : {}),
-        ...(params.refreshToken
-          ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
-          : {}),
-        disabled: false,
-        deletedAt: null,
-      },
+      if (enforceCap) {
+        await this._assertNoChannelOvershoot(
+          tx,
+          params.organizationId!,
+          occupiedBefore
+        );
+      }
+
+      return updated;
     });
   }
 
@@ -290,101 +377,124 @@ export class IntegrationRepository {
       ? AuthService.fixedEncryption(refreshToken)
       : '';
 
-    const upsert = await this._integration.model.integration.upsert({
-      where: {
-        organizationId_internalId: {
-          internalId,
-          organizationId: org,
-        },
-      },
-      create: {
-        type: type as any,
-        name,
-        providerIdentifier: provider,
-        token: encryptedToken,
-        profile: username,
-        ...(picture ? { picture } : {}),
-        inBetweenSteps: isBetweenSteps,
-        refreshToken: encryptedRefreshToken,
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
-        internalId,
-        ...postTimes,
-        organizationId: org,
-        refreshNeeded: false,
-        rootInternalId: rootInternalId || internalId,
-        ...(customInstanceDetails ? { customInstanceDetails } : {}),
-        ...(providerConfigId ? { providerConfigId } : {}),
-        providerVersion,
-        additionalSettings: additionalSettings
-          ? JSON.stringify(additionalSettings)
-          : '[]',
-      },
-      update: {
-        ...(provider === 'pinterest' && name.trim()
-          ? { name: name.trim() }
-          : {}),
-        ...(additionalSettings
-          ? { additionalSettings: JSON.stringify(additionalSettings) }
-          : {}),
-        // Backfill the platform-level id on reconnect for rows created before
-        // the provider reported it (rootInternalId defaulted to internalId).
-        ...(rootInternalId ? { rootInternalId } : {}),
-        ...(customInstanceDetails ? { customInstanceDetails } : {}),
-        ...(providerConfigId ? { providerConfigId } : {}),
-        type: type as any,
-        ...(!refresh
-          ? {
-              inBetweenSteps: isBetweenSteps,
-            }
-          : {}),
-        ...(picture ? { picture } : {}),
-        profile: username,
-        providerIdentifier: provider,
-        token: encryptedToken,
-        refreshToken: encryptedRefreshToken,
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
-        internalId,
-        organizationId: org,
-        deletedAt: null,
-        refreshNeeded: false,
-        providerVersion,
-      },
-    });
+    return this._transaction.model.$transaction(async (tx) => {
+      // Connecting a channel is an admission decision, not just an upsert: the
+      // `@CheckPolicies` guard counted channels before this request reached the
+      // repository, so a concurrent connect for the last free slot could both
+      // pass. Take the same per-org channel lock as `enableChannel`, then verify
+      // that this write did not push the org past its effective cap. Re-auth of
+      // an already-counted channel leaves the count unchanged and stays allowed.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, org, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, org)
+        : 0;
 
-    if (oneTimeToken) {
-      const rootId =
-        (
-          await this._integration.model.integration.findFirst({
-            where: {
-              organizationId: org,
-              internalId: internalId,
-            },
-          })
-        )?.rootInternalId || internalId;
-
-      await this._integration.model.integration.updateMany({
+      const upsert = await tx.integration.upsert({
         where: {
-          id: {
-            not: upsert.id,
+          organizationId_internalId: {
+            internalId,
+            organizationId: org,
           },
-          rootInternalId: rootId,
         },
-        data: {
+        create: {
+          type: type as any,
+          name,
+          providerIdentifier: provider,
           token: encryptedToken,
+          profile: username,
+          ...(picture ? { picture } : {}),
+          inBetweenSteps: isBetweenSteps,
           refreshToken: encryptedRefreshToken,
-          refreshNeeded: false,
           ...(expiresIn
             ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
             : {}),
+          internalId,
+          ...postTimes,
+          organizationId: org,
+          refreshNeeded: false,
+          rootInternalId: rootInternalId || internalId,
+          ...(customInstanceDetails ? { customInstanceDetails } : {}),
+          ...(providerConfigId ? { providerConfigId } : {}),
+          providerVersion,
+          additionalSettings: additionalSettings
+            ? JSON.stringify(additionalSettings)
+            : '[]',
+        },
+        update: {
+          ...(provider === 'pinterest' && name.trim()
+            ? { name: name.trim() }
+            : {}),
+          ...(additionalSettings
+            ? { additionalSettings: JSON.stringify(additionalSettings) }
+            : {}),
+          // Backfill the platform-level id on reconnect for rows created before
+          // the provider reported it (rootInternalId defaulted to internalId).
+          ...(rootInternalId ? { rootInternalId } : {}),
+          ...(customInstanceDetails ? { customInstanceDetails } : {}),
+          ...(providerConfigId ? { providerConfigId } : {}),
+          type: type as any,
+          ...(!refresh
+            ? {
+                inBetweenSteps: isBetweenSteps,
+              }
+            : {}),
+          ...(picture ? { picture } : {}),
+          profile: username,
+          providerIdentifier: provider,
+          token: encryptedToken,
+          refreshToken: encryptedRefreshToken,
+          ...(expiresIn
+            ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+            : {}),
+          internalId,
+          organizationId: org,
+          deletedAt: null,
+          refreshNeeded: false,
+          providerVersion,
         },
       });
-    }
 
-    return upsert;
+      // Check right after the target row's upsert: the shared one-time-token
+      // propagation below can clear `refreshNeeded` on sibling rows during a
+      // background refresh, which is not a connect creating a new channel.
+      if (enforceCap) {
+        await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
+      }
+
+      if (oneTimeToken) {
+        const rootId =
+          (
+            await tx.integration.findFirst({
+              where: {
+                organizationId: org,
+                internalId: internalId,
+              },
+            })
+          )?.rootInternalId || internalId;
+
+        await tx.integration.updateMany({
+          where: {
+            id: {
+              not: upsert.id,
+            },
+            rootInternalId: rootId,
+          },
+          data: {
+            token: encryptedToken,
+            refreshToken: encryptedRefreshToken,
+            refreshNeeded: false,
+            ...(expiresIn
+              ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+              : {}),
+          },
+        });
+      }
+
+      return upsert;
+    });
   }
 
   needsToBeRefreshed() {

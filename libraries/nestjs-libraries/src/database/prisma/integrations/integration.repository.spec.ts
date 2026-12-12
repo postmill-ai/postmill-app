@@ -18,6 +18,8 @@ describe('IntegrationRepository', () => {
   let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
   let mockPosts: Record<string, ReturnType<typeof vi.fn>>;
   let mockPlugs: Record<string, ReturnType<typeof vi.fn>>;
+  let mockSubscription: Record<string, ReturnType<typeof vi.fn>>;
+  let mockQueryRaw: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -33,6 +35,10 @@ describe('IntegrationRepository', () => {
 
     mockPosts = {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    mockSubscription = {
+      findFirst: vi.fn().mockResolvedValue(null),
     };
 
     mockPlugs = {
@@ -51,9 +57,12 @@ describe('IntegrationRepository', () => {
     const mentionsRepo = new (PrismaRepository as any)();
     mentionsRepo.model = { mentions: {} };
 
+    mockQueryRaw = vi.fn().mockResolvedValue([]);
     const tx = {
       integration: mockIntegration,
-      $queryRaw: vi.fn().mockResolvedValue([]),
+      post: mockPosts,
+      subscription: mockSubscription,
+      $queryRaw: mockQueryRaw,
     };
     const transactionRepo = new (PrismaTransaction as any)();
     transactionRepo.model = {
@@ -412,6 +421,106 @@ describe('IntegrationRepository', () => {
       await repository.enableChannel('org-1', 'int-1', 2);
 
       expect(mockIntegration.count).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('channel connect quota admission (KAN-1396)', () => {
+    const connect = (internalId = 'new-channel') =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'New channel',
+        undefined,
+        'social',
+        internalId,
+        'test',
+        'tok'
+      );
+
+    const subscription = (totalChannels = 2) => ({
+      subscriptionTier: 'STARTER',
+      totalChannels,
+      extraChannels: 0,
+      limitOverrides: null,
+      gracePeriodEnd: null,
+      deletedAt: null,
+    });
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('lets a new connect take the last free channel slot under the lock', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+
+      await connect();
+
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('refuses a connect that would exceed the effective channel cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(connect()).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('allows re-authenticating an already-counted channel at the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count.mockResolvedValue(2);
+
+      await connect();
+
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('refuses a page save that revives a deleted channel past the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(
+        repository.updateIntegration('int-1', {
+          organizationId: 'org-1',
+          internalId: 'revived-channel',
+          name: 'Revived',
+        })
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+    });
+
+    it('allows a page save of an already-counted channel at the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count.mockResolvedValue(2);
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'existing-channel',
+        name: 'Updated',
+      });
+
+      expect(mockIntegration.update).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('skips the channel lock and count when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+
+      await connect();
+
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).toHaveBeenCalled();
     });
   });
 });
