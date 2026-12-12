@@ -33,6 +33,22 @@ describe('ConfigurationChecker fatal validation', () => {
   });
 });
 
+describe('ConfigurationChecker missing JWT_SECRET', () => {
+  it('makes a missing JWT_SECRET fatal', () => {
+    const checker = new ConfigurationChecker();
+    checker.cfg = {
+      DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/postmill',
+      FRONTEND_URL: 'https://app.example.com',
+    };
+
+    checker.checkFatal();
+
+    expect(checker.getFatalIssues().join('\n')).toContain(
+      'JWT_SECRET is not set',
+    );
+  });
+});
+
 describe('ConfigurationChecker storage validation', () => {
   it('accepts the default local configuration', () => {
     const checker = checkerWithStorage();
