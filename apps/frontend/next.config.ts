@@ -75,6 +75,11 @@ const sentryEnabled =
 const profilingEnabled = !isDev || process.env.FRONTEND_PROFILING === '1';
 
 const nextConfig: NextConfig = {
+  // Next 16 blocks dev-only assets and HMR for origins other than localhost.
+  // Loopback is a documented E2E target in both IPv4 (`127.0.0.1`) and IPv6
+  // (`[::1]`, the bracketed WHATWG hostname) form, so allow those hosts. The
+  // option is only consulted by the dev server; production is unaffected.
+  allowedDevOrigins: ['127.0.0.1', '[::1]'],
   // Keep jsdom out of the server webpack bundle; it reads default-stylesheet.css
   // via fs at runtime and cannot be bundled by Next.js.
   serverExternalPackages: ['jsdom', 'isomorphic-dompurify', 'canvas'],
