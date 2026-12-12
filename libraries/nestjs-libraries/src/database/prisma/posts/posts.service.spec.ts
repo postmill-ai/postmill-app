@@ -1377,6 +1377,25 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
   });
 
+  it('keeps commas and closing parentheses outside the tagged URL', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      ['Read https://example.com/promo, and (https://example.com/promo).'],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(
+      'Read https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social, and (https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social).',
+    );
+  });
+
   it('puts query parameters before the fragment', async () => {
     const { service } = makePostsService({
       campaignsRepository: {

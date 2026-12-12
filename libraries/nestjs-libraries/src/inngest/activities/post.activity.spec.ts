@@ -580,6 +580,64 @@ describe('PostActivity._maybeAppendUtm query placement (KAN-1089)', () => {
   });
 });
 
+describe('PostActivity._maybeAppendUtm trailing punctuation (KAN-1091)', () => {
+  it('keeps sentence punctuation outside the tagged destination URL', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Read https://example.com/promo. Also https://example.com/promo, and (https://example.com/promo).',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Read https://example.com/promo?${utm}. Also https://example.com/promo?${utm}, and (https://example.com/promo?${utm}).`
+    );
+  });
+
+  it('keeps punctuation outside an existing query string', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'See https://example.com/promo?ref=news.',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      'See https://example.com/promo?ref=news&utm_campaign=my-campaign&utm_source=x&utm_medium=social.'
+    );
+  });
+
+  it('keeps ! and ? outside URLs and balanced parentheses inside', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Wow https://example.com/promo! Seen https://example.com/promo? See https://en.wikipedia.org/wiki/Mercury_(planet)',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Wow https://example.com/promo?${utm}! Seen https://example.com/promo?${utm}? See https://en.wikipedia.org/wiki/Mercury_(planet)?${utm}`
+    );
+  });
+});
+
 describe('XDto poll validation (2.2)', () => {
   const makeX = (poll: any) =>
     plainToInstance(XDto, { who_can_reply_post: 'everyone', poll });

@@ -53,5 +53,53 @@ describe('appendUtmToUrl', () => {
   it('recognises utm_campaign after an HTML-escaped ampersand (re-saved post HTML)', () => {
     const tagged = 'https://www.youtube.com/watch?v=abc&amp;utm_campaign=existing&amp;utm_medium=social';
     expect(appendUtmToUrl(tagged, utm)).toBe(tagged);
+    expect(appendUtmToUrl(`${tagged}).`, utm)).toBe(`${tagged}).`);
+    expect(appendUtmToUrl('https://example.com/promo?ref=news&amp;page=2!', utm)).toBe(
+      `https://example.com/promo?ref=news&amp;page=2&${utm}!`
+    );
+  });
+
+  it('keeps sentence punctuation after the tagged URL', () => {
+    expect(appendUtmToUrl('https://example.com/promo.', utm)).toBe(
+      `https://example.com/promo?${utm}.`
+    );
+    expect(appendUtmToUrl('https://example.com/promo,', utm)).toBe(
+      `https://example.com/promo?${utm},`
+    );
+    expect(appendUtmToUrl('https://example.com/promo!', utm)).toBe(
+      `https://example.com/promo?${utm}!`
+    );
+    expect(appendUtmToUrl('https://example.com/promo?', utm)).toBe(
+      `https://example.com/promo?${utm}?`
+    );
+    expect(appendUtmToUrl('https://example.com/promo)', utm)).toBe(
+      `https://example.com/promo?${utm})`
+    );
+    expect(appendUtmToUrl('https://example.com/promo).', utm)).toBe(
+      `https://example.com/promo?${utm}).`
+    );
+  });
+
+  it('keeps balanced URL parentheses inside the destination', () => {
+    expect(appendUtmToUrl('https://en.wikipedia.org/wiki/Mercury_(planet)', utm)).toBe(
+      `https://en.wikipedia.org/wiki/Mercury_(planet)?${utm}`
+    );
+    expect(appendUtmToUrl('https://en.wikipedia.org/wiki/Mercury_(planet)).', utm)).toBe(
+      `https://en.wikipedia.org/wiki/Mercury_(planet)?${utm}).`
+    );
+  });
+
+  it('keeps sentence punctuation outside an existing query string', () => {
+    expect(appendUtmToUrl('https://example.com/promo?ref=news.', utm)).toBe(
+      `https://example.com/promo?ref=news&${utm}.`
+    );
+    expect(appendUtmToUrl('https://example.com/promo?ref=news?', utm)).toBe(
+      `https://example.com/promo?ref=news&${utm}?`
+    );
+  });
+
+  it('keeps sentence punctuation when the URL is already tagged', () => {
+    const tagged = 'https://example.com/guide?utm_campaign=existing.';
+    expect(appendUtmToUrl(tagged, utm)).toBe(tagged);
   });
 });

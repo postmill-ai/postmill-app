@@ -1314,13 +1314,10 @@ export class PostsService {
 
     return messages.map((msg) =>
       msg.replace(/(https?:\/\/[^\s<"']+)/g, (url) => {
-        // Don't swallow trailing punctuation into the URL — reattach it after.
-        const trailing = url.match(/[).,]+$/)?.[0] || '';
-        const core = trailing ? url.slice(0, -trailing.length) : url;
-        if (shortLinkDomain && shortLinkDomain !== 'empty' && core.includes(shortLinkDomain)) {
+        if (shortLinkDomain && shortLinkDomain !== 'empty' && url.includes(shortLinkDomain)) {
           return url;
         }
-        return `${appendUtmToUrl(core, utm)}${trailing}`;
+        return appendUtmToUrl(url, utm);
       })
     );
   }
