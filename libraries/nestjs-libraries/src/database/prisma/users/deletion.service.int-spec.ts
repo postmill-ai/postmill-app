@@ -4,7 +4,7 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 import { DeletionService } from './deletion.service';
 
 describe('DeletionService.deleteUser (integration)', () => {
-  it('deletes a member whose DesignVersion/FederationGrant rows sit in a shared org', async () => {
+  it('deletes a member whose DesignBatch/DesignVersion/FederationGrant rows sit in a shared org', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const service = new DeletionService(prisma as unknown as PrismaService, {
       create: async () => ({}),
@@ -32,6 +32,25 @@ describe('DeletionService.deleteUser (integration)', () => {
       const version = await prisma.designVersion.create({
         data: { designId: design.id, organizationId: org.id, doc: {}, createdById: member.id },
       });
+      // The MEMBER's Bulk Create batch and one of the designs it produced.
+      // Both are erased with the account (DesignBatch.createdById is RESTRICT).
+      const batch = await prisma.designBatch.create({
+        data: {
+          organizationId: org.id,
+          createdById: member.id,
+          name: 'Member bulk batch',
+          jobId: 'deletion-int-member-batch',
+        },
+      });
+      const memberDesign = await prisma.design.create({
+        data: {
+          organizationId: org.id,
+          name: 'Member batch design',
+          doc: {},
+          createdById: member.id,
+          batchId: batch.id,
+        },
+      });
       await prisma.federationGrant.create({
         data: { userId: member.id, organizationId: org.id, redirectUri: 'https://rp.example/cb' },
       });
@@ -44,6 +63,9 @@ describe('DeletionService.deleteUser (integration)', () => {
       const saved = await prisma.designVersion.findUnique({ where: { id: version.id } });
       expect(saved).not.toBeNull();
       expect(saved!.createdById).toBeNull();
+      // The member's batch and its design are erased with the account.
+      expect(await prisma.designBatch.findUnique({ where: { id: batch.id } })).toBeNull();
+      expect(await prisma.design.findUnique({ where: { id: memberDesign.id } })).toBeNull();
       expect(await prisma.federationGrant.count({ where: { userId: member.id } })).toBe(0);
       // Shared org and the teammate's design survive.
       expect(await prisma.organization.findUnique({ where: { id: org.id } })).not.toBeNull();
@@ -58,6 +80,7 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.design.deleteMany({ where: { createdBy: { email: { in: emails } } } });
       await prisma.federationGrant.deleteMany({ where: users });
       await prisma.userOrganization.deleteMany({ where: users });
+      await prisma.designBatch.deleteMany({ where: { organizationId: orgId ?? '__none__' } });
       await prisma.organization.deleteMany({ where: { id: orgId ?? '__none__' } });
       await prisma.user.deleteMany({ where: { email: { in: emails } } });
       await prisma.$disconnect();
