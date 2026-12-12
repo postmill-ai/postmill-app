@@ -249,6 +249,15 @@ export class OpenAICompatibleAdapter implements AiCapability {
     this._safeFetch = fetch;
   }
 
+  /**
+   * Release every cached client. The provider module's `invalidate` hook calls
+   * this when its configuration changes, so a rotated API key is no longer
+   * strongly reachable instead of waiting for LRU eviction (KAN-1234).
+   */
+  invalidate(): void {
+    this._providerCache.clear();
+  }
+
   constructor(
     identifier: string,
     name: string,

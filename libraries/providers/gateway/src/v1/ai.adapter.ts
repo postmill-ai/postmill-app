@@ -59,6 +59,15 @@ export class GatewayAdapter implements AIProviderAdapter {
     this._safeFetch = fetch;
   }
 
+  /**
+   * Release every cached client. The provider module's `invalidate` hook calls
+   * this when its configuration changes, so a rotated API key is no longer
+   * strongly reachable instead of waiting for LRU eviction (KAN-1234).
+   */
+  invalidate(): void {
+    this._gatewayCache.clear();
+  }
+
   async listModels(creds: Record<string, string>): Promise<ModelInfo[]> {
     // Live-first: the gateway's /models endpoint is OpenAI-shaped
     // (`{data:[{id}]}`), so the shared helper handles the fetch; merge with the
@@ -155,5 +164,8 @@ export const gatewayAiModule: ProviderModule<any, any> = {
   validateCredentials: async (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
     return adapter.validateCredentials(ctx.credentials);
+  },
+  invalidate: () => {
+    adapter.invalidate();
   },
 };
