@@ -371,7 +371,9 @@ export class RolesService {
   // owner role and the proposed role is not owner, only an actual owner (or a
   // superadmin, who bypasses RBAC) may proceed. The last-owner guard is
   // unconditional (applies even to a superadmin actor) and checked first so
-  // stranding the org reports the stronger invariant.
+  // stranding the org reports the stronger invariant. This count is the fast
+  // path; the repository repeats it under a per-org lock so two concurrent
+  // demotions cannot both observe the pre-mutation owner count.
   private async _assertOwnerRoleChangeAuthorized(
     orgId: string,
     actor: User,

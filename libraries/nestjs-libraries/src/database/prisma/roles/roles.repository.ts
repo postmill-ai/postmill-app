@@ -3,6 +3,11 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import {
+  assertAnotherEnabledOwnerRemains,
+  getOwnerRoleIdInTransaction,
+  lockOwnerMembershipChanges,
+} from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
 @Injectable()
 export class RolesRepository {
@@ -197,14 +202,31 @@ export class RolesRepository {
   }
 
   async assignRoleToMember(orgId: string, userId: string, roleId: string) {
-    const membership = await this._userOrganization.model.userOrganization.findFirst({
-      where: { userId, organizationId: orgId },
-    });
-    if (!membership) return null;
+    return this._transaction.model.$transaction(async (tx) => {
+      // The last-owner check and the write must share one lock and one
+      // transaction; a standalone count can race another owner change.
+      await lockOwnerMembershipChanges(tx, orgId);
 
-    return this._userOrganization.model.userOrganization.update({
-      where: { userId_organizationId: { userId, organizationId: orgId } },
-      data: { roleId },
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId, organizationId: orgId },
+        select: { roleId: true, disabled: true },
+      });
+      if (!membership) return null;
+
+      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      if (
+        ownerRoleId &&
+        membership.roleId === ownerRoleId &&
+        !membership.disabled &&
+        roleId !== ownerRoleId
+      ) {
+        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+      }
+
+      return tx.userOrganization.update({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+        data: { roleId },
+      });
     });
   }
 
