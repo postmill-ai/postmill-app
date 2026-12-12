@@ -27,6 +27,11 @@ export const CampaignSelector: FC<{
   const { data: allCampaigns } = useCampaigns();
   const { data: tagged } = useCampaignsForEntity(entityType, entityId);
 
+  // Stable fallback so the visible label always names the input, even when a
+  // caller does not supply an id.
+  const generatedId = React.useId();
+  const inputId = id ?? generatedId;
+
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,7 +87,7 @@ export const CampaignSelector: FC<{
   return (
     <div className="flex flex-col gap-[6px]">
       {!compact && (
-        <label htmlFor={id} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
+        <label htmlFor={inputId} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
       )}
       {!entityId ? (
         <div className="text-[12px] text-newTableText">
@@ -116,7 +121,7 @@ export const CampaignSelector: FC<{
           )}
           <div className="relative">
             <input
-              id={id}
+              id={inputId}
               type="text"
               value={query}
               placeholder={t('add_to_campaign', 'Add to campaign…')}
