@@ -314,7 +314,7 @@ const FolderTile: FC<{
   <div
     role="button"
     tabIndex={0}
-    aria-label={t('open_folder_named', 'Open folder {{name}}', { name: folder.name })}
+    aria-label={t('open_folder_named', 'Open folder {{name}}', { name: folder.name, interpolation: { escapeValue: false } })}
     onClick={onOpen}
     onKeyDown={(e) => {
       if (e.key === 'Enter' || e.key === ' ') {

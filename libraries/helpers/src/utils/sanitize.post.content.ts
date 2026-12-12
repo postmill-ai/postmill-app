@@ -1,9 +1,13 @@
 import DOMPurify from 'isomorphic-dompurify';
+import { sanitizeTextStyleAttributes } from './text.style';
 
 const ALLOWED_TAGS = [
   'p',
   'br',
   'strong',
+  'em',
+  's',
+  'code',
   'u',
   'a',
   'ul',
@@ -21,6 +25,7 @@ const ALLOWED_ATTR = [
   'class',
   'data-mention-id',
   'data-mention-label',
+  'data-text-style',
 ];
 
 export const sanitizePostContent = (value: unknown): string => {
@@ -28,9 +33,13 @@ export const sanitizePostContent = (value: unknown): string => {
     return '';
   }
 
-  return DOMPurify.sanitize(value, {
-    ALLOWED_TAGS,
-    ALLOWED_ATTR,
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/|#)/i,
-  });
+  return sanitizeTextStyleAttributes(
+    String(
+      DOMPurify.sanitize(value, {
+        ALLOWED_TAGS,
+        ALLOWED_ATTR,
+        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/|#)/i,
+      })
+    )
+  );
 };

@@ -32,6 +32,8 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { createGracefulShutdown } from './services/graceful-shutdown';
+import { shouldExitOnParentDeath } from './services/parent-process-guard';
+import { CORS_EXPOSED_HEADERS } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
 // StorageProviderConfig.quotaBytes). Express serializes responses with
@@ -46,10 +48,12 @@ import { createGracefulShutdown } from './services/graceful-shutdown';
 // `nest start --watch` spawns this process through a wrapper shell and on
 // recompile kills only that shell — the old server is orphaned (reparented to
 // init), keeps the port, and serves stale code while leaking ~700 MB per edit.
-// Exit when our parent dies so the freshly compiled instance can bind.
+// Exit when our parent dies so the freshly compiled instance can bind. Starting
+// under init is valid in a container and is not a parent-death event.
 if (isDev()) {
+  const initialParentPid = process.ppid;
   setInterval(() => {
-    if (process.ppid === 1) process.exit(0);
+    if (shouldExitOnParentDeath(initialParentPid, process.ppid)) process.exit(0);
   }, 2000).unref();
 }
 
@@ -71,10 +75,7 @@ async function start() {
         'x-copilotkit-runtime-client-gql-version',
       ],
       exposedHeaders: [
-        'reload',
-        'onboarding',
-        'activate',
-        'x-copilotkit-runtime-client-gql-version',
+        ...CORS_EXPOSED_HEADERS,
         ...(process.env.NODE_ENV === 'development' && process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
       ],
       origin: [

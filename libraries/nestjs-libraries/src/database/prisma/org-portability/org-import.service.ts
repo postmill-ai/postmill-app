@@ -22,6 +22,7 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { assertSupportedDesignerDocVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
 import { rewriteDocFileRefs, type FileRefRemap } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
@@ -69,6 +70,12 @@ const PROVIDER_CONFIGS = new Set([
   'CommsProviderConfig',
   'ContentPackConfig',
 ]);
+const ENUM_VALUES = new Map<string, Set<string>>(
+  Prisma.dmmf.datamodel.enums.map((enumeration) => [
+    enumeration.name,
+    new Set(enumeration.values.map((value) => value.name)),
+  ]),
+);
 const sha256File = async (filePath: string): Promise<string> => {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(filePath)) hash.update(chunk);
@@ -106,6 +113,17 @@ interface MemberInvite {
   roleId: string;
 }
 
+interface SkippedInvite {
+  email: string;
+  roleId: string;
+  reason: string;
+}
+
+interface InvitationReport {
+  sent: number;
+  skipped: SkippedInvite[];
+}
+
 interface ImportMaps {
   organizationId: string;
   defaultLocalProviderId: string | null;
@@ -118,6 +136,7 @@ interface ImportMaps {
   paths: Map<string, string | null>;
   strictFontMapping: boolean;
   videoFileIds: string[];
+  /** Destination organization owner — fallback identity for imported user references. */
   ownerId: string;
   ownerEmail: string;
 }
@@ -133,6 +152,7 @@ export class OrgImportService {
     private readonly _encryption: EncryptionService,
     private readonly _designerDoc: DesignerDocService,
     private readonly _organizations: OrganizationService,
+    private readonly _roles: RolesService,
     private readonly _audit: AuditService,
   ) {}
 
@@ -157,8 +177,8 @@ export class OrgImportService {
   }
 
   private async _assertOwner(orgId: string, ownerId: string): Promise<void> {
-    if (!(await this._portability.isOwner(orgId, ownerId))) {
-      throw new BadRequestException('Only an organization owner can import an organization.');
+    if (!(await this._portability.isOwnerOrAdmin(orgId, ownerId))) {
+      throw new BadRequestException('Only an organization owner or admin can import an organization.');
     }
   }
 
@@ -382,12 +402,16 @@ export class OrgImportService {
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
-        const maps = await this._initialMaps(tx, job.organizationId, job.ownerId, extraction!, stages);
+        const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps);
         const invites = await this._mapMembers(extraction!, maps);
+        const collapsedRows: Record<string, number> = {};
+        const skippedRows: Record<string, number> = {};
         for (const model of orgPortabilityImportOrder()) {
-          await this._importModel(tx, model, extraction!, maps, secrets);
+          const report = await this._importModel(tx, model, extraction!, maps, secrets);
+          if (report.collapsed) collapsedRows[model] = report.collapsed;
+          if (report.skipped) skippedRows[model] = report.skipped;
         }
         await this._importRelations(tx, extraction!, maps);
         await this._repository.updateOrganization(tx, job.organizationId, { setupCompletedAt: new Date() });
@@ -396,12 +420,19 @@ export class OrgImportService {
           source: extraction!.manifest.source,
           createdAt: extraction!.manifest.createdAt,
           missingAssets: extraction!.manifest.counts.missingAssets || 0,
+          collapsedRows,
+          skippedRows,
           completedAt: new Date().toISOString(),
         });
         if (completed.count !== 1) {
           throw new Error('Organization import claim was lost before commit (job expired or failed).');
         }
-        return { invites, videoFileIds: maps.videoFileIds, ownerEmail: maps.ownerEmail };
+        return {
+          invites,
+          videoFileIds: maps.videoFileIds,
+          collapsedRows,
+          skippedRows,
+        };
       });
       committed = true;
       rmSync(job.spoolPath, { force: true });
@@ -411,9 +442,35 @@ export class OrgImportService {
         action: 'org.import.completed',
         resource: 'OrgPortabilityJob',
         resourceId: jobId,
-        metadata: { counts: (job.progress as any)?.counts || {} },
+        metadata: {
+          counts: (job.progress as any)?.counts || {},
+          collapsedRows: result.collapsedRows,
+          skippedRows: result.skippedRows,
+        },
       }).catch((error) => this._logger.warn(`Import audit failed for ${jobId}: ${safeError(error)}`));
-      await this._sendInvitations(job.organizationId, job.ownerId, result.ownerEmail, result.invites);
+      // Invitations are issued as the importing user, so an admin-run import cannot
+      // grant a role beyond the admin's own assignment ceiling. The destination
+      // owner remains the authorship fallback above, not the invitation actor.
+      const invitations = await this._sendInvitations(job.organizationId, job.ownerId, result.invites);
+      if (result.invites.length) {
+        const completedJob = await this._repository.getJob(jobId);
+        if (completedJob) {
+          await this._repository.updateProgress(jobId, {
+            ...((completedJob.progress as any) || {}),
+            invitations,
+          }).catch((error) => this._logger.warn(`Import invitation report failed for ${jobId}: ${safeError(error)}`));
+        }
+        if (invitations.skipped.length) {
+          await this._audit.record({
+            orgId: job.organizationId,
+            userId: job.ownerId,
+            action: 'org.import.invitations-skipped',
+            resource: 'OrgPortabilityJob',
+            resourceId: jobId,
+            metadata: { sent: invitations.sent, skipped: invitations.skipped },
+          }).catch((error) => this._logger.warn(`Import invitation audit failed for ${jobId}: ${safeError(error)}`));
+        }
+      }
       await this._regenerateThumbnails(jobId, job.organizationId, result.videoFileIds);
     } catch (error) {
       if (!committed) {
@@ -513,17 +570,18 @@ export class OrgImportService {
   private async _initialMaps(
     tx: OrgImportTransaction,
     orgId: string,
-    ownerId: string,
     extraction: OrgArchiveExtraction,
     assets: Record<string, AssetStage>,
   ): Promise<ImportMaps> {
     const [systemRoles, permissions, owner, localProvider] = await Promise.all([
       this._repository.systemRoles(tx),
       this._repository.permissions(tx),
-      this._repository.userById(tx, ownerId),
+      this._repository.organizationOwner(tx, orgId),
       this._repository.defaultLocalProvider(tx, orgId),
     ]);
-    if (!owner) throw new BadRequestException('Importing owner account not found.');
+    if (!owner?.user?.email) {
+      throw new BadRequestException('Destination organization owner not found.');
+    }
     const maps: ImportMaps = {
       organizationId: orgId,
       defaultLocalProviderId: localProvider?.id || null,
@@ -536,8 +594,8 @@ export class OrgImportService {
       paths: new Map(),
       strictFontMapping: extraction.manifest.schema === ORG_EXPORT_SCHEMA,
       videoFileIds: [],
-      ownerId,
-      ownerEmail: owner.email.toLowerCase(),
+      ownerId: owner.userId,
+      ownerEmail: owner.user.email.toLowerCase(),
     };
     for (const source of await readOrgDomainRows(extraction, 'customRoles')) {
       const id = randomUUID();
@@ -673,8 +731,13 @@ export class OrgImportService {
     if (!definition) throw new BadRequestException(`Archive model ${model} is not supported.`);
     const row: Record<string, any> = { id: maps.ids[model].get(source.id) };
     for (const field of definition.fields) {
-      if (field.kind !== 'scalar' || field.name === 'id' || source[field.name] === undefined) continue;
+      if ((field.kind !== 'scalar' && field.kind !== 'enum') || field.name === 'id' || source[field.name] === undefined) continue;
       let value = source[field.name];
+      if (field.kind === 'enum' && value !== null && !ENUM_VALUES.get(field.type)?.has(value)) {
+        throw new BadRequestException(
+          `Archive value ${JSON.stringify(value)} for ${model}.${field.name} is not supported by this version.`
+        );
+      }
       if (value !== null && field.type === 'DateTime') value = new Date(value);
       if (value !== null && field.type === 'Json') value = this._mapJson(value, maps);
       if (value !== null && field.type === 'Bytes') value = Buffer.from(value, 'base64');
@@ -738,6 +801,7 @@ export class OrgImportService {
       if (target) row.entityId = maps.ids[target]?.get(row.entityId) ?? null;
     }
     if (model === 'FileFolder') row.storageProviderId = null;
+    if (model === 'CalendarShare') row.scope = source.scope;
     if (model === 'AIPromptTemplate') row.globalKey = null;
     if (model === 'AIBrandProfile' && Array.isArray(row.customFonts)) {
       const stagedPaths = new Set(maps.paths.values());
@@ -759,7 +823,7 @@ export class OrgImportService {
     }
     for (const field of ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS[model] || []) {
       if (model === 'CommsProviderConfig') row[field] = randomBytes(24).toString('base64url');
-      else if (model === 'AnalyticsShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
+      else if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
       else row[field] = null;
     }
     if (model === 'Integration') Object.assign(row, { disabled: true, inBetweenSteps: false, refreshNeeded: false });
@@ -767,7 +831,12 @@ export class OrgImportService {
     if (model === 'Plugs') row.activated = false;
     if (model === 'Post' && row.state !== 'PUBLISHED') row.state = 'DRAFT';
     if (model === 'Campaign') row.shareEnabled = false;
-    if (model === 'AnalyticsShare' || model === 'DesignShare') row.enabled = false;
+    if (model === 'CalendarShare') {
+      row.scopeKey = source.scope === 'CAMPAIGN'
+        ? `campaign:${row.campaignId}`
+        : source.scope === 'BRAND' ? `brand:${row.brandId}` : 'all';
+    }
+    if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row.enabled = false;
     if (PROVIDER_CONFIGS.has(model)) {
       if ('enabled' in row) row.enabled = false;
       if ('isActive' in row) row.isActive = false;
@@ -803,17 +872,62 @@ export class OrgImportService {
     return [...rows].sort((a, b) => depth(a) - depth(b));
   }
 
+  // Every archive member collapses onto the destination organization owner, so rows
+  // that were distinct on a user-keyed unique constraint in the source can collide on
+  // the same destination key. A source archive already satisfies its own unique
+  // constraints, which makes any collision after remapping a duplicate: keep the
+  // first row for each complete (no-null) unique key and drop the rest. Postgres
+  // treats NULLs as distinct in unique indexes, so keys containing NULL cannot
+  // collide and are left alone.
+  private _dedupeUniqueRows(model: string, rows: Record<string, any>[]): Record<string, any>[] {
+    const definition = Prisma.dmmf.datamodel.models.find((candidate) => candidate.name === model);
+    const uniqueFields = definition?.uniqueFields || [];
+    if (!uniqueFields.length) return rows;
+    const seen = new Set<string>();
+    return rows.filter((row) => {
+      const keys: string[] = [];
+      for (const fields of uniqueFields) {
+        let complete = true;
+        const parts: string[] = [];
+        for (const field of fields) {
+          const value = row[field];
+          if (value === null || value === undefined) {
+            complete = false;
+            break;
+          }
+          parts.push(`${field}=${JSON.stringify(value)}`);
+        }
+        if (complete) keys.push(parts.join('\u0000'));
+      }
+      if (!keys.length) return true;
+      if (keys.some((key) => seen.has(key))) return false;
+      for (const key of keys) seen.add(key);
+      return true;
+    });
+  }
+
   private async _importModel(
     tx: OrgImportTransaction,
     model: string,
     extraction: OrgArchiveExtraction,
     maps: ImportMaps,
     secrets: Map<string, string>,
-  ): Promise<void> {
+  ): Promise<{ collapsed: number; skipped: number }> {
     const mappedRows: Record<string, unknown>[] = [];
+    let skipped = 0;
     for (const source of this._dependencyRows(model, await readOrgDomainRows(extraction, model))) {
       if (model === 'File' && extraction.manifest.assets[source.id]?.missing) continue;
       if (model === 'StorageProviderConfig' && source.type === 'LOCAL' && maps.defaultLocalProviderId) continue;
+      // Chat links bind one member to their external chat identity. Every source
+      // member collapses onto the destination organization owner, and no archive
+      // carries an identity mapping that could safely re-bind those rows, so
+      // importing any of them would attach someone else's chat account to the
+      // owner. Skip them entirely; imported members (including the owner) re-link
+      // from Settings.
+      if (model === 'CommsUserLink') {
+        skipped++;
+        continue;
+      }
       const row = this._mapRow(model, source, maps, secrets);
       if (model === 'File') {
         const stage = maps.files.get(source.id)!;
@@ -832,9 +946,11 @@ export class OrgImportService {
       }
       mappedRows.push(row);
     }
-    for (let offset = 0; offset < mappedRows.length; offset += INSERT_BATCH_SIZE) {
-      await this._repository.createManyModel(tx, lowerFirst(model), mappedRows.slice(offset, offset + INSERT_BATCH_SIZE));
+    const rows = this._dedupeUniqueRows(model, mappedRows);
+    for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
+      await this._repository.createManyModel(tx, lowerFirst(model), rows.slice(offset, offset + INSERT_BATCH_SIZE));
     }
+    return { collapsed: mappedRows.length - rows.length, skipped };
   }
 
   private async _mapMembers(
@@ -904,22 +1020,40 @@ export class OrgImportService {
 
   private async _sendInvitations(
     orgId: string,
-    ownerId: string,
-    ownerEmail: string,
+    actorId: string,
     invites: MemberInvite[],
-  ): Promise<void> {
-    const actor = { id: ownerId, email: ownerEmail, isSuperAdmin: false } as User;
+  ): Promise<InvitationReport> {
+    const actor = { id: actorId, isSuperAdmin: false } as User;
+    const report: InvitationReport = { sent: 0, skipped: [] };
     for (const invite of invites) {
+      try {
+        // The importer's own role ceiling applies exactly as it does to a normal
+        // team invite. An archive role above that ceiling is skipped and reported
+        // for the owner instead of being issued with the importer's authority.
+        await this._roles.assertCanAssignRole(orgId, actor, invite.roleId);
+      } catch (error) {
+        report.skipped.push({
+          email: invite.email,
+          roleId: invite.roleId,
+          reason: `Role is not assignable by the importer: ${safeError(error)}`,
+        });
+        continue;
+      }
       try {
         await this._organizations.inviteTeamMember(orgId, actor, {
           email: invite.email,
           roleId: invite.roleId,
           sendEmail: true,
         });
+        report.sent++;
       } catch (error) {
-        this._logger.warn(`Imported member invitation failed: ${safeError(error)}`);
+        report.skipped.push({ email: invite.email, roleId: invite.roleId, reason: safeError(error) });
       }
     }
+    if (report.skipped.length) {
+      this._logger.warn(`Organization import skipped ${report.skipped.length} of ${invites.length} invitations.`);
+    }
+    return report;
   }
 
   private async _regenerateThumbnails(jobId: string, orgId: string, fileIds: string[]): Promise<void> {

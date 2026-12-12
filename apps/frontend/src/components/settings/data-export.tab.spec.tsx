@@ -56,6 +56,7 @@ afterEach(cleanup);
 describe('DataExportTab', () => {
   it('creates an export and issues a one-time download link', async () => {
     renderTab();
+    expect(document.querySelector('form')?.getAttribute('method')).toBe('post');
     expect(await screen.findByRole('button', { name: 'Create download link' })).toBeTruthy();
     fireEvent.change((document.querySelector('input[name="passphrase"]') as HTMLInputElement), { target: { value: 'long enough passphrase' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create organization export' }));
