@@ -158,6 +158,14 @@ export class CalendarShareService {
     const enabled = input.enabled ?? existing?.enabled ?? true;
     const approvalsEnabled = input.approvalsEnabled ?? existing?.approvalsEnabled ?? false;
     const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+    // Settings saves must not write `enabled` unless the request set it. Writing
+    // the value read above would let a save that interleaves with a disable
+    // resurrect the revoked link on its old token.
+    const settings = {
+      approvalsEnabled,
+      expiresAt,
+      ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+    };
 
     // First save: create once. A concurrent request may win the unique
     // (organizationId, scopeKey) race; we then reuse its row instead of
@@ -197,7 +205,7 @@ export class CalendarShareService {
       const updated = await this._repository.updateShare(
         organizationId,
         target.scopeKey,
-        { enabled, approvalsEnabled, expiresAt },
+        settings,
       );
       if (updated) return this._managementShare(updated as ShareRecord);
     }

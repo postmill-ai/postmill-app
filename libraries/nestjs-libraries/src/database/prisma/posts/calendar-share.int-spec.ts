@@ -1,4 +1,4 @@
-import { describe, expect, inject, it } from 'vitest';
+import { describe, expect, inject, it, vi } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
@@ -217,6 +217,58 @@ describe('CalendarShare (integration)', () => {
       await expect(service.getPublicCalendar(reenabledA.token, start, end)).resolves.toMatchObject({ scope: 'ALL' });
       await expect(service.getPublicCalendar(first.token, start, end)).rejects.toBeInstanceOf(NotFoundException);
     } finally {
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps a link disabled when a settings save interleaves with a disable', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new CalendarShareRepository(
+      new PrismaRepository<'calendarShare' | 'post'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgId = `calendar-disable-race-${suffix}`;
+    const service = new CalendarShareService(
+      repository,
+      { get: async () => null } as any,
+      { getBrandOwnedStrict: async () => null } as any,
+      { create: async () => ({}) } as any,
+    );
+
+    try {
+      await prisma.organization.create({ data: { id: orgId, name: 'Disable Race Org' } });
+      await service.saveShare(orgId, { scope: 'ALL', enabled: true, approvalsEnabled: true });
+
+      const originalFindShare = repository.findShare.bind(repository);
+      let releaseRead!: () => void;
+      let markReadReached!: () => void;
+      const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const readReached = new Promise<void>((resolve) => { markReadReached = resolve; });
+      let firstRead = true;
+      const spy = vi.spyOn(repository, 'findShare').mockImplementation(async (...args) => {
+        const result = await originalFindShare(...args);
+        if (firstRead) {
+          firstRead = false;
+          markReadReached();
+          await readGate;
+        }
+        return result;
+      });
+
+      const pendingSave = service.saveShare(orgId, { scope: 'ALL', approvalsEnabled: false });
+      await readReached;
+      await service.disableShare(orgId, { scope: 'ALL' });
+      releaseRead();
+
+      const result = await pendingSave;
+      spy.mockRestore();
+
+      const persisted = await repository.findShare(orgId, 'all');
+      expect(persisted?.enabled).toBe(false);
+      expect(result.enabled).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
       await prisma.organization.deleteMany({ where: { id: orgId } });
       await prisma.$disconnect();
     }

@@ -94,6 +94,19 @@ describe('DesignShareService', () => {
     expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
   });
 
+  it('leaves enabled unchanged when a settings save omits it', async () => {
+    repository.findShareByDesign.mockResolvedValue(share({ enabled: true }));
+    repository.updateShare.mockImplementation(async (_org, _design, data) => share({
+      ...data,
+      enabled: false,
+    }));
+
+    const result = await service.saveShare('org-1', 'design-1', { commentsEnabled: false });
+
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('enabled');
+    expect(result.enabled).toBe(false);
+  });
+
   it('rotates the token and clears approval only when a disabled link is re-enabled', async () => {
     repository.findShareByDesign.mockResolvedValue(share({
       enabled: false,

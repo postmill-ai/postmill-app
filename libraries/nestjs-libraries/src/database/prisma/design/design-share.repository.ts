@@ -7,6 +7,12 @@ export interface DesignShareSettings {
   expiresAt: Date;
 }
 
+export interface DesignShareUpdateData {
+  enabled?: boolean;
+  commentsEnabled: boolean;
+  expiresAt: Date;
+}
+
 export interface DesignShareWriteData extends DesignShareSettings {
   token: string;
 }
@@ -90,7 +96,7 @@ export class DesignShareRepository {
   async updateShare(
     orgId: string,
     designId: string,
-    data: DesignShareSettings,
+    data: DesignShareUpdateData,
   ) {
     await this._share.model.designShare.updateMany({
       where: { designId, organizationId: orgId },

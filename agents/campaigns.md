@@ -154,7 +154,9 @@ Two unrelated "utm" codepaths — do not conflate:
   campaigns go through `CampaignsRepository.enableShare` (only while disabled or tokenless)
   and calendar shares through `createShareIfAbsent` + `rotateTokenIfDisabled`. Concurrent
   successful replies must all return the one persisted token, or a client can copy a link
-  that already 404s.
+  that already 404s. A settings save writes `enabled` only when the request sets it; the
+  conditional `updateShare` must never write the value it read, or a save that interleaves
+  with a disable resurrects the revoked link on its old token.
 - `CampaignItem` has no FKs: never join it; resolve through
   `CampaignItemResolverRepository`, skip orphans, let the purge cron reap them.
 - Changing the UTM format requires editing both `post.activity.ts` and

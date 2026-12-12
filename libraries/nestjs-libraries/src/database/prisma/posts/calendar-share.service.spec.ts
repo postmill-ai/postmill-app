@@ -104,6 +104,19 @@ describe('CalendarShareService', () => {
     expect(rotated).not.toBe('secret-token');
   });
 
+  it('leaves enabled unchanged when a settings save omits it', async () => {
+    repository.findShare.mockResolvedValue(share({ enabled: true }));
+    repository.updateShare.mockImplementation(async (_org, _key, data) => share({
+      ...data,
+      enabled: false,
+    }));
+
+    const result = await service.saveShare('org-1', { scope: 'ALL', approvalsEnabled: false });
+
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('enabled');
+    expect(result.enabled).toBe(false);
+  });
+
   it('returns the persisted token when a concurrent first save wins the create race', async () => {
     repository.findShare
       .mockResolvedValueOnce(null)

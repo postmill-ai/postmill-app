@@ -168,7 +168,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Team Can
   view is a read-only route, not an ACL for teammates who already have edit permission. Re-enabling a
   disabled link rotates its token once (conditional write; concurrent re-enables reuse the persisted
-  token) and clears approval; every document update atomically clears approval
+  token) and clears approval; a settings save leaves `enabled` untouched unless the request sets it,
+  so a concurrent disable stays revoked. Every document update atomically clears approval
   for the new revision while retaining comments. Organization import regenerates and disables
   DesignShare tokens while retaining feedback.
 
@@ -185,6 +186,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Resolve enabled + unexpired + non-deleted scope targets on every read and review mutation, using a
   uniform 404 for unknown, disabled, rotated, or expired links. Public reads are limited to 60/minute/IP
   and review mutations to 10/minute/IP; all return `private, no-store`.
+- Settings saves write `enabled` only when the request sets it; a save that omits it must never
+  revive a link concurrently disabled by another request.
 - Reviewer names cap at 80 characters and change notes at 2,000. Approvals are opt-in per link. Only an
   in-scope campaign `DRAFT` currently `pending` may transition, using an atomic first-write-wins update.
   Client approval stores the typed name/time but never schedules or promotes the post. Request changes
