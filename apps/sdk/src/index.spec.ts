@@ -102,6 +102,17 @@ describe('Postmill SDK HTTP calls', () => {
     expect(url).toBe('https://api.postmill.ai/public/v1/integrations');
   });
 
+  it('reports the server connection state from isConnected', async () => {
+    mockJsonResponse({ connected: false });
+
+    const client = new Postmill('pm_live_123');
+    const result = await client.isConnected();
+
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.postmill.ai/public/v1/is-connected');
+    expect(result).toEqual({ connected: false });
+  });
+
   it('connects a channel with refresh and version query params', async () => {
     mockJsonResponse({ url: 'https://provider.example.com/oauth' });
 

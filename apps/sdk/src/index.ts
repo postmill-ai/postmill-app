@@ -105,8 +105,10 @@ export default class Postmill {
     return this._request('DELETE', `/posts/group/${group}`);
   }
 
-  async isConnected(): Promise<unknown> {
-    return this._request('GET', '/is-connected');
+  async isConnected(): Promise<{ connected: boolean }> {
+    return this._request('GET', '/is-connected') as Promise<{
+      connected: boolean;
+    }>;
   }
 
   async integrations(): Promise<unknown> {

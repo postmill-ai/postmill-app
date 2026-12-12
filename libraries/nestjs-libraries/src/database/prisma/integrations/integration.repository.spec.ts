@@ -20,6 +20,7 @@ describe('IntegrationRepository', () => {
 
     mockIntegration = {
       findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue({ id: 'int-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -325,6 +326,30 @@ describe('IntegrationRepository', () => {
         },
         orderBy: { id: 'asc' },
       });
+    });
+  });
+
+  describe('hasActiveIntegration', () => {
+    it('scopes the probe to the organization and usable channel state', async () => {
+      mockIntegration.findFirst.mockResolvedValue({ id: 'int-1' });
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(true);
+
+      expect(mockIntegration.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          disabled: false,
+          refreshNeeded: false,
+        },
+        select: { id: true },
+      });
+    });
+
+    it('returns false when no channel matches', async () => {
+      mockIntegration.findFirst.mockResolvedValue(null);
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(false);
     });
   });
 

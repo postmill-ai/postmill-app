@@ -478,6 +478,22 @@ export class IntegrationRepository {
     }).then((integrations) => integrations.map(decryptIntegrationTokens));
   }
 
+  // Lightweight existence probe for the public is-connected contract: a
+  // channel only counts when it is not soft-deleted, not disabled, and does
+  // not need reauthentication.
+  async hasActiveIntegration(org: string): Promise<boolean> {
+    const row = await this._integration.model.integration.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        disabled: false,
+        refreshNeeded: false,
+      },
+      select: { id: true },
+    });
+    return !!row;
+  }
+
   // Id-only list for ownership checks — unlike getIntegrationsList this does
   // not decrypt tokens just to build an id set.
   async getIntegrationIds(org: string): Promise<string[]> {
