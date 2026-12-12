@@ -33,7 +33,7 @@ export interface AuthCapability {
 
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
-- `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `getUser` — fetch the user's identity; must return at least `id`. May return `false`. **Fail closed:** when the adapter cannot verify the caller, return `false` — never a truthy object with an empty/whitespace `id`. `AuthService` rejects an empty, `'undefined'` or `'null'` `id` centrally as a backstop (KAN-1511).
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
 
 ### Missing-email providers (`emailRequired`)

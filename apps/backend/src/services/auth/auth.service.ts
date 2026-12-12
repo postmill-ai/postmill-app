@@ -14,6 +14,18 @@ import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/news
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
 
+// A provider's identity must be a real, non-blank string. Adapters that
+// stringify a missing subject (`String(userData.id)`) or receive a numeric
+// subject used to yield the literal ids 'undefined'/'null' or a non-string,
+// which matched one shared account or threw a TypeError (KAN-1511).
+function isUsableProviderId(id: unknown): id is string {
+  if (typeof id !== 'string') {
+    return false;
+  }
+  const trimmed = id.trim();
+  return trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null';
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -262,8 +274,8 @@ export class AuthService {
     const providerInstance = this._providerManager.getProvider(provider);
     const providerUser = await providerInstance.getUser(body.providerToken);
 
-    if (!providerUser) {
-      throw new Error('Invalid provider token');
+    if (!providerUser || !isUsableProviderId(providerUser.id)) {
+      throw new BadRequestException('Invalid provider token');
     }
 
     const user = await this._userService.getUserByProvider(
@@ -504,8 +516,8 @@ export class AuthService {
       throw error;
     }
     const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    if (!user || !isUsableProviderId(user.id)) {
+      throw new BadRequestException('Invalid user');
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,

@@ -146,5 +146,18 @@ describe('linkedinAuthModule', () => {
         name: 'Ann Example',
       });
     });
+
+    it('fails closed when the userinfo response has no subject (KAN-1511)', async () => {
+      // A bad/expired token yields an error body, not a profile. Without this
+      // guard the adapter minted the shared 'undefined' identity.
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(mockResponse({ error: 'invalid_token' }));
+      const { ctx } = makeCtx({ fetch: fetchMock });
+
+      await expect(
+        linkedinAuthModule.create(ctx).getUser('bad-token')
+      ).resolves.toBe(false);
+    });
   });
 });
