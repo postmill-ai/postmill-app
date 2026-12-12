@@ -742,15 +742,13 @@ export class PaymentsService {
           return { ok: false };
         }
         if (event.requiresCardCheck && org.allowTrial && cap.capabilities.cardCheck && cap.verifyPaymentMethod) {
-          let valid = false;
-          try {
-            valid = await cap.verifyPaymentMethod({
-              customerRef: event.customerRef,
-              providerSubscriptionRef: state.providerSubscriptionRef,
-            });
-          } catch {
-            valid = false;
-          }
+          // `false` is a definitive card rejection (the adapter has already
+          // cancelled the vendor subscription). A thrown error is transient: let
+          // it propagate so the webhook stays unrecorded and the vendor retries.
+          const valid = await cap.verifyPaymentMethod({
+            customerRef: event.customerRef,
+            providerSubscriptionRef: state.providerSubscriptionRef,
+          });
           if (!valid) {
             return { ok: false };
           }

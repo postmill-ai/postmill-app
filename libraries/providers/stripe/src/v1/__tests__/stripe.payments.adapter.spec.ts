@@ -501,6 +501,71 @@ describe('orchestrator hooks', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
+  it('verifyPaymentMethod treats an issuer decline as definitive and cancels the trial', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockRejectedValue(Object.assign(new Error('Your card was declined.'), { type: 'StripeCardError' }));
+
+    expect(await adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toBe(false);
+    expect(mockStripe.paymentMethods.detach).toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('verifyPaymentMethod treats an unsupported payment method as definitive and cancels the trial', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockRejectedValue(
+      Object.assign(new Error('This payment method cannot be used with manual capture.'), {
+        type: 'StripeInvalidRequestError',
+        code: 'payment_method_unexpected_state',
+      }),
+    );
+
+    expect(await adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toBe(false);
+    expect(mockStripe.paymentMethods.detach).toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it.each([
+    ['StripeAPIError', undefined],
+    ['StripeRateLimitError', undefined],
+    ['StripeInvalidRequestError', 'lock_timeout'],
+  ])('verifyPaymentMethod rethrows a retryable %s without cancelling the trial', async (type, code) => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockRejectedValue(
+      Object.assign(new Error('retryable'), { type, ...(code ? { code } : {}) }),
+    );
+
+    await expect(adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).rejects.toThrow('retryable');
+    expect(mockStripe.paymentMethods.detach).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('verifyPaymentMethod rethrows when the rejection cleanup cannot cancel the trial', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockRejectedValue(Object.assign(new Error('Your card was declined.'), { type: 'StripeCardError' }));
+    mockStripe.subscriptions.cancel.mockRejectedValueOnce(Object.assign(new Error('network down'), { type: 'StripeConnectionError' }));
+
+    await expect(adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).rejects.toThrow('network down');
+  });
+
+  it('verifyPaymentMethod rethrows transient creation failures without cancelling the trial', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockRejectedValue(Object.assign(new Error('network down'), { type: 'StripeConnectionError' }));
+
+    await expect(adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).rejects.toThrow('network down');
+    expect(mockStripe.paymentMethods.detach).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('verifyPaymentMethod rethrows a failed void without detaching the valid card', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_new', created: 2 }] });
+    mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_1', status: 'requires_capture' });
+    mockStripe.paymentIntents.cancel.mockRejectedValue(Object.assign(new Error('network down'), { type: 'StripeConnectionError' }));
+
+    await expect(adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).rejects.toThrow('network down');
+    expect(mockStripe.paymentMethods.detach).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
   it('checkoutStatus distinguishes canceled from pending and unknown', async () => {
     expect(await adapter.checkoutStatus({ customerRef: null, identifier: 'u1' })).toBe('unknown');
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
