@@ -20,7 +20,7 @@ describe('media MCP security adaptation (KAN-1165)', () => {
   it('maps Postmill organization roles onto the pinned role vocabulary', () => {
     expect(mediaRoleForPostmillRole('owner')).toBe('admin');
     expect(mediaRoleForPostmillRole('admin')).toBe('admin');
-    expect(mediaRoleForPostmillRole('operator')).toBe('operator');
+    expect(mediaRoleForPostmillRole('operator')).toBe('viewer');
     expect(mediaRoleForPostmillRole('member')).toBe('viewer');
     expect(mediaRoleForPostmillRole('custom-analyst')).toBe('viewer');
     expect(mediaRoleForPostmillRole(undefined)).toBe('viewer');

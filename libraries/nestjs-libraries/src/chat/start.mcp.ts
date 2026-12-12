@@ -974,6 +974,29 @@ export const startMcp = async (app: INestApplication) => {
             const authHeader = req.headers.authorization;
             if (authHeader) {
               const token = authHeader.replace(/^Bearer\s+/i, '');
+
+              // Apply the same scope ceiling and floor as every other MCP
+              // entrypoint. Media pipelines spend money, so require the write
+              // scope too: a read-only OAuth consent or a token whose scopes
+              // the super-admin ceiling stripped must not reach the RBAC gate.
+              const authResult = await scopeStrategy.authenticate({
+                headers: { authorization: `Bearer ${token}` },
+              });
+              if (!authResult.authenticated) {
+                res.status(403).json({
+                  error: 'insufficient_scope',
+                  error_description: authResult.reason,
+                });
+                return;
+              }
+              if (!requireScopes(authResult, ['mcp:read', 'mcp:posts:write'])) {
+                res.status(403).json({
+                  error: 'insufficient_scope',
+                  error_description: 'Requires mcp:read, mcp:posts:write',
+                });
+                return;
+              }
+
               const resolved = await resolveAuth(token);
               if (!resolved) {
                 res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
