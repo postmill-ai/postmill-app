@@ -1,11 +1,25 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import express from 'express';
+import type { Server } from 'http';
+import { createHash, randomUUID } from 'crypto';
 
-const mcpServerConfigs = vi.hoisted(() => ({ captured: [] as any[] }));
+const mcpServerConfigs = vi.hoisted(() => ({
+  captured: [] as any[],
+  executions: 0,
+  statuses: [] as number[],
+}));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
     constructor(config: any) {
       mcpServerConfigs.captured.push(config);
+    }
+
+    async startHTTP({ res }: any) {
+      mcpServerConfigs.executions++;
+      const status = mcpServerConfigs.statuses.shift() ?? 200;
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ execution: mcpServerConfigs.executions }));
     }
   },
 }));
@@ -41,10 +55,6 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
   AiSettingsManager: class MockAiSettingsManager {},
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory', () => ({
-  IdempotencyFactory: class MockIdempotencyFactory {},
-}));
-
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudgetService {},
 }));
@@ -53,11 +63,13 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: {
     incr: vi.fn(),
     pexpire: vi.fn(),
+    set: vi.fn(),
+    del: vi.fn(),
   },
 }));
 
 vi.mock('./async.storage', () => ({
-  runWithContext: vi.fn(),
+  runWithContext: vi.fn(async (_context, callback) => callback()),
 }));
 
 vi.mock('./oauth-middleware', () => ({
@@ -78,7 +90,9 @@ import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
-import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { requireWrite } from './tools/tool.helpers';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
@@ -174,7 +188,6 @@ describe('startMcp feature-flag scoping', () => {
         if (token === MastraService) return { mastra: mastraFn };
         if (token === AiSettingsManager) return { getSettings: async () => ({}) };
         if (token === LoadToolsService) return { loadTools: async () => ({ toolA: {} }) };
-        if (token === IdempotencyFactory) return { getMiddleware: () => null };
         return {};
       },
       use: (path: string | string[]) => {
@@ -246,5 +259,304 @@ describe('mapPersistedScopes (OAuth granted-scope mapping)', () => {
     expect(result).toContain('mcp:read');
     expect(result).toContain('mcp:posts:write');
     expect(result).not.toContain('bogus:scope');
+  });
+});
+
+describe('startMcp idempotency', () => {
+  const servers: Server[] = [];
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const waitFor = async (predicate: () => boolean) => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (predicate()) return;
+      await flush();
+    }
+    throw new Error('MCP idempotency condition was not met');
+  };
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            server.closeAllConnections();
+          })
+      )
+    );
+    mcpServerConfigs.executions = 0;
+    mcpServerConfigs.statuses.length = 0;
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+  });
+
+  async function mountMcp(options: { redisDown?: boolean } = {}) {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    vi.mocked(ioRedis.incr).mockResolvedValue(1);
+    vi.mocked(ioRedis.pexpire).mockResolvedValue(1);
+
+    // The MCP idempotency claim is a single SET NX. Emulate Redis with a Map so
+    // an existing key returns null (not claimed) and a released key can be retaken.
+    const redisStore = new Map<string, string>();
+    if (options.redisDown) {
+      vi.mocked(ioRedis.set).mockRejectedValue(new Error('redis down'));
+      vi.mocked(ioRedis.del).mockRejectedValue(new Error('redis down'));
+    } else {
+      vi.mocked(ioRedis.set).mockImplementation(
+        async (key: string, value: string, ...args: any[]) => {
+          if (args.includes('NX') && redisStore.has(key)) return null;
+          redisStore.set(key, value);
+          return 'OK';
+        }
+      );
+      vi.mocked(ioRedis.del).mockImplementation(
+        async (key: string) => (redisStore.delete(key) ? 1 : 0)
+      );
+    }
+
+    const idempotencyKey = randomUUID();
+    const apiKeys = new Map([
+      ...['token-1', 'token-2'].map((token, index) => {
+        const organizationId = 'org-1';
+        const userId = `user-${index + 1}`;
+        return [
+          createHash('sha256').update(token).digest('hex'),
+          {
+            id: `api-key-${index + 1}`,
+            organizationId,
+            organization: { id: organizationId },
+            user: {
+              id: userId,
+              isSuperAdmin: false,
+              organizations: [
+                { organizationId, roleRef: { key: 'owner' } },
+              ],
+            },
+          },
+        ] as const;
+      }),
+      // A credential row without a user id: the idempotency key must fall back
+      // to the non-secret API-key record id, never the raw credential.
+      [
+        createHash('sha256').update('token-3').digest('hex'),
+        {
+          id: 'api-key-3',
+          organizationId: 'org-1',
+          organization: { id: 'org-1' },
+          user: {
+            id: undefined,
+            isSuperAdmin: false,
+            organizations: [
+              { organizationId: 'org-1', roleRef: { key: 'owner' } },
+            ],
+          },
+        },
+      ] as const,
+    ]);
+
+    const expressApp = express();
+    expressApp.use(express.json());
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({
+              getAgent: () => ({ __getStaticAgents: () => ({}) }),
+            }),
+          };
+        }
+        if (token === AiSettingsManager) return { getSettings: async () => ({}) };
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === ApiKeysService) {
+          return { findActiveByHash: async (hash: string) => apiKeys.get(hash) ?? null };
+        }
+        if (token === SubscriptionService) {
+          return {
+            getSubscriptionByOrganizationId: async () => ({
+              subscriptionTier: 'AGENCY',
+            }),
+          };
+        }
+        return {};
+      },
+      use: expressApp.use.bind(expressApp),
+    } as any;
+
+    await startMcp(app);
+    const server = await new Promise<Server>((resolve) => {
+      const listening = expressApp.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('MCP test server did not bind a TCP port');
+    }
+
+    const call = async (token: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      const text = await response.text();
+      let body: any = text;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        // Plain-text auth failures are asserted by status.
+      }
+      return { status: response.status, body };
+    };
+
+    const scopedKey = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-1',
+      idempotencyKey,
+    ])}`;
+
+    return { call, redisStore, scopedKey, idempotencyKey };
+  }
+
+  it('answers a repeated key from the same caller with 409 and runs once', async () => {
+    const { call } = await mountMcp();
+
+    const first = await call('token-1');
+    await flush();
+    const repeated = await call('token-1');
+
+    expect(first).toEqual({ status: 200, body: { execution: 1 } });
+    expect(repeated).toEqual({
+      status: 409,
+      body: { error: 'idempotency_conflict', error_description: 'Duplicate request' },
+    });
+    expect(mcpServerConfigs.executions).toBe(1);
+  });
+
+  it('holds the claim with SET NX and marks it done after success', async () => {
+    const { call, scopedKey } = await mountMcp();
+
+    await call('token-1');
+    await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
+
+    expect(vi.mocked(ioRedis.set).mock.calls).toEqual([
+      [scopedKey, 'pending', 'EX', 900, 'NX'],
+      [scopedKey, 'done', 'EX', 86_400],
+    ]);
+    expect(scopedKey).toContain('"api-key-1"');
+  });
+
+  it('derives the key from non-secret identity, never the presented credential', async () => {
+    const { call, scopedKey, idempotencyKey } = await mountMcp();
+
+    const first = await call('token-1');
+    await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
+
+    // The same credential deterministically maps to the same key.
+    const expected = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-1',
+      idempotencyKey,
+    ])}`;
+    expect(scopedKey).toBe(expected);
+    expect(vi.mocked(ioRedis.set).mock.calls[0][0]).toBe(expected);
+
+    // Neither the bearer token nor its digest is embedded in the Redis key.
+    expect(scopedKey).not.toContain('token-1');
+    expect(scopedKey).not.toContain(createHash('sha256').update('token-1').digest('hex'));
+
+    // A repeat with the same credential reuses that key and is rejected.
+    const repeated = await call('token-1');
+    expect(first.status).toBe(200);
+    expect(repeated.status).toBe(409);
+    expect(mcpServerConfigs.executions).toBe(1);
+  });
+
+  it('does not deduplicate the same key across callers', async () => {
+    const { call } = await mountMcp();
+
+    const first = await call('token-1');
+    await flush();
+    const otherCaller = await call('token-2');
+
+    expect(first.status).toBe(200);
+    expect(otherCaller).toEqual({ status: 200, body: { execution: 2 } });
+    expect(mcpServerConfigs.executions).toBe(2);
+  });
+
+  it('keys on the non-secret credential id when the caller has no user id', async () => {
+    const { call, idempotencyKey } = await mountMcp();
+
+    const first = await call('token-3');
+    await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
+    await flush();
+    const repeated = await call('token-3');
+
+    const scopedKey = `mcp:idempotency:${JSON.stringify([
+      'mcp',
+      'org-1',
+      'api-key-3',
+      idempotencyKey,
+    ])}`;
+    expect(vi.mocked(ioRedis.set).mock.calls[0]).toEqual([
+      scopedKey,
+      'pending',
+      'EX',
+      900,
+      'NX',
+    ]);
+    expect(scopedKey).not.toContain('token-3');
+    expect(first.status).toBe(200);
+    expect(repeated.status).toBe(409);
+    expect(mcpServerConfigs.executions).toBe(1);
+  });
+
+  it('authenticates before claiming a key', async () => {
+    const { call } = await mountMcp();
+
+    const before = await call('invalid-token');
+    const first = await call('token-1');
+    await flush();
+    const after = await call('invalid-token');
+
+    expect(before.status).toBe(403);
+    expect(first.status).toBe(200);
+    expect(after.status).toBe(403);
+    expect(mcpServerConfigs.executions).toBe(1);
+    expect(vi.mocked(ioRedis.set)).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases the claim when the request fails so a retry runs again', async () => {
+    const { call, redisStore } = await mountMcp();
+
+    mcpServerConfigs.statuses.push(500);
+    const failed = await call('token-1');
+    await waitFor(() => redisStore.size === 0);
+    const retried = await call('token-1');
+
+    expect(failed.status).toBe(500);
+    expect(retried).toEqual({ status: 200, body: { execution: 2 } });
+    expect(mcpServerConfigs.executions).toBe(2);
+  });
+
+  it('deduplicates with the in-memory fallback when Redis is unavailable', async () => {
+    const { call } = await mountMcp({ redisDown: true });
+
+    const first = await call('token-1');
+    await flush();
+    const repeated = await call('token-1');
+
+    expect(first.status).toBe(200);
+    expect(repeated.status).toBe(409);
+    expect(repeated.body).toEqual({
+      error: 'idempotency_conflict',
+      error_description: 'Duplicate request',
+    });
+    expect(mcpServerConfigs.executions).toBe(1);
   });
 });
