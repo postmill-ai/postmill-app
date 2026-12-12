@@ -29,13 +29,19 @@ const merge = isDev ? devManifest : ({} as ManifestV3Export);
 
 export const baseManifest = {
   ...manifest,
-  host_permissions: buildHostPermissions({
-    backendUrl,
-    providerPermissions: providers.map((p) => p.hostPermission),
-  }),
   permissions: [...(manifest.permissions || [])],
   version: pkg.version,
   ...merge,
+  // The dev manifest's host permissions supplement the computed backend and
+  // provider hosts instead of replacing them, as a spread after `host_permissions`
+  // did before this fix.
+  host_permissions: buildHostPermissions({
+    backendUrl,
+    providerPermissions: [
+      ...providers.map((p) => p.hostPermission),
+      ...(merge.host_permissions ?? []),
+    ],
+  }),
   ...(localize
     ? {
         name: '__MSG_extName__',
