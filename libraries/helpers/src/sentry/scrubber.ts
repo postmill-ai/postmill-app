@@ -240,7 +240,43 @@ function isInngestRequest(request?: Record<string, any>): boolean {
   return false;
 }
 
+// Transaction trace and span data carry the same URL-shaped fields Sentry's
+// request integration uses. They are not covered by `request`, so a sampled
+// OAuth callback keeps `?code=…&state=…` there unless they are scrubbed too.
+const TRACE_URL_FIELDS = new Set(['url', 'url.full', 'http.url', 'http.target']);
+
+function scrubTraceData(data: any): any {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const scrubbed = { ...data };
+  for (const [key, value] of Object.entries(scrubbed)) {
+    if (typeof value !== 'string') continue;
+    const normalized = key.toLowerCase();
+    if (TRACE_URL_FIELDS.has(normalized)) {
+      scrubbed[key] = scrubUrl(value);
+    } else if (normalized === 'http.query' || normalized === 'url.query') {
+      scrubbed[key] = scrubQueryString(value);
+    }
+  }
+  return scrubbed;
+}
+
 export function scrubEvent(event: any): any {
+  if (event.contexts?.trace?.data) {
+    event.contexts = {
+      ...event.contexts,
+      trace: {
+        ...event.contexts.trace,
+        data: scrubTraceData(event.contexts.trace.data),
+      },
+    };
+  }
+  if (Array.isArray(event.spans)) {
+    event.spans = event.spans.map((span: any) =>
+      span?.data && typeof span.data === 'object'
+        ? { ...span, data: scrubTraceData(span.data) }
+        : span
+    );
+  }
   if (event.request) {
     // Inngest payloads are large (but not PII) — drop the body entirely.
     if (isInngestRequest(event.request)) {
