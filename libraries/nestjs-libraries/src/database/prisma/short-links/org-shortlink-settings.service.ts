@@ -469,7 +469,11 @@ export class OrgShortLinkSettingsService {
     credentials?: Record<string, string>,
     customDomain?: string,
   ) {
-    if (credentials) {
+    // An untouched edit form posts `{}` (or blank fields). That is not a
+    // replacement credential set — fall through to the stored configuration so
+    // the test validates the decrypted key/domain/OAuth context instead of
+    // sending empty values to the provider.
+    if (this._hasCredentialValues(credentials)) {
       const adapter = this.requireAdapter(identifier);
       return adapter.validateCredentials({
         orgId,
@@ -491,6 +495,17 @@ export class OrgShortLinkSettingsService {
       customDomain: config.customDomain || undefined,
       extraConfig: this._parseExtraConfig(config.extraConfig),
     });
+  }
+
+  private _hasCredentialValues(
+    credentials?: Record<string, string>,
+  ): credentials is Record<string, string> {
+    return (
+      !!credentials &&
+      Object.values(credentials).some(
+        (value) => typeof value === 'string' && value.trim().length > 0,
+      )
+    );
   }
 
   private _decryptCredentials(encrypted: string | null): Record<string, string> {
