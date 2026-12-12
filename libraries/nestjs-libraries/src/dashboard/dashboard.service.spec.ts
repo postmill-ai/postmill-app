@@ -17,6 +17,7 @@ const user = { id: 'user-1' } as any;
 function buildService(overrides: {
   redis?: Partial<RedisService>;
   posts?: Partial<PostsService>;
+  organization?: Partial<OrganizationService>;
 } = {}) {
   const postsService = {
     getTotalCount: vi.fn().mockResolvedValue(12),
@@ -49,6 +50,7 @@ function buildService(overrides: {
 
   const organizationService = {
     getTeam: vi.fn().mockResolvedValue({ users: [{}, {}, {}] }),
+    ...overrides.organization,
   } as unknown as OrganizationService;
 
   const orgAiSettingsService = {
@@ -183,6 +185,25 @@ describe('DashboardService', () => {
     expect(result.teamMembers).toBe(3);
     expect(result.upcomingPosts).toHaveLength(1);
     expect(result.upcomingPosts[0].providerName).toBe('X');
+  });
+
+  it('counts only enabled memberships in the summary', async () => {
+    const { service } = buildService({
+      organization: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { disabled: false },
+            { disabled: true },
+            { disabled: false },
+            { disabled: true },
+          ],
+        }),
+      },
+    });
+
+    const result = await service.getSummary(org, user);
+
+    expect(result.teamMembers).toBe(2);
   });
 
   it('returns cached summary without invoking domain services', async () => {

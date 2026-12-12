@@ -21,8 +21,21 @@ import { DataTable, StatusPill, AvatarCell } from '@postmill-ai/frontend/compone
 import { useRoles, RoleItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/roles/manage-roles.modal';
+import {
+  getTeamMemberStatus,
+  type TeamMemberStatus,
+} from '@postmill-ai/frontend/components/settings/team-status';
 
 const PAGE_SIZE = 25;
+
+const STATUS_DISPLAY: Record<
+  TeamMemberStatus,
+  { pill: 'green' | 'amber' | 'red'; labelKey: string; label: string }
+> = {
+  active: { pill: 'green', labelKey: 'active', label: 'Active' },
+  pending: { pill: 'amber', labelKey: 'pending', label: 'Pending' },
+  disabled: { pill: 'red', labelKey: 'disabled', label: 'Disabled' },
+};
 
 const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
@@ -154,6 +167,7 @@ export const TeamsComponent = () => {
   const loadTeam = useCallback(async () => {
     return (await (await fetch('/settings/team')).json()).users as Array<{
       roleId: string | null;
+      disabled?: boolean;
       user: {
         email: string;
         id: string;
@@ -247,10 +261,6 @@ export const TeamsComponent = () => {
   const getAvatarUrl = useCallback((email: string, name?: string | null) => {
     const displayName = name || email.split('@')[0];
     return `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=6366f1&color=fff&size=40`;
-  }, []);
-
-  const getStatus = useCallback((m: any) => {
-    return m.user.activated !== false ? 'active' : 'pending';
   }, []);
 
   return (
@@ -362,12 +372,15 @@ export const TeamsComponent = () => {
                 {
                   key: 'status',
                   header: t('status', 'Status:'),
-                  render: (m: any) => (
-                    <StatusPill
-                      status={getStatus(m) === 'active' ? 'green' : 'amber'}
-                      label={getStatus(m) === 'active' ? t('active', 'Active') : t('pending', 'Pending')}
-                    />
-                  ),
+                  render: (m: any) => {
+                    const status = STATUS_DISPLAY[getTeamMemberStatus(m)];
+                    return (
+                      <StatusPill
+                        status={status.pill}
+                        label={t(status.labelKey, status.label)}
+                      />
+                    );
+                  },
                 },
                 {
                   key: 'actions',
