@@ -15,8 +15,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
 }));
 
+const toasterShow = vi.hoisted(() => vi.fn());
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toasterShow }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -53,6 +55,7 @@ let offsetWidth: number;
 let offsetHeight: number;
 
 beforeEach(() => {
+  toasterShow.mockClear();
   frames = new Map();
   resizeCallbacks = [];
   offsetWidth = 500;
@@ -204,6 +207,46 @@ const imageCropStore = () => {
   return store;
 };
 
+const pathStore = ({ locked = false, grouped = false }: { locked?: boolean; grouped?: boolean } = {}) => {
+  const store = createDesignerStore(500, 400);
+  if (grouped) {
+    store.getState().addElement({
+      id: 'path-group',
+      type: 'group',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      opacity: 1,
+      locked: true,
+      hidden: false,
+    });
+  }
+  store.getState().addElement({
+    id: 'path',
+    type: 'path',
+    x: 10,
+    y: 20,
+    width: 120,
+    height: 80,
+    rotation: 0,
+    opacity: 1,
+    locked,
+    hidden: false,
+    ...(grouped ? { parentId: 'path-group' } : {}),
+    nodes: [
+      { x: 0, y: 0 },
+      { x: 40, y: 20 },
+      { x: 80, y: 0 },
+    ],
+    stroke: '#000000',
+    strokeWidth: 2,
+  } as DesignerElement);
+  store.getState().setSelectedIds(['path']);
+  return store;
+};
+
 describe('DesignerCanvas docked workspace', () => {
   it('fills the remaining canvas area beside the docked workspace', async () => {
     const store = shapeStore();
@@ -339,6 +382,80 @@ describe('DesignerCanvas crop session', () => {
       );
     });
     expect(shape.getState().selectedIds).toEqual([]);
+  });
+});
+
+describe('DesignerCanvas locked path editing', () => {
+  const dragAnchor = async (stage: Konva.Stage) => {
+    const anchor = stage.findOne('.path-anchor') as Konva.Rect;
+    expect(anchor).toBeTruthy();
+    expect(anchor.draggable()).toBe(false);
+    await act(async () => {
+      anchor.position({ x: 140, y: 120 });
+      anchor.fire('dragend', { target: anchor }, true);
+    });
+  };
+
+  it('refuses to drag a Direct Selection anchor on a path locked by its own flag', async () => {
+    const store = pathStore({ locked: true });
+    store.getState().setActiveTool('direct-select');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+
+    await dragAnchor(stage);
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(store.getState().historyLabels).not.toContain('edit_path');
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
+  it('refuses to drag a Direct Selection anchor on a path in a locked group', async () => {
+    const store = pathStore({ grouped: true });
+    store.getState().setActiveTool('direct-select');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+
+    await dragAnchor(stage);
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
+  const expectPenRefusal = async (options: { locked?: boolean; grouped?: boolean }) => {
+    const store = pathStore(options);
+    store.getState().setActiveTool('pen-add-anchor');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    vi.spyOn(stage, 'getRelativePointerPosition').mockReturnValue({ x: 50, y: 60 });
+
+    await act(async () => {
+      stage.fire(
+        'mousedown',
+        { target: stage, evt: new MouseEvent('mousedown') },
+        true
+      );
+    });
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+    expect(toasterShow).not.toHaveBeenCalledWith(
+      'Select a path first to edit its anchors',
+      'warning'
+    );
+  };
+
+  it('refuses the anchor pens on a path with its own lock', async () => {
+    await expectPenRefusal({ locked: true });
+  });
+
+  it('refuses the anchor pens on a path in a locked group', async () => {
+    await expectPenRefusal({ grouped: true });
   });
 });
 

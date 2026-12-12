@@ -407,6 +407,40 @@ describe('createDesignerStore', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('refuses content and geometry writes on locked paths, including inherited locks', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'locked-group', type: 'group', x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'inherited', parentId: 'locked-group', type: 'path', x: 10, y: 20,
+      width: 80, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false,
+      nodes: [{ x: 0, y: 0 }, { x: 40, y: 20 }], stroke: '#000000', strokeWidth: 2,
+    } as never);
+    store.getState().addElement({
+      id: 'own', type: 'path', x: 10, y: 20, width: 80, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+      nodes: [{ x: 0, y: 0 }, { x: 40, y: 20 }], stroke: '#000000', strokeWidth: 2,
+    } as never);
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().updateElement('own', { x: 40 })).toBe(false);
+    expect(store.getState().updateElement('own', {
+      nodes: [{ x: 0, y: 0 }, { x: 60, y: 20 }],
+    } as never)).toBe(false);
+    expect(store.getState().updateElement('inherited', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
+
+    // The lock and visibility toggles stay available so the layer can be
+    // recovered; once unlocked, ordinary writes work again.
+    expect(store.getState().updateElement('own', { locked: false })).toBe(true);
+    expect(store.getState().updateElement('own', { x: 40 })).toBe(true);
+    expect(store.getState().updateElement('inherited', { hidden: true })).toBe(true);
+  });
+
   it('lets internal replace-in-place calls bypass lock protection', () => {
     const store = createDesignerStore();
     for (const element of [
