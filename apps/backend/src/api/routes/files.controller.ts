@@ -162,6 +162,7 @@ export class FilesController {
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
             mimeType: uploadedFile.mimetype || file?.mimetype,
+            storageConfigId: configId,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -235,6 +236,7 @@ export class FilesController {
           formatId: body.formatId,
           pageNumber: body.pageNumber,
           mimeType: getFile.mimetype || file?.mimetype,
+          storageConfigId: configId,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -267,14 +269,15 @@ export class FilesController {
       return false;
     }
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      const { fileSize, configId } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
       return await this._fileService.saveFile(
         org.id,
         body.name,
         body.path,
         body.originalName || undefined,
         body.folderId,
-        fileSize
+        fileSize,
+        { storageConfigId: configId }
       );
     } catch (err) {
       // The Transloadit export is already written to storage before this route
@@ -486,8 +489,8 @@ export class FilesController {
   ) {
     const items = await Promise.all(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        const { fileSize, configId } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+        return { ...item, fileSize, storageConfigId: configId };
       })
     );
     return this._fileService.bulkSave(org.id, items);

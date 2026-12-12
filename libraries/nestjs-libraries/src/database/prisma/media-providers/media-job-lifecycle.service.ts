@@ -1240,7 +1240,11 @@ export class MediaJobLifecycleService {
     // saveGeneratedMedia re-checks the hosted quota while persisting the File
     // row, so gate it before the paid write too. The entitlement waiver keeps
     // this a no-op for eligible BYO destinations.
-    await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
+    await this._storageService.assertWithinQuota(
+      params.organizationId,
+      params.buffer.length,
+      providerConfigId,
+    );
 
     const path = await adapter.writeBuffer(params.buffer, mime);
 
@@ -1272,6 +1276,9 @@ export class MediaJobLifecycleService {
         folderId,
         fileSize: params.buffer.length,
         metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
+        // The artifact may have been written to a BYO bucket: tell the hosted
+        // meter the destination so only platform writes are charged against it.
+        storageConfigId: boundStorageProviderId,
       });
 
       return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
