@@ -7,7 +7,34 @@ import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/d
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { stat } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+
+const TIFF_MEDIA_BATCH_SIZE = 500;
+
+function isTiffPath(path: string): boolean {
+  // Ignore query strings/hash fragments on remote URLs before reading the extension.
+  const cleanPath = path.split(/[?#]/, 1)[0];
+  const ext = extname(cleanPath).toLowerCase();
+  return ext === '.tif' || ext === '.tiff';
+}
+
+function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // A non-JSON string is not a metadata object; replace it below.
+    }
+    return {};
+  }
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
@@ -49,6 +76,13 @@ export class BackfillService {
     );
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
+    );
+    // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
+    // `.tif` were stored as documents. New legacy rows can keep appearing until
+    // that fix is deployed, so re-scan every boot; after the first pass this is
+    // a no-op.
+    await this._runStep('TIFF media rows', (tx) =>
+      this.backfillTiffMediaTypes(tx),
     );
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
@@ -466,6 +500,58 @@ export class BackfillService {
       where: { id: aiSettings.id },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
+  }
+
+  /**
+   * KAN-998: before the upload MIME map learned `.tif`, `mimeFromName()` fell
+   * back to `application/octet-stream`, so TIFF uploads were persisted with
+   * `type: 'document'`. Reclassify those rows as `image` (and correct the stored
+   * MIME) without touching the stored bytes or rewriting paths. Idempotent and
+   * cursor-batched so a large backlog never loads in one transaction.
+   */
+  private async backfillTiffMediaTypes(tx: Prisma.TransactionClient) {
+    let cursor: string | undefined;
+    let reclassified = 0;
+
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'document',
+          path: { contains: '.tif', mode: 'insensitive' },
+        },
+        select: { id: true, path: true, metadata: true },
+        orderBy: { id: 'asc' },
+        take: TIFF_MEDIA_BATCH_SIZE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        if (!isTiffPath(row.path)) continue;
+        const result = await tx.file.updateMany({
+          where: { id: row.id, type: 'document' },
+          data: {
+            type: 'image',
+            metadata: {
+              ...metadataRecord(row.metadata),
+              mimeType: 'image/tiff',
+            } as Prisma.InputJsonValue,
+          },
+        });
+        reclassified += result.count;
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
+    }
+
+    if (reclassified) {
+      this._logger.log(
+        `TIFF media rows: ${reclassified} reclassified from document to image`,
+      );
+    }
   }
 
   /**

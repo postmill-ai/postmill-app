@@ -22,6 +22,10 @@ type Tx = {
   mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
+  file: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
   integration: { findMany: ReturnType<typeof vi.fn> };
@@ -51,6 +55,10 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+  file: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   integration: { findMany: vi.fn().mockResolvedValue([]) },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -420,5 +428,148 @@ describe('BackfillService — fal Kling default models', () => {
     for (const [args] of tx.orgDefaultModel.updateMany.mock.calls) {
       expect(Object.keys(args.data)).toEqual(['model']);
     }
+  });
+});
+
+describe('BackfillService — TIFF media rows', () => {
+  type Row = {
+    id: string;
+    path: string;
+    type: string;
+    metadata: Record<string, unknown> | null;
+  };
+
+  const makeFileTx = (rows: Row[]) => {
+    const data = rows.map((row) => ({ ...row }));
+    const findMany = vi.fn(async (args: any) => {
+      let matching = data
+        .filter((row) => row.type === args.where.type)
+        .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.cursor) {
+        const index = matching.findIndex((row) => row.id === args.cursor.id);
+        matching = matching.slice(index + (args.skip ?? 0));
+      }
+      return matching.slice(0, args.take).map((row) => ({
+        id: row.id,
+        path: row.path,
+        metadata: row.metadata,
+      }));
+    });
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id === args.where.id && row.type === args.where.type) {
+          Object.assign(row, args.data);
+          count += 1;
+        }
+      }
+      return { count };
+    });
+    return { tx: { file: { findMany, updateMany } }, data };
+  };
+
+  const runStep = (tx: { file: unknown }) =>
+    (new BackfillService({} as never) as any).backfillTiffMediaTypes(tx);
+
+  it('reclassifies a document row with a .tif path without dropping metadata', async () => {
+    const { tx, data } = makeFileTx([
+      {
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        metadata: {
+          originalName: 'scan.tif',
+          mimeType: 'application/octet-stream',
+        },
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(data[0]).toEqual({
+      id: 'file-1',
+      path: '/uploads/scan.tif',
+      type: 'image',
+      metadata: { originalName: 'scan.tif', mimeType: 'image/tiff' },
+    });
+  });
+
+  it('matches .tiff, upper-case extensions and query strings on remote paths', async () => {
+    const { tx, data } = makeFileTx([
+      {
+        id: 'file-1',
+        path: 'https://cdn.example.com/SCAN.TIFF?sig=abc',
+        type: 'document',
+        metadata: null,
+      },
+      {
+        id: 'file-2',
+        path: '/uploads/scan.Tif',
+        type: 'document',
+        metadata: { mimeType: 'application/octet-stream' },
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(data.map((row) => [row.id, row.type, row.metadata])).toEqual([
+      ['file-1', 'image', { mimeType: 'image/tiff' }],
+      ['file-2', 'image', { mimeType: 'image/tiff' }],
+    ]);
+  });
+
+  it('leaves non-TIFF documents and already-classified rows alone', async () => {
+    const { tx, data } = makeFileTx([
+      {
+        id: 'file-1',
+        path: '/docs/report.pdf',
+        type: 'document',
+        metadata: null,
+      },
+      {
+        id: 'file-2',
+        path: '/uploads/already.tif',
+        type: 'image',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+  });
+
+  it('reclassifies a backlog in cursor-batched pages', async () => {
+    const rows = Array.from({ length: 501 }, (_, index) => ({
+      id: `file-${String(index).padStart(4, '0')}`,
+      path: `/uploads/scan-${index}.tif`,
+      type: 'document',
+      metadata: null,
+    }));
+    const { tx, data } = makeFileTx(rows);
+
+    await runStep(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+  });
+
+  it('is a no-op on a second run', async () => {
+    const { tx, data } = makeFileTx([
+      {
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+    await runStep(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('image');
   });
 });
