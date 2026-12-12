@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { FileService } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -19,6 +19,9 @@ function makeModel() {
       delete: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
+    },
+    design: {
+      count: vi.fn(),
     },
     fileFolder: {
       findUnique: vi.fn(),
@@ -271,6 +274,18 @@ describe('FileService — deleteFolder', () => {
     await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(
       BadRequestException
     );
+    expect(model.fileFolder.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects a folder containing only a live design', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
+    model.file.count.mockResolvedValue(0);
+    model.design.count.mockResolvedValue(1);
+    model.fileFolder.count.mockResolvedValue(0);
+
+    const service = makeService(fileRepo);
+    await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(BadRequestException);
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
@@ -712,5 +727,80 @@ describe('FileService — media reclassification', () => {
       mimeType: 'audio/webm',
       attribution: { author: 'Ada' },
     });
+  });
+});
+
+describe('FileService — importFromPath error mapping', () => {
+  // An org-owned path: both the prefix check (release) and the namespace check
+  // (#1908) must accept it, so this suite survives either version of the guard.
+  const ownedPath = 'https://app.example.com/uploads/org-1/owned.png';
+
+  function makeImportService() {
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+    };
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storageService as any);
+    return { service, adapter, storageService };
+  }
+
+  it('maps only a read failure to 404', async () => {
+    const { service, adapter, storageService } = makeImportService();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('passes the quota 402 through unchanged', async () => {
+    const { service, storageService } = makeImportService();
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      ),
+    );
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+  });
+
+  it('returns the read buffer and its size when the object is within quota', async () => {
+    const { service, adapter, storageService } = makeImportService();
+
+    const result = await service.importFromPath('org-1', ownedPath);
+    expect(result).toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+    });
+    // #1643 adds the destination configId to the result; null for the platform.
+    expect(
+      (result as { configId?: string | null }).configId ?? null,
+    ).toBeNull();
+    expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
+    // Assert the quota call without pinning the argument count: release and
+    // #1643 differ only by the trailing destination configId (null here).
+    expect(storageService.assertWithinQuota).toHaveBeenCalledTimes(1);
+    const [orgId, bytes, configId] =
+      storageService.assertWithinQuota.mock.calls[0];
+    expect(orgId).toBe('org-1');
+    expect(bytes).toBe(5);
+    expect(configId ?? null).toBeNull();
   });
 });

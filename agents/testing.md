@@ -35,11 +35,12 @@ Keep `maxWorkers: 1` when adding specs that touch the DB harness or process-wide
 
 ## DB test harness — `libraries/nestjs-libraries/src/testing/test-db.ts`
 
-- `createTestDatabase(suffix?)` → `{ url, drop }`. Connects with an admin client
+- `createTestDatabase(suffix?, options?)` → `{ url, drop }`. Connects with an admin client
   (`TEST_DATABASE_ADMIN_URL`, default `postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres`),
   `DROP DATABASE IF EXISTS ... WITH (FORCE)` then `CREATE DATABASE postmill_test_${pid}${suffix}`,
   and pushes the full schema in with `pnpm exec prisma db push --skip-generate`. The optional suffix
-  creates independent databases for cross-deployment tests. The default global setup creates one
+  creates independent databases for cross-deployment tests. Pass `{ pushSchema: false }` as the second
+  argument to leave the database empty for migration-deploy specs. The default global setup creates one
   database and exposes its URL as `inject('dbUrl')`; every database is dropped on teardown.
 - `getTestPrisma(url)` → a `PrismaClient` pointed at that test DB.
 - CI provides Postgres via the service container in `.github/workflows/test.yml`
@@ -111,6 +112,15 @@ to; use the `seed:demo` fixtures (Solstice cast) with `E2E_MEMBER_EMAIL` /
 unit/integration tests can't cover (auth flows, composer end-to-end, settings CRUD
 round-trips); keep component-level behavior in vitest.
 
+`36-ui-post-detail.spec.ts` and `playwright.post-detail.config.ts` are the loopback-only,
+network-mocked post-detail acceptance path. The spec skips the default live-deployment project;
+the dedicated config injects a mock-only auth cookie and refuses a non-loopback `E2E_BASE`. Set
+`E2E_BASE` to an already-running local frontend and run `pnpm exec playwright test --config
+playwright.post-detail.config.ts` from `e2e/`. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` may point to an
+existing Chromium binary. The fixtures cover draft request suppression, best-time/date updates,
+scheduling, campaign approval/rejection, mobile light-theme action hierarchy, and published
+analytics/replies without a backend or production mutations.
+
 `97-provider-video-workflows.spec.ts` and `playwright.provider-video.config.ts` are the
 network-stubbed provider workflow suite. For a local run whose routes also mock identity and
 organization data, set `E2E_SKIP_AUTH_SETUP=1` to bypass the real login setup and `E2E_BASE`
@@ -150,8 +160,9 @@ and provider traffic. The config refuses to load outside GitHub Actions. Never r
 or Playwright on the production host.
 `98-brand-studio.spec.ts` and `playwright.brand-studio-ci.config.ts` use the same GitHub-only
 production-build model in the `production-brand-studio` job. The suite mocks identity, Brand Kit,
-Knowledge, font, file, template, and Designer traffic; it covers section deep links, mobile overflow
-navigation, unsaved-state retention, legacy/custom fonts, and visual-role save/reload. Its config also
+Knowledge, font, file, template, and Designer traffic; it covers visual card creation/logo/default/delete
+actions, narrow layouts, section deep links, mobile overflow navigation, unsaved-state retention,
+legacy/custom fonts, and visual-role save/reload. Its config also
 refuses to load outside GitHub Actions. Do not run its server or Playwright on the production host.
 
 `96-designer-editing-ux.spec.ts` also has `playwright.designer-editing.config.ts` for its
@@ -274,7 +285,7 @@ and the formats/dimensions/transparency are correct, and cold-reopen a shadow-he
 both time-to-stable-frame and zero position drift. Static raster previews/exports use the server
 renderer sequentially; do not reintroduce full-resolution off-screen Konva stages for this flow.
 Reliability acceptance additionally covers a network-throw-then-success render, no blind 4xx/5xx
-retry, JPEG 3× without unnecessary reduction, >10 MiB fallback, and upload failure. Completed
+retry, JPEG 3× without unnecessary reduction, >50 MiB fallback, and upload failure. Completed
 output/pages must survive a partial failure; per-output retry must not rerender or duplicate them,
 and an upload retry must reuse its cached blob. Diagnostics are limited to stage/output/page/format/
 scale/status/kind. Automatic retry is limited to one transient static-render attempt — never upload,

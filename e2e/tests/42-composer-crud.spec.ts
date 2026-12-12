@@ -2,20 +2,19 @@ import { test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
-import { openComposer } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 
 /**
  * Composer CRUD walkthrough (one sequential test, never hard-fails).
  *
  * Drives the real "Create Post" composer on /launches end to end: open → pick a channel →
  * type unique content → capture the POST /api/posts/valid + /api/posts/preflight calls
- * (headline bug #7: these must be 200, a 400 is the regression) → Save as Draft → verify the
+ * (headline bug #7: these must be 200, a 400 is the regression) → Save draft → verify the
  * draft persists on the calendar after reload → open it and delete it again.
  *
  * Every interaction is wrapped in try/catch with timeouts. Findings are written to
  * e2e/results-composer.json and echoed to the console. Locators use ARIA roles / text /
- * placeholders only (plus one valid CSS :has() for the channel avatars) — never a regex inside
- * a CSS string, which throws.
+ * placeholders only — never a regex inside a CSS string, which throws.
  */
 test('composer CRUD lifecycle', async ({ page }) => {
   // Full sequential walkthrough (open → channel → type → save → reload → delete) —
@@ -36,7 +35,7 @@ test('composer CRUD lifecycle', async ({ page }) => {
     createStatus: null as number | null,
     modalClosedAfterSave: false,
     draftPersisted: false,
-    detailOpened: false,
+    actionMenuOpened: false,
     deleted: false,
     flags: [] as string[],
     steps: [] as string[],
@@ -51,7 +50,7 @@ test('composer CRUD lifecycle', async ({ page }) => {
   const captured: Record<string, { status: number; body: string }> = {};
   const onResp = async (res: any) => {
     const u = res.url();
-    if (u.includes('/api/posts/valid') || u.includes('/api/posts/preflight')) {
+    if (/\/(?:api\/)?posts\/(valid|preflight)/.test(u)) {
       const key = u.includes('/api/posts/valid') ? 'valid' : 'preflight';
       let body = '';
       try {
@@ -69,7 +68,7 @@ test('composer CRUD lifecycle', async ({ page }) => {
   const onCreate = (res: any) => {
     try {
       const u = new URL(res.url());
-      if (u.pathname.endsWith('/api/posts') && res.request().method() === 'POST') {
+      if (/\/(?:api\/)?posts$/.test(u.pathname) && res.request().method() === 'POST') {
         createStatus = res.status();
       }
     } catch {
@@ -115,15 +114,9 @@ test('composer CRUD lifecycle', async ({ page }) => {
 
     // ---- 2. Select first channel ----
     try {
-      const avatars = page.locator('div.cursor-pointer.rounded-full:has(img[alt])');
-      const count = await avatars.count().catch(() => 0);
-      if (count > 0) {
-        await avatars.first().click({ timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(1200);
-        findings.channelsPicked = 1;
-      } else {
-        findings.flags.push('MISSING_ACTION: no channel avatars to pick');
-      }
+      await selectFirstChannel(page);
+      await page.waitForTimeout(1200);
+      findings.channelsPicked = 1;
     } catch (e: any) {
       findings.errors.push('select-channel: ' + String(e.message).slice(0, 80));
     }
@@ -152,18 +145,18 @@ test('composer CRUD lifecycle', async ({ page }) => {
     // Give debounced valid/preflight calls a moment to fire.
     await page.waitForTimeout(2500);
 
-    // ---- 5. Save as Draft ----
+    // ---- 5. Save draft ----
     try {
-      const draftBtn = page.getByRole('button', { name: /save as draft/i }).first();
+      const draftBtn = page.getByRole('button', { name: /save draft/i }).first();
       if (await draftBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
         if (await draftBtn.isEnabled().catch(() => true)) {
           await draftBtn.click({ timeout: 5000 }).catch(() => {});
           await page.waitForTimeout(4000);
         } else {
-          findings.flags.push('DEAD_ACTION: "Save as Draft" present but disabled');
+          findings.flags.push('DEAD_ACTION: "Save draft" present but disabled');
         }
       } else {
-        findings.flags.push('MISSING_ACTION: "Save as Draft" button not found');
+        findings.flags.push('MISSING_ACTION: "Save draft" button not found');
       }
     } catch (e: any) {
       findings.errors.push('save-draft: ' + String(e.message).slice(0, 80));
@@ -202,52 +195,51 @@ test('composer CRUD lifecycle', async ({ page }) => {
       await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
       await page.waitForTimeout(2000);
 
-      const byContent = page.getByText(new RegExp(marker, 'i')).first();
-      let found = await byContent.isVisible({ timeout: 4000 }).catch(() => false);
-      if (!found) {
-        // Fall back to looking for any Draft card.
-        const draftCard = page
-          .locator('[class*="card"], [class*="post"]')
-          .filter({ hasText: /draft/i });
-        found = (await draftCard.count().catch(() => 0)) > 0;
-        if (found) findings.flags.push('NOTE: marker not matched, fell back to a Draft card');
+      const showMore = page.getByRole('button', { name: /show more/i });
+      const showMoreCount = await showMore.count();
+      for (let index = 0; index < showMoreCount; index += 1) {
+        await showMore.nth(index).click().catch(() => {});
       }
-      findings.draftPersisted = found;
+
+      const byContent = page.getByText(new RegExp(marker, 'i')).first();
+      findings.draftPersisted = await byContent
+        .isVisible({ timeout: 4000 })
+        .catch(() => false);
     } catch (e: any) {
       findings.errors.push('verify-persist: ' + String(e.message).slice(0, 80));
     }
     step(`draftPersisted: ${findings.draftPersisted}`);
 
-    // ---- 7. Open the draft and delete it ----
+    // ---- 7. Open the undated draft and delete it ----
     if (findings.draftPersisted) {
       try {
-        const card = page.getByText(new RegExp(marker, 'i')).first();
-        const target = (await card.isVisible({ timeout: 2000 }).catch(() => false))
-          ? card
-          : page
-              .locator('[class*="card"], [class*="post"]')
-              .filter({ hasText: /draft/i })
-              .first();
-        await target.click({ timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(2500);
+        const trayDraft = page
+          .getByRole('button', { name: new RegExp(marker, 'i') })
+          .first();
+        await trayDraft.click({ timeout: 5000 });
+        await page.waitForURL('**/posts/post/**', { timeout: 15000 });
+        findings.actionMenuOpened = page.url().includes('/posts/post/');
+        step(`actionMenuOpened: ${findings.actionMenuOpened}`);
 
-        findings.detailOpened = await page
-          .locator('[role="dialog"], [class*="modal"]')
-          .first()
-          .isVisible({ timeout: 4000 })
-          .catch(() => false);
-        step(`detailOpened: ${findings.detailOpened}`);
-
-        // Delete via "Delete Post" (allowDestructive — this is our own test draft).
-        const delBtn = page.getByRole('button', { name: /delete post/i }).first();
-        if (await delBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
+        await page.mouse.move(640, 600);
+        await page.waitForTimeout(500);
+        const delBtn = page.getByText(/Delete Post/i).first();
+        if (await delBtn.isVisible({ timeout: 15000 }).catch(() => false)) {
           if (await delBtn.isEnabled().catch(() => true)) {
             await delBtn.click({ timeout: 5000 }).catch(() => {});
             await page.waitForTimeout(1200);
-            // Confirm dialog ("Yes" / confirm).
-            const confirm = page.getByRole('button', { name: /^(yes|confirm|delete)$/i }).first();
+            // Shared delete dialog defaults to "Yes, delete it!".
+            const confirm = page.getByRole('button', {
+              name: /^(yes|confirm|delete|yes, delete it!)$/i,
+            }).first();
             if (await confirm.isVisible({ timeout: 3000 }).catch(() => false)) {
+              const deletedResponse = page.waitForResponse(
+                (response) =>
+                  /\/(?:api\/)?posts\/[^/]+$/.test(response.url()) &&
+                  response.request().method() === 'DELETE'
+              );
               await confirm.click({ timeout: 5000 }).catch(() => {});
+              await deletedResponse;
             }
             await page.waitForTimeout(3000);
 
@@ -306,7 +298,7 @@ test('composer CRUD lifecycle', async ({ page }) => {
     console.log(`composerOpened: ${findings.composerOpened} | channelsPicked: ${findings.channelsPicked} | contentTyped: ${findings.contentTyped}`);
     console.log(`valid: ${findings.validStatus} | preflight: ${findings.preflightStatus} | create: ${findings.createStatus}`);
     console.log(`modalClosedAfterSave: ${findings.modalClosedAfterSave} | draftPersisted: ${findings.draftPersisted}`);
-    console.log(`detailOpened: ${findings.detailOpened} | deleted: ${findings.deleted}`);
+    console.log(`actionMenuOpened: ${findings.actionMenuOpened} | deleted: ${findings.deleted}`);
     if (findings.flags.length) console.log(`FLAGS:\n  - ${findings.flags.join('\n  - ')}`);
     if (findings.apiErrors.length)
       console.log(`apiErrors: ${findings.apiErrors.map((e: any) => `${e.status} ${e.method} ${e.url}`).slice(0, 6).join(' | ')}`);

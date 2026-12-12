@@ -78,7 +78,7 @@ export class AnalyticsShareService {
     );
 
     // EXPLICIT WHITELIST — the security boundary. Only KPIs, the trend series,
-    // per-channel display name + provider identifier + KPIs, and the window.
+    // per-channel display name + provider identifier/name + KPIs, and the window.
     // Never an id (integrationId), a picture, or any org metadata.
     return {
       range: overview.range,
@@ -87,6 +87,7 @@ export class AnalyticsShareService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis,
       })),
     };
