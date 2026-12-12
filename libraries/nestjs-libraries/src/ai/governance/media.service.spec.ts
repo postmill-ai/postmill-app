@@ -333,6 +333,31 @@ describe('AiMediaService', () => {
       );
     });
 
+    it('keeps the first provider result when the job-history write fails after it was charged', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://provider.example.com/fal.png',
+        images: ['https://provider.example.com/fal.png'],
+      });
+      const secondSubmit = vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://provider.example.com/replicate.png',
+        images: ['https://provider.example.com/replicate.png'],
+      });
+      const first = makeAdapter('fal', { image: true }, { generateImage: firstSubmit });
+      const second = makeAdapter('replicate', { image: true }, { generateImage: secondSubmit });
+      const { service } = setup([first, second]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(result).toBe('https://provider.example.com/fal.png');
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
     it('strips settings keys outside the image bucket before spreading into the adapter input', async () => {
       // A stale org default row carrying an audio-only key ('response_format')
       // must not reach the image adapter — it 400s on image APIs. Image-bucket
