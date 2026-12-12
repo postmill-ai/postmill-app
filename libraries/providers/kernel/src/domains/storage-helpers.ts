@@ -18,6 +18,10 @@ import { ProviderModule, ProviderRuntimeContext } from '../module';
 import { LoggerPort, SafeFetchPort } from '../ports';
 import { StorageCapability, StorageFileEntry } from './storage';
 import { UploadValidationError } from '../errors';
+import {
+  readCappedArrayBuffer,
+  ResponseSizeLimitError,
+} from './media-guards';
 
 // ── file-type compat shim ──────────────────────────────────────────────────
 // `file-type` renamed its named exports between v16 (`fromBuffer` / `fromFile`)
@@ -108,6 +112,34 @@ export function parseDataUrl(
     : Buffer.from(decodeURIComponent(data), 'utf-8');
 
   return { buffer, mime };
+}
+
+// Remote `uploadSimple` sources are channel avatars/page pictures or generated
+// post images. Cap the download well above the 10 MB per-image upload limit but
+// low enough that a compromised/broken picture host cannot exhaust the backend
+// heap: the reader aborts as soon as the running total passes this.
+export const DEFAULT_REMOTE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Read a remote `uploadSimple` response into a Buffer with a hard byte cap.
+ * Unlike `response.arrayBuffer()`, this stops reading the moment the cap is
+ * exceeded, so a missing/false Content-Length cannot buffer the whole body.
+ * An over-cap response is a client-visible upload error (400), not a 500.
+ */
+export async function readRemoteUploadBody(
+  response: Response,
+  maxBytes = DEFAULT_REMOTE_UPLOAD_MAX_BYTES,
+): Promise<Buffer> {
+  try {
+    return await readCappedArrayBuffer(response, maxBytes);
+  } catch (err) {
+    if (err instanceof ResponseSizeLimitError) {
+      throw new UploadValidationError(
+        `Remote file exceeds the maximum allowed size of ${maxBytes} bytes.`,
+      );
+    }
+    throw err;
+  }
 }
 
 function stripQueryStringAndExtractKey(filePath: string): string | undefined {
@@ -370,7 +402,7 @@ export class S3StorageBase implements StorageCapability {
       body = dataUrl.buffer;
     } else {
       const loadImage = await this._fetch(path);
-      body = Buffer.from(await loadImage.arrayBuffer());
+      body = await readRemoteUploadBody(loadImage);
     }
 
     const detected = await fromBuffer(body);

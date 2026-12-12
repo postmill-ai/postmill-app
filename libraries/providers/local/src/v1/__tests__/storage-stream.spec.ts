@@ -30,6 +30,33 @@ describe('LocalStorage.uploadFile', () => {
   });
 });
 
+describe('LocalStorage.uploadSimple', () => {
+  const PNG = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+    Buffer.from('IHDR'),
+    Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+    Buffer.from([0x1f, 0x15, 0xc4, 0x89]),
+    Buffer.alloc(64),
+  ]);
+
+  it('stores a remote picture that is under the cap', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'local-storage-remote-'));
+    dirs.push(root);
+    const adapter = new LocalStorage(
+      logger,
+      root,
+      'org-1',
+      async () => new Response(PNG),
+    );
+
+    const stored = await adapter.uploadSimple('https://social.example.com/pic.png');
+
+    expect(stored).toContain('/uploads/org-1/');
+    expect(readFileSync(stored.replace(/^.*\/uploads\//, root + '/'))).toEqual(PNG);
+  });
+});
+
 describe('LocalStorage.writeFileStream', () => {
   it('stores ZIP and JSON artifacts without using the image/video upload path', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'local-storage-stream-'));
