@@ -68,6 +68,9 @@ function stubSeries(over: any = {}) {
   });
 }
 
+const RANGE = { from: '2026-06-01', to: '2026-06-30' };
+const renderTab = () => render(<WatchlistTab {...RANGE} />);
+
 describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -78,19 +81,19 @@ describe('WatchlistTab', () => {
 
   it('renders the loading skeleton while accounts are undefined', () => {
     stubAccounts();
-    const { container } = render(<WatchlistTab />);
+    const { container } = renderTab();
     expect(container.querySelector('.animate-pulse')).toBeTruthy();
   });
 
   it('renders the error state on load failure', () => {
     stubAccounts({ error: new Error('boom') });
-    render(<WatchlistTab />);
+    renderTab();
     expect(screen.getByText(/Failed to load watchlist/i)).toBeTruthy();
   });
 
   it('renders the empty message when there are no accounts', () => {
     stubAccounts({ data: [] });
-    render(<WatchlistTab />);
+    renderTab();
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
@@ -118,7 +121,7 @@ describe('WatchlistTab', () => {
 
   it('offers one option per platform the public-profile probe supports', () => {
     stubAccounts({ data: [] });
-    render(<WatchlistTab />);
+    renderTab();
     expect(
       screen.getAllByRole('option').map((option) => option.textContent),
     ).toEqual(['X', 'Instagram', 'TikTok', 'YouTube']);
@@ -126,7 +129,7 @@ describe('WatchlistTab', () => {
 
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {
     stubAccounts({ data: [] });
-    render(<WatchlistTab />);
+    renderTab();
     const add = screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     fireEvent.change(screen.getByPlaceholderText('@username'), {
@@ -137,7 +140,7 @@ describe('WatchlistTab', () => {
 
   it('posts a new account (with provider + trimmed display name) and revalidates', async () => {
     stubAccounts({ data: [] });
-    render(<WatchlistTab />);
+    renderTab();
 
     fireEvent.change(screen.getByDisplayValue('X'), {
       target: { value: 'tiktok' },
@@ -169,7 +172,7 @@ describe('WatchlistTab', () => {
   it('keeps the form state and warns instead of clearing on a failed add (F5)', async () => {
     stubAccounts({ data: [] });
     mockFetch.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
-    render(<WatchlistTab />);
+    renderTab();
 
     const handleInput = screen.getByPlaceholderText('@username') as HTMLInputElement;
     fireEvent.change(handleInput, { target: { value: '@rival' } });
@@ -186,7 +189,7 @@ describe('WatchlistTab', () => {
   it('warns and skips revalidation when a toggle fails (F5)', async () => {
     stubAccounts({ data: [account({ enabled: true })] });
     mockFetch.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Enabled' }));
     await waitFor(() =>
       expect(mockToasterShow).toHaveBeenCalledWith('Failed to update account', 'warning')
@@ -197,7 +200,7 @@ describe('WatchlistTab', () => {
   it('warns and skips revalidation when a remove fails (F5)', async () => {
     stubAccounts({ data: [account()] });
     mockFetch.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() =>
       expect(mockToasterShow).toHaveBeenCalledWith('Failed to remove account', 'warning')
@@ -207,7 +210,7 @@ describe('WatchlistTab', () => {
 
   it('omits displayName when the field is blank', async () => {
     stubAccounts({ data: [] });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.change(screen.getByPlaceholderText('@username'), {
       target: { value: '@rival' },
     });
@@ -228,7 +231,7 @@ describe('WatchlistTab', () => {
         }),
       ],
     });
-    render(<WatchlistTab />);
+    renderTab();
     expect(screen.getByText('Rival Co')).toBeTruthy();
     expect(screen.getByText('Error')).toBeTruthy();
     expect(screen.getByText(/followers: 999/)).toBeTruthy();
@@ -236,13 +239,13 @@ describe('WatchlistTab', () => {
 
   it('falls back to the handle when there is no display name', () => {
     stubAccounts({ data: [account({ displayName: null })] });
-    render(<WatchlistTab />);
+    renderTab();
     expect(screen.getByText('@rival')).toBeTruthy();
   });
 
   it('toggles enabled state via PUT and revalidates', async () => {
     stubAccounts({ data: [account({ enabled: true })] });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Enabled' }));
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     const [url, opts] = mockFetch.mock.calls[0];
@@ -256,13 +259,13 @@ describe('WatchlistTab', () => {
 
   it('shows a Disabled label for a disabled account', () => {
     stubAccounts({ data: [account({ enabled: false })] });
-    render(<WatchlistTab />);
+    renderTab();
     expect(screen.getByRole('button', { name: 'Disabled' })).toBeTruthy();
   });
 
   it('removes an account via DELETE and revalidates', async () => {
     stubAccounts({ data: [account()] });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     const [url, opts] = mockFetch.mock.calls[0];
@@ -273,15 +276,22 @@ describe('WatchlistTab', () => {
     );
   });
 
-  it('opens the growth overlay on click and toggles it off on a second click', () => {
+  it('renders nonempty watched.series from the controller response and requests the own series for the active range', () => {
     stubAccounts({ data: [account()] });
     stubSeries({
       data: {
         own: [{ date: '2026-06-01', value: 1 }],
-        watched: [{ date: '2026-06-01', value: 2 }],
+        watched: {
+          id: 'acc-1',
+          provider: 'x',
+          handle: '@rival',
+          displayName: 'Rival Co',
+          metric: 'followers',
+          series: [{ date: '2026-06-01', value: 2 }],
+        },
       },
     });
-    render(<WatchlistTab />);
+    renderTab();
     const growth = screen.getByRole('button', { name: 'Growth' });
     expect(growth.getAttribute('aria-pressed')).toBe('false');
 
@@ -289,6 +299,12 @@ describe('WatchlistTab', () => {
     expect(growth.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('line-chart')).toBeTruthy();
     expect(screen.getByText(/Followers — you vs Rival Co/)).toBeTruthy();
+    expect(mockUseWatchlistSeries).toHaveBeenLastCalledWith(
+      'acc-1',
+      'followers',
+      '2026-06-01',
+      '2026-06-30',
+    );
 
     fireEvent.click(growth);
     expect(growth.getAttribute('aria-pressed')).toBe('false');
@@ -298,7 +314,7 @@ describe('WatchlistTab', () => {
   it('shows the growth loading skeleton while the series loads', () => {
     stubAccounts({ data: [account()] });
     stubSeries({ isLoading: true });
-    const { container } = render(<WatchlistTab />);
+    const { container } = renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
     expect(container.querySelector('.animate-pulse')).toBeTruthy();
     expect(screen.queryByTestId('line-chart')).toBeNull();
@@ -306,8 +322,20 @@ describe('WatchlistTab', () => {
 
   it('shows the growth empty state when there is no series data', () => {
     stubAccounts({ data: [account()] });
-    stubSeries({ data: { own: [], watched: [] } });
-    render(<WatchlistTab />);
+    stubSeries({
+      data: {
+        own: [],
+        watched: {
+          id: 'acc-1',
+          provider: 'x',
+          handle: '@rival',
+          displayName: 'Rival Co',
+          metric: 'followers',
+          series: [],
+        },
+      },
+    });
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
     expect(screen.getByText(/No growth data yet/i)).toBeTruthy();
     expect(screen.queryByTestId('line-chart')).toBeNull();
