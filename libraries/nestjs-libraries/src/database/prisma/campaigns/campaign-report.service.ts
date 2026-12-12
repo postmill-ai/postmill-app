@@ -159,8 +159,8 @@ export class CampaignReportService {
       try {
         goalAnalytics = await this._analyticsService.getOverview(
           { id: organizationId } as any,
-          dayjs(goalWindow.from).format('YYYY-MM-DD'),
-          dayjs(goalWindow.to).format('YYYY-MM-DD'),
+          dayjs.utc(goalWindow.from).format('YYYY-MM-DD'),
+          dayjs.utc(goalWindow.to).format('YYYY-MM-DD'),
           [],
           false,
           { campaignIds: [id] },

@@ -19,7 +19,10 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import { randomBytes } from 'crypto';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { z } from 'zod';
+
+dayjs.extend(utc);
 
 export const CampaignGoalSchema = z.object({
   metric: z.enum(CAMPAIGN_GOAL_METRICS),
@@ -213,8 +216,8 @@ export class CampaignsService {
     try {
       return await this._analyticsService.getOverview(
         { id: organizationId } as any,
-        dayjs(window.from).format('YYYY-MM-DD'),
-        dayjs(window.to).format('YYYY-MM-DD'),
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
         [],
         false,
         { campaignIds: [campaign.id] },

@@ -212,6 +212,30 @@ describe('CampaignReportService analytics-backed goals', () => {
     ]);
   });
 
+  it('formats goal analytics dates in UTC regardless of the server time zone', async () => {
+    // Campaign dates are stored as UTC midnight. Formatting them with local-time
+    // dayjs() shifts the day west of UTC (and the end day east of UTC).
+    const { service, analyticsService } = makeService({
+      goals: [{ metric: 'reach', target: 10 }],
+      overview: {
+        kpis: [{ metric: 'reach', total: 8 }],
+        byChannel: [],
+        derived: { engagementRate: null },
+      },
+    });
+
+    await service.toJson('c1', 'org1');
+
+    expect(analyticsService.getOverview).toHaveBeenCalledWith(
+      { id: 'org1' },
+      '2024-01-01',
+      '2024-02-01',
+      [],
+      false,
+      { campaignIds: ['c1'] },
+    );
+  });
+
   it('keeps future campaign goals at zero without querying dated goal metrics', async () => {
     const { service, campaigns, analyticsService } = makeService({
       startDate: new Date('2099-01-01'),

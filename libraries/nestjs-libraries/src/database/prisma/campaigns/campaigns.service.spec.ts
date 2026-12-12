@@ -413,7 +413,7 @@ describe('CampaignsService', () => {
   });
 
   it('uses dated clicks, published posts, and post analytics in dashboard goals', async () => {
-    const { service, campaignsRepository } = makeService({
+    const { service, campaignsRepository, analyticsService } = makeService({
       campaignsRepository: {
         findById: vi.fn().mockResolvedValue({
           id: 'c1',
@@ -454,6 +454,15 @@ describe('CampaignsService', () => {
       'org1',
       new Date('2026-01-01T00:00:00.000Z'),
       new Date('2026-01-31T23:59:59.999Z'),
+    );
+    // Stored campaign dates are UTC midnight; local-time formatting shifts them.
+    expect(analyticsService.getOverview).toHaveBeenCalledWith(
+      { id: 'org1' },
+      '2026-01-01',
+      '2026-01-31',
+      [],
+      false,
+      { campaignIds: ['c1'] },
     );
     expect(dash.goals).toEqual([
       { metric: 'reach', target: 10, current: 9, pct: 90 },
