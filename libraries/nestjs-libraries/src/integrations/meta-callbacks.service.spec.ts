@@ -67,7 +67,10 @@ describe('MetaCallbacksService', () => {
       getPostsForChannel: vi.fn().mockResolvedValue([]),
     };
     integrationManager = { invalidateIntegrationListCache: vi.fn().mockResolvedValue(undefined) };
-    postsService = { deletePost: vi.fn().mockResolvedValue(undefined) };
+    postsService = {
+      deletePost: vi.fn().mockResolvedValue({ error: false }),
+      deletePostForDataDeletion: vi.fn().mockResolvedValue({ error: false }),
+    };
     usersRepository = { getUserByProvider: vi.fn().mockResolvedValue(null) };
     authProviderRepository = { findByProvider: vi.fn().mockResolvedValue(null) };
     encryption = { decrypt: vi.fn((v: string) => v.replace(/^enc:/, '')) };
@@ -170,8 +173,9 @@ describe('MetaCallbacksService', () => {
 
       expect(result.confirmation_code).toMatch(/^[A-Z2-9]{12}$/);
       expect(result.url).toBe(`https://app.example/integrations/social/meta/data-deletion?code=${result.confirmation_code}`);
-      expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'g1');
-      expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'g2');
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g2');
+      expect(postsService.deletePost).not.toHaveBeenCalled();
 
       const ops = prisma.$transaction.mock.calls[0][0].map((o: any) => o.op);
       expect(ops).toEqual([
@@ -224,13 +228,52 @@ describe('MetaCallbacksService', () => {
       expect(usersRepository.getUserByProvider).not.toHaveBeenCalled();
     });
 
-    it('a failing post deletion does not abort the purge', async () => {
-      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+    it('removes imported snapshots through the data-deletion path and reports completed', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({ providerIdentifier: 'threads' })]);
       integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }]);
-      postsService.deletePost.mockRejectedValue(new Error('inngest down'));
-      const result = await service.requestDeletion('facebook', 'fbuser-1');
-      expect(result.status.channels).toBe(1);
+      const remaining = new Set(['g1']);
+      postsService.deletePostForDataDeletion.mockImplementation(async (_org: string, group: string) => {
+        remaining.delete(group);
+        return { error: false };
+      });
+
+      const result = await service.requestDeletion('threads', 'th-1');
+
+      expect(remaining.size).toBe(0);
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(postsService.deletePost).not.toHaveBeenCalled();
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.status).toMatchObject({ status: 'completed', channels: 1 });
+      expect(result.status.completedAt).toEqual(expect.any(String));
+    });
+
+    it('reports failed, keeps the channel for retry, and attempts every group when a deletion fails', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+      integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }, { group: 'g2' }]);
+      postsService.deletePostForDataDeletion
+        .mockRejectedValueOnce(new Error('inngest down'))
+        .mockResolvedValueOnce({ error: false });
+
+      const result = await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledTimes(2);
+      // The channel must stay discoverable so a retried callback can finish.
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(result.status).toMatchObject({ status: 'failed', channels: 1 });
+      expect(result.status.completedAt).toBeUndefined();
+      expect(result.status.notes?.join(' ')).toContain('Retry the data deletion request from Meta');
+      expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({ status: 'failed' });
+    });
+
+    it('reports failed when the channel purge itself fails', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+      prisma.$transaction.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(result.status).toMatchObject({ status: 'failed', channels: 1 });
+      expect(result.status.completedAt).toBeUndefined();
+      expect(auditService.create).not.toHaveBeenCalled();
     });
   });
 

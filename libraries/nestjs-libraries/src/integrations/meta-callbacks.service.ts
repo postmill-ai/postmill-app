@@ -36,7 +36,7 @@ export type MetaSignedPayload = {
 
 export type MetaDeletionStatus = {
   code: string;
-  status: 'completed' | 'unknown';
+  status: 'completed' | 'failed' | 'unknown';
   family?: MetaFamily;
   requestedAt?: string;
   completedAt?: string;
@@ -173,9 +173,11 @@ export class MetaCallbacksService {
   }
 
   /**
-   * Data deletion: purge everything obtained from Meta for that user, keep the
-   * user's own drafts restorable (soft-deleted), and record a status the user
-   * can look up with the confirmation code Meta shows them.
+   * Data deletion: purge everything obtained from Meta for that user. Imported
+   * snapshots are hard-deleted (they are Meta content, not user drafts); the
+   * user's own posts stay restorable via soft-delete. The status is
+   * `completed` only when every channel was purged; otherwise `failed`, with
+   * the channel left in place so a retried callback can finish the work.
    */
   async requestDeletion(
     family: MetaFamily,
@@ -190,23 +192,43 @@ export class MetaCallbacksService {
       this._logger.warn(`meta data-deletion (${family}): no channel matches user_id ${userId}`);
     }
     const orgIds = new Set<string>();
+    let failed = false;
     for (const integration of integrations) {
-      const groups = await this._integrationService.getPostsForChannel(integration.organizationId, integration.id);
-      for (const post of groups) {
-        await this._postsService.deletePost(integration.organizationId, post.group).catch((err: Error) => {
-          this._logger.warn(`meta data-deletion: deletePost ${post.group} failed: ${err.message}`);
-        });
-      }
-      await this.purgeChannelData(integration.organizationId, integration.id);
       orgIds.add(integration.organizationId);
-      await this._audit({
-        organizationId: integration.organizationId,
-        action: 'integration.deleted-by-provider',
-        entity: 'integration',
-        entityId: integration.id,
-        entityName: integration.name,
-        details: `Meta data deletion request (${family}, user ${userId}, confirmation ${code})`,
-      });
+      let integrationFailed = false;
+      try {
+        const groups = await this._integrationService.getPostsForChannel(integration.organizationId, integration.id);
+        for (const post of groups) {
+          try {
+            await this._postsService.deletePostForDataDeletion(integration.organizationId, post.group);
+          } catch (err) {
+            integrationFailed = true;
+            this._logger.warn(`meta data-deletion: deletePostForDataDeletion ${post.group} failed: ${(err as Error).message}`);
+          }
+        }
+
+        if (integrationFailed) {
+          // Leave the channel in place so a retried callback can still find it
+          // and finish the remaining post cleanup.
+          this._logger.warn(
+            `meta data-deletion: keeping channel ${integration.id} for retry after post cleanup failed`,
+          );
+        } else {
+          await this.purgeChannelData(integration.organizationId, integration.id);
+          await this._audit({
+            organizationId: integration.organizationId,
+            action: 'integration.deleted-by-provider',
+            entity: 'integration',
+            entityId: integration.id,
+            entityName: integration.name,
+            details: `Meta data deletion request (${family}, user ${userId}, confirmation ${code})`,
+          });
+        }
+      } catch (err) {
+        integrationFailed = true;
+        this._logger.warn(`meta data-deletion: purge of channel ${integration.id} failed: ${(err as Error).message}`);
+      }
+      failed = failed || integrationFailed;
     }
     for (const orgId of orgIds) {
       await this._integrationManager.invalidateIntegrationListCache(orgId);
@@ -225,18 +247,26 @@ export class MetaCallbacksService {
       }
     }
 
+    if (failed) {
+      notes.push(
+        'Some data obtained from Meta could not be deleted. Retry the data deletion request from Meta; if the problem persists, email support@postmill.ai quoting this confirmation code.',
+      );
+    }
+
     const status: MetaDeletionStatus = {
       code,
-      status: 'completed',
+      status: failed ? 'failed' : 'completed',
       family,
       requestedAt,
-      completedAt: new Date().toISOString(),
+      ...(failed ? {} : { completedAt: new Date().toISOString() }),
       channels: integrations.length,
       notes,
     };
     await ioRedis.set(metaDeletionStatusKey(code), JSON.stringify(status), 'EX', DELETION_STATUS_TTL_SECONDS);
     this._logger.log(
-      `meta data-deletion (${family}): purged ${integrations.length} channel(s) for user ${userId}, confirmation ${code}`,
+      failed
+        ? `meta data-deletion (${family}): incomplete purge for ${integrations.length} channel(s) for user ${userId}, confirmation ${code}`
+        : `meta data-deletion (${family}): purged ${integrations.length} channel(s) for user ${userId}, confirmation ${code}`,
     );
 
     const frontend = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');

@@ -362,3 +362,78 @@ describe('PostsRepository published-post imports (integration)', () => {
     }
   });
 });
+
+describe('PostsRepository.deleteImportedPostsByGroup (integration)', () => {
+  it('leaves no imported post or non-cascading dependent rows behind', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'popularPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'comments'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'errors'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `delete-imported-org-${suffix}`;
+    const integrationId = `delete-imported-integration-${suffix}`;
+    const group = `delete-imported-group-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Delete imported test org' },
+      });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          internalId: `delete-imported-account-${suffix}`,
+          organizationId,
+          name: 'Delete imported test channel',
+          providerIdentifier: 'threads',
+          type: 'social',
+          token: 'not-used-by-this-repository-test',
+        },
+      });
+      const imported = await prisma.post.create({
+        data: {
+          organizationId,
+          integrationId,
+          content: 'imported snapshot content',
+          publishDate: new Date(),
+          group,
+          state: State.PUBLISHED,
+          creationMethod: CreationMethod.IMPORT,
+          releaseId: `threads-release-${suffix}`,
+          releaseURL: 'https://threads.example/post/1',
+          image: JSON.stringify([{ path: 'https://cdn.example/imported.jpg' }]),
+        },
+      });
+      // Errors has no onDelete cascade; the delete would fail with an FK
+      // violation unless the repository clears it first.
+      await prisma.errors.create({
+        data: {
+          message: 'imported post error',
+          platform: 'threads',
+          organizationId,
+          postId: imported.id,
+        },
+      });
+
+      await expect(
+        repository.deleteImportedPostsByGroup(organizationId, group),
+      ).resolves.toEqual({ count: 1, ids: [imported.id] });
+
+      expect(await prisma.post.findUnique({ where: { id: imported.id } })).toBeNull();
+      expect(await prisma.errors.count({ where: { postId: imported.id } })).toBe(0);
+    } finally {
+      await prisma.errors.deleteMany({ where: { organizationId } });
+      await prisma.post.deleteMany({ where: { organizationId } });
+      await prisma.integration.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.$disconnect();
+    }
+  });
+});

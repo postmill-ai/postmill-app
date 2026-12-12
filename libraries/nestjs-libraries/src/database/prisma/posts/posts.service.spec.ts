@@ -683,6 +683,9 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
+    getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([]),
+    deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+    deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 0, ids: [] }),
     getPostRootsByGroup: vi.fn(),
     getTags: vi.fn().mockResolvedValue([]),
     hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
@@ -2342,6 +2345,87 @@ describe('imported post mutation guards', () => {
       id: 'post-1',
     });
     expect(postRepository.updatePostTags).toHaveBeenCalledWith('org-1', 'post-1', tags);
+  });
+});
+
+describe('PostsService.deletePostForDataDeletion', () => {
+  it('hard-deletes imported snapshots and soft-deletes the remaining posts', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'web-1', group: 'group-1', creationMethod: 'WEB' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 1, posts: [{ id: 'web-1' }] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(postRepository.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'post/cancel',
+      data: { postId: 'web-1' },
+    });
+  });
+
+  it('does not report an error for a group made only of imported snapshots', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when the imported hard-delete is partial so the callback can report failed', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'imported-2', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).rejects.toThrow(
+      'Deleted 1 of 2 imported posts',
+    );
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the imported read-only guard that still protects normal deletion', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        getPostsByGroup: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePost('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
   });
 });
 
