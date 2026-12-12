@@ -28,7 +28,7 @@ import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.link
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -206,12 +206,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoRepostPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string }
+    fields: { likesAmount: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // Sign as the X app bound to this channel, exactly like posting; the org's
+    // primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = new TwitterApi({
       appKey,
       appSecret,
@@ -242,11 +245,14 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     originalIntegration: Integration,
     postId: string,
-    information: any
+    information: any,
+    clientInformation?: ClientInformation
   ) {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // The re-posting account signs with the app bound to its channel, matching
+    // posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = new TwitterApi({
       appKey,
       appSecret,
@@ -293,12 +299,14 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoPlugPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string; post: string }
+    fields: { likesAmount: string; post: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // Sign as the X app bound to this channel, exactly like posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = new TwitterApi({
       appKey,
       appSecret,
@@ -984,10 +992,18 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     return [];
   }
 
-  override async mention(token: string, d: { query: string }, _id?: string, integration?: Integration) {
+  override async mention(
+    token: string,
+    d: { query: string },
+    _id?: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const [accessTokenSplit, accessSecretSplit] = token.split(':');
-    const appKey = integration ? getOrgCredential(integration.organizationId, 'x', 'clientId') || '' : '';
-    const appSecret = integration ? getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '' : '';
+    // Mention search signs as the X app bound to this channel, matching
+    // posting; the org's primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = new TwitterApi({
       appKey,
       appSecret,

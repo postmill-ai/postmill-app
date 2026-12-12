@@ -282,3 +282,134 @@ describe('XProvider plug metadata', () => {
     ).toBe('The amount of likes to trigger the plug');
   });
 });
+
+describe('XProvider bound-config credentials (KAN-1556)', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+  const clientInformation = {
+    client_id: 'second-app-key',
+    client_secret: 'second-app-secret',
+    instanceUrl: '',
+  };
+
+  const mockClient = (v2: Record<string, any>) => {
+    const client = { v2 };
+    MockedTwitterApi.mockImplementation(function () {
+      return client as any;
+    });
+    return client;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('mention signs with the channel-bound app credentials', async () => {
+    const client = mockClient({
+      userByUsername: vi.fn().mockResolvedValue({
+        data: {
+          username: 'testuser',
+          name: 'Test User',
+          profile_image_url: 'https://example.com/pic.jpg',
+        },
+      }),
+    });
+
+    const result = await new XProvider().mention(
+      'access-token:access-secret',
+      { query: 'testuser' },
+      undefined,
+      { organizationId: 'org-1' } as any,
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+    expect(client.v2.userByUsername).toHaveBeenCalledWith('testuser', {
+      'user.fields': ['username', 'name', 'profile_image_url'],
+    });
+    expect(result).toEqual([
+      {
+        id: 'testuser',
+        image: 'https://example.com/pic.jpg',
+        label: 'Test User',
+      },
+    ]);
+  });
+
+  it('autoRepostPost signs with the channel-bound app credentials', async () => {
+    mockClient({
+      tweetLikedBy: vi.fn().mockResolvedValue({ meta: { result_count: 0 } }),
+    });
+
+    const result = await new XProvider().autoRepostPost(
+      { token: 'access-token:access-secret', internalId: 'tweet-1' } as any,
+      'tweet-1',
+      { likesAmount: '50' },
+      clientInformation
+    );
+
+    expect(result).toBe(false);
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+  });
+
+  it('autoPlugPost signs with the channel-bound app credentials', async () => {
+    mockClient({
+      tweetLikedBy: vi.fn().mockResolvedValue({ meta: { result_count: 0 } }),
+    });
+
+    const result = await new XProvider().autoPlugPost(
+      { token: 'access-token:access-secret', internalId: 'tweet-1' } as any,
+      'tweet-1',
+      { likesAmount: '50', post: 'Great content!' },
+      clientInformation
+    );
+
+    expect(result).toBe(false);
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+  });
+
+  it('repostPostUsers signs with the channel-bound app credentials', async () => {
+    const client = mockClient({
+      me: vi.fn().mockResolvedValue({ data: { id: 'reposter-1' } }),
+      retweet: vi.fn().mockResolvedValue({}),
+    });
+
+    await new XProvider().repostPostUsers(
+      { token: 'access-token:access-secret' } as any,
+      { token: 'original-token:original-secret' } as any,
+      'tweet-1',
+      {},
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+    expect(client.v2.retweet).toHaveBeenCalledWith('reposter-1', 'tweet-1');
+  });
+});

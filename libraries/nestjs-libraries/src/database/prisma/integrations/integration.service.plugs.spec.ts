@@ -38,18 +38,23 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
   const PROVIDER = 'x';
   const REAL_APP_KEY = 'db-app-key';
   const REAL_APP_SECRET = 'db-app-secret';
+  const BOUND_APP_KEY = 'bound-app-key';
+  const BOUND_APP_SECRET = 'bound-app-secret';
 
   let service: IntegrationService;
   let integrationRepository: any;
   let integrationManager: any;
   let callOrder: string[];
   let observedAppKey: string | undefined;
+  let observedClientInformation: any;
 
-  // The plug method a provider would expose — reads its app key from the org credential cache,
-  // exactly like x.provider's autoRepostPost / repostPostUsers do.
-  const plugMethod = vi.fn(() => {
+  // The plug method a provider would expose — reads its app key from the org credential cache and
+  // captures the channel-bound client information passed by the dispatcher. X's plug hooks
+  // (autoRepostPost / autoPlugPost / repostPostUsers) sign with the bound config.
+  const plugMethod = vi.fn((...args: any[]) => {
     callOrder.push('plug');
     observedAppKey = getOrgCredential(ORG_ID, PROVIDER, 'clientId');
+    observedClientInformation = args[args.length - 1];
     return true;
   });
 
@@ -63,6 +68,7 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
     clearAllCredentials(); // cold cache: nothing seeded for any org
     callOrder = [];
     observedAppKey = undefined;
+    observedClientInformation = undefined;
     plugMethod.mockClear();
 
     integrationManager = {
@@ -71,14 +77,28 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
         internalPlugs: [{ identifier: 'repost', methodName: 'repostPostUsers' }],
       }),
       // Simulate ensureFresh: resolving an org's client info populates the whole-org cred cache.
-      getClientInformation: vi.fn(async (identifier: string, orgId: string) => {
-        callOrder.push('warm');
-        setCredentials(orgId, identifier, {
-          clientId: REAL_APP_KEY,
-          clientSecret: REAL_APP_SECRET,
-        });
-        return { client_id: REAL_APP_KEY, client_secret: REAL_APP_SECRET, instanceUrl: '' };
-      }),
+      // A configId means the caller asked for the channel's bound config, which wins over the
+      // org primary cache entry.
+      getClientInformation: vi.fn(
+        async (identifier: string, orgId: string, configId?: string) => {
+          callOrder.push('warm');
+          setCredentials(orgId, identifier, {
+            clientId: REAL_APP_KEY,
+            clientSecret: REAL_APP_SECRET,
+          });
+          return configId
+            ? {
+                client_id: BOUND_APP_KEY,
+                client_secret: BOUND_APP_SECRET,
+                instanceUrl: '',
+              }
+            : {
+                client_id: REAL_APP_KEY,
+                client_secret: REAL_APP_SECRET,
+                instanceUrl: '',
+              };
+        }
+      ),
     };
 
     integrationRepository = {
@@ -90,12 +110,14 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
           id: 'integration-1',
           organizationId: ORG_ID,
           providerIdentifier: PROVIDER,
+          providerConfigId: 'cfg-second',
         },
       }),
       getIntegrationById: vi.fn().mockResolvedValue({
         id: 'integration-1',
         organizationId: ORG_ID,
         providerIdentifier: PROVIDER,
+        providerConfigId: 'cfg-second',
       }),
     };
 
@@ -110,7 +132,7 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
   });
 
   describe('processPlugs', () => {
-    it('warms the org credential cache before invoking the plug', async () => {
+    it('warms the org credential cache and forwards the channel-bound credentials to the plug', async () => {
       await service.processPlugs({
         plugId: 'plug-1',
         postId: 'post-1',
@@ -119,17 +141,44 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
         currentRun: 1,
       });
 
-      // Warm happened, with the right (providerIdentifier, orgId).
-      expect(integrationManager.getClientInformation).toHaveBeenCalledWith(PROVIDER, ORG_ID);
+      // Resolution happened against the exact channel-bound config.
+      expect(integrationManager.getClientInformation).toHaveBeenCalledWith(
+        PROVIDER,
+        ORG_ID,
+        'cfg-second'
+      );
       // Ordering: warm strictly before the plug dispatch.
       expect(callOrder).toEqual(['warm', 'plug']);
       // The plug saw the DB-backed app key, not an empty string from a cold cache.
       expect(observedAppKey).toBe(REAL_APP_KEY);
+      // The plug also received the channel-bound credentials (this is what X's
+      // OAuth1 hooks sign with), not the org primary's.
+      expect(observedClientInformation).toMatchObject({
+        client_id: BOUND_APP_KEY,
+        client_secret: BOUND_APP_SECRET,
+      });
+    });
+
+    it('still dispatches when credential resolution fails', async () => {
+      integrationManager.getClientInformation.mockRejectedValueOnce(
+        new Error('not configured')
+      );
+
+      await service.processPlugs({
+        plugId: 'plug-1',
+        postId: 'post-1',
+        delay: 0,
+        totalRuns: 1,
+        currentRun: 1,
+      });
+
+      expect(callOrder).toEqual(['plug']);
+      expect(observedClientInformation).toBeUndefined();
     });
   });
 
   describe('processInternalPlug', () => {
-    it('warms the org credential cache before invoking the internal plug', async () => {
+    it('resolves the channel-bound credentials and forwards them to the internal plug', async () => {
       await service.processInternalPlug({
         post: 'post-1',
         originalIntegration: 'integration-0',
@@ -140,9 +189,36 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
         information: {},
       });
 
-      expect(integrationManager.getClientInformation).toHaveBeenCalledWith(PROVIDER, ORG_ID);
+      expect(integrationManager.getClientInformation).toHaveBeenCalledWith(
+        PROVIDER,
+        ORG_ID,
+        'cfg-second'
+      );
       expect(callOrder).toEqual(['warm', 'plug']);
       expect(observedAppKey).toBe(REAL_APP_KEY);
+      expect(observedClientInformation).toMatchObject({
+        client_id: BOUND_APP_KEY,
+        client_secret: BOUND_APP_SECRET,
+      });
+    });
+
+    it('still dispatches when credential resolution fails', async () => {
+      integrationManager.getClientInformation.mockRejectedValueOnce(
+        new Error('not configured')
+      );
+
+      await service.processInternalPlug({
+        post: 'post-1',
+        originalIntegration: 'integration-0',
+        integration: 'integration-1',
+        plugName: 'repost',
+        orgId: ORG_ID,
+        delay: 0,
+        information: {},
+      });
+
+      expect(callOrder).toEqual(['plug']);
+      expect(observedClientInformation).toBeUndefined();
     });
   });
 });

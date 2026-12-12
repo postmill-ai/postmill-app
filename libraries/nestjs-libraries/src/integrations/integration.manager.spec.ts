@@ -1655,5 +1655,165 @@ describe('IntegrationManager', () => {
       }
     });
   });
+
+  // ---- callTool: channel-bound credentials (KAN-1556) ----
+
+  describe('callTool channel-bound credentials', () => {
+    const boundClientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      version: 'v1',
+    };
+
+    const makeManager = (integration: any) =>
+      new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        { getIntegrationById: vi.fn().mockResolvedValue(integration) } as any,
+        {} as any
+      );
+
+    const integration = (providerIdentifier: string, providerConfigId: string | null) => ({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier,
+      internalId: 'internal-1',
+      token: 'access-token',
+      providerConfigId,
+    });
+
+    beforeEach(() => {
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      mockOrgPcm.getConfigById.mockResolvedValue({ version: 'v1' } as any);
+      mockOrgPcm.getClientInfoById.mockResolvedValue({
+        ...boundClientInformation,
+        version: undefined,
+      });
+    });
+
+    it('resolves the bound X config and forwards it to mention search', async () => {
+      const row = integration('x', 'cfg-second');
+      const mention = vi.fn().mockResolvedValue([]);
+      const xProvider = providerById.get('x') as any;
+      xProvider.mention = mention;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'mention', {
+          query: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(mention).toHaveBeenCalledWith(
+          'access-token',
+          { query: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({
+            client_id: 'second-id',
+            client_secret: 'second-secret',
+          })
+        );
+      } finally {
+        delete xProvider.mention;
+      }
+    });
+
+    it('resolves the bound MeWe config and forwards it to group listing', async () => {
+      setToolMetadata('mewe', [
+        { description: 'Groups', dataSchema: [], methodName: 'groups' },
+      ]);
+      const row = integration('mewe', 'cfg-second');
+      const groups = vi.fn().mockResolvedValue([]);
+      const meweProvider = providerById.get('mewe') as any;
+      meweProvider.groups = groups;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'groups', {});
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(groups).toHaveBeenCalledWith(
+          'access-token',
+          {},
+          'internal-1',
+          row,
+          expect.objectContaining({ client_id: 'second-id' })
+        );
+      } finally {
+        delete meweProvider.groups;
+      }
+    });
+
+    it('resolves the bound Wrapcast config and forwards it to channel search', async () => {
+      // This spec registers the Farcaster/Wrapcast mock under the identifier
+      // `farcaster`; the production provider identifier is `wrapcast`.
+      setToolMetadata('farcaster', [
+        {
+          description: 'Search channels',
+          dataSchema: [],
+          methodName: 'subreddits',
+        },
+      ]);
+      const row = integration('farcaster', 'cfg-second');
+      const subreddits = vi.fn().mockResolvedValue([]);
+      const farcasterProvider = providerById.get('farcaster') as any;
+      farcasterProvider.subreddits = subreddits;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'subreddits', {
+          word: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(subreddits).toHaveBeenCalledWith(
+          'access-token',
+          { word: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({ client_secret: 'second-secret' })
+        );
+      } finally {
+        delete farcasterProvider.subreddits;
+      }
+    });
+
+    it('falls back to the platform env app for an unbound channel', async () => {
+      stubEnvApp('x');
+      const row = integration('x', null);
+      const mention = vi.fn().mockResolvedValue([]);
+      const xProvider = providerById.get('x') as any;
+      xProvider.mention = mention;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'mention', {
+          query: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).not.toHaveBeenCalled();
+        expect(mention).toHaveBeenCalledWith(
+          'access-token',
+          { query: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({
+            client_id: 'x-id',
+            client_secret: 'x-secret',
+          })
+        );
+      } finally {
+        delete xProvider.mention;
+      }
+    });
+  });
 });
 

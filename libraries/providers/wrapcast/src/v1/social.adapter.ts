@@ -7,7 +7,6 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import {
   SocialAbstract,
@@ -243,14 +242,14 @@ export class FarcasterProvider
     accessToken: string,
     data: any,
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
-    // Channel search authenticates with the Neynar app's API key (env platform
-    // app: NEYNAR_SECRET_KEY, gap-filled into the org credential cache), NOT
-    // the integration token — that's the user's signer UUID.
-    const apiKey =
-      getOrgCredential(integration.organizationId, 'wrapcast', 'clientSecret') ||
-      '';
+    // Channel search authenticates with the Neynar app's API key, NOT the
+    // integration token (the user's signer UUID). Resolve it from the channel's
+    // bound config, matching posting; an unbound channel falls back to the env
+    // platform app through IntegrationManager.getClientInformation (KAN-1556).
+    const apiKey = clientInformation?.client_secret || '';
     const search = await this.getClient(apiKey).searchChannels({
       q: data.word,
       limit: 10,
