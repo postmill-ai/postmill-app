@@ -173,7 +173,7 @@ The agent resolves its model per-call through `AIModelProvider.languageModel(...
 The same `LoadToolsService.loadTools()` output is used by:
 
 1. The `/agents` chat surface (via CopilotKit + Mastra).
-2. The MCP server (`/mcp`, `/mcp/:id`, `/mcp-oauth`; `/media-mcp` is not currently mounted).
+2. The MCP server (`/mcp`, `/mcp/:id`, `/mcp-oauth`, `/media-mcp`).
 
 `start.mcp.ts` builds the MCP tool union **directly from `LoadToolsService.loadTools()`** (the authoritative flat inventory), not by reflecting a private Mastra internal — so a Mastra rename can no longer silently collapse the exposed surface. A deterministic parity test (`__evals__/routing.eval.ts`) asserts that `SUPERVISOR_TOOL_NAMES ∪` the four specialist `*_TOOL_NAMES` equals `loadTools()` **exactly**; `pickTools` throws on an unresolvable name. Adding a tool to `tool.list.ts` and assigning it to a specialist surfaces it everywhere automatically; forgetting to assign it fails the parity test.
 
@@ -210,6 +210,7 @@ Every entrypoint stamps an **access mode** into the tool request context, and ea
 | `AGENT_DIGEST_ENABLED` | unset (off) | Weekly headless AI digest per org (requires `USE_INNGEST=true` + a member opting into the `agent` notification category). Skips cleanly for orgs with no active AI provider. |
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Overall wall-clock deadline for a `runContentPipeline` run (checked between stages). |
 | `BACKEND_URL` | falls back to `NEXT_PUBLIC_BACKEND_URL` | Server-side backend URL for the MCP surface; `start.mcp.ts` fails fast at boot if neither is set. |
+| `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage. |
 | `DEV_DISABLE_AGENT` | unset | When set, `/copilot/agent` and `/copilot/chat` return 422/empty and MCP skips the agent surface. |
 
 > **Content-pipeline timeout is a caller-wait bound, not a hard cancel.** The `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` `Promise.race` bounds only how long the caller **waits**; it does not abort in-flight agent-mesh work or its spend (no `AbortSignal` reaches `dispatchToAgent`). The deadline is re-checked **between** stages, so a stage already dispatched runs to completion even past the deadline — the run just rejects before starting the next one. Plumbing a real `AbortSignal` through agent-mesh is a tracked follow-up.

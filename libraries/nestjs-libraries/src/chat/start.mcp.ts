@@ -16,6 +16,11 @@ import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
 import {
+  buildMediaMcpServerConfig,
+  findFreeMediaMcpPort,
+  proxyMediaMcpRequest,
+} from './media-mcp';
+import {
   MEDIA_MCP_AUDIT_CONFIG,
   MEDIA_MCP_RATE_LIMIT,
   MEDIA_MCP_RBAC_CONFIG,
@@ -41,6 +46,34 @@ declare module 'express' {
 }
 
 const logger = new Logger('startMcp');
+
+// The pinned media server owns a loopback listener; keep a handle so it can be
+// stopped explicitly (tests, graceful shutdown) instead of outliving the app.
+let mediaMcpRuntime: {
+  stop: () => Promise<void>;
+  forceClose?: () => void;
+} | null = null;
+
+export async function stopMediaMcpServer(timeoutMs = 5_000): Promise<void> {
+  const runtime = mediaMcpRuntime;
+  mediaMcpRuntime = null;
+  if (!runtime) return;
+  // The pinned stop() waits for open HTTP connections; a client that has not
+  // closed its Streamable HTTP keep-alive would block shutdown. Drop them first
+  // and never let cleanup hang the process.
+  try {
+    runtime.forceClose?.();
+  } catch {
+    // ignore — stop() still runs
+  }
+  await Promise.race([
+    runtime.stop().catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+}
 
 const fixAcceptHeader = (req: Request) => {
   const value = 'application/json, text/event-stream';
@@ -905,8 +938,7 @@ export const startMcp = async (app: INestApplication) => {
     try {
       const {
         MCPServer: MediaMCPServer,
-        ProviderRegistry: MediaProviderRegistry,
-        loadConfig,
+        validateConfig: validateMediaServerConfig,
       } = await import('@reaatech/media-pipeline-mcp-server' as any).catch(() => null as any);
       const {
         createRBACMiddleware,
@@ -914,59 +946,40 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      // The pinned @reaatech/media-pipeline-mcp-server (0.3.0/0.3.1 — latest)
-      // exposes start()/stop(), not startHTTP(); startHTTP belongs to the Mastra
-      // MCPServer that serves /mcp. Check the prototype before loadConfig() and
-      // the constructor run: loadConfig ignores its argument and the constructor
-      // allocates storage (creates ./artifacts, starts a cleanup timer), so
-      // failing closed here must not build anything. Registering a handler would
-      // throw `mediaServer.startHTTP is not a function` on every request
-      // (generic 500), so keep the route unmounted rather than shipping a
-      // surface that can never respond. See KAN-1437.
-      if (MediaMCPServer && typeof MediaMCPServer.prototype?.startHTTP !== 'function') {
+      // The pinned @reaatech/media-pipeline-mcp-server (0.3.x) has no
+      // startHTTP(req, res); it owns an HTTP listener via start()/stop().
+      // Detect the supported API on the prototype before loadConfig()/the
+      // constructor run (the constructor allocates storage and starts a
+      // cleanup timer), then start it on a loopback-only ephemeral port and
+      // reverse-proxy /media-mcp to it below.
+      if (
+        !MediaMCPServer ||
+        typeof MediaMCPServer.prototype?.start !== 'function' ||
+        typeof validateMediaServerConfig !== 'function'
+      ) {
         logger.warn(
-          '[startMcp] Pinned media MCP server has no startHTTP() — /media-mcp not mounted (tracked in KAN-1437)',
+          '[startMcp] Pinned media MCP server does not expose start()/validateConfig() — /media-mcp not mounted',
         );
-      } else if (MediaMCPServer && MediaProviderRegistry) {
-        const mediaRegistry = new MediaProviderRegistry();
-        const mediaServerConfig = loadConfig?.({
-          port: 0,
-          host: '0.0.0.0',
-          features: {
-            idempotency: true,
-            budgetCaps: true,
-            multiTenant: true,
-            provenance: false,
-            streaming: true,
-            safetyGate: true,
-            routing: false,
-            variants: false,
-            batch: false,
-            subtitles: false,
-            contentCache: false,
-            resumablePipelines: false,
-            dryRun: false,
-            webhooks: false,
-            runContext: false,
-            mcpResources: false,
-            sttStream: false,
-          },
-          multiTenant: {
-            enabled: true,
-            resolver: 'header',
-            defaultBudgetCaps: { dailyUsd: 10, monthlyUsd: 100 },
-            allowAdminOverride: true,
-          },
-          budget: {
-            dailyUsd: 10,
-            monthlyUsd: 100,
-          },
-        }) || {};
-
-        const mediaServer = new MediaMCPServer(mediaServerConfig);
-
+      } else {
         // Wire up security middleware
         if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
+          const mediaPort = await findFreeMediaMcpPort();
+          const mediaServerConfig = buildMediaMcpServerConfig({
+            port: mediaPort,
+            validateConfig: validateMediaServerConfig,
+          });
+          const mediaServer = new MediaMCPServer(mediaServerConfig);
+          try {
+            await mediaServer.start();
+          } catch (err) {
+            await Promise.resolve((mediaServer as any).stop?.()).catch(() => undefined);
+            throw err;
+          }
+          mediaMcpRuntime = {
+            stop: async () => (mediaServer as any).stop(),
+            forceClose: () => (mediaServer as any).httpServer?.closeAllConnections?.(),
+          };
+
           // Postmill authenticates the opaque API key / OAuth token above; the
           // pinned RBAC middleware is used for authorization only (it cannot
           // verify an opaque token as a JWT). Options match the pinned
@@ -1063,25 +1076,21 @@ export const startMcp = async (app: INestApplication) => {
               return;
             }
 
-            await mediaServer.startHTTP({
-              url: new URL('/media-mcp', backendUrl),
-              httpPath: '/media-mcp',
-              options: { sessionIdGenerator: () => randomUUID(), enableJsonResponse: true },
-              req: req as any,
-              res: res as any,
+            await proxyMediaMcpRequest({
+              port: mediaPort,
+              req,
+              res,
+              tenantId: (req as any).auth.org.id,
+              clientIp,
             });
           });
 
-          logger.log('[startMcp] Media MCP server mounted at /media-mcp');
+          logger.log(`[startMcp] Media MCP server mounted at /media-mcp (loopback 127.0.0.1:${mediaPort})`);
         } else {
           logger.warn(
             '[startMcp] Media MCP server packages installed but security middleware unavailable — /media-mcp not mounted',
           );
         }
-      } else {
-        logger.warn(
-          '[startMcp] @reaatech/media-pipeline-mcp-server not available — /media-mcp not mounted',
-        );
       }
     } catch (err) {
       logger.warn(
