@@ -22,7 +22,10 @@ import {
   SocialAbstract,
   NotEnoughScopes,
 } from './social.abstract';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  setSocialFetchPorts,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import sharp from 'sharp';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
@@ -185,13 +188,26 @@ describe('SocialAbstract', () => {
       await expect(provider.fetch('https://api.example.com')).rejects.toThrow(BadBodyError);
     });
 
-    it('retries on status 429', async () => {
-      const mockResponse = { status: 429, text: vi.fn().mockResolvedValue('rate limited') };
-      globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
-      await expect(provider.fetch('https://api.example.com')).rejects.toThrow(BadBodyError);
+    it('retries on status 429 and ends with a retriable SocialRateLimitError', async () => {
+      let callCount = 0;
+      globalThis.fetch = vi.fn().mockImplementation(() => {
+        callCount++;
+        return Promise.resolve({
+          status: 429,
+          text: vi.fn().mockResolvedValue('rate limited'),
+        });
+      });
+      const error = await provider.fetch('https://api.example.com').catch((err) => err);
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      expect(error).not.toBeInstanceOf(BadBodyError);
+      expect(error.status).toBe(429);
+      expect(error.retryable).toBe(true);
+      expect(error.message).toContain('rate-limiting');
+      expect(error.message).toContain('rate limit exceeded');
+      expect(callCount).toBe(4);
     });
 
-    it('retries on rate_limit_exceeded in body', async () => {
+    it('retries on rate_limit_exceeded in body and ends with a retriable SocialRateLimitError', async () => {
       let callCount = 0;
       globalThis.fetch = vi.fn().mockImplementation(() => {
         callCount++;
@@ -200,8 +216,14 @@ describe('SocialAbstract', () => {
           text: vi.fn().mockResolvedValue('rate_limit_exceeded'),
         });
       });
-      await expect(provider.fetch('https://api.example.com')).rejects.toThrow(BadBodyError);
-      expect(callCount).toBeGreaterThan(1);
+      const error = await provider.fetch('https://api.example.com').catch((err) => err);
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      expect(error).not.toBeInstanceOf(BadBodyError);
+      expect(error.status).toBe(403);
+      expect(error.retryable).toBe(true);
+      expect(error.message).toContain('rate-limiting');
+      expect(error.message).toContain('rate limit exceeded');
+      expect(callCount).toBe(4);
     });
 
     it('retries on handleErrors type retry', async () => {
@@ -254,16 +276,20 @@ describe('SocialAbstract', () => {
       expect(callCount).toBe(4);
     });
 
-    it('passes the correct message to BadBodyError on retry exhaustion', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        status: 429,
-        text: vi.fn().mockResolvedValue('rate limited'),
+    it('passes the correct message to SocialRateLimitError on retry exhaustion', async () => {
+      let callCount = 0;
+      globalThis.fetch = vi.fn().mockImplementation(() => {
+        callCount++;
+        return Promise.resolve({
+          status: 429,
+          text: vi.fn().mockResolvedValue('rate limited'),
+        });
       });
-      try {
-        await provider.fetch('https://api.example.com');
-      } catch (err: any) {
-        expect(err.message).toContain('Unknown Error');
-      }
+      const error = await provider.fetch('https://api.example.com').catch((err) => err);
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      expect(error.message).toContain('rate limit exceeded');
+      expect(error.message).toContain('after 3 retries');
+      expect(callCount).toBe(4);
     });
   });
 
