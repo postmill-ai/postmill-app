@@ -20,10 +20,13 @@ import { AzureAdapter } from '../ai.adapter';
 
 describe('AzureAdapter', () => {
   let adapter: AzureAdapter;
+  let safeFetch: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     adapter = new AzureAdapter();
+    adapter.setSafeFetch(safeFetch as any);
   });
 
   describe('metadata', () => {
@@ -53,6 +56,8 @@ describe('AzureAdapter', () => {
 
       const resourceField = adapter.credentialFields.find((f) => f.key === 'resourceName');
       expect(resourceField?.required).toBe(true);
+      // Save-time validation uses the same DNS-label rule as the runtime host check.
+      expect(resourceField?.pattern).toBe('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
 
       const versionField = adapter.credentialFields.find((f) => f.key === 'apiVersion');
       expect(versionField?.required).toBe(false);
@@ -129,7 +134,8 @@ describe('AzureAdapter', () => {
     });
 
     it('cannot validate without an injected safe fetch', async () => {
-      const result = await adapter.validateCredentials({
+      const bare = new AzureAdapter();
+      const result = await bare.validateCredentials({
         apiKey: 'test-key',
         resourceName: 'my-resource',
       });
@@ -242,6 +248,46 @@ describe('AzureAdapter', () => {
       );
       expect(lastProvider().languageModel).toHaveBeenCalledWith('gpt-4o');
     });
+
+    it.each(['127.0.0.1:8443/x#', 'evil.com/x', 'user@host', 'bad.name', 'a/b'])(
+      'rejects the non-DNS-label resource name %s before building the provider',
+      (resourceName) => {
+        expect(() =>
+          adapter.createLanguageModel({ apiKey: 'test-key', resourceName }, 'gpt-4o'),
+        ).toThrow('Azure resource name is invalid');
+        expect(createAzure).not.toHaveBeenCalled();
+      },
+    );
+
+    it('passes a safe-fetch-backed fetch to the Azure SDK', async () => {
+      adapter.createLanguageModel(
+        { apiKey: 'test-key', resourceName: 'my-resource' },
+        'gpt-4o',
+      );
+      const options = vi.mocked(createAzure).mock.calls.at(-1)![0] as any;
+
+      expect(options.fetch).toBeTypeOf('function');
+      await options.fetch(
+        'https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions',
+        { method: 'POST', headers: { 'api-key': 'test-key' } },
+      );
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions',
+        expect.objectContaining({
+          method: 'POST',
+          headers: { 'api-key': 'test-key' },
+          timeoutMs: 300_000,
+        }),
+      );
+    });
+
+    it('refuses to fall back to the global fetch when the safe fetch is missing', () => {
+      const bare = new AzureAdapter();
+
+      expect(() =>
+        bare.createLanguageModel({ apiKey: 'test-key', resourceName: 'my-resource' }, 'gpt-4o'),
+      ).toThrow('Azure OpenAI requires the SSRF-safe fetch');
+    });
   });
 
   describe('createLangchainModel', () => {
@@ -263,7 +309,36 @@ describe('AzureAdapter', () => {
         temperature: 0.7,
         topP: 0.8,
         maxTokens: 123,
+        configuration: { fetch: expect.any(Function) },
       });
+    });
+
+    it.each(['127.0.0.1:8443/x#', 'evil.com/x', 'user@host', 'bad.name', 'a/b'])(
+      'rejects the non-DNS-label resource name %s before constructing the client',
+      (resourceName) => {
+        expect(() =>
+          adapter.createLangchainModel({ apiKey: 'test-key', resourceName }, 'gpt-4o'),
+        ).toThrow('Azure resource name is invalid');
+        expect(AzureChatOpenAI).not.toHaveBeenCalled();
+      },
+    );
+
+    it('passes the safe fetch to the LangChain client', async () => {
+      adapter.createLangchainModel(
+        { apiKey: 'test-key', resourceName: 'my-resource' },
+        'gpt-4o',
+      );
+      const fields = vi.mocked(AzureChatOpenAI).mock.calls.at(-1)![0] as any;
+
+      expect(fields.configuration.fetch).toBeTypeOf('function');
+      await fields.configuration.fetch(
+        'https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions',
+        { method: 'POST' },
+      );
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions',
+        expect.objectContaining({ method: 'POST', timeoutMs: 300_000 }),
+      );
     });
 
     it('uses the GA API version when none is configured', () => {
