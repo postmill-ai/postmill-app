@@ -171,6 +171,56 @@ describe('walletAuthModule', () => {
     });
   });
 
+  describe('getToken malformed callbacks (KAN-1349)', () => {
+    it('returns an empty token for a non-base64/non-JSON payload', async () => {
+      const adapter = walletAuthModule.create(makeCtx(new FakeRedis()));
+      await expect(adapter.getToken('abc')).resolves.toBe('');
+    });
+
+    it('returns an empty token for base64-encoded non-JSON', async () => {
+      const adapter = walletAuthModule.create(makeCtx(new FakeRedis()));
+      await expect(
+        adapter.getToken(Buffer.from('not json').toString('base64'))
+      ).resolves.toBe('');
+    });
+
+    it('returns an empty token for a JSON null payload', async () => {
+      const adapter = walletAuthModule.create(makeCtx(new FakeRedis()));
+      await expect(
+        adapter.getToken(Buffer.from('null').toString('base64'))
+      ).resolves.toBe('');
+    });
+
+    it('returns an empty token for an odd-length hex signature', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const challenge = await adapter.generateLink({ publicKey });
+
+      await expect(
+        adapter.getToken(
+          encodedPayload({ publicKey, challenge, signature: 'abc' })
+        )
+      ).resolves.toBe('');
+    });
+
+    it('returns an empty token for a non-base58 public key', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const challenge = await adapter.generateLink({ publicKey });
+
+      await expect(
+        adapter.getToken(
+          encodedPayload({ publicKey: '0OIl', challenge, signature: '00' })
+        )
+      ).resolves.toBe('');
+    });
+
+    it('getUser also fails closed for an undecodable payload', async () => {
+      const adapter = walletAuthModule.create(makeCtx(new FakeRedis()));
+      await expect(adapter.getUser('abc')).resolves.toBe(false);
+    });
+  });
+
   it('consumeToken makes the signed payload single-use', async () => {
     const redis = new FakeRedis();
     const adapter = walletAuthModule.create(makeCtx(redis));
