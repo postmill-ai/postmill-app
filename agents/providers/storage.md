@@ -40,10 +40,16 @@ export interface S3StorageModuleConfig {
   credentialFields: CredentialField[];
   resolveRegion?: (region: string | undefined) => string;
   resolveEndpoint?: (region: string, endpoint: string | undefined) => string | undefined;
+  credentialMap?: {                   // vendor key names -> S3 client authentication keys
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 ```
 
 The returned capability lazily constructs `S3StorageBase` on first use (`create()` never throws — required for conformance) and validates required `credentialFields` before constructing. `region`/`bucket`/`endpoint`/`publicUrl` arrive via `ctx.extras` (see DB section); credentials via `ctx.credentials`; outbound HTTP for `uploadSimple` via `ctx.fetch` (SafeFetchPort — never import bare `fetch`).
+
+`credentialMap` defaults to the standard `accessKeyId`/`secretAccessKey` pair. Declare it when the vendor names the same credentials differently (Backblaze B2 uses `keyId`/`applicationKey`): the form, required-field validation and encrypted persistence all use the declared names, and the factory translates them into the S3 client's authentication fields when it constructs the adapter. Never make the form submit one set of names while the adapter reads another.
 
 Complete minimal package, modeled on `libraries/providers/backblaze-b2`:
 

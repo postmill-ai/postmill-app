@@ -39,6 +39,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 import {
   PlatformS3StorageBase,
   S3StorageBase,
+  makeS3StorageModule,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
 
@@ -497,5 +498,82 @@ describe('S3StorageBase', () => {
       expect(s3ClientMock.send.mock.calls[0][0].config.Prefix).toBe('org-1/');
       expect(s3ClientMock.send.mock.calls[1][0].config.Prefix).toBe('org-1/');
     });
+  });
+});
+
+describe('makeS3StorageModule credential mapping', () => {
+  const runtime = (credentials: Record<string, string>) =>
+    ({
+      credentials,
+      extras: { bucket: 'bucket', region: 'us-west-004' },
+      fetch: fetchStub,
+      logger,
+    }) as any;
+
+  it('uses accessKeyId/secretAccessKey by default', async () => {
+    s3ClientConfigs.length = 0;
+    s3ClientMock.send.mockResolvedValue({});
+    const storageModule = makeS3StorageModule({
+      type: 'S3',
+      displayName: 'AWS S3',
+      credentialFields: [
+        { key: 'accessKeyId', label: 'Access Key ID', type: 'password', required: true },
+        { key: 'secretAccessKey', label: 'Secret Access Key', type: 'password', required: true },
+      ],
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ accessKeyId: 'key', secretAccessKey: 'secret' }),
+    );
+    await capability.testConnection();
+
+    expect(s3ClientConfigs[0].credentials).toEqual({
+      accessKeyId: 'key',
+      secretAccessKey: 'secret',
+    });
+  });
+
+  it('maps declared credential keys onto the S3 client authentication fields', async () => {
+    s3ClientConfigs.length = 0;
+    s3ClientMock.send.mockResolvedValue({});
+    const storageModule = makeS3StorageModule({
+      type: 'BACKBLAZE_B2',
+      displayName: 'Backblaze B2',
+      credentialFields: [
+        { key: 'keyId', label: 'Key ID', type: 'password', required: true },
+        { key: 'applicationKey', label: 'Application Key', type: 'password', required: true },
+      ],
+      credentialMap: { accessKeyId: 'keyId', secretAccessKey: 'applicationKey' },
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ keyId: 'b2-key-id', applicationKey: 'b2-application-key' }),
+    );
+    await capability.testConnection();
+
+    expect(s3ClientConfigs[0].credentials).toEqual({
+      accessKeyId: 'b2-key-id',
+      secretAccessKey: 'b2-application-key',
+    });
+  });
+
+  it('rejects a credential bag that omits a required declared field', () => {
+    const storageModule = makeS3StorageModule({
+      type: 'BACKBLAZE_B2',
+      displayName: 'Backblaze B2',
+      credentialFields: [
+        { key: 'keyId', label: 'Key ID', type: 'password', required: true },
+        { key: 'applicationKey', label: 'Application Key', type: 'password', required: true },
+      ],
+      credentialMap: { accessKeyId: 'keyId', secretAccessKey: 'applicationKey' },
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ accessKeyId: 'wrong-key', secretAccessKey: 'wrong-secret' }),
+    );
+
+    expect(() => capability.testConnection()).toThrow(
+      'Missing or invalid credential "Key ID" (keyId)',
+    );
   });
 });

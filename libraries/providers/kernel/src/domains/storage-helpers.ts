@@ -668,6 +668,17 @@ export interface S3StorageModuleConfig {
     region: string,
     endpoint: string | undefined,
   ) => string | undefined;
+  /**
+   * Maps the provider's declared credential keys onto the keys the S3 client
+   * authenticates with. Defaults to the standard `accessKeyId`/`secretAccessKey`
+   * pair; providers whose vendor terminology differs (Backblaze B2's
+   * `keyId`/`applicationKey`) declare the mapping here so the form, validation,
+   * persistence and S3 client all share one credential contract.
+   */
+  credentialMap?: {
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 
 /**
@@ -704,13 +715,22 @@ export function makeS3StorageModule(
         const endpoint = cfg.resolveEndpoint
           ? cfg.resolveEndpoint(region, extras.endpoint)
           : extras.endpoint;
+        const credentialMap = cfg.credentialMap || {
+          accessKeyId: 'accessKeyId',
+          secretAccessKey: 'secretAccessKey',
+        };
+        const credentials = {
+          accessKeyId: this.ctx.credentials?.[credentialMap.accessKeyId],
+          secretAccessKey:
+            this.ctx.credentials?.[credentialMap.secretAccessKey],
+        } as { accessKeyId: string; secretAccessKey: string };
         if (extras.tenantId) {
           this.adapter = new PlatformS3StorageBase(
             this.ctx.logger,
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,
@@ -723,7 +743,7 @@ export function makeS3StorageModule(
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,
