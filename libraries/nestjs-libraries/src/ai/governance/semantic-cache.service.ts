@@ -179,7 +179,7 @@ export class SemanticCacheService {
     const cfg = await this._modelProvider.resolveConfigForScope(scope as AIScope, orgId);
     if (!cfg) return null;
 
-    const budgetCheck = await this._budget.checkBudget(scope, orgId, cfg.providerId);
+    const budgetCheck = await this._budget.checkBudget(scope, orgId, cfg.providerId, { checkOnly: true });
     if (!budgetCheck.allowed) {
       throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', String(scope), orgId);
     }

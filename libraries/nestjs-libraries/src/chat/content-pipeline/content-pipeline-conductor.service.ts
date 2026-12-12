@@ -305,7 +305,7 @@ export class ContentPipelineConductorService {
     // spends under the 'utility' scope; everything else under 'agent'.
     const budgetScope = this._budgetScopeFor(agentId);
     if (budgetScope) {
-      const budget = await this._budget.checkBudget(budgetScope, ctx.orgId);
+      const budget = await this._budget.checkBudget(budgetScope, ctx.orgId, undefined, { checkOnly: true });
       if (!budget.allowed) {
         throw new Error(budget.reason || 'AI budget exceeded');
       }

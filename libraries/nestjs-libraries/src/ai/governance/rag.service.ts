@@ -702,7 +702,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     if (chunks.length === 0) return 0;
 
     const cfg = await this._aiModelProvider.resolveConfigForScope('utility', organizationId);
-    const budgetCheck = await this._budget.checkBudget('backfill', organizationId, cfg?.providerId);
+    const budgetCheck = await this._budget.checkBudget('backfill', organizationId, cfg?.providerId, { checkOnly: true });
     if (!budgetCheck.allowed) {
       throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', 'backfill', organizationId);
     }

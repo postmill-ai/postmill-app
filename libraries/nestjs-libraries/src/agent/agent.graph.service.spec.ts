@@ -278,7 +278,7 @@ describe('AgentGraphService', () => {
     it('creates a graph invocation with streamEvents', async () => {
       const result = await service.start('org-99', body);
 
-      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-99', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-99', 'openai', { checkOnly: true });
       expect(Array.isArray(result)).toBe(true);
     });
 

@@ -419,7 +419,7 @@ export class AgentGraphService {
     // wrapper (`_wrapLangchainModelWithBudget`), but this early check throws
     // cleanly before the controller's first res.write — surfacing as a 4xx, not
     // a truncated stream.
-    const check = await this._budget.checkBudget('agent', orgId, cfg?.providerId);
+    const check = await this._budget.checkBudget('agent', orgId, cfg?.providerId, { checkOnly: true });
     if (!check.allowed) {
       throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'agent', orgId);
     }

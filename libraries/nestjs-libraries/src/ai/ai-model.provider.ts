@@ -490,7 +490,7 @@ export class AIModelProvider {
   async languageModel(scope: AIScope, orgId?: string, options?: ReasoningOptions): Promise<LanguageModel> {
     return this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
         }
@@ -531,7 +531,7 @@ export class AIModelProvider {
   async langchainModel(scope: AIScope, orgId?: string, options?: ReasoningOptions): Promise<BaseChatModel> {
     return this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
         }
@@ -558,7 +558,7 @@ export class AIModelProvider {
 
   async imageModel(scope: AIScope, orgId?: string): Promise<{ generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string> }> {
     return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -618,34 +618,43 @@ export class AIModelProvider {
     providerName?: string,
   ): (prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => Promise<string> {
     return async (prompt: string, _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => {
-      let result: any;
-      try {
-        result = await (imageModel as any).doGenerate({
-          prompt,
-          n: 1,
-          size: _opts?.size || (_opts?.isVertical ? '1024x1536' : '1024x1024'),
-          aspectRatio: undefined,
-          abortSignal: _opts?.signal,
-        });
-      } catch (err) {
-        throw toProviderError(err, providerId, { name: providerName });
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+      if (!budgetCheck.allowed) {
+        throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const images = result.images as Array<string>;
-      await this._recordUsage({
-        usage: result.usage,
-        span,
-        orgId,
-        providerId,
-        modelId,
-        scope,
-      });
-      return images?.[0] || '';
+      try {
+        let result: any;
+        try {
+          result = await (imageModel as any).doGenerate({
+            prompt,
+            n: 1,
+            size: _opts?.size || (_opts?.isVertical ? '1024x1536' : '1024x1024'),
+            aspectRatio: undefined,
+            abortSignal: _opts?.signal,
+          });
+        } catch (err) {
+          throw toProviderError(err, providerId, { name: providerName });
+        }
+        const images = result.images as Array<string>;
+        await this._recordUsage({
+          usage: result.usage,
+          span,
+          orgId,
+          providerId,
+          modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
+        return images?.[0] || '';
+      } finally {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
+      }
     };
   }
 
   async embeddingModel(scope: AIScope, orgId?: string): Promise<any> {
     return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -680,16 +689,22 @@ export class AIModelProvider {
             if (!budgetCheck.allowed) {
               throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
             }
-            const result = await (target as any).doEmbed(opts);
-            await this._recordUsage({
-              usage: result?.usage,
-              span,
-              orgId,
-              providerId,
-              modelId,
-              scope,
-            });
-            return result;
+            try {
+              const result = await (target as any).doEmbed(opts);
+              await this._recordUsage({
+                usage: result?.usage,
+                span,
+                orgId,
+                providerId,
+                modelId,
+                scope,
+                reservationId: budgetCheck.reservationId,
+              });
+              return result;
+            } finally {
+              // No-op when recordSpend already settled the lease.
+              await this._budget.releaseReservation(budgetCheck.reservationId);
+            }
           };
         }
         return (target as any)[prop];
@@ -711,24 +726,29 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      let result: any;
       try {
-        result = await (raw as any).doGenerate({
-          ...opts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
+        let result: any;
+        try {
+          result = await (raw as any).doGenerate({
+            ...opts,
+            prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
+          });
+        } catch (err) {
+          throw toProviderError(err, providerId, { name: providerName }, undefined);
+        }
+        await this._recordUsage({
+          usage: result?.usage,
+          span,
+          orgId,
+          providerId,
+          modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
         });
-      } catch (err) {
-        throw toProviderError(err, providerId, { name: providerName }, undefined);
+        return result;
+      } finally {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
       }
-      await this._recordUsage({
-        usage: result?.usage,
-        span,
-        orgId,
-        providerId,
-        modelId,
-        scope,
-      });
-      return result;
     };
 
     const stream = async (opts: any) => {
@@ -743,6 +763,7 @@ export class AIModelProvider {
           prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
         });
       } catch (err) {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
         throw toProviderError(err, providerId, { name: providerName }, undefined);
       }
       // Record exactly once per stream, whichever way the consumer drains it:
@@ -753,29 +774,73 @@ export class AIModelProvider {
       const recordOnce = async (usage: any) => {
         if (recorded) return;
         recorded = true;
-        await this._recordUsage({ usage, span, orgId, providerId, modelId, scope });
+        await this._recordUsage({
+          usage,
+          span,
+          orgId,
+          providerId,
+          modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
+      };
+      // A stream that errors or is cancelled never reaches the finish part.
+      // Free the lease in that case rather than holding the cap for its TTL.
+      const releaseLease = async () => {
+        if (recorded) return;
+        recorded = true;
+        await this._budget.releaseReservation(budgetCheck.reservationId);
       };
       const originalConsume = response?.consumeStream?.bind(response);
       if (originalConsume) {
-        response.consumeStream = async () => {
-          const consumed = await originalConsume();
-          await recordOnce(consumed?.usage);
-          return consumed;
+        response.consumeStream = async (...args: any[]) => {
+          try {
+            const consumed = await originalConsume(...args);
+            await recordOnce(consumed?.usage);
+            return consumed;
+          } catch (err) {
+            await releaseLease();
+            throw err;
+          }
         };
       }
-      if (response?.stream && typeof response.stream.pipeThrough === 'function') {
+      const sourceStream = response?.stream;
+      if (sourceStream && typeof sourceStream.getReader === 'function') {
+        const sourceReader = sourceStream.getReader();
         let finishUsage: any;
-        response.stream = response.stream.pipeThrough(
-          new TransformStream({
-            transform(part: any, controller) {
-              if (part?.type === 'finish') finishUsage = part.usage;
-              controller.enqueue(part);
-            },
-            flush: async () => {
-              await recordOnce(finishUsage);
-            },
-          }),
-        );
+        // Hand the consumer a wrapper we control so cancellation (chat Stop,
+        // client disconnect) and read errors both release the lease.
+        response.stream = new ReadableStream({
+          async pull(controller) {
+            try {
+              const { done, value } = await sourceReader.read();
+              if (done) {
+                await recordOnce(finishUsage);
+                controller.close();
+                return;
+              }
+              if (value?.type === 'finish') finishUsage = value.usage;
+              controller.enqueue(value);
+            } catch (err) {
+              await releaseLease();
+              controller.error(err);
+            }
+          },
+          async cancel(reason) {
+            // If the provider already reported usage, settle it; otherwise the
+            // call produced no billable result and the lease is released.
+            if (finishUsage) await recordOnce(finishUsage);
+            else await releaseLease();
+            try {
+              await sourceReader.cancel(reason);
+            } catch {
+              // The source already errored/closed — nothing left to cancel.
+            }
+          },
+        });
+      } else if (!originalConsume) {
+        // Nothing will ever drive this lease to settlement.
+        await releaseLease();
       }
       return response;
     };
@@ -889,22 +954,27 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const result = await (raw as any).invoke(input, options);
-      const usage = result?.usage_metadata;
-      if (usage) {
-        await this._recordUsage({
-          usage: {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-          },
-          span,
-          orgId,
-          providerId,
-          modelId,
-          scope,
-        });
+      try {
+        const result = await (raw as any).invoke(input, options);
+        const usage = result?.usage_metadata;
+        if (usage) {
+          await this._recordUsage({
+            usage: {
+              inputTokens: usage.input_tokens,
+              outputTokens: usage.output_tokens,
+            },
+            span,
+            orgId,
+            providerId,
+            modelId,
+            scope,
+            reservationId: budgetCheck.reservationId,
+          });
+        }
+        return result;
+      } finally {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
       }
-      return result;
     };
 
     const stream = async (input: any, options?: any) => {
@@ -912,11 +982,26 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const streamResult = await (raw as any).stream(input, options);
+      let streamResult: any;
+      try {
+        streamResult = await (raw as any).stream(input, options);
+      } catch (err) {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
+        throw err;
+      }
       if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+        await this._budget.releaseReservation(budgetCheck.reservationId);
         return streamResult;
       }
-      return this._wrapLangchainStream(streamResult, span, scope, orgId, providerId, modelId);
+      return this._wrapLangchainStream(
+        streamResult,
+        span,
+        scope,
+        orgId,
+        providerId,
+        modelId,
+        budgetCheck.reservationId,
+      );
     };
 
     return new Proxy(raw as object, {
@@ -935,27 +1020,35 @@ export class AIModelProvider {
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+    reservationId?: string,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
-        for await (const chunk of streamResult) {
-          lastChunk = chunk;
-          yield chunk;
-        }
-        const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
-        if (usage) {
-          await this._recordUsage({
-            usage: {
-              inputTokens: usage.input_tokens ?? usage.inputTokens,
-              outputTokens: usage.output_tokens ?? usage.outputTokens,
-            },
-            span,
-            orgId,
-            providerId,
-            modelId,
-            scope,
-          });
+        try {
+          for await (const chunk of streamResult) {
+            lastChunk = chunk;
+            yield chunk;
+          }
+          const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
+          if (usage) {
+            await this._recordUsage({
+              usage: {
+                inputTokens: usage.input_tokens ?? usage.inputTokens,
+                outputTokens: usage.output_tokens ?? usage.outputTokens,
+              },
+              span,
+              orgId,
+              providerId,
+              modelId,
+              scope,
+              reservationId,
+            });
+          }
+        } finally {
+          // Runs on normal completion, a provider error, and when the consumer
+          // stops early (`break`/`return` closes the generator).
+          await this._budget.releaseReservation(reservationId);
         }
       }.bind(this),
     };
@@ -1098,8 +1191,14 @@ export class AIModelProvider {
     providerId: string;
     modelId: string;
     scope: AIScope;
+    reservationId?: string;
   }) {
-    if (!args.usage) return;
+    if (!args.usage) {
+      // Nothing to record (providers may omit usage for embeddings/images);
+      // release the lease now rather than leaving headroom held until its TTL.
+      await this._budget.releaseReservation(args.reservationId);
+      return;
+    }
 
     const promptTokens = this._usageCount(args.usage.inputTokens) || args.usage.promptTokens || 0;
     const completionTokens = this._usageCount(args.usage.outputTokens) || args.usage.completionTokens || 0;
@@ -1117,6 +1216,7 @@ export class AIModelProvider {
         inputTokens: promptTokens,
         outputTokens: completionTokens,
         costUsd: Number.isFinite(estimated) ? estimated : 0,
+        reservationId: args.reservationId,
       });
     } catch (err) {
       // Bookkeeping must never break a generation that already succeeded.
@@ -1202,45 +1302,50 @@ export class AIModelProvider {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
 
-        return this._telemetry.startSpan(
-          'ai.generateText',
-          async (span) => {
-            span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-            span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
+        try {
+          return await this._telemetry.startSpan(
+            'ai.generateText',
+            async (span) => {
+              span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+              span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
 
-            const { messages } = await this._buildMessages(config, checkedPrompt, systemPrompt);
+              const { messages } = await this._buildMessages(config, checkedPrompt, systemPrompt);
 
-            Sentry.addBreadcrumb({
-              category: 'ai',
-              message: `AI generateText (${config.providerId}/${config.modelId})`,
-              level: 'info',
-              data: { scope, providerId: config.providerId, modelId: config.modelId },
-            });
+              Sentry.addBreadcrumb({
+                category: 'ai',
+                message: `AI generateText (${config.providerId}/${config.modelId})`,
+                level: 'info',
+                data: { scope, providerId: config.providerId, modelId: config.modelId },
+              });
 
-            const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
-              temperature: config.defaultSurface?.temperature,
-            });
+              const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
+                temperature: config.defaultSurface?.temperature,
+              });
 
-            const result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
+              const result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
 
-            const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
+              const outputText = this._extractText(result);
+              const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+              this._health.recordSuccess(config.providerId);
 
-            await this._recordUsage({
-              usage: result.usage,
-              span,
-              orgId: options?.orgId,
-              userId: options?.userId,
-              providerId: config.providerId,
-              modelId: config.modelId,
-              scope,
-            });
+              await this._recordUsage({
+                usage: result.usage,
+                span,
+                orgId: options?.orgId,
+                userId: options?.userId,
+                providerId: config.providerId,
+                modelId: config.modelId,
+                scope,
+                reservationId: budgetCheck.reservationId,
+              });
 
-            return checkedOutput;
-          },
-          { 'ai.scope': scope },
-        );
+              return checkedOutput;
+            },
+            { 'ai.scope': scope },
+          );
+        } finally {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
       },
       scope,
       options?.orgId,
@@ -1278,76 +1383,81 @@ export class AIModelProvider {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
 
-        return this._telemetry.startSpan(
-          'ai.generateObject',
-          async (span) => {
-            span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-            span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
+        try {
+          return await this._telemetry.startSpan(
+            'ai.generateObject',
+            async (span) => {
+              span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+              span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
 
-            const { messages } = await this._buildMessages(config, checkedPrompt, systemPrompt);
+              const { messages } = await this._buildMessages(config, checkedPrompt, systemPrompt);
 
-            const structuredSystem = [
-              messages.find((m: any) => m.role === 'system')?.content || '',
-              'Return only valid JSON that matches the requested schema. Do not include markdown, prose, or code fences.',
-            ].filter(Boolean).join('\n\n');
+              const structuredSystem = [
+                messages.find((m: any) => m.role === 'system')?.content || '',
+                'Return only valid JSON that matches the requested schema. Do not include markdown, prose, or code fences.',
+              ].filter(Boolean).join('\n\n');
 
-            const finalMessages: any[] = [
-              { role: 'system', content: structuredSystem },
-              { role: 'user', content: messages.find((m: any) => m.role === 'user')?.content || [] },
-            ];
+              const finalMessages: any[] = [
+                { role: 'system', content: structuredSystem },
+                { role: 'user', content: messages.find((m: any) => m.role === 'user')?.content || [] },
+              ];
 
-            Sentry.addBreadcrumb({
-              category: 'ai',
-              message: `AI generateObject (${config.providerId}/${config.modelId})`,
-              level: 'info',
-              data: { scope, providerId: config.providerId, modelId: config.modelId },
-            });
+              Sentry.addBreadcrumb({
+                category: 'ai',
+                message: `AI generateObject (${config.providerId}/${config.modelId})`,
+                level: 'info',
+                data: { scope, providerId: config.providerId, modelId: config.modelId },
+              });
 
-            const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
-              temperature: config.defaultSurface?.temperature,
-            });
+              const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
+                temperature: config.defaultSurface?.temperature,
+              });
 
-            const result = await (model as any).doGenerate({
-              prompt: finalMessages,
-              responseFormat: { type: 'json' },
-              abortSignal: options?.signal,
-            });
+              const result = await (model as any).doGenerate({
+                prompt: finalMessages,
+                responseFormat: { type: 'json' },
+                abortSignal: options?.signal,
+              });
 
-            const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
+              const outputText = this._extractText(result);
+              const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+              this._health.recordSuccess(config.providerId);
 
-            await this._recordUsage({
-              usage: result.usage,
-              span,
-              orgId: options?.orgId,
-              userId: options?.userId,
-              providerId: config.providerId,
-              modelId: config.modelId,
-              scope,
-            });
+              await this._recordUsage({
+                usage: result.usage,
+                span,
+                orgId: options?.orgId,
+                userId: options?.userId,
+                providerId: config.providerId,
+                modelId: config.modelId,
+                scope,
+                reservationId: budgetCheck.reservationId,
+              });
 
-            if (checkedOutput) {
-              try {
-                const parsed = JSON.parse(checkedOutput);
-                if (_schema && typeof _schema.parse === 'function') {
-                  return _schema.parse(parsed) as T;
-                }
-                if (typeof parsed === 'object' && parsed !== null) {
+              if (checkedOutput) {
+                try {
+                  const parsed = JSON.parse(checkedOutput);
+                  if (_schema && typeof _schema.parse === 'function') {
+                    return _schema.parse(parsed) as T;
+                  }
+                  if (typeof parsed === 'object' && parsed !== null) {
+                    return parsed as T;
+                  }
+                  this._logger.warn(`generateObject parsed non-object output: ${typeof parsed}`);
                   return parsed as T;
+                } catch (parseErr) {
+                  this._logger.error(`generateObject: failed to parse output as JSON: ${checkedOutput.substring(0, 200)}`);
+                  throw new Error(`AI returned invalid JSON for structured output for scope "${scope}"`);
                 }
-                this._logger.warn(`generateObject parsed non-object output: ${typeof parsed}`);
-                return parsed as T;
-              } catch (parseErr) {
-                this._logger.error(`generateObject: failed to parse output as JSON: ${checkedOutput.substring(0, 200)}`);
-                throw new Error(`AI returned invalid JSON for structured output for scope "${scope}"`);
               }
-            }
 
-            throw new Error('AI returned empty response for structured output');
-          },
-          { 'ai.scope': scope },
-        );
+              throw new Error('AI returned empty response for structured output');
+            },
+            { 'ai.scope': scope },
+          );
+        } finally {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
       },
       scope,
       options?.orgId,
@@ -1389,55 +1499,60 @@ export class AIModelProvider {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
 
-        const rawInput = this._extractInputText(args);
-        const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
-        const model = adapter.createLanguageModel(creds, effectiveModel, {
-          temperature: args.temperature,
-        });
-
-        let promptPayload = args.messages;
-        if (!promptPayload) {
-          const content: any[] = [{ type: 'text', text: checkedInput }];
-          // LanguageModelV2 file parts — the legacy {type:'image'} shape from
-          // SDK v1 serializes into an invalid provider message
-          // ("Invalid type for 'messages[0].content[1]'"). Multi-image callers
-          // rely on part order: prompts address "Image 1"/"Image 2" by the
-          // order the URLs were passed.
-          const imageUrls = Array.isArray(args.imageUrl)
-            ? args.imageUrl
-            : args.imageUrl
-              ? [args.imageUrl]
-              : [];
-          for (const url of imageUrls) {
-            content.push(this.imageFilePart(url));
-          }
-          promptPayload = [
-            ...(args.system ? [{ role: 'system', content: args.system }] : []),
-            { role: 'user', content },
-          ];
-        }
-        let result: any;
         try {
-          result = await (model as any).doGenerate({ prompt: promptPayload, abortSignal: args.signal });
-        } catch (err) {
-          this._health.recordError(providerId);
-          throw toProviderError(err, providerId, adapter, version);
+          const rawInput = this._extractInputText(args);
+          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
+
+          const model = adapter.createLanguageModel(creds, effectiveModel, {
+            temperature: args.temperature,
+          });
+
+          let promptPayload = args.messages;
+          if (!promptPayload) {
+            const content: any[] = [{ type: 'text', text: checkedInput }];
+            // LanguageModelV2 file parts — the legacy {type:'image'} shape from
+            // SDK v1 serializes into an invalid provider message
+            // ("Invalid type for 'messages[0].content[1]'"). Multi-image callers
+            // rely on part order: prompts address "Image 1"/"Image 2" by the
+            // order the URLs were passed.
+            const imageUrls = Array.isArray(args.imageUrl)
+              ? args.imageUrl
+              : args.imageUrl
+                ? [args.imageUrl]
+                : [];
+            for (const url of imageUrls) {
+              content.push(this.imageFilePart(url));
+            }
+            promptPayload = [
+              ...(args.system ? [{ role: 'system', content: args.system }] : []),
+              { role: 'user', content },
+            ];
+          }
+          let result: any;
+          try {
+            result = await (model as any).doGenerate({ prompt: promptPayload, abortSignal: args.signal });
+          } catch (err) {
+            this._health.recordError(providerId);
+            throw toProviderError(err, providerId, adapter, version);
+          }
+          const outputText = this._extractText(result);
+          const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
+
+          this._health.recordSuccess(providerId);
+          await this._recordUsage({
+            usage: result.usage,
+            span,
+            orgId,
+            providerId,
+            modelId: effectiveModel,
+            scope: 'utility',
+            reservationId: check.reservationId,
+          });
+
+          return checkedOutput;
+        } finally {
+          await this._budget.releaseReservation(check.reservationId);
         }
-        const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
-
-        this._health.recordSuccess(providerId);
-        await this._recordUsage({
-          usage: result.usage,
-          span,
-          orgId,
-          providerId,
-          modelId: effectiveModel,
-          scope: 'utility',
-        });
-
-        return checkedOutput;
       },
       { 'ai.provider': providerId, 'ai.model': effectiveModel },
     );
@@ -1512,52 +1627,57 @@ export class AIModelProvider {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
 
-        const rawInput = this._extractInputText(args);
-        const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
-        const model = adapter.createLanguageModel(creds, effectiveModel, {
-          temperature: args.temperature,
-        });
-
-        // Same LanguageModelV2 shapes as generateTextWithModel: system is a
-        // string, user content is a parts array (a bare string used to be
-        // iterated character-by-character by the providers).
-        const promptPayload = args.messages || [
-          ...(args.system ? [{ role: 'system', content: args.system }] : []),
-          { role: 'user', content: [{ type: 'text', text: checkedInput }] },
-        ];
-        let result: any;
         try {
-          result = await (model as any).doGenerate({
-            prompt: promptPayload,
-            responseFormat: { type: 'json' },
-            abortSignal: args.signal,
+          const rawInput = this._extractInputText(args);
+          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
+
+          const model = adapter.createLanguageModel(creds, effectiveModel, {
+            temperature: args.temperature,
           });
-        } catch (err) {
-          this._health.recordError(providerId);
-          throw toProviderError(err, providerId, adapter, version);
-        }
-        const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
 
-        this._health.recordSuccess(providerId);
-        await this._recordUsage({
-          usage: result.usage,
-          span,
-          orgId,
-          providerId,
-          modelId: effectiveModel,
-          scope: 'utility',
-        });
+          // Same LanguageModelV2 shapes as generateTextWithModel: system is a
+          // string, user content is a parts array (a bare string used to be
+          // iterated character-by-character by the providers).
+          const promptPayload = args.messages || [
+            ...(args.system ? [{ role: 'system', content: args.system }] : []),
+            { role: 'user', content: [{ type: 'text', text: checkedInput }] },
+          ];
+          let result: any;
+          try {
+            result = await (model as any).doGenerate({
+              prompt: promptPayload,
+              responseFormat: { type: 'json' },
+              abortSignal: args.signal,
+            });
+          } catch (err) {
+            this._health.recordError(providerId);
+            throw toProviderError(err, providerId, adapter, version);
+          }
+          const outputText = this._extractText(result);
+          const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
 
-        if (!checkedOutput) {
-          throw new Error('AI returned empty response for structured output');
+          this._health.recordSuccess(providerId);
+          await this._recordUsage({
+            usage: result.usage,
+            span,
+            orgId,
+            providerId,
+            modelId: effectiveModel,
+            scope: 'utility',
+            reservationId: check.reservationId,
+          });
+
+          if (!checkedOutput) {
+            throw new Error('AI returned empty response for structured output');
+          }
+          const parsed = JSON.parse(checkedOutput);
+          if (args.schema && typeof args.schema.parse === 'function') {
+            return args.schema.parse(parsed) as T;
+          }
+          return parsed as T;
+        } finally {
+          await this._budget.releaseReservation(check.reservationId);
         }
-        const parsed = JSON.parse(checkedOutput);
-        if (args.schema && typeof args.schema.parse === 'function') {
-          return args.schema.parse(parsed) as T;
-        }
-        return parsed as T;
       },
       { 'ai.provider': providerId, 'ai.model': effectiveModel },
     );
@@ -1645,7 +1765,7 @@ export class AIModelProvider {
     // double-charge the budget ledger); it only adds budget gating, guardrails,
     // health, and telemetry.
     const guardAndGenerate = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -1669,7 +1789,7 @@ export class AIModelProvider {
     };
 
     const guardAndStream = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }

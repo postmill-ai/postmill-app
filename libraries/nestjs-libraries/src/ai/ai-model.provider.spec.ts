@@ -130,8 +130,12 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/provider-health.service', (
 let budgetAllowed = true;
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudget {
-    checkBudget = vi.fn().mockImplementation(async () => ({ allowed: budgetAllowed }));
+    checkBudget = vi.fn().mockImplementation(async () => ({
+      allowed: budgetAllowed,
+      reservationId: budgetAllowed ? 'lease-1' : undefined,
+    }));
     recordSpend = vi.fn();
+    releaseReservation = vi.fn();
   },
 }));
 
@@ -408,6 +412,25 @@ describe('AIModelProvider', () => {
       expect(spend.model).toBe('gpt-4.1');
       expect(spend.scope).toBe('utility');
     });
+
+    it('releases the lease when invoke returns no usage metadata', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (budget.recordSpend as any).mockClear();
+      const customAdapter = {
+        identifier: 'openai',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLangchainModel: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({ content: 'no usage here' }),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      await model.invoke([{ role: 'user', content: 'hi' }]);
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
   });
 
   describe('languageModel stream usage recording', () => {
@@ -465,6 +488,36 @@ describe('AIModelProvider', () => {
       await drain(response.stream);
 
       expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases the lease when the stream errors before the finish part', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.error(new Error('stream boom'));
+          },
+        }),
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+
+      await expect(drain(response.stream)).rejects.toThrow('stream boom');
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('releases the lease when the consumer cancels the stream', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([{ type: 'text-delta', delta: 'PAR' }]),
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+      await response.stream.cancel('user pressed stop');
+
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
     });
   });
 
@@ -1558,6 +1611,7 @@ describe('AIModelProvider', () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
       });
+      (budget.releaseReservation as any).mockClear();
       (guardrails.checkInput as any).mockRejectedValueOnce(new GuardrailViolation('blocked prompt'));
 
       await expect(
@@ -1565,6 +1619,23 @@ describe('AIModelProvider', () => {
       ).rejects.toThrow(GuardrailViolation);
 
       expect(mockDoGenerate).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('releases the lease when output guardrails reject after a successful call', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (budget.releaseReservation as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(
+        new GuardrailViolation('blocked output'),
+      );
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Hello' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
     });
 
     it('rejects with BudgetExceeded when budget check disallows text generation', async () => {

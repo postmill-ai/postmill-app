@@ -182,7 +182,7 @@ describe('ContentPipelineConductorService', () => {
     }
 
     expect(budgetService.checkBudget).toHaveBeenCalledTimes(5);
-    expect(budgetService.checkBudget).toHaveBeenCalledWith('agent', 'org-1');
+    expect(budgetService.checkBudget).toHaveBeenCalledWith('agent', 'org-1', undefined, { checkOnly: true });
 
     // The sixth call should short-circuit before spending budget again.
     await expect(
