@@ -5,6 +5,15 @@ const h = vi.hoisted(() => ({
   oauthOptions: [] as any[],
 }));
 
+// Every OAuth2Client instance created by the adapter; used by the credential
+// isolation regression tests to assert requests never share a client.
+const { oauthClients } = vi.hoisted(() => ({
+  oauthClients: [] as Array<{
+    options: any;
+    credentials: Record<string, any>;
+  }>,
+}));
+
 // Partially mock the kernel so `safeFetch` is a spy while SocialAbstract / the
 // BadBody Proxy / setSocialFetchPorts (all needed to construct + throw) stay real.
 vi.mock('@postmill-ai/provider-kernel', async (orig) => {
@@ -17,9 +26,12 @@ vi.mock('googleapis', () => ({
     auth: {
       OAuth2: vi.fn(function OAuth2Mock(options: any) {
         h.oauthOptions.push(options);
-        return {
+        const instance: any = {
           options,
-          setCredentials: vi.fn(),
+          credentials: {},
+          setCredentials: vi.fn((creds: Record<string, any>) => {
+            instance.credentials = { ...instance.credentials, ...creds };
+          }),
           refreshAccessToken: vi.fn().mockResolvedValue({
             credentials: {
               access_token: 'access-token',
@@ -46,6 +58,8 @@ vi.mock('googleapis', () => ({
           }),
           generateAuthUrl: vi.fn().mockReturnValue('https://auth.example'),
         };
+        oauthClients.push(instance);
+        return instance;
       }),
     },
     youtube: vi.fn(),
@@ -235,7 +249,7 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     const raw = vi.spyOn(provider as any, 'fetchRaw');
     const result = await provider.authenticate(
       { code: 'oauth-code', codeVerifier: 'verifier' },
-      { client_id: 'client-id', client_secret: 'client-secret' }
+      { client_id: 'client-id', client_secret: 'client-secret', instanceUrl: '' }
     );
 
     expect(result.accessToken).toBe('access-token');
@@ -369,5 +383,199 @@ describe('YoutubeProvider.deletePost', () => {
     });
 
     expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('YoutubeProvider credential isolation (KAN-1082)', () => {
+  // Bind a fake youtube/v3 client to the auth object it was constructed with and
+  // record the bearer token seen at request time, exactly like googleapis does.
+  const installAuthBoundYoutubeMock = () => {
+    const inserts: Array<{ title: string; token: string | undefined }> = [];
+    (google.youtube as any).mockImplementation((opts: any) => ({
+      videos: {
+        insert: vi.fn(async (req: any) => {
+          inserts.push({
+            title: req.requestBody?.snippet?.title,
+            token: opts?.auth?.credentials?.access_token,
+          });
+          return { data: { id: `video-${inserts.length}` } };
+        }),
+        list: vi.fn(),
+      },
+      thumbnails: { set: vi.fn() },
+      commentThreads: { list: vi.fn() },
+      comments: { insert: vi.fn() },
+    }));
+    return inserts;
+  };
+
+  const makePostDetails = (title: string, mediaUrl: string) =>
+    [
+      {
+        id: `p-${title}`,
+        message: `message-${title}`,
+        media: [{ path: mediaUrl }],
+        settings: {
+          title,
+          type: 'public',
+          selfDeclaredMadeForKids: 'no',
+        },
+      },
+    ] as any;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.oauthOptions.length = 0;
+    oauthClients.length = 0;
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: (() => ({
+        metadata: async () => ({ width: 100, height: 100 }),
+      })) as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response('media-bytes')) as any,
+    } as any);
+  });
+
+  it('keeps each concurrent upload bound to its own channel token across the media wait', async () => {
+    const inserts = installAuthBoundYoutubeMock();
+    const provider = new YoutubeProvider();
+
+    // Channel A's media download is gated so channel B's whole post runs in
+    // between A's setCredentials-equivalent and A's videos.insert.
+    let releaseA: () => void = () => undefined;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    (safeFetch as any).mockImplementation(async (url: string) => {
+      if (url === 'https://cdn.example.com/a.mp4') {
+        await gateA;
+      }
+      return new Response(`${url}-bytes`, { status: 200 });
+    });
+
+    const postA = provider.post(
+      'id-a',
+      'token-A',
+      makePostDetails('A-title', 'https://cdn.example.com/a.mp4')
+    );
+    const postB = provider.post(
+      'id-b',
+      'token-B',
+      makePostDetails('B-title', 'https://cdn.example.com/b.mp4')
+    );
+
+    await postB;
+    expect(inserts).toEqual([{ title: 'B-title', token: 'token-B' }]);
+
+    releaseA();
+    await postA;
+    expect(inserts).toEqual([
+      { title: 'B-title', token: 'token-B' },
+      { title: 'A-title', token: 'token-A' },
+    ]);
+
+    // Each concurrent post must build its own OAuth2Client (never a shared one).
+    expect(oauthClients.length).toBe(2);
+  });
+
+  it('binds analytics to the initiating channel token', async () => {
+    const queries: Array<string | undefined> = [];
+    (google as any).youtubeAnalytics.mockImplementation((opts: any) => ({
+      reports: {
+        query: vi.fn(async () => {
+          queries.push(opts?.auth?.credentials?.access_token);
+          return { data: { columnHeaders: [], rows: [] } };
+        }),
+      },
+    }));
+
+    const provider = new YoutubeProvider();
+    await Promise.all([
+      provider.analytics('id-a', 'token-A', 7),
+      provider.analytics('id-b', 'token-B', 7),
+    ]);
+
+    expect(queries.sort()).toEqual(['token-A', 'token-B']);
+    expect(oauthClients.length).toBe(2);
+  });
+
+  it('binds concurrent deletions to their own channel tokens', async () => {
+    const deletions: Array<{ id: string; token: string | undefined }> = [];
+    (google.youtube as any).mockImplementation((opts: any) => ({
+      videos: {
+        delete: vi.fn(async (req: any) => {
+          // googleapis reads the auth credentials when the request runs.
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          deletions.push({
+            id: req.id,
+            token: opts?.auth?.credentials?.access_token,
+          });
+          return { status: 204 };
+        }),
+      },
+      comments: { delete: vi.fn() },
+    }));
+
+    const provider = new YoutubeProvider();
+    await Promise.all([
+      provider.deletePost('id-a', 'token-A', {
+        id: 'post-a',
+        releaseId: 'video-a',
+      }),
+      provider.deletePost('id-b', 'token-B', {
+        id: 'post-b',
+        releaseId: 'video-b',
+      }),
+    ]);
+
+    expect(deletions).toEqual([
+      { id: 'video-a', token: 'token-A' },
+      { id: 'video-b', token: 'token-B' },
+    ]);
+    expect(oauthClients.length).toBe(2);
+  });
+
+  it('refreshes each channel on its own OAuth client', async () => {
+    const provider = new YoutubeProvider();
+    await Promise.all([
+      provider.refreshToken('refresh-A'),
+      provider.refreshToken('refresh-B'),
+    ]);
+
+    expect(oauthClients.map((c) => c.credentials.refresh_token)).toEqual([
+      'refresh-A',
+      'refresh-B',
+    ]);
+    expect(oauthClients.length).toBe(2);
+  });
+
+  it("builds the upload client from the channel's per-org OAuth app", async () => {
+    (safeFetch as any).mockResolvedValue(
+      new Response('media-bytes', { status: 200 })
+    );
+    installAuthBoundYoutubeMock();
+    const provider = new YoutubeProvider();
+
+    await provider.post(
+      'id',
+      'access-token',
+      makePostDetails('A-title', 'https://cdn.example.com/a.mp4'),
+      undefined,
+      { client_id: 'org-client-id', client_secret: 'org-client-secret' } as any
+    );
+
+    expect(h.oauthOptions).toEqual([
+      expect.objectContaining({
+        clientId: 'org-client-id',
+        clientSecret: 'org-client-secret',
+      }),
+    ]);
   });
 });
