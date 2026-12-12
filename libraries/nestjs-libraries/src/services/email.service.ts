@@ -28,6 +28,9 @@ export class EmailService {
     html: string,
     addTo: 'top' | 'bottom',
     replyTo?: string,
+    // Callers that own a durable batch can pass a stable id so retries are
+    // deduplicated even after the default minute bucket changes.
+    eventId?: string,
   ) {
     if (!isInngestEnabled()) {
       this._logger.debug('Skipping email/send event — Inngest is disabled');
@@ -47,7 +50,7 @@ export class EmailService {
       .slice(0, 32);
 
     return inngest.send({
-      id: `email_${digest}_${bucket}`,
+      id: eventId ?? `email_${digest}_${bucket}`,
       name: 'email/send',
       data: { to, subject, html, replyTo, addTo },
     });

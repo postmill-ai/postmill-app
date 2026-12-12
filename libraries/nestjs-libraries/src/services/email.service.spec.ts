@@ -119,6 +119,23 @@ describe('EmailService', () => {
     });
   });
 
+  it('uses a caller-supplied stable event id', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+
+    await service.sendEmail(
+      'a@b.com',
+      'Subject',
+      '<p>Hi</p>',
+      'top',
+      undefined,
+      'digest_delivery_abc'
+    );
+
+    expect(inngest.send).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'digest_delivery_abc' })
+    );
+  });
+
   it('delegates to inngest.send with addTo bottom', async () => {
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { NotificationCategory } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
@@ -50,13 +51,6 @@ export class NotificationDigestService {
     });
   }
 
-  async getPendingForUser(userId: string, organizationId: string) {
-    return this._digestQueue.model.notificationDigestQueue.findMany({
-      where: { userId, organizationId },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
   async getPendingForUsers(userIds: string[]) {
     if (userIds.length === 0) return [];
     return this._digestQueue.model.notificationDigestQueue.findMany({
@@ -80,10 +74,59 @@ export class NotificationDigestService {
     });
   }
 
-  async deleteByIds(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
+  /**
+   * Claims the pending rows for one user/organization as a single digest
+   * delivery. Rows that already belong to an in-progress delivery are returned
+   * as-is, so retries reuse the same stable delivery id (and email event id).
+   * Rows queued after the claim are left for the next delivery.
+   */
+  async claimPendingForUser(userId: string, organizationId: string) {
+    const inProgress = await this._findInProgressBatch(userId, organizationId);
+    if (inProgress) {
+      return inProgress;
+    }
+
+    const deliveryId = randomUUID();
+    await this._digestQueue.model.notificationDigestQueue.updateMany({
+      where: { userId, organizationId, deliveryId: null },
+      data: { deliveryId },
+    });
+
+    // A concurrent drain may have won the claim after our lookup. Read the
+    // batch that owns the rows now; the stable delivery id also deduplicates
+    // the resulting email event between the two senders.
+    return (await this._findInProgressBatch(userId, organizationId)) ?? [];
+  }
+
+  async markDeliveryEnqueued(deliveryId: string): Promise<void> {
+    if (!deliveryId) return;
+    await this._digestQueue.model.notificationDigestQueue.updateMany({
+      where: { deliveryId },
+      data: { deliveryEnqueuedAt: new Date() },
+    });
+  }
+
+  async deleteByDeliveryId(deliveryId: string): Promise<void> {
+    if (!deliveryId) return;
     await this._digestQueue.model.notificationDigestQueue.deleteMany({
-      where: { id: { in: ids } },
+      where: { deliveryId },
+    });
+  }
+
+  private async _findInProgressBatch(userId: string, organizationId: string) {
+    const batch = await this._digestQueue.model.notificationDigestQueue.findFirst({
+      where: { userId, organizationId, deliveryId: { not: null } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { deliveryId: true },
+    });
+
+    if (!batch?.deliveryId) {
+      return null;
+    }
+
+    return this._digestQueue.model.notificationDigestQueue.findMany({
+      where: { userId, organizationId, deliveryId: batch.deliveryId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
   }
 }
