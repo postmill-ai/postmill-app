@@ -419,7 +419,15 @@ export class LinkedinPageProvider
           });
 
           all['Engagement'].push({
-            total: current?.totalShareStatistics.engagement,
+            // LinkedIn's `engagement` field is a 0..1 rate
+            // ((clicks + likes + comments + shares) / impressions), not a
+            // count. Derive the count from its documented numerator so the
+            // canonical `engagement` metric stays additive across channels.
+            total:
+              (current?.totalShareStatistics.clickCount || 0) +
+              (current?.totalShareStatistics.likeCount || 0) +
+              (current?.totalShareStatistics.commentCount || 0) +
+              (current?.totalShareStatistics.shareCount || 0),
             date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
           });
 
@@ -555,7 +563,13 @@ export class LinkedinPageProvider
           });
 
           all['Engagement'].push({
-            total: current.totalShareStatistics.engagement || 0,
+            // The provider's `engagement` is a rate; persist the count
+            // numerator instead (see the channel-level comment).
+            total:
+              (current.totalShareStatistics.clickCount || 0) +
+              (current.totalShareStatistics.likeCount || 0) +
+              (current.totalShareStatistics.commentCount || 0) +
+              (current.totalShareStatistics.shareCount || 0),
             date: dateStr,
           });
         }

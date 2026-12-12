@@ -212,7 +212,7 @@ describe('LinkedIn Page analytics (KAN-1140)', () => {
     provider = new LinkedinPageProvider();
   });
 
-  it('emits Impressions, Unique Impressions, and Likes from share statistics', async () => {
+  it('emits share statistics and derives the engagement count', async () => {
     vi.spyOn(provider as any, 'fetch').mockImplementation(async (url: string) => {
       if (url.includes('organizationPageStatistics')) {
         return {
@@ -273,7 +273,9 @@ describe('LinkedIn Page analytics (KAN-1140)', () => {
     expect(totals['Paid Followers']).toBe(1);
     expect(totals['Clicks']).toBe(8);
     expect(totals['Shares']).toBe(4);
-    expect(totals['Engagement']).toBe(29);
+    // The provider's `engagement` is a rate (29 here); the canonical Engagement
+    // count is its documented numerator: clicks + likes + comments + shares.
+    expect(totals['Engagement']).toBe(8 + 17 + 2 + 4);
     expect(totals['Comments']).toBe(2);
     expect(totals['Impressions']).toBe(1200);
     expect(totals['Unique Impressions']).toBe(900);
@@ -287,6 +289,53 @@ describe('LinkedIn Page analytics (KAN-1140)', () => {
       ).toBeDefined();
       expect(METRIC_REGISTRY[key!]).toBeDefined();
     }
+  });
+
+  it('postAnalytics() derives the engagement count from share statistics', async () => {
+    vi.spyOn(provider as any, 'fetch').mockImplementation(async (url: string) => {
+      if (url.includes('socialActions')) {
+        return {
+          json: async () => ({
+            likesSummary: { totalLikes: 25, likedByCurrentUser: false },
+            commentsSummary: {
+              totalFirstLevelComments: 10,
+              commentsState: 'ALLOWED',
+            },
+          }),
+        };
+      }
+      return {
+        json: async () => ({
+          elements: [
+            {
+              totalShareStatistics: {
+                impressionCount: 500,
+                uniqueImpressionsCount: 300,
+                clickCount: 50,
+                likeCount: 25,
+                commentCount: 10,
+                shareCount: 5,
+                // Deliberately not the numerator: the rate must be ignored.
+                engagement: 999,
+              },
+              timeRange,
+            },
+          ],
+        }),
+      };
+    });
+
+    const rows = await provider.postAnalytics(
+      'org-1',
+      'token',
+      'urn:li:post:abc',
+      7
+    );
+    const totals = Object.fromEntries(
+      rows.map((row) => [row.label, row.data[0]?.total])
+    );
+
+    expect(totals['Engagement']).toBe(50 + 25 + 10 + 5);
   });
 });
 
