@@ -17,7 +17,9 @@
 #   3. ensure `universe` is enabled in an existing ubuntu.sources (the video
 #      renderer needs ffmpeg, which lives there).
 # Then it installs the requested packages with the historical bounded timeouts
-# and one archive.ubuntu.com fallback.
+# and one archive.ubuntu.com fallback. When the sources had to be recreated, the
+# install permits a downgrade to the archive versions (runner images may ship
+# packages newer than archive.ubuntu.com).
 #
 # Do not add a hand-written apt-get block to a workflow — use this action so the
 # repair runs first. Regression test: .github/workflows/apt-sources-recovery.yml
@@ -42,6 +44,7 @@ runs:
   using: composite
   steps:
     - name: Repair Ubuntu package sources
+      id: repair
       shell: bash
       run: |
         set -euo pipefail
@@ -86,9 +89,11 @@ runs:
         #    ubuntu.sources at all, so a mirror switch in the retry loop would
         #    still have nothing to update from.
         sources=/etc/apt/sources.list.d/ubuntu.sources
+        recreated=0
         if [ -s "$sources" ] && grep -Eq '^(URIs|deb)[: ]' "$sources"; then
           echo "Ubuntu package sources present: $sources"
         else
+          recreated=1
           # shellcheck disable=SC1091
           . /etc/os-release
           codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
@@ -128,6 +133,7 @@ runs:
             fi
           } | sudo tee "$sources" >/dev/null
         fi
+        echo "recreated=$recreated" >> "$GITHUB_OUTPUT"
 
         # 3. Keep `universe` enabled even when the runner supplied its own
         #    ubuntu.sources. The video renderer needs ffmpeg (KAN-300), and an
@@ -143,11 +149,22 @@ runs:
       shell: bash
       env:
         APT_PACKAGES: ${{ inputs.packages }}
+        APT_SOURCES_RECREATED: ${{ steps.repair.outputs.recreated }}
       run: |
         # Bounded timeouts (kept from the per-workflow blocks this replaced):
         # apt's 25s socket timeouts catch dead connections; the outer `timeout`
         # bounds a crawling-but-alive mirror. One retry switches the mirror list
         # to archive.ubuntu.com.
+        #
+        # When the repair recreated the sources, the image's installed packages
+        # may be newer than what archive.ubuntu.com carries. Installing the
+        # requested build dependencies then needs a deliberate downgrade, which
+        # apt refuses under -y without --allow-downgrades. Limit that flag to
+        # this recovery path so normal installs keep their previous behaviour.
+        install_args=(-y)
+        if [ "${APT_SOURCES_RECREATED:-0}" = 1 ]; then
+          install_args+=(--allow-downgrades)
+        fi
         ok=0
         for i in 1 2; do
           if [ "$i" = "2" ]; then
@@ -162,7 +179,7 @@ runs:
               /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           fi
           if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
-            && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y $APT_PACKAGES; then
+            && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install "${install_args[@]}" $APT_PACKAGES; then
             ok=1
             break
           fi
