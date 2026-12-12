@@ -4836,8 +4836,6 @@
   "plug_updated": "プラグを更新しました",
   "failed_to_update_automation": "自動化の更新に失敗しました",
   "auto_plug_title": "自動プラグ: {{title}}",
-  "activate_plug": "プラグを有効化",
-  "deactivate_plug": "プラグを無効化",
   "custom_min_placeholder": "カスタム分",
   "select_group": "グループを選択",
   "select_publication": "出版物を選択",

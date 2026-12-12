@@ -4854,8 +4854,6 @@
   "plug_updated": "Zaktualizowano wtyczkę",
   "failed_to_update_automation": "Nie udało się zaktualizować automatyzacji",
   "auto_plug_title": "Automatyczna wtyczka: {{title}}",
-  "activate_plug": "Aktywuj wtyczkę",
-  "deactivate_plug": "Dezaktywuj wtyczkę",
   "custom_min_placeholder": "Własna liczba minut",
   "select_group": "Wybierz grupę",
   "select_publication": "Wybierz publikację",

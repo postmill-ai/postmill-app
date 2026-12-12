@@ -715,6 +715,7 @@ export const BrandAssets = ({
           value={enforcementEnabled ? 'on' : 'off'}
           onChange={(value) => canEdit && setEnforcementEnabled(value === 'on')}
           fill={true}
+          disabled={!canEdit}
           ariaLabel={t('brand_enforcement', 'Keep me on-brand')}
         />
       </section>

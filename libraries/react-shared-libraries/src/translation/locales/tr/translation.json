@@ -4836,8 +4836,6 @@
   "plug_updated": "Eklenti güncellendi",
   "failed_to_update_automation": "Otomasyon güncellenemedi",
   "auto_plug_title": "Otomatik Eklenti: {{title}}",
-  "activate_plug": "Eklentiyi etkinleştir",
-  "deactivate_plug": "Eklentiyi devre dışı bırak",
   "custom_min_placeholder": "Özel dk",
   "select_group": "Grup seçin",
   "select_publication": "Yayın seçin",

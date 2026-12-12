@@ -4836,8 +4836,6 @@
   "plug_updated": "插件已更新",
   "failed_to_update_automation": "更新自动化失败",
   "auto_plug_title": "自动插件：{{title}}",
-  "activate_plug": "激活插件",
-  "deactivate_plug": "停用插件",
   "custom_min_placeholder": "自定义分钟",
   "select_group": "选择群组",
   "select_publication": "选择出版物",

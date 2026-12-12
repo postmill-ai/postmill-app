@@ -4836,8 +4836,6 @@
   "plug_updated": "플러그 업데이트됨",
   "failed_to_update_automation": "자동화 업데이트 실패",
   "auto_plug_title": "자동 플러그: {{title}}",
-  "activate_plug": "플러그 활성화",
-  "deactivate_plug": "플러그 비활성화",
   "custom_min_placeholder": "사용자 정의 분",
   "select_group": "그룹 선택",
   "select_publication": "출판물 선택",

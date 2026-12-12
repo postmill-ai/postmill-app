@@ -333,11 +333,7 @@ const PlugItem: FC<{
         ariaBusy={isChanging}
         className="absolute top-[15px] end-[15px]"
         onClick={(e) => e.stopPropagation()}
-        ariaLabel={
-          activated
-            ? t('deactivate_plug', 'Deactivate plug')
-            : t('activate_plug', 'Activate plug')
-        }
+        ariaLabel={plug.title}
       />
       <div className="flex flex-col gap-[10px] mt-[15px]">
         {plug.fields

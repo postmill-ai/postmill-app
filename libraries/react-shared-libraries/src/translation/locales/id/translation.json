@@ -4836,8 +4836,6 @@
   "plug_updated": "Plug diperbarui",
   "failed_to_update_automation": "Gagal memperbarui otomatisasi",
   "auto_plug_title": "Auto Plug: {{title}}",
-  "activate_plug": "Aktifkan plug",
-  "deactivate_plug": "Nonaktifkan plug",
   "custom_min_placeholder": "Menit kustom",
   "select_group": "Pilih grup",
   "select_publication": "Pilih publikasi",

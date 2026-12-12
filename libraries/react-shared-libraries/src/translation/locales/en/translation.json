@@ -4853,8 +4853,6 @@
   "plug_updated": "Plug updated",
   "failed_to_update_automation": "Failed to update automation",
   "auto_plug_title": "Auto Plug: {{title}}",
-  "activate_plug": "Activate plug",
-  "deactivate_plug": "Deactivate plug",
   "custom_min_placeholder": "Custom min",
   "select_group": "Select Group",
   "select_publication": "Select publication",
