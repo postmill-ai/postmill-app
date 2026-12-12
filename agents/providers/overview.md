@@ -58,7 +58,7 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
 }
 ```
 
-- `ProviderRuntimeContext` = `{ credentials, encryption, fetch, logger, telemetry, orgId?, extras? }`.
+- `ProviderRuntimeContext` = `{ credentials, encryption, fetch, logger, telemetry, redis?, orgId?, extras? }` (`redis` is the shared backend client for cross-replica provider state such as webhook replay-token claims).
   `create()` must be pure — no network at construction (conformance-tested).
 - `ProviderManifest` fields: `domain`, `providerId`, `version`, `displayName`, `status`,
   `credentialFields: CredentialField[]` (`key/label/type/required`, type ∈

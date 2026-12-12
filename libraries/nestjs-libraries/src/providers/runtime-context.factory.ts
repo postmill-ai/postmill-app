@@ -4,6 +4,7 @@ import {
   EncryptionPort,
   SafeFetchPort,
   LoggerPort,
+  RedisPort,
   TelemetryPort,
 } from '@postmill-ai/provider-kernel';
 
@@ -12,6 +13,7 @@ export interface ProviderPorts {
   fetch: SafeFetchPort;
   logger: LoggerPort;
   telemetry: TelemetryPort;
+  redis?: RedisPort;
 }
 
 @Injectable()
@@ -32,6 +34,7 @@ export class RuntimeContextFactory {
       fetch: this._ports.fetch,
       logger: this._ports.logger,
       telemetry: this._ports.telemetry,
+      redis: this._ports.redis,
       orgId: options.orgId,
       extras: options.extras,
     };
