@@ -362,6 +362,32 @@ describe('PermissionsService — subscription matrix', () => {
     );
   });
 
+  describe('seat count is loaded only for a seat addition', () => {
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    });
+
+    it.each([
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Read],
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Update],
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Delete],
+      [Sections.POSTS_PER_MONTH, AuthorizationActions.Create],
+    ] as Array<[Sections, AuthorizationActions]>)(
+      'does not load the team for %s %s',
+      async (section, action) => {
+        const { service, subscriptionService, organizationService } =
+          buildService();
+        subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+          subscriptionFixture('PRO')
+        );
+
+        await can(service, section, action);
+
+        expect(organizationService.getTeam).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   describe('WEBHOOKS', () => {
     beforeEach(() => {
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';

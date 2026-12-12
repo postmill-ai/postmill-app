@@ -166,8 +166,6 @@ export class PermissionsService {
     const { subscription, options, byoStorageActive } =
       await this.getEffectiveLimits(orgId);
 
-    const teamPromise = this._organizationService.getTeam(orgId);
-
     for (const [action, section] of requestedPermission) {
       // check for the amount of channels
       if (section === Sections.CHANNEL) {
@@ -232,7 +230,7 @@ export class PermissionsService {
           can(action, section);
           continue;
         }
-        const team = await teamPromise;
+        const team = await this._organizationService.getTeam(orgId);
         // Count only ENABLED seats — a disabled member (e.g. one pruned on downgrade) must
         // not consume the cap, or an entitled active invite would be wrongly blocked.
         const totalMembers =
