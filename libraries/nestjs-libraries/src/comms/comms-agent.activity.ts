@@ -7,6 +7,7 @@ import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budge
 import { TelemetryService } from '@postmill-ai/nestjs-libraries/ai/governance/telemetry.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import {
   CommsConfirmationGate,
   PendingAction,
@@ -71,6 +72,7 @@ export class CommsAgentActivity {
     private _aiModelProvider: AIModelProvider,
     private _telemetryService: TelemetryService,
     private _gate: CommsConfirmationGate,
+    private _rolesService: RolesService,
   ) {}
 
   threadId(linkId: string, externalThreadKey: string): string {
@@ -104,7 +106,7 @@ export class CommsAgentActivity {
     }
 
     const pendingBefore = await this._gate.getPending(threadId);
-    const requestContext = this._buildRequestContext(organization, userId, {
+    const requestContext = await this._buildRequestContext(organization, userId, {
       threadId,
       linkId,
       pending: pendingBefore,
@@ -191,7 +193,7 @@ export class CommsAgentActivity {
     // Ensures the tool registry the gate re-invokes through is populated.
     await this._mastraService.mastra();
 
-    const requestContext = this._buildRequestContext(organization, userId, {
+    const requestContext = await this._buildRequestContext(organization, userId, {
       threadId,
       linkId,
       confirmed: pending.confirmationId,
@@ -266,7 +268,7 @@ export class CommsAgentActivity {
     return Promise.race([promise, timeout]);
   }
 
-  private _buildRequestContext(
+  private async _buildRequestContext(
     organization: Organization,
     userId: string,
     extra: {
@@ -275,7 +277,23 @@ export class CommsAgentActivity {
       confirmed?: string;
       pending?: PendingAction | null;
     },
-  ): RequestContext<CommsAgentContext> {
+  ): Promise<RequestContext<CommsAgentContext>> {
+    // Resolve the linked member's CURRENT effective permissions per turn (not
+    // at link-creation time) so a role change, demotion, or removal immediately
+    // constrains every comms tool call. No membership ⇒ empty set ⇒ denied.
+    let effective: Awaited<ReturnType<RolesService['getEffectivePermissions']>> = null;
+    try {
+      effective = await this._rolesService.getEffectivePermissions(
+        organization.id,
+        userId,
+      );
+    } catch (err) {
+      // A lookup failure must not take the whole reply down, and it must not
+      // grant tools: continue with an empty (deny-all) permission set.
+      this._logger.warn(
+        `Comms permissions lookup failed for ${organization.id} (thread=${extra.threadId}): ${(err as Error).message}`,
+      );
+    }
     const requestContext = new RequestContext<CommsAgentContext>();
     requestContext.set('organization', JSON.stringify(organization));
     // The linked human is a real, verified org user — unlike the digest's
@@ -284,9 +302,13 @@ export class CommsAgentActivity {
     requestContext.set('ui', 'false');
     requestContext.set(
       'access',
-      JSON.stringify(
-        extra.confirmed ? { mode: 'comms', confirmed: extra.confirmed } : { mode: 'comms' },
-      ),
+      JSON.stringify({
+        mode: 'comms',
+        ...(extra.confirmed ? { confirmed: extra.confirmed } : {}),
+        ...(effective
+          ? { role: effective.role, permissions: effective.permissions }
+          : { permissions: [] }),
+      }),
     );
     requestContext.set('thread', extra.threadId);
     requestContext.set('linkId', extra.linkId);

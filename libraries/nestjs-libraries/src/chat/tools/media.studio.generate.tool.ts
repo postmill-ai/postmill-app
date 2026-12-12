@@ -8,7 +8,7 @@ import { z } from 'zod';
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -79,7 +79,7 @@ export class MediaStudioGenerateTool implements AgentToolInterface {
       ]),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireWrite(context);
+        requireToolPermission(context, 'mediaStudioGenerate', inputData);
         const org = parseOrg(context);
         const user = parseUser(context);
 
