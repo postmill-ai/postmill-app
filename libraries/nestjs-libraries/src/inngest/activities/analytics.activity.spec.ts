@@ -42,6 +42,16 @@ vi.mock(
     METRIC_REGISTRY: {
       impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
       followers: { label: 'Followers', format: 'count', kind: 'stock' },
+      avg_view_percentage: {
+        label: 'Average View Percentage',
+        format: 'percent',
+        kind: 'flow',
+      },
+      pin_click_rate: {
+        label: 'Pin click rate',
+        format: 'percent',
+        kind: 'flow',
+      },
     },
   })
 );
@@ -1442,6 +1452,66 @@ describe('AnalyticsActivity', () => {
       expect(weekly.value).toBe(60); // 10 + 20 + 30
       expect(dayjs(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
       expect(weekly.organizationId).toBe('org-1');
+    });
+
+    it('averages percent-format flow metrics per ISO week instead of summing', async () => {
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+        old('2023-01-03', 'avg_view_percentage', 50),
+        old('2023-01-04', 'avg_view_percentage', 60),
+        old('2023-01-06', 'avg_view_percentage', 70),
+        old('2023-01-03', 'pin_click_rate', 2),
+        old('2023-01-04', 'pin_click_rate', 4),
+        old('2023-01-06', 'pin_click_rate', 3),
+      ]);
+
+      await activity.pruneAndRollupSnapshots('org-1');
+
+      const weeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
+        .mock.calls[0][2];
+      const viewPercentage = weeklyRows.find(
+        (row: any) => row.metric === 'avg_view_percentage'
+      );
+      const clickRate = weeklyRows.find(
+        (row: any) => row.metric === 'pin_click_rate'
+      );
+      // 50%, 60%, 70% -> 60%, not 180%; 2%, 4%, 3% -> 3%, not 9%.
+      expect(viewPercentage.value).toBeCloseTo(60);
+      expect(clickRate.value).toBeCloseTo(3);
+    });
+
+    it('leaves the partial cutoff week daily so a re-roll never averages a weekly mean with raw days', async () => {
+      vi.useFakeTimers();
+      // Friday 2026-06-19 - 30 days => cutoff Wed 2026-05-20, so Mon/Tue
+      // 2026-05-18/19 are already older than the cutoff but their ISO week is
+      // incomplete.
+      vi.setSystemTime(new Date(2026, 5, 19, 12, 0, 0));
+      const prev = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_DAILY_RETENTION_DAYS = '30';
+
+      try {
+        (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+          old('2026-05-11T12:00:00', 'avg_view_percentage', 50),
+          old('2026-05-18T12:00:00', 'avg_view_percentage', 70),
+          old('2026-05-19T12:00:00', 'avg_view_percentage', 90),
+        ]);
+
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const [, deleteCutoff, weeklyRows] = (
+          analyticsRepository.replaceRolledUpSnapshots as any
+        ).mock.calls[0];
+        // Only the completed week is compacted; the boundary week stays daily
+        // so its future weekly mean is computed from all of its days at once.
+        expect(weeklyRows).toHaveLength(1);
+        expect(weeklyRows[0].value).toBe(50);
+        expect(dayjs(weeklyRows[0].date).format('YYYY-MM-DD')).toBe(
+          '2026-05-11'
+        );
+        expect(dayjs(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
+      } finally {
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        vi.useRealTimers();
+      }
     });
 
     it('keeps the latest in-week value for stock metrics instead of summing', async () => {
