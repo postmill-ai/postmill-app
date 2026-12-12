@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
+const mockQueryRaw = vi.fn().mockResolvedValue([]);
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -12,6 +13,7 @@ const mockOrganization = {
       userOrganization: mockUserOrg.userOrganization,
       appRole: mockAppRole.appRole,
       $executeRaw: vi.fn(async () => 1),
+      $queryRaw: mockQueryRaw,
     })),
   },
 };
@@ -113,6 +115,32 @@ describe('OrganizationRepository', () => {
       orgModel.findFirst.mockResolvedValue({
         subscription: { subscriptionTier: 'TEAM' },
       });
+    });
+
+    it('takes the organization membership lock before inserting the membership', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userOrgModel.create.mockResolvedValue({ organizationId: 'org-1' });
+
+      await repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER');
+
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockQueryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        userOrgModel.create.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('skips the join when the organization was erased while waiting for the lock', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      // First read is the pre-transaction subscription check; the locked
+      // re-read inside the transaction finds no organization.
+      orgModel.findFirst
+        .mockResolvedValueOnce({ subscription: { subscriptionTier: 'TEAM' } })
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
     it('400s on a foreign-org roleId', async () => {
@@ -233,6 +261,7 @@ describe('OrganizationRepository', () => {
       const result = await repository.createInvitedUser(body, false, 'ip', 'ua', invite);
 
       expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userModel.create).toHaveBeenCalledWith({
         data: expect.objectContaining({

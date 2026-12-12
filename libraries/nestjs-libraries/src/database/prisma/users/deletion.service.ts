@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 
 type DeletionMembership = {
   organizationId: string;
@@ -64,6 +65,57 @@ export class DeletionService {
       await tx.organization.delete({ where: { id: orgId } });
     }, DeletionService.TX_OPTIONS);
 
+    await this._auditOrganizationDeletion(orgId, actor);
+    this._logger.log(`Deleted organization ${orgId} and all owned children`);
+    return { id: orgId };
+  }
+
+  /**
+   * Erase one organization only if `userId` is still its sole member at the
+   * destructive commit.
+   *
+   * `deleteUser` scans for sole-member organizations before any teardown, but a
+   * different member can accept an invitation in the meantime. Membership
+   * admission takes the same per-organization lock, so re-counting under that
+   * lock makes the stale scan safe: either the new membership commits before
+   * this transaction, is seen here, and the organization survives; or it waits
+   * until this transaction has erased the organization and then fails cleanly.
+   */
+  private async _deleteOrganizationIfSoleMember(
+    orgId: string,
+    userId: string
+  ): Promise<boolean> {
+    const deleted = await this._prisma.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      const otherMembers = await tx.userOrganization.count({
+        where: { organizationId: orgId, userId: { not: userId } },
+      });
+      if (otherMembers > 0) {
+        return false;
+      }
+
+      await this._teardownOrg(tx, orgId);
+      await tx.organization.delete({ where: { id: orgId } });
+      return true;
+    }, DeletionService.TX_OPTIONS);
+
+    if (!deleted) {
+      this._logger.log(
+        `Kept organization ${orgId}: another member joined after the sole-member scan`
+      );
+      return false;
+    }
+
+    await this._auditOrganizationDeletion(orgId, { userId });
+    this._logger.log(`Deleted organization ${orgId} and all owned children`);
+    return true;
+  }
+
+  private async _auditOrganizationDeletion(
+    orgId: string,
+    actor?: { userId?: string }
+  ): Promise<void> {
     // Audit is best-effort and written AFTER the transaction (the org's own
     // AuditLog rows were just deleted; this row records the erasure itself).
     try {
@@ -80,9 +132,6 @@ export class DeletionService {
         `Failed to audit organization deletion ${orgId}: ${(err as Error)?.message}`
       );
     }
-
-    this._logger.log(`Deleted organization ${orgId} and all owned children`);
-    return { id: orgId };
   }
 
   /**
@@ -115,7 +164,9 @@ export class DeletionService {
     );
 
     for (const orgId of soleMemberOrgIds) {
-      await this.deleteOrganization(orgId, { userId });
+      if (!(await this._deleteOrganizationIfSoleMember(orgId, userId))) {
+        soleMemberOrgIdSet.delete(orgId);
+      }
     }
 
     // 3. Remove the user and their remaining personal rows in one transaction.
