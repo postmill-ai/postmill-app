@@ -121,6 +121,21 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
     return {};
   }
 
+  // nostr-tools rejects the connect promise when its timeout fires, but leaves
+  // the underlying WebSocket in CONNECTING; Relay.close() only closes a socket
+  // that is already OPEN. Close the pending handshake directly so a relay that
+  // completes it just after we stopped waiting cannot leak a live connection.
+  private closePendingSocket(relayInstance?: Relay) {
+    const socket = (
+      relayInstance as unknown as {
+        ws?: { readyState: number; close: () => void };
+      }
+    )?.ws;
+    if (socket?.readyState === WebSocket.CONNECTING) {
+      socket.close();
+    }
+  }
+
   private async publish(event: any): Promise<string> {
     if (!event?.id) {
       throw new Error('Nostr publish failed: the signed event has no id');
@@ -147,6 +162,7 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
       } catch (err) {
         failures.push(`${relay}: ${(err as Error)?.message || 'unknown error'}`);
       } finally {
+        this.closePendingSocket(relayInstance);
         relayInstance?.close();
       }
     }

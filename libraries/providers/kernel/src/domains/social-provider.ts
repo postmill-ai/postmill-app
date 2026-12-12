@@ -172,9 +172,11 @@ export type PostDetails<T = any> = {
   poll?: PollDetails;
   firstComment?: string;
   /**
-   * Stable intended publication time (ISO date string). Providers that derive
-   * or sign an id from the payload (Nostr) must use this instead of the wall
-   * clock, so an Inngest retry re-sends the same event instead of a new one.
+   * Stable publish time for this occurrence (ISO date string). Providers that
+   * derive or sign an id from the payload (Nostr) must use this instead of the
+   * wall clock, so an Inngest retry re-sends the same event instead of a new
+   * one. Repeat occurrences carry their own time, distinct from the Post row's
+   * original publishDate.
    */
   publishedAt?: string;
 };

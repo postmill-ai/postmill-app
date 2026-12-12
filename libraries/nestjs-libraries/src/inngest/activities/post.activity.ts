@@ -345,7 +345,8 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    publishedAt?: string
   ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
@@ -374,6 +375,9 @@ export class PostActivity {
     const commentPayload = await Promise.all(
       (newPosts || []).map(async (p) => {
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -391,11 +395,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
-          // Same stable timestamp as the root post, so a comment retry reuses
-          // its signed event id instead of creating a duplicate.
-          ...(p.publishDate
-            ? { publishedAt: new Date(p.publishDate).toISOString() }
-            : {}),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) to the top level.
           ...(settings.poll ? { poll: settings.poll } : {}),
         };
@@ -507,7 +510,11 @@ export class PostActivity {
     }
   }
 
-  async postSocial(integration: Integration, posts: Post[]) {
+  async postSocial(
+    integration: Integration,
+    posts: Post[],
+    publishedAt?: string
+  ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
     }
@@ -555,6 +562,9 @@ export class PostActivity {
           integration.providerIdentifier
         );
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -572,11 +582,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
-          // A stable publication timestamp lets providers that sign/hash the
-          // payload (Nostr) produce the same id on an Inngest retry.
-          ...(p.publishDate
-            ? { publishedAt: new Date(p.publishDate).toISOString() }
-            : {}),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) up to the
           // top-level `poll` the adapter reads.
           ...(settings.poll ? { poll: settings.poll } : {}),

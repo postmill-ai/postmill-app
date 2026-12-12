@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import WebSocket from 'ws';
 import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { NostrProvider } from './social.adapter';
 
@@ -244,6 +245,57 @@ describe('NostrProvider relay connect timeout (KAN-1472)', () => {
     expect(result.postId).toBe(EVENT_ID);
     // The stalled relay is abandoned and the remaining four are attempted.
     expect(nostrMocks.connect).toHaveBeenCalledTimes(5);
+  });
+
+  it('closes a socket whose handshake is still pending at the timeout', async () => {
+    vi.useFakeTimers();
+    let closedReadyState: number | undefined;
+    const socket = {
+      readyState: WebSocket.CONNECTING,
+      close: vi.fn(() => {
+        closedReadyState = socket.readyState;
+        socket.readyState = WebSocket.CLOSED;
+      }),
+    };
+    let call = 0;
+    nostrMocks.connect.mockImplementation(function (this: any, options: any) {
+      call += 1;
+      if (call > 1) {
+        return Promise.resolve();
+      }
+      this.ws = socket;
+      // The handshake stays pending past the timeout and would otherwise
+      // complete and leave a live connection behind.
+      setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) {
+          socket.readyState = WebSocket.OPEN;
+        }
+      }, options.timeout + 1000);
+      return new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('connection timed out')),
+          options.timeout
+        )
+      );
+    });
+    const provider = new NostrProvider();
+
+    const publishing = provider.post(
+      'integration-1',
+      'encrypted:aabbcc',
+      postDetails
+    );
+    await vi.advanceTimersByTimeAsync(4000);
+    const [result] = await publishing;
+
+    expect(result.status).toBe('completed');
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    // It was closed while the handshake was still in flight, not after it
+    // opened (Relay.close() would leave a CONNECTING socket alone).
+    expect(closedReadyState).toBe(WebSocket.CONNECTING);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
   });
 
   it('reuses the same event id on a retry', async () => {

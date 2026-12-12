@@ -273,14 +273,16 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
     expect(postSpy).not.toHaveBeenCalled();
   });
 
-  it('forwards the stable publish time as publishedAt for post and comment payloads (KAN-1472)', async () => {
+  it('prefers the occurrence publish time over the row publishDate (KAN-1472)', async () => {
+    const rowPublishDate = '2026-12-12T10:00:00.000Z';
+    const occurrencePublishDate = '2026-12-13T18:45:00.000Z';
     const post = {
       id: 'p1',
       content: 'Hello',
       campaignId: null,
       image: '[]',
       settings: '{}',
-      publishDate: new Date('2026-12-12T10:00:00.000Z'),
+      publishDate: new Date(rowPublishDate),
     };
     const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
     const commentSpy = vi.fn().mockResolvedValue([{ postId: 'x2', id: 'p1' }]);
@@ -301,27 +303,38 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
       providerIdentifier: 'x',
     } as any;
 
-    await activity.postSocial(integration, [post as any]);
-    await activity.postComment('root-release-id', undefined, integration, [
-      post as any,
-    ]);
+    await activity.postSocial(
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
+    await activity.postComment(
+      'root-release-id',
+      undefined,
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
     await activity.postFirstComment(
       'root-release-id',
       integration,
       'first!',
       {},
-      '2026-12-12T10:00:00.000Z'
+      occurrencePublishDate
     );
+    // Direct callers that supply no occurrence time still get the row's date.
+    await activity.postSocial(integration, [post as any]);
 
     expect(postSpy.mock.calls[0][2][0].publishedAt).toBe(
-      '2026-12-12T10:00:00.000Z'
+      occurrencePublishDate
     );
     expect(commentSpy.mock.calls[0][4][0].publishedAt).toBe(
-      '2026-12-12T10:00:00.000Z'
+      occurrencePublishDate
     );
     expect(commentSpy.mock.calls[1][4][0].publishedAt).toBe(
-      '2026-12-12T10:00:00.000Z'
+      occurrencePublishDate
     );
+    expect(postSpy.mock.calls[1][2][0].publishedAt).toBe(rowPublishDate);
   });
 });
 
