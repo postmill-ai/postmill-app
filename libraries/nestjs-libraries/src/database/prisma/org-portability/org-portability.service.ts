@@ -83,6 +83,10 @@ const sanitizedError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+const archiveCleanupFailure = (error: unknown): string => {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return `Expired organization archive could not be removed${code ? ` (${code})` : ''}`;
+};
 
 @Injectable()
 export class OrgPortabilityService {
@@ -202,11 +206,42 @@ export class OrgPortabilityService {
   }
 
   async purgeExpired(): Promise<number> {
-    const jobs = await this._repository.expireJobs(new Date());
+    await this._repository.expireJobs(new Date());
+    // Read expired rows that still point at an archive rather than only the rows
+    // this sweep just transitioned. A previous sweep may have marked the row
+    // expired and then failed to unlink the file (transient filesystem error) or
+    // died between the status write and the unlink; without this backlog those
+    // archives would never be selected again.
+    const jobs = await this._repository.expiredArchives();
+    let removed = 0;
+    const failures: string[] = [];
     for (const job of jobs) {
-      if (job.spoolPath) rmSync(job.spoolPath, { force: true });
+      if (!job.spoolPath) continue;
+      try {
+        rmSync(job.spoolPath, { force: true });
+        const cleared = await this._repository.clearExpiredArchive(job.id, job.spoolPath);
+        if (cleared.count === 1) removed += 1;
+      } catch (error) {
+        const message = archiveCleanupFailure(error);
+        this._logger.warn(
+          `Organization archive ${job.id} could not be removed; will retry (${message})`,
+        );
+        try {
+          await this._repository.recordExpiredArchiveFailure(job.id, job.spoolPath, message);
+        } catch (recordError) {
+          this._logger.error(
+            `Could not record cleanup failure for organization archive ${job.id}: ${sanitizedError(recordError)}`,
+          );
+        }
+        failures.push(job.id);
+      }
     }
-    return jobs.length;
+    if (failures.length) {
+      throw new Error(
+        `Failed to purge ${failures.length} expired organization archive${failures.length === 1 ? '' : 's'}`,
+      );
+    }
+    return removed;
   }
 
   private _cleanValue(value: any): any {

@@ -90,6 +90,48 @@ describe('OrgPortabilityRepository expiry', () => {
     expect(updateMany.mock.calls[0][0].where).toMatchObject({ id: 'ready', expiresAt: { lt: now } });
   });
 
+  it('lists every expired job that still references an archive so cleanup can be retried', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+
+    await repository.expiredArchives();
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+    });
+  });
+
+  it('clears the archive pointer only after its file was removed', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { updateMany },
+    } as any);
+
+    await repository.clearExpiredArchive('job-1', '/spool/job-1.zip');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'expired', spoolPath: '/spool/job-1.zip' },
+      data: { spoolPath: null, error: null },
+    });
+  });
+
+  it('records a durable cleanup failure against the expired row that still owns the archive', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { updateMany },
+    } as any);
+
+    await repository.recordExpiredArchiveFailure('job-1', '/spool/job-1.zip', 'EACCES: permission denied');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'expired', spoolPath: '/spool/job-1.zip' },
+      data: { error: 'EACCES: permission denied' },
+    });
+  });
+
   it('restarts the 24-hour download window when an export completes', async () => {
     const updateMany = vi.fn(async () => ({ count: 1 }));
     const repository = new OrgPortabilityRepository({ orgPortabilityJob: { updateMany } } as any);

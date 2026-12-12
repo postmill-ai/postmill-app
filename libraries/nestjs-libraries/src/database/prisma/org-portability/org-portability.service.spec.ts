@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Readable } from 'stream';
@@ -83,6 +92,9 @@ const makeService = () => {
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    expiredArchives: vi.fn(async () => []),
+    clearExpiredArchive: vi.fn(async () => ({ count: 1 })),
+    recordExpiredArchiveFailure: vi.fn(async () => ({ count: 1 })),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -257,24 +269,55 @@ describe('OrgPortabilityService export', () => {
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
 
-  it('purges only the archives of rows the sweep actually expired', async () => {
+  it('does not purge archives that no expiry sweep has claimed', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([]);
 
     await expect(service.purgeExpired()).resolves.toBe(0);
 
     expect(existsSync(job.spoolPath)).toBe(true);
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
   });
 
-  it('purges expired private archives', async () => {
+  it('purges expired private archives and clears their pointers', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([job]);
+    job.status = 'expired';
+    repository.expiredArchives.mockResolvedValue([job]);
 
     await expect(service.purgeExpired()).resolves.toBe(1);
 
     expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('retries an expired archive after a failed deletion until it is actually removed', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    job.status = 'expired';
+    // rmSync without `recursive` fails on a directory, standing in for a transient
+    // filesystem error (EACCES/EPERM/EIO) that leaves the archive behind.
+    rmSync(job.spoolPath, { force: true });
+    mkdirSync(job.spoolPath);
+    writeFileSync(path.join(job.spoolPath, 'archive'), 'still here');
+    repository.expiredArchives.mockResolvedValue([job]);
+
+    await expect(service.purgeExpired()).rejects.toThrow('Failed to purge 1 expired organization archive');
+    expect(existsSync(path.join(job.spoolPath, 'archive'))).toBe(true);
+    expect(repository.recordExpiredArchiveFailure).toHaveBeenCalledWith(
+      job.id,
+      job.spoolPath,
+      expect.stringContaining('ERR_FS_EISDIR'),
+    );
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
+
+    rmSync(job.spoolPath, { recursive: true, force: true });
+    writeFileSync(job.spoolPath, 'archive');
+
+    await expect(service.purgeExpired()).resolves.toBe(1);
+
+    expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
   });
 
   it('removes partial output and records a sanitized failure', async () => {
