@@ -43,9 +43,9 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public v1 — every route requires the plan's API entitlement (the analytics read surface keeps its documented ungated header-credential parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement (the analytics surface carries no API policy and keeps its documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation and rotation. Keys created while an org had the entitlement keep their record but stop working through the gate after a downgrade; revoking and listing them remains available.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation and rotation. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*`; revoking and listing them remains available.
 
 ## Rate limiting
 
