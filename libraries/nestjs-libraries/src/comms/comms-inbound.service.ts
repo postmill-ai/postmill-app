@@ -232,7 +232,14 @@ export class CommsInboundService {
       replyText = replyText.replace(/\s*(please\s+)?reply\s+yes\s+to\s+confirm[^.!\n]*[.!]?/gi, '').trim();
       replyText = `${replyText}\n\nAction: ${reply.pendingConfirmation.summary}\n${CONFIRM_PROMPT}`;
     }
-    await this._reply(event, replyText);
+    const delivered = await this._reply(event, replyText);
+    if (reply.pendingConfirmation && !delivered) {
+      // A partly delivered approval must not stay parked: the user may never
+      // have seen the chunk carrying the YES prompt, so a later "ok" would
+      // publish text they were never shown. Drop it and tell the user.
+      await this._gate.clearPending(threadId);
+      return { handled: 'agent_reply_undelivered' };
+    }
     return { handled: 'agent_reply' };
   }
 
@@ -322,7 +329,10 @@ export class CommsInboundService {
     return { handled: 'claimed' };
   }
 
-  private async _reply(event: CommsInboundEvent, text: string): Promise<void> {
+  private async _reply(
+    event: CommsInboundEvent,
+    text: string,
+  ): Promise<boolean> {
     try {
       const adapter = await this._configService.resolveAdapter(
         event.organizationId,
@@ -338,10 +348,12 @@ export class CommsInboundService {
           text: chunk,
         });
       }
+      return true;
     } catch (err) {
       this._logger.warn(
         `Comms reply failed (org=${event.organizationId}, provider=${event.identifier}): ${(err as Error).message}`,
       );
+      return false;
     }
   }
 }

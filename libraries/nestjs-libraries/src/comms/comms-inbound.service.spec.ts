@@ -343,6 +343,24 @@ describe('CommsInboundService', () => {
       expect(chunks[chunks.length - 1]).toContain('Reply YES to confirm or NO to cancel.');
     });
 
+    it('clears a parked approval when the approval cannot be fully delivered', async () => {
+      const summary = 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2 + 10);
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'schedulePostTool', summary },
+      });
+      adapter.sendDirectMessage
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error('429 rate limited'));
+
+      const result = await service.process({ ...EVENT, text: 'schedule a post' });
+
+      expect(adapter.sendDirectMessage).toHaveBeenCalledTimes(2);
+      expect(gate.clearPending).toHaveBeenCalledWith('comms:link-1:777');
+      expect(result.handled).toBe('agent_reply_undelivered');
+    });
+
     it("strips the model's own YES/NO sentence so the prompt appears once", async () => {
       agentActivity.generateReply.mockResolvedValue({
         text: 'Here is the plan. Please reply YES to confirm or NO to cancel.',

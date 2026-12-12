@@ -149,7 +149,7 @@ export class CommsConfirmationGate {
         const confirmationId = randomBytes(6).toString('hex');
         // Full, untruncated summary: the browser card is the human's only view
         // of what will run, so it must not hide a long post body's tail.
-        const summary = summarizeToolCall(toolId, inputData, { full: true });
+        const summary = summarizeToolCall(toolId, inputData);
         const now = Date.now();
         const action: PendingAction = {
           confirmationId,
@@ -220,7 +220,7 @@ export class CommsConfirmationGate {
       // CommsInboundService splits it across messages when the provider's
       // limit requires it; past the hard ceiling, refuse rather than park an
       // action the user cannot inspect.
-      const summary = summarizeToolCall(toolId, inputData, { full: true });
+      const summary = summarizeToolCall(toolId, inputData);
       if (summary.length > COMMS_APPROVAL_MAX_CHARS) {
         // Drop any older parked action too: the model has moved on to a
         // different call, and a stale YES must not run the previous one.
