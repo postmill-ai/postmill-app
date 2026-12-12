@@ -28,15 +28,15 @@ export interface AuthCapability {
   getToken(code: string, redirectUri?: string): Promise<string>;
   getUser(providerToken: string): Promise<AuthUserInfo | false> | false;
   consumeToken?(providerToken: string): Promise<void>; // one-time credentials only
-  postRegistration?(providerToken: string, orgId: string): Promise<void>;
+  postRegistration?(loginTicket: string, orgId: string): Promise<void>;
 }
 ```
 
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
-- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
-- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
+- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService.checkExists` calls it after verifying the credential and before it returns anything: before the session JWT for an existing account, and before the login ticket for a new one. `loginOrRegisterProvider` never calls it, because it only redeems the ticket. The adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so a signed payload can pass `checkExists` at most once.
+- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`). It receives the Postmill login ticket, not a provider credential.
 
 ### Missing-email providers (`emailRequired`)
 
@@ -53,6 +53,10 @@ address instead:
 Do **not** use this to weaken an adapter that can always fetch an email — it exists for platforms that structurally withhold it.
 
 Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts:359`, `:364`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
+
+### Raw provider tokens never cross the trust boundary
+
+`POST /auth/oauth/:provider/exists` exchanges the authorization code server-side and then returns a **short-lived, single-use signed ticket** (`issueProviderLoginTicket`, bound to the provider, identity, and a 10-minute expiry) — never the provider's access token. The ticket carries a `jti` whose Redis key is burned with `GETDEL` when `/auth/register` or `/auth/login` redeems it, so a replay is rejected with a recoverable 400. `AuthService.loginOrRegisterProvider` verifies it with `JWT_SECRET` and **does not call `getUser`** with a client-supplied value. This is the audience enforcement for every provider: an access token issued to a different OAuth app is not a Postmill ticket, so it is rejected before any identity lookup. Do not reintroduce a fallback that forwards the raw token to an adapter — Google/Facebook/Apple can verify audience, but GitHub/LinkedIn/X cannot reliably prove which client an access token belongs to. If a future `postRegistration` needs provider data, add it to the ticket or perform the provider call during `checkExists`, not from the browser-supplied value.
 
 ## Config resolution: DB-first, env fallback
 

@@ -107,9 +107,10 @@ class WalletAuthCapability implements AuthCapability {
    * callback URL lifted from history/logs cannot mint another session before
    * the 60-second TTL expires.
    *
-   * Called by AuthService only when this exchange actually authenticates (and
-   * before the session JWT is minted), not on the intermediate
-   * checkExists → register hop.
+   * Called by AuthService.checkExists after the signature is verified, before
+   * it mints a session JWT (existing account) or a login ticket (new
+   * account). The register/login hop only redeems that ticket and never calls
+   * this.
    */
   async consumeToken(providerToken: string): Promise<void> {
     const { publicKey, challenge } = parsePayload(providerToken);
