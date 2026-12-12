@@ -137,6 +137,27 @@ export class DefaultsResolutionService {
   }
 
   /**
+   * The model a specific provider would use for a category, without making it
+   * the org default. Source-driven media fallbacks need this: after the org
+   * default fails, each fallback must run the model that belongs to the
+   * requested category (e.g. image-to-video), not whatever its generic video
+   * path would pick. Returns undefined when the provider is not a candidate for
+   * the category (including action-only providers, which have no model).
+   */
+  async resolveCategoryModel(
+    domain: 'ai' | 'media',
+    category: string,
+    providerId: string,
+    version: string,
+    orgId: string,
+  ): Promise<string | undefined> {
+    const candidates = await this._candidates(domain, category, orgId);
+    const candidate = candidates.find((c) => c.providerId === providerId);
+    if (!candidate) return undefined;
+    return this._autoPickModel({ ...candidate, version }, category, orgId);
+  }
+
+  /**
    * The org's stored default row for a category, whether or not it still
    * resolves — a disabled/removed provider leaves the row behind. Lets a
    * caller distinguish "nothing was ever configured" (block-worthy) from

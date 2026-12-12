@@ -874,8 +874,29 @@ export class AiMediaService {
     }
     if (operation === 'image' && sourceUrl) return resolved;
 
+    // A source-driven video request must never fall through to a text-to-video
+    // provider: those ignore `sourceUrl`, so the fallback silently drops the
+    // source and (per KAN-1440) still bills the submit. Filter fallbacks to the
+    // category actually requested — the explicit `category` when the caller
+    // pinned one (video-to-video), otherwise the image-to-video/video-to-video
+    // pair that `_defaultCategoriesForOperation` uses for a source video.
+    // Image-to-image already stops after the default; a source-driven video with
+    // no eligible fallback does the same.
+    const sourceCategories =
+      category !== undefined
+        ? [category]
+        : operation === 'video' && sourceUrl
+          ? ['image-to-video', 'video-to-video']
+          : null;
+    const categoryForProvider = sourceCategories
+      ? await this._sourceCategoryCandidates(orgId, sourceCategories)
+      : null;
+
     for (const cfg of [...enabled].sort((a, b) => a.identifier.localeCompare(b.identifier))) {
       if (defaultProvider && cfg.identifier === defaultProvider.adapter.identifier) continue;
+
+      const matchedCategory = categoryForProvider?.get(cfg.identifier);
+      if (categoryForProvider && !matchedCategory) continue;
 
       const adapter = this._resolveMediaAdapter(cfg.identifier);
       if (!adapter || !this._supportsOperation(adapter, operation)) continue;
@@ -895,9 +916,63 @@ export class AiMediaService {
           orgId,
         }) ?? adapter;
 
-      resolved.push({ adapter: pinned, credentials: full.credentials, version: full.version });
+      // A source-driven fallback runs the model that belongs to the matched
+      // category, not the provider's generic video default.
+      const model = matchedCategory
+        ? await this._defaultsResolution
+            ?.resolveCategoryModel(
+              'media',
+              matchedCategory,
+              cfg.identifier,
+              full.version ?? 'v1',
+              orgId,
+            )
+            .catch((err) => {
+              this._logger.warn(
+                `Could not resolve ${matchedCategory} model for ${cfg.identifier}: ${(err as Error).message}`,
+              );
+              return undefined;
+            })
+        : undefined;
+
+      resolved.push({
+        adapter: pinned,
+        credentials: full.credentials,
+        version: full.version,
+        ...(model ? { model } : {}),
+      });
     }
     return resolved;
+  }
+
+  // Providers eligible as source-driven video fallbacks, keyed by provider id and
+  // mapped to the first requested category they advertise. Uses the same
+  // metadata/category + enabled/credential filtering as the defaults resolver, so
+  // text-to-video-only providers (Google AI Studio, Vertex) cannot be selected
+  // for an image-to-video/video-to-video request. An empty map means "no eligible
+  // fallback": keep the default's failure instead of degrading to text-only.
+  private async _sourceCategoryCandidates(
+    orgId: string,
+    categories: string[],
+  ): Promise<Map<string, string>> {
+    const byProvider = new Map<string, string>();
+    if (!this._defaultsResolution) return byProvider;
+
+    for (const category of categories) {
+      try {
+        const candidates = await this._defaultsResolution.candidates('media', category, orgId);
+        for (const candidate of candidates) {
+          if (!byProvider.has(candidate.providerId)) {
+            byProvider.set(candidate.providerId, category);
+          }
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Could not resolve ${category} media candidates: ${(err as Error).message}`,
+        );
+      }
+    }
+    return byProvider;
   }
 
   // Resolve a caller-pinned provider to a single candidate, validating it the way
