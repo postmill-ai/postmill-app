@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiRagRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-rag/ai-rag.repository';
 import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
@@ -901,14 +901,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
+    // The liveness key must exist before the first pop: peers use it to tell
+    // this worker's in-flight list from a crashed worker's leftover list.
+    this._startHeartbeat();
     // Recovery is best-effort and must not block application boot when Redis is
     // unreachable. The worker starts once recovery has finished (or failed).
-    this._recoveryPromise = this._recoverOrphanedJobs()
+    this._recoveryPromise = this._recoverOrphanedJobs(true)
       .catch((err) => {
         this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
       })
       .finally(() => {
         this._startWorker();
+        this._startRecoveryTimer();
       });
   }
 
@@ -919,11 +923,19 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       clearTimeout(this._restartTimer);
       this._restartTimer = undefined;
     }
+    if (this._heartbeatTimer) {
+      clearInterval(this._heartbeatTimer);
+      this._heartbeatTimer = undefined;
+    }
+    if (this._recoveryTimer) {
+      clearInterval(this._recoveryTimer);
+      this._recoveryTimer = undefined;
+    }
 
     // Stop taking new jobs, then give the one in flight a bounded chance to
     // finish. Only after the job settles (or is safely requeued) may the
-    // worker's connection close: closing it first would leave the item in
-    // rag:index:processing with no lrem/requeue.
+    // worker's connection close: closing it first would leave the item in the
+    // worker's processing list with no lrem/requeue.
     const inFlight = this._inFlightItem;
     const drained = inFlight ? await this._waitForInFlight(this._shutdownGraceMs) : true;
     if (!drained && inFlight) {
@@ -964,24 +976,87 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private _workerDelayMs = 2000;
   private _shutdownGraceMs = 15_000;
   private _restartTimer?: ReturnType<typeof setTimeout>;
+  private _heartbeatTimer?: ReturnType<typeof setInterval>;
+  private _recoveryTimer?: ReturnType<typeof setInterval>;
   private _inFlightItem: string | null = null;
   private _inFlightDone: Promise<void> = Promise.resolve();
   private _markInFlightDone: (() => void) | null = null;
+  private readonly _workerId = randomUUID();
   private readonly _QUEUE_KEY = 'rag:index:queue';
-  private readonly _PROCESSING_KEY = 'rag:index:processing';
+  private readonly _LEGACY_PROCESSING_KEY = 'rag:index:processing';
+  private readonly _PROCESSING_PREFIX = 'rag:index:processing:worker:';
+  private readonly _PROCESSING_KEY = `${this._PROCESSING_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_PREFIX = 'rag:index:worker:';
+  private readonly _WORKER_KEY = `${this._WORKER_KEY_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_TTL_SEC = 30;
+  private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
+  private readonly _RECOVERY_INTERVAL_MS = 60_000;
   private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
   private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
   private _workerPromise?: Promise<void>;
   private _recoveryPromise?: Promise<void>;
 
-  // A crashed replica leaves its in-flight item in PROCESSING. Move those items
-  // back to the queue on boot. A short distributed lock makes exactly one
-  // replica the recoverer, so a rolling deploy cannot requeue the same leftover
-  // twice. Requeued jobs are idempotent: versioned index writes no-op when a
-  // newer submission won, and versioned deletes only touch points at or below
-  // their captured version.
-  private async _recoverOrphanedJobs(): Promise<void> {
+  // Every worker owns a private processing list and a short-lived liveness
+  // key. A crashed or stopped worker's key expires, which lets a peer tell its
+  // leftover list apart from a live worker's in-flight job. Recovery requeues
+  // only lists whose liveness key is gone, so a rolling deploy or scale-out
+  // never requeues work another replica is still running.
+  private _startHeartbeat(): void {
+    const renew = () => {
+      ioRedis
+        .set(this._WORKER_KEY, '1', 'EX', this._WORKER_KEY_TTL_SEC)
+        .catch((err) => {
+          this._logger.warn(`RAG worker heartbeat failed: ${(err as Error).message}`);
+        });
+    };
+    renew();
+    this._heartbeatTimer = setInterval(renew, this._HEARTBEAT_INTERVAL_MS);
+    this._heartbeatTimer.unref?.();
+  }
+
+  private _startRecoveryTimer(): void {
+    if (this._recoveryTimer || this._shuttingDown) return;
+    this._recoveryTimer = setInterval(() => {
+      // A worker that crashed moments before a fast restart still had a live
+      // liveness key at boot, so boot recovery skipped its list. Keep sweeping:
+      // a crashed replica never runs boot recovery itself.
+      this._recoverOrphanedJobs(false).catch((err) => {
+        this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+      });
+    }, this._RECOVERY_INTERVAL_MS);
+    this._recoveryTimer.unref?.();
+  }
+
+  private async _orphanedProcessingKeys(): Promise<string[]> {
+    const orphaned: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, keys] = await this._workerRedis.scan(
+        cursor,
+        'MATCH',
+        `${this._PROCESSING_PREFIX}*`,
+        'COUNT',
+        100,
+      );
+      cursor = next;
+      for (const key of keys) {
+        if (key === this._PROCESSING_KEY) continue;
+        const workerId = key.slice(this._PROCESSING_PREFIX.length);
+        if (!workerId) continue;
+        if (await this._workerRedis.exists(`${this._WORKER_KEY_PREFIX}${workerId}`)) continue;
+        orphaned.push(key);
+      }
+    } while (cursor !== '0');
+    return orphaned;
+  }
+
+  // Move orphaned processing items back to the queue. The short distributed
+  // lock keeps the sweep single-flight, so concurrent recoverers do not drain
+  // the same processing list. Requeued jobs are idempotent: versioned index
+  // writes no-op when a newer submission won, and versioned deletes only touch
+  // points at or below their captured version.
+  private async _recoverOrphanedJobs(includeLegacy = false): Promise<void> {
     let owner: string | null;
     try {
       owner = await acquireLockWithOwner(this._RECOVERY_LOCK_KEY, this._RECOVERY_LOCK_TTL_SEC);
@@ -995,17 +1070,21 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
+      const orphaned = await this._orphanedProcessingKeys();
+      const keys = includeLegacy
+        ? [this._LEGACY_PROCESSING_KEY, ...orphaned]
+        : orphaned;
       let requeued = 0;
-      for (;;) {
-        // RPOPLPUSH is safe to loop here: the recovery lock keeps other
-        // replicas from draining the same processing list.
-        const item = await this._workerRedis.rpoplpush(this._PROCESSING_KEY, this._QUEUE_KEY);
-        if (!item) break;
-        requeued += 1;
+      for (const key of keys) {
+        for (;;) {
+          const item = await this._workerRedis.rpoplpush(key, this._QUEUE_KEY);
+          if (!item) break;
+          requeued += 1;
+        }
       }
       if (requeued > 0) {
         this._logger.warn(
-          `Requeued ${requeued} RAG index job(s) left in ${this._PROCESSING_KEY} by a previous run`,
+          `Requeued ${requeued} RAG index job(s) left in an orphaned processing list by a previous run`,
         );
       }
     } catch (err) {
@@ -1102,6 +1181,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       if (!item) {
         // Timeout expired with no work; loop back and check _workerRunning.
         continue;
+      }
+
+      if (this._shuttingDown) {
+        // Shutdown began while we were blocked in BRPOPLPUSH. Do not start the
+        // popped job: it stays in this worker's processing list, and recovery
+        // requeues it once this worker's liveness key expires.
+        return;
       }
 
       this._beginInFlight(item);
