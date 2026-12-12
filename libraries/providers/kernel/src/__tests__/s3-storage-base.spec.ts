@@ -276,8 +276,6 @@ describe('S3StorageBase', () => {
       }
     });
   });
-    });
-  });
 
   describe('writeFileStream', () => {
     it('streams a JSON artifact with its declared content length', async () => {
