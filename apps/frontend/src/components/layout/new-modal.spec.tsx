@@ -103,6 +103,10 @@ describe('modal card', () => {
     fireEvent.click(screen.getByText('open plain'));
     await waitFor(() => screen.getByRole('dialog'));
 
-    expect(cardFor('modal-card-viewport-cap')).toBeTruthy();
+    const card = cardFor('modal-card-viewport-cap');
+    expect(card).toBeTruthy();
+    expect(card!.classList.contains('modal-card-auto-width')).toBe(true);
+    expect(card!.classList.contains('w-fit')).toBe(false);
+    expect(card!.classList.contains('md:max-w-none')).toBe(false);
   });
 });

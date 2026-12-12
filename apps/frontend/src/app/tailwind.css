@@ -52,5 +52,17 @@
 @layer components {
   .modal-card-viewport-cap {
     max-width: calc(100vw - 24px);
+    /* The card defaults to fit-content. Keeping it in this layer (not the
+       `w-fit` utility) lets a caller's `classNames.modal` width win. */
+    width: fit-content;
+  }
+
+  /* Content-sized card defaults, kept below the utilities layer so a caller's
+     `classNames.modal` max-width applies at desktop widths too. */
+  .modal-card-auto-width {
+    @variant md {
+      min-width: 600px;
+      max-width: none;
+    }
   }
 }
