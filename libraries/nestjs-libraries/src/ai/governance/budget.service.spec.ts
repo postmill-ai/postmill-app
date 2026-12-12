@@ -5,6 +5,24 @@ const mockCreateSpendLog = vi.fn().mockResolvedValue(undefined);
 const mockGetSettings = vi.fn().mockResolvedValue(null);
 const mockGetOrgBudget = vi.fn().mockResolvedValue(null);
 
+const mockRedis = vi.hoisted(() => {
+  const data = new Map<string, string>();
+  return {
+    data,
+    set: vi.fn(
+      async (key: string, value: string, ...args: (string | number)[]) => {
+        if (args.includes('NX') && data.has(key)) return null;
+        data.set(key, value);
+        return 'OK';
+      },
+    ),
+  };
+});
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: mockRedis,
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
   AiSettingsManager: class MockManager {
     getSettings = mockGetSettings;
@@ -88,6 +106,9 @@ describe('BudgetService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRedis.data.clear();
+    mockRedis.set.mockClear();
+    process.env.REDIS_URL = 'redis://localhost:6379';
     mockGroupBy.mockReset().mockResolvedValue([]);
     mockReservationGroupBy.mockReset().mockResolvedValue([]);
     mockReservationCreate.mockReset().mockResolvedValue({ id: 'reservation-1' });
@@ -854,6 +875,178 @@ describe('BudgetService', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('does not resend a monthly alert after a restart when instances share the dedupe store', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const spend = (target: BudgetService) =>
+          target.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        // The first instance (or process) sends the window's alert.
+        await spend(freshService());
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // A fresh instance simulates a restart/redeploy: the ledger is still at
+        // 80%, but the shared store remembers this window already alerted.
+        await spend(freshService());
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sends once when two instances record spend in the same window', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const spend = (target: BudgetService) =>
+          target.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        const instances = [freshService(), freshService()];
+        await Promise.all(instances.map(spend));
+
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('expires the Redis dedupe key at the end of the UTC window', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { dailyCap: 50 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        await freshService().recordSpend({
+          organizationId: 'org-1',
+          provider: 'openai',
+          model: 'gpt-4.1',
+          scope: 'utility',
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 10,
+        });
+
+        const secondsUntilEndOfUtcDay = Math.ceil(
+          (Date.UTC(2026, 11, 13) - Date.now()) / 1000,
+        );
+        expect(mockRedis.set).toHaveBeenCalledWith(
+          'ai:budget:alert:global:daily:2026-11-12',
+          '1',
+          'EX',
+          secondsUntilEndOfUtcDay,
+          'NX',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('falls back to in-process dedupe when Redis is not configured', async () => {
+      const savedRedisUrl = process.env.REDIS_URL;
+      delete process.env.REDIS_URL;
+      try {
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const instance = freshService();
+        const spend = () =>
+          instance.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        await spend();
+        await spend();
+
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+        expect(mockRedis.set).not.toHaveBeenCalled();
+      } finally {
+        process.env.REDIS_URL = savedRedisUrl;
+      }
+    });
+
+    it('does not duplicate alerts when a Redis claim fails', async () => {
+      mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
+      mockGetSettings.mockResolvedValue({
+        budgetSettings: { monthlyCap: 100 },
+      });
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+      ]);
+
+      const instance = freshService();
+      const spend = () =>
+        instance.recordSpend({
+          organizationId: 'org-1',
+          provider: 'openai',
+          model: 'gpt-4.1',
+          scope: 'utility',
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 10,
+        });
+
+      await spend();
+      await spend();
+
+      expect(
+        mockNotificationService.notifyBudgetThreshold,
+      ).toHaveBeenCalledTimes(1);
     });
 
     it('keeps one monthly alert across UTC days and fires again in a new UTC month', async () => {
