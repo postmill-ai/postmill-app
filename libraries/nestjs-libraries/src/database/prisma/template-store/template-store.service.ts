@@ -57,11 +57,13 @@ const loopbackHostname = (hostname: string) =>
     hostname.toLowerCase()
   );
 
+type PairingRow = NonNullable<Awaited<ReturnType<TemplateStoreRepository['findPairing']>>>;
+
 @Injectable()
 export class TemplateStoreService {
   private readonly _logger = new Logger(TemplateStoreService.name);
   private _registrationPromise: Promise<Awaited<ReturnType<TemplateStoreRepository['findRegistration']>>> | null = null;
-  private readonly _refreshPromises = new Map<string, Promise<string>>();
+  private readonly _refreshPromises = new Map<string, Promise<{ accessToken: string; pairing: PairingRow }>>();
 
   constructor(
     private readonly _repository: TemplateStoreRepository,
@@ -461,17 +463,20 @@ export class TemplateStoreService {
       return { pairing, accessToken: this._encryption.decrypt(pairing.accessTokenEnc) };
     }
     const active = this._refreshPromises.get(orgId);
-    if (active) return { pairing, accessToken: await active };
+    if (active) return active;
     const refresh = this.refreshPairing(orgId, pairing.rotationVersion);
     this._refreshPromises.set(orgId, refresh);
     try {
-      return { pairing, accessToken: await refresh };
+      return await refresh;
     } finally {
       this._refreshPromises.delete(orgId);
     }
   }
 
-  private async refreshPairing(orgId: string, expectedVersion: number): Promise<string> {
+  private async refreshPairing(
+    orgId: string,
+    expectedVersion: number
+  ): Promise<{ accessToken: string; pairing: PairingRow }> {
     const lockKey = `template-store:refresh:${orgId}`;
     const lock = await acquireLockWithOwner(lockKey, 60);
     if (!lock) throw new ServiceUnavailableException('Store token refresh is already in progress');
@@ -485,7 +490,7 @@ export class TemplateStoreService {
       }
       if (pairing.rotationVersion !== expectedVersion) {
         if (!pairing.needsRepair && pairing.accessTokenExpiresAt.getTime() > Date.now() + 60_000) {
-          return this._encryption.decrypt(pairing.accessTokenEnc);
+          return { accessToken: this._encryption.decrypt(pairing.accessTokenEnc), pairing };
         }
         throw new BadRequestException({ error: 'pairing_repair_required' });
       }
@@ -541,7 +546,7 @@ export class TemplateStoreService {
         await this._repository.markRepair(orgId, 'refresh_race');
         throw new BadRequestException({ error: 'pairing_repair_required' });
       }
-      return accessToken;
+      return { accessToken, pairing };
     } finally {
       await releaseLock(lockKey, lock);
     }
