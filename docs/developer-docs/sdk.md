@@ -143,7 +143,7 @@ deletePost(id: string): Promise<Response>
 
 ## Error handling
 
-Every method except `deletePost` rejects when the API responds with a non-2xx status. The rejection is a `PostmillApiError` carrying the HTTP status and the parsed error body, so failures cannot be mistaken for successful results:
+Every method except `deletePost` rejects when the API responds with a non-2xx status. The rejection is a `PostmillApiError` carrying the HTTP status and the parsed error body, so failures cannot be mistaken for successful results. Before 3.0.0, these methods resolved with the error body instead of rejecting.
 
 ```typescript
 import Postmill, { PostmillApiError } from '@postmill-ai/postmill-sdk';
@@ -172,7 +172,7 @@ try {
 ## Package details
 
 - **Package name**: `@postmill-ai/postmill-sdk`
-- **Version**: 2.0.2
+- **Version**: 3.0.0
 - **License**: AGPL-3.0
 - **Build**: Uses `tsup` for bundling.
 - **Dependencies**: none at runtime (types are local to `apps/sdk/src/types.ts`)
