@@ -11,7 +11,7 @@ import {
   resolveImageDropTarget,
   uploadDroppedImage,
 } from './image-drop';
-import { MAX_UPLOAD_BYTES } from './export-format';
+import { MAX_SIMPLE_UPLOAD_BYTES } from './export-format';
 import { createDesignerStore, type VideoOutput, type VideoTrack } from './designer.store';
 
 vi.mock('./elements', () => ({
@@ -171,7 +171,7 @@ describe('uploadDroppedImage', () => {
   it('uses upload-server above the simple-upload cap', async () => {
     const fetch = vi.fn().mockResolvedValue(response);
     const file = new File(['large'], 'large.png', { type: 'image/png' });
-    vi.spyOn(file, 'size', 'get').mockReturnValue(MAX_UPLOAD_BYTES + 1);
+    vi.spyOn(file, 'size', 'get').mockReturnValue(MAX_SIMPLE_UPLOAD_BYTES + 1);
 
     await uploadDroppedImage(fetch, file);
     expect(fetch).toHaveBeenCalledWith('/files/upload-server', expect.objectContaining({ method: 'POST' }));

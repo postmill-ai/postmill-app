@@ -54,7 +54,7 @@ export const MotionPathControls: React.FC<MotionPathControlsProps> = ({
           ? t('designer_cancel_motion_recording', 'Cancel recording')
           : t('designer_record_motion_path', 'Record motion path')}
       </button>
-      <div className="text-[10px] leading-relaxed text-textColor/50">
+      <div className="text-[10px] leading-relaxed text-newTableText">
         {active
           ? t('designer_motion_recording_hint', 'Drag the clip around the canvas. Stop dragging to finish.')
           : t('designer_motion_edit_hint', 'Drag the clip to record. Drag points to edit; click a segment to insert. Delete a point with right-click, or select it and use Delete selected point in the Inspector.')}

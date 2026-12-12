@@ -8,6 +8,7 @@ import {
   EmailWebhookEvent,
   EmailStatus,
   ProviderModule,
+  timingSafeStringEqual,
 } from '@postmill-ai/provider-kernel';
 
 export class PostmarkAdapter implements EmailCapability {
@@ -49,7 +50,7 @@ export class PostmarkAdapter implements EmailCapability {
     if (!secret) return false;
 
     const matchSecret = headers['x-postmark-secret'] || headers['x-secret'] || '';
-    return matchSecret === secret;
+    return timingSafeStringEqual(matchSecret, secret);
   }
 
   parseWebhook(rawBody: Buffer, _headers: Record<string, string | undefined>): EmailWebhookEvent[] {

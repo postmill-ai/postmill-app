@@ -1,6 +1,7 @@
 import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -15,7 +16,7 @@ import { Integration } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { LemmySettingsDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete, splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -248,6 +249,33 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     ).json();
 
     return { jwt, service: body.service };
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const { jwt, service } = await this.getJwtAndService(integration);
+    let alreadyDeleted = true;
+    for (const releaseId of splitReleaseIds(postDetails.releaseId)) {
+      const result = await runSocialDelete(() =>
+        this.fetch(`${service}/api/v3/${postDetails.parentReleaseId ? 'comment' : 'post'}/delete`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            [postDetails.parentReleaseId ? 'comment_id' : 'post_id']: Number(releaseId),
+            deleted: true,
+          }),
+        })
+      );
+      if (result.status === 'deleted') alreadyDeleted = false;
+    }
+    return { status: alreadyDeleted ? 'already_deleted' as const : 'deleted' as const };
   }
 
   async post(

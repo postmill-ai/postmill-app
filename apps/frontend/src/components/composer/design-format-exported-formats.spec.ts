@@ -1,0 +1,38 @@
+import { describe, expect, it, vi } from 'vitest';
+import { useDesignExportedFormats } from './use-design-exported-formats';
+
+const { fetchMock, swrMock } = vi.hoisted(() => ({
+  fetchMock: vi.fn(),
+  swrMock: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => fetchMock,
+}));
+vi.mock('swr', () => ({
+  default: swrMock,
+}));
+
+describe('useDesignExportedFormats', () => {
+  it('loads a deduplicated media set with one batch request', async () => {
+    const response = { results: {} };
+    fetchMock.mockResolvedValue({ ok: true, json: async () => response });
+    swrMock.mockReturnValue({ data: undefined });
+
+    useDesignExportedFormats(['plain', 'file-ig', 'plain', 'file-fb']);
+
+    const [key, fetcher] = swrMock.mock.calls[0];
+    expect(key).toBe('/media/designs/exported-formats?ids=file-fb%2Cfile-ig%2Cplain');
+    await expect(fetcher(key)).resolves.toBe(response);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(key);
+  });
+
+  it('does not request an empty media set', () => {
+    swrMock.mockReturnValue({ data: undefined });
+
+    useDesignExportedFormats([]);
+
+    expect(swrMock.mock.calls.at(-1)?.[0]).toBeNull();
+  });
+});
