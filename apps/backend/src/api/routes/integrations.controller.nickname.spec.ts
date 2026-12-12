@@ -10,17 +10,26 @@ describe('IntegrationsController.setNickname', () => {
     providerIdentifier: 'discord',
     internalId: 'guild-123',
     token: 'oauth-token',
+    providerConfigId: 'cfg-second',
   } as any;
 
-  it('forwards the integration row so the provider can resolve the bot token', async () => {
+  it('resolves the bound config credentials and forwards them with the integration row', async () => {
     const changeNickname = vi.fn().mockResolvedValue({ name: 'New Name' });
     const changeProfilePicture = vi
       .fn()
       .mockResolvedValue({ url: 'https://cdn.example/pic.png' });
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+      version: 'v1',
+    };
     const manager = {
       getSocialIntegration: vi
         .fn()
         .mockResolvedValue({ changeNickname, changeProfilePicture }),
+      requireClientInformation: vi.fn().mockResolvedValue(clientInformation),
       invalidateIntegrationListCache: vi.fn(),
     };
     const service = {
@@ -44,11 +53,17 @@ describe('IntegrationsController.setNickname', () => {
       picture: 'https://cdn.example/pic.png',
     });
 
+    expect(manager.requireClientInformation).toHaveBeenCalledWith(
+      'discord',
+      'org-1',
+      'cfg-second'
+    );
     expect(changeNickname).toHaveBeenCalledWith(
       'guild-123',
       'oauth-token',
       'New Name',
-      integration
+      integration,
+      clientInformation
     );
     expect(service.updateNameAndUrl).toHaveBeenCalledWith(
       'org-1',

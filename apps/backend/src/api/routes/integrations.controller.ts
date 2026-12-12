@@ -156,12 +156,25 @@ export class IntegrationsController {
         )
       : { url: '' };
 
+    // Resolve the bot token from the channel's bound config, the same way
+    // posting does — the org's primary Discord app may be a different bot.
+    const clientInformation = manager.changeNickname
+      ? await this._integrationManager
+          .requireClientInformation(
+            integration.providerIdentifier,
+            org.id,
+            integration.providerConfigId
+          )
+          .catch(() => undefined)
+      : undefined;
+
     const { name } = manager.changeNickname
       ? await manager.changeNickname(
           integration.internalId,
           integration.token,
           body.name,
-          integration
+          integration,
+          clientInformation
         )
       : { name: '' };
 

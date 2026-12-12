@@ -676,12 +676,24 @@ export class IntegrationManager {
     }
 
     try {
+      // Resolve credentials from the channel's bound OrgProviderConfiguration
+      // (the same funnel posting uses), so tools like Discord's channel list and
+      // mention search authenticate as the bot installed in this guild rather
+      // than the org's primary app. No bound config falls back to the platform
+      // env app; a missing credential must not abort the tool call.
+      const clientInformation = await this.requireClientInformation(
+        getIntegration.providerIdentifier,
+        orgId,
+        getIntegration.providerConfigId
+      ).catch(() => undefined);
+
       // @ts-ignore
       return await integrationProvider[name](
         getIntegration.token,
         data,
         getIntegration.internalId,
-        getIntegration
+        getIntegration,
+        clientInformation
       );
     } catch (err) {
       if (err instanceof RefreshToken) {
