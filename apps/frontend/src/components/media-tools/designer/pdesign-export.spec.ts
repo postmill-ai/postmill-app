@@ -79,6 +79,31 @@ describe('runPdesignExport', () => {
     expect(download).toHaveBeenCalledWith('/artifact.pdesign', 'QR source');
   });
 
+  it('names the download after the design that started the export', async () => {
+    const store = loadSavedDesign('Exported design');
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ id: 'job-1' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ status: 'completed', artifactUrl: '/artifact.pdesign' })
+      );
+    const download = vi.fn().mockResolvedValue(undefined);
+
+    const result = await runPdesignExport({
+      store,
+      fetchFn,
+      download,
+      failedMessage: 'Export failed',
+      timeoutMessage: 'Timed out',
+      wait: async () => {
+        store.getState().loadDesign(store.getState().doc, 'design-2', 'Other design');
+      },
+    });
+
+    expect(result).toEqual({ status: 'completed', artifactUrl: '/artifact.pdesign' });
+    expect(download).toHaveBeenCalledWith('/artifact.pdesign', 'Exported design');
+  });
+
   it('surfaces the job failure message instead of downloading', async () => {
     const store = loadSavedDesign();
     const fetchFn = vi

@@ -3586,6 +3586,7 @@
   "designer_export_current_output": "导出当前输出",
   "designer_export_design_title": "导出设计",
   "designer_export_failed": "导出失败",
+  "designer_export_pdesign_unsaved": "请先保存更改，再导出设计文件",
   "designer_export_n_files": "导出 {{count}} 个文件",
   "designer_exported_n_files": "已导出 {{count}} 个文件",
   "designer_exporting_current_output": "正在导出当前输出",

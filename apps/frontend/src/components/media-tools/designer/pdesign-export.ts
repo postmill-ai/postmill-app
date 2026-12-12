@@ -49,7 +49,7 @@ export const runPdesignExport = async ({
   const blocker = pdesignExportBlocker(store.getState());
   if (blocker) return { status: 'blocked', reason: blocker };
 
-  const designId = store.getState().designId;
+  const { designId, designName } = store.getState();
   const deadline = now() + timeoutMs;
   try {
     const startRes = await fetchFn(`/media/designs/${designId}/export`, { method: 'POST' });
@@ -79,7 +79,7 @@ export const runPdesignExport = async ({
     }
     if (!artifactUrl) throw new Error(failedMessage);
 
-    await download(artifactUrl, store.getState().designName || 'design');
+    await download(artifactUrl, designName || 'design');
     return { status: 'completed', artifactUrl };
   } catch (err) {
     return { status: 'failed', message: (err as Error)?.message || failedMessage };

@@ -3602,6 +3602,7 @@
   "designer_export_current_output": "تصدير المخرج الحالي",
   "designer_export_design_title": "تصدير التصميم",
   "designer_export_failed": "فشل التصدير",
+  "designer_export_pdesign_unsaved": "احفظ تغييراتك أولاً، ثم صدّر ملف التصميم",
   "designer_export_n_files": "تصدير {{count}} ملف",
   "designer_exported_n_files": "تم تصدير {{count}} ملف",
   "designer_exporting_current_output": "جارٍ تصدير المخرج الحالي",

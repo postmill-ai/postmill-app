@@ -3586,6 +3586,7 @@
   "designer_export_current_output": "現在の出力をエクスポート",
   "designer_export_design_title": "デザインをエクスポート",
   "designer_export_failed": "エクスポートに失敗しました",
+  "designer_export_pdesign_unsaved": "先に変更を保存してから、デザインファイルをエクスポートしてください",
   "designer_export_n_files": "{{count}}件のファイルをエクスポート",
   "designer_exported_n_files": "{{count}}件のファイルをエクスポートしました",
   "designer_exporting_current_output": "現在の出力をエクスポート中",

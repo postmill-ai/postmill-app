@@ -3613,6 +3613,7 @@
   "designer_export_current_output": "Huidige output exporteren",
   "designer_export_design_title": "Ontwerp exporteren",
   "designer_export_failed": "Exporteren mislukt",
+  "designer_export_pdesign_unsaved": "Sla eerst je wijzigingen op en exporteer daarna het ontwerpbestand",
   "designer_export_n_files": "{{count}} bestand exporteren",
   "designer_exported_n_files": "{{count}} bestand geëxporteerd",
   "designer_exporting_current_output": "Huidige output wordt geëxporteerd",

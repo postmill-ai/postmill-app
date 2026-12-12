@@ -3586,6 +3586,7 @@
   "designer_export_current_output": "현재 출력 내보내기",
   "designer_export_design_title": "디자인 내보내기",
   "designer_export_failed": "내보내기 실패",
+  "designer_export_pdesign_unsaved": "먼저 변경 사항을 저장한 다음 디자인 파일을 내보내세요",
   "designer_export_n_files": "파일 {{count}}개 내보내기",
   "designer_exported_n_files": "파일 {{count}}개 내보냄",
   "designer_exporting_current_output": "현재 출력 내보내는 중",

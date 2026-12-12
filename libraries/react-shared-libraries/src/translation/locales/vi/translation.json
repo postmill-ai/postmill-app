@@ -3586,6 +3586,7 @@
   "designer_export_current_output": "Xuất bản đầu ra hiện tại",
   "designer_export_design_title": "Xuất thiết kế",
   "designer_export_failed": "Xuất thất bại",
+  "designer_export_pdesign_unsaved": "Hãy lưu thay đổi trước, sau đó xuất tệp thiết kế",
   "designer_export_n_files": "Xuất {{count}} tệp",
   "designer_exported_n_files": "Đã xuất {{count}} tệp",
   "designer_exporting_current_output": "Đang xuất bản đầu ra hiện tại",

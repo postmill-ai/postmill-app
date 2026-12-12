@@ -3589,6 +3589,7 @@
   "designer_export_current_output": "Exporter la sortie actuelle",
   "designer_export_design_title": "Exporter le design",
   "designer_export_failed": "Échec de l'export",
+  "designer_export_pdesign_unsaved": "Enregistrez d'abord vos modifications, puis exportez le fichier de design",
   "designer_export_n_files": "Exporter {{count}} fichier",
   "designer_exported_n_files": "{{count}} fichier exporté",
   "designer_exporting_current_output": "Export de la sortie actuelle",

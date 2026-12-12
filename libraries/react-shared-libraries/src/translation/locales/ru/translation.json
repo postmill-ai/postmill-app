@@ -3594,6 +3594,7 @@
   "designer_export_current_output": "Экспортировать текущий результат",
   "designer_export_design_title": "Экспорт дизайна",
   "designer_export_failed": "Ошибка экспорта",
+  "designer_export_pdesign_unsaved": "Сначала сохраните изменения, затем экспортируйте файл дизайна",
   "designer_export_n_files": "Экспортировать файлов: {{count}}",
   "designer_exported_n_files": "Экспортировано файлов: {{count}}",
   "designer_exporting_current_output": "Экспорт текущего результата",

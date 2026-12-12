@@ -3586,6 +3586,7 @@
   "designer_export_current_output": "Geçerli çıktıyı dışa aktar",
   "designer_export_design_title": "Tasarımı Dışa Aktar",
   "designer_export_failed": "Dışa aktarma başarısız oldu",
+  "designer_export_pdesign_unsaved": "Önce değişikliklerinizi kaydedin, ardından tasarım dosyasını dışa aktarın",
   "designer_export_n_files": "{{count}} dosya dışa aktar",
   "designer_exported_n_files": "{{count}} dosya dışa aktarıldı",
   "designer_exporting_current_output": "Geçerli çıktı dışa aktarılıyor",
