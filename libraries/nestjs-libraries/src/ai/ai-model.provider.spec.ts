@@ -817,6 +817,24 @@ describe('AIModelProvider', () => {
       expect(spend.costUsd).toBeGreaterThan(0);
     });
 
+    it('records usage and still throws when an output guardrail blocks the response', async () => {
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(provider.generateText('utility', 'Hello world', { orgId: 'org-123' })).rejects.toThrow(
+        GuardrailViolation,
+      );
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
+    });
+
     it('normalizes AI SDK v6 object-shaped usage ({inputTokens: {total}}) to plain ints', async () => {
       (budget.recordSpend as any).mockClear();
       mockDoGenerate.mockResolvedValueOnce({
@@ -1046,6 +1064,24 @@ describe('AIModelProvider', () => {
       );
       // mockDoGenerate returns content:[{type:'text', text:'{"title":"test"}'}] for JSON prompts
       expect(result).toEqual({ title: 'test' });
+    });
+
+    it('records usage and still throws when an output guardrail blocks the response', async () => {
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateObject<any>('utility', 'Extract data', { title: 'test' }, { orgId: 'org-123' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
     });
   });
 
@@ -1538,6 +1574,55 @@ describe('AIModelProvider', () => {
       expect(telemetry.startSpan).toHaveBeenCalled();
       expect(guardrails.checkOutput).toHaveBeenCalled();
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('records usage and still throws when an output guardrail blocks generateTextWithModel', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Hello' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
+    });
+
+    it('records usage and still throws when an output guardrail blocks generateObjectWithModel', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"title": "test"}' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateObjectWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Extract data' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
     });
 
     it('rejects with BadRequestException when modelId is omitted', async () => {
