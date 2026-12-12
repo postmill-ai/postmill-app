@@ -8,6 +8,32 @@ export interface VideoTextLine {
   lastInParagraph: boolean;
 }
 
+export interface CaptionLayoutWord {
+  word: string;
+  /** Multiplier applied to the clip font size when this word is the active one. */
+  scale?: number;
+  /** Font weight for this word; omitted uses the measure callback's default. */
+  weight?: number;
+}
+
+export interface CaptionWordPlacement {
+  word: string;
+  x: number;
+  y: number;
+  width: number;
+  fontSize: number;
+}
+
+export interface CaptionWordsLayout {
+  words: CaptionWordPlacement[];
+  contentWidth: number;
+  contentHeight: number;
+  /** An unsplittable word is wider than the caption box. */
+  overflowX: boolean;
+  /** A line falls below the caption box. */
+  overflowY: boolean;
+}
+
 export interface VideoTextDrawOptions {
   text: string;
   textOrientation?: TextOrientation;
@@ -120,6 +146,51 @@ export const layoutVideoText = (
     if (currentHeightPx + lineHeightPx > maxHeight) break;
   }
   return lines;
+};
+
+/**
+ * Word-level caption layout, matching the preview and frame renderer.
+ *
+ * Captions are laid out by word, not by token: a word is never split, and it
+ * only wraps once the line already holds something (`x > 0`). An oversized
+ * first word therefore stays on its line and sticks out of the authored box
+ * instead of being folded into extra lines the way `layoutVideoText` would.
+ * Line height is 1.35 × fontSize, and a word's own scale/weight is supplied by
+ * the caller so karaoke and word-pop styling measure the way they paint.
+ */
+export const layoutCaptionWords = (
+  words: CaptionLayoutWord[],
+  maxWidth: number,
+  maxHeight: number,
+  fontSize: number,
+  measure: (text: string, fontSize: number, weight?: number) => number
+): CaptionWordsLayout => {
+  const lineHeight = fontSize * 1.35;
+  const spaceWidth = measure(' ', fontSize);
+  const placements: CaptionWordPlacement[] = [];
+  let x = 0;
+  let y = 0;
+  let contentWidth = 0;
+  let contentHeight = 0;
+  let overflowX = false;
+  let overflowY = false;
+
+  for (const item of words) {
+    const scaledSize = fontSize * (item.scale ?? 1);
+    const width = measure(item.word, scaledSize, item.weight);
+    if (x + width > maxWidth && x > 0) {
+      x = 0;
+      y += lineHeight;
+    }
+    placements.push({ word: item.word, x, y, width, fontSize: scaledSize });
+    contentWidth = Math.max(contentWidth, x + width);
+    contentHeight = Math.max(contentHeight, y + fontSize);
+    if (width > maxWidth + 0.5) overflowX = true;
+    if (y + fontSize > maxHeight + 0.5) overflowY = true;
+    x += width + spaceWidth;
+  }
+
+  return { words: placements, contentWidth, contentHeight, overflowX, overflowY };
 };
 
 /** Draw a layout exactly as Konva Text does: centred baseline and per-character justification. */

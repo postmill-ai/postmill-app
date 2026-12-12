@@ -1,7 +1,15 @@
 import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/designer-doc/safe-zones';
 import { pageBackground, pageChildren, pageName } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { fitRichTextToBox, fitTextToBox, measureLineWidth } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
-import { layoutVideoText } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
+import {
+  captionPreset,
+  captionWordStates,
+  WORD_POP_SCALE,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
+import {
+  layoutCaptionWords,
+  layoutVideoText,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
 import { projectTextOrientation, textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   consistencyBoxOutsideCanvas,
@@ -314,6 +322,89 @@ export const analyzeDesignerPreflight = (
     };
   };
 
+  const captionTextLayout = (clip: VideoClip): TextLayout | null => {
+    const words = clip.words;
+    // A caption paints its `words`; without them the renderer draws nothing.
+    // Never fall back to generic long-token wrapping, which can split a word
+    // the caption renderers leave intact.
+    if (!words?.length) return null;
+    const baseWeight = clip.fontWeight || 700;
+    const element = {
+      ...clip,
+      fontWeight: baseWeight,
+      fontFamily: clip.fontFamily || 'Arial',
+    } as unknown as DesignerElement;
+    const measure = measureForElement(element);
+    if (!measure) return null;
+    const fontSize = clip.fontSize || 28;
+    const width = clip.width || 1;
+    const height = clip.height || 1;
+    const measures = new Map<number, ReturnType<typeof measureForElement>>([[baseWeight, measure]]);
+    const measureAt = (weight?: number) => {
+      const resolved = weight || baseWeight;
+      if (!measures.has(resolved)) {
+        measures.set(resolved, measureForElement({ ...element, fontWeight: resolved } as DesignerElement));
+      }
+      return measures.get(resolved);
+    };
+
+    let overflowX = false;
+    let overflowY = false;
+    let contentWidth = 0;
+    let contentHeight = 0;
+    const assess = (styled: { word: string; scale?: number; weight?: number }[]) => {
+      let available = true;
+      const layout = layoutCaptionWords(styled, width, height, fontSize, (text, size, weight) => {
+        const wordMeasure = measureAt(weight);
+        if (!wordMeasure) {
+          available = false;
+          return 0;
+        }
+        return wordMeasure(text, size);
+      });
+      if (!available) return false;
+      overflowX ||= layout.overflowX;
+      overflowY ||= layout.overflowY;
+      contentWidth = Math.max(contentWidth, layout.contentWidth);
+      contentHeight = Math.max(contentHeight, layout.contentHeight);
+      return true;
+    };
+
+    // Captions only change size/weight for the word being spoken, so assess
+    // every distinct frame (plus a frame with no active word). Very long word
+    // lists take the conservative maximum instead of an O(n²) sweep.
+    if (words.length <= 64) {
+      const frames = [-1, ...words.map((word) => word.startMs)];
+      for (const relativeMs of frames) {
+        const states = captionWordStates(words, relativeMs, clip.captionStyle, clip.fill || '#ffffff');
+        if (!assess(words.map((word, index) => ({
+          word: word.word,
+          scale: states[index]?.scale ?? 1,
+          weight: states[index]?.weight || undefined,
+        })))) return null;
+      }
+    } else {
+      const preset = captionPreset(clip.captionStyle?.preset);
+      if (!assess(words.map((word) => ({
+        word: word.word,
+        scale: preset.id === 'word-pop' ? WORD_POP_SCALE : 1,
+        weight: preset.id === 'bold-highlight' ? 900 : undefined,
+      })))) return null;
+    }
+
+    return {
+      box: {
+        x: clip.x || 0,
+        y: clip.y || 0,
+        width: contentWidth,
+        height: contentHeight,
+        pivotX: clip.x,
+        pivotY: clip.y,
+      },
+      overflow: overflowX || overflowY,
+    };
+  };
+
   const missingLinkedElements = findMissingLinkedElements(doc).findings;
 
   doc.outputs.forEach((output, outputIndex) => {
@@ -405,8 +496,10 @@ export const analyzeDesignerPreflight = (
             trackId: track.id, clipId: clip.id,
           });
         }
-        if (!['text', 'caption'].includes(track.type) || !clip.text?.trim()) return;
-        const layout = videoTextLayout(clip);
+        if (!['text', 'caption'].includes(track.type)) return;
+        // Nothing paints: an empty text clip, or a caption with neither text nor words.
+        if (!clip.text?.trim() && !clip.words?.length) return;
+        const layout = track.type === 'caption' ? captionTextLayout(clip) : videoTextLayout(clip);
         const outsideCanvas = layout && consistencyBoxOutsideCanvas(
           clip.rotation ? rotatedBox(layout.box, clip.rotation) : layout.box,
           output

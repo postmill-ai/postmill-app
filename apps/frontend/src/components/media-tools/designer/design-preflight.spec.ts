@@ -369,6 +369,101 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('flags caption words that overflow instead of trusting generic token wrapping', () => {
+    const word = 'supercalifragilistic';
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+          x: 100, y: 100, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('accepts caption words that fit the authored box', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'one two',
+          words: [{ word: 'one', startMs: 0, endMs: 500 }, { word: 'two', startMs: 500, endMs: 1000 }],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('skips an empty caption clip that paints nothing', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '', words: [],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('marks a caption without word timings unassessed instead of generically wrapping it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'a very long caption without word timings',
+          x: 500, y: 400, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(1);
+  });
+
+  it('measures a caption word at the size its active frame paints it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '123456789',
+          words: [{ word: '123456789', startMs: 0, endMs: 1000 }],
+          captionStyle: { preset: 'word-pop' as const },
+          x: 500, y: 400, width: 50, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow' }),
+    ]));
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,
