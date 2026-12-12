@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpException,
@@ -541,9 +542,21 @@ export class UsersController {
   @Delete('/me')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async deleteMe(
+    @GetActorFromRequest() actor: User,
     @GetUserFromRequest() user: User,
     @Res({ passthrough: true }) response: Response
   ) {
+    // During super-admin impersonation `req.user` resolves to the target, so
+    // deleting `user.id` would permanently erase the customer's account and
+    // their solely-owned orgs. Account erasure is an explicit admin action:
+    // the administrator must end impersonation and delete the account as
+    // themselves (or through a dedicated admin flow).
+    if (actor.id !== user.id) {
+      throw new ForbiddenException(
+        'End impersonation before deleting an account.'
+      );
+    }
+
     await this._deletionService.deleteUser(user.id);
 
     // Clear the auth/session cookies — the account no longer exists.
