@@ -13,20 +13,29 @@ export const ThreadFinisher = () => {
   const { register, watch, setValue } = useSettings();
   const dummy = useLaunchStore((p) => p.dummy);
   const t = useT();
+  const username =
+    integration.integration?.display || integration.integration?.name;
+  const isX = integration.integration?.identifier === 'x';
+  const finisherLabel = t('thread_finisher_content', 'Thread finisher content');
 
   register('active_thread_finisher', {
     value: false,
   });
 
+  const defaultFinisher = isX
+    ? t('that_a_wrap', { username })
+    : t(
+        'that_a_wrap_generic',
+        "That's a wrap!\n\nIf you enjoyed this thread:\n\n1. Follow me @{{username}} for more of these\n2. Share this thread with your audience\n",
+        { username }
+      );
+
   register('thread_finisher', {
-    value: t('that_a_wrap', {
-      username:
-        integration.integration?.display || integration.integration?.name,
-    }),
+    value: defaultFinisher,
   });
 
   const slider = watch('active_thread_finisher');
-  const value = watch('thread_finisher');
+  const value = watch('thread_finisher') ?? defaultFinisher;
 
   return (
     <div className="flex flex-col gap-[10px] border-newTableBorder border p-[15px] rounded-lg mb-5">
@@ -40,6 +49,12 @@ export const ThreadFinisher = () => {
           />
         </div>
       </div>
+      <div className="text-[12px] text-newTableText">
+        {t(
+          'thread_finisher_description',
+          'Automatically add a closing post to the end of your thread.'
+        )}
+      </div>
       <div className="w-full mt-[20px]">
         <div
           className={clsx(
@@ -47,9 +62,11 @@ export const ThreadFinisher = () => {
           )}
         >
           <div>
+            <div className="mb-[6px] text-[14px]">{finisherLabel}</div>
             <div className="flex gap-[4px]">
               <div className="flex-1 editor text-textColor">
                 <Editor
+                  ariaLabel={finisherLabel}
                   comments={true}
                   chars={{}}
                   selectedIntegration={[]}

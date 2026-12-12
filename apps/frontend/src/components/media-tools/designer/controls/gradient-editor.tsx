@@ -5,29 +5,18 @@ import { ColorSwatch, SegmentedControl, Slider } from './index';
 import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from '../pointer-capture';
+import { defaultGradient } from '../gradient-draft';
 
 /**
  * The gradient editor.
  *
- * The schema has always allowed `stops: {offset, color}[]` of any length, and
- * **nothing in the product could author more than two**: the Gradient tool
- * hardcoded `[fill, #FFFFFF]`, the canvas background offered start/end/angle,
- * `defaultStyle` seeded two. A three-stop ramp was expressible, storable and
- * renderable, and unreachable.
+ * The schema allows `stops: {offset, color}[]` of any length, and this editor
+ * owns stop creation, removal, color, and offset editing wherever a ramp exists.
  *
  * One editor, mounted everywhere a gradient exists, so a ramp authored on a
  * shape behaves the same as one on the page background or in a Gradient
  * Overlay.
  */
-
-const DEFAULT_GRADIENT: DesignerGradient = {
-  type: 'linear',
-  angle: 0,
-  stops: [
-    { offset: 0, color: '#2B5CD3' },
-    { offset: 1, color: '#FFFFFF' },
-  ],
-};
 
 /** CSS for the preview strip — the same ramp, drawn by the browser. */
 export const gradientCss = (g: DesignerGradient): string => {
@@ -50,21 +39,33 @@ export const gradientCss = (g: DesignerGradient): string => {
 export const GradientEditor: FC<{
   value?: DesignerGradient;
   onChange: (next: DesignerGradient) => void;
-  /** Called once when a drag ends, for a single history entry. */
+  /** Called once when a change ends, for a single history entry. */
   onCommit?: () => void;
   brandColors?: string[];
   brandEnforcement?: boolean;
 }> = ({ value, onChange, onCommit, brandColors, brandEnforcement }) => {
   const t = useT();
-  const gradient = value?.stops?.length ? value : DEFAULT_GRADIENT;
+  const gradient = value?.stops?.length ? value : defaultGradient();
   const stops = gradient.stops;
   const stripRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<number | null>(null);
+  // Set on the first pointer-move of a drag: a plain click (down/up, no move)
+  // changes nothing, so committing it would push an empty history entry —
+  // the same guard Slider keeps with its `changed` ref.
+  const moved = useRef(false);
 
   const patch = useCallback(
     (next: Partial<DesignerGradient>) => onChange({ ...gradient, ...next }),
     [gradient, onChange]
   );
+
+  // Discrete edits (add/remove stop, type switch, stop colour) are not part of
+  // a drag/slider gesture: write silently, then commit one history entry —
+  // otherwise Undo skips them and they fold into the next commit.
+  const commitPatch = (next: Partial<DesignerGradient>) => {
+    patch(next);
+    onCommit?.();
+  };
 
   const setStop = (index: number, next: Partial<(typeof stops)[number]>) =>
     patch({ stops: stops.map((s, i) => (i === index ? { ...s, ...next } : s)) });
@@ -83,13 +84,13 @@ export const GradientEditor: FC<{
       }
     }
     const before = [...sorted].reverse().find((s) => s.offset <= at) || sorted[0];
-    patch({ stops: [...stops, { offset: at, color: before.color }] });
+    commitPatch({ stops: [...stops, { offset: at, color: before.color }] });
   };
 
   const removeStop = (index: number) => {
     // Two is the floor: one stop is a flat fill wearing a gradient's clothes.
     if (stops.length <= 2) return;
-    patch({ stops: stops.filter((_, i) => i !== index) });
+    commitPatch({ stops: stops.filter((_, i) => i !== index) });
   };
 
   const offsetFromEvent = (clientX: number): number => {
@@ -101,17 +102,21 @@ export const GradientEditor: FC<{
   const onPointerDown = (index: number) => (e: React.PointerEvent) => {
     e.preventDefault();
     dragging.current = index;
+    moved.current = false;
     trySetPointerCapture(e.target as HTMLElement, e.pointerId);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (dragging.current === null) return;
+    moved.current = true;
     setStop(dragging.current, { offset: offsetFromEvent(e.clientX) });
   };
 
   const endDrag = () => {
     if (dragging.current === null) return;
     dragging.current = null;
+    if (!moved.current) return;
+    moved.current = false;
     onCommit?.();
   };
 
@@ -146,7 +151,7 @@ export const GradientEditor: FC<{
             { value: 'linear', label: t('designer_linear', 'Linear') },
             { value: 'radial', label: t('designer_radial', 'Radial') },
           ]}
-          onChange={(v) => patch({ type: v as 'linear' | 'radial' })}
+          onChange={(v) => commitPatch({ type: v as 'linear' | 'radial' })}
         />
         <button
           type="button"
@@ -164,7 +169,11 @@ export const GradientEditor: FC<{
               <ColorSwatch
                 label={t('designer_gradient_stop', 'Gradient stop {{n}}', { n: i + 1 })}
                 value={stop.color}
-                onChange={(hex) => setStop(i, { color: hex })}
+                onChange={(hex) =>
+                  commitPatch({
+                    stops: stops.map((s, j) => (j === i ? { ...s, color: hex } : s)),
+                  })
+                }
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />
@@ -185,7 +194,7 @@ export const GradientEditor: FC<{
               aria-label={t('designer_remove_stop', 'Remove stop')}
               disabled={stops.length <= 2}
               onClick={() => removeStop(i)}
-              className="text-textColor/50 hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
+              className="text-newTableText hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
             >
               ×
             </button>

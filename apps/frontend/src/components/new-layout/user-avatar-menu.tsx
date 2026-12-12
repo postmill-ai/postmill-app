@@ -14,6 +14,7 @@ import { StreakComponent } from '@postmill-ai/frontend/components/layout/streak.
 import { OrganizationSelector } from '@postmill-ai/frontend/components/layout/organization.selector';
 import { ChromeExtensionComponent } from '@postmill-ai/frontend/components/layout/chrome.extension.component';
 import { AttachToFeedbackIcon } from '@postmill-ai/frontend/components/new-layout/sentry.feedback.component';
+import { useGuidedTour } from '@postmill-ai/frontend/components/guided-tour/provider';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -26,6 +27,7 @@ export const UserAvatarMenu = () => {
   const permissions = usePermissions();
   const fetch = useFetch();
   const { isSecured } = useVariables();
+  const { canReplay, replayTour } = useGuidedTour();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -80,6 +82,7 @@ export const UserAvatarMenu = () => {
       <button
         type="button"
         onClick={() => setOpen(!open)}
+        data-tour="account-menu"
         aria-expanded={open}
         aria-haspopup={true}
         aria-label={t('account_menu', 'Account menu')}
@@ -145,6 +148,27 @@ export const UserAvatarMenu = () => {
             </a>
           )}
           <LanguageMenuRow onOpen={() => setOpen(false)} />
+          <div role="presentation" className="mt-[4px] border-t border-newTableBorder pt-[4px]">
+            <div className="px-[14px] py-[6px] text-[11px] font-[600] text-newTableText">
+              {t('help', 'Help')}
+            </div>
+            {canReplay && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  requestAnimationFrame(() => {
+                    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+                    replayTour();
+                  });
+                }}
+                className="block w-full px-[14px] py-[8px] text-start text-[13px] text-textColor hover:bg-boxHover"
+              >
+                {t('replay_this_pages_tour', "Replay this page's tour")}
+              </button>
+            )}
+          </div>
           <a
             href="https://docs.postmill.ai"
             target="_blank"

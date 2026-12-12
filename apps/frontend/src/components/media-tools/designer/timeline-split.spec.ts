@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { VideoOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipTransitions } from './timeline-split';
 
 const output = (locked = false): VideoOutput => ({
   id: 'out',
@@ -31,5 +31,46 @@ describe('canSplitClipAt', () => {
     expect(canSplitClipAt(output(), 'track', 'missing', 500)).toBe(false);
     expect(canSplitClipAt(output(true), 'track', 'clip', 500)).toBe(false);
     expect(canSplitClipAt(undefined, 'track', 'clip', 500)).toBe(false);
+  });
+});
+
+describe('splitClipTransitions', () => {
+  const clip = {
+    startMs: 1000,
+    endMs: 3000,
+    transitionIn: { type: 'fade' as const, durationMs: 400 },
+    transitionOut: { type: 'wipe' as const, durationMs: 300, direction: 'left' as const },
+  };
+
+  it('keeps the incoming edge on the first half and the outgoing edge on the second', () => {
+    expect(splitClipTransitions(clip, 2000)).toEqual({
+      first: { transitionIn: clip.transitionIn },
+      second: { transitionOut: clip.transitionOut },
+    });
+  });
+
+  it('leaves both internal edges absent when the clip has a single external transition', () => {
+    expect(splitClipTransitions({ startMs: 0, endMs: 1000, transitionOut: clip.transitionOut }, 500))
+      .toEqual({ first: {}, second: { transitionOut: clip.transitionOut } });
+    expect(splitClipTransitions({ startMs: 0, endMs: 1000, transitionIn: clip.transitionIn }, 500))
+      .toEqual({ first: { transitionIn: clip.transitionIn }, second: {} });
+    expect(splitClipTransitions({ startMs: 0, endMs: 1000 }, 500)).toEqual({ first: {}, second: {} });
+  });
+
+  it('clamps a preserved transition to the half that keeps it', () => {
+    expect(splitClipTransitions(clip, 1300)).toEqual({
+      first: { transitionIn: { type: 'fade', durationMs: 300 } },
+      second: { transitionOut: clip.transitionOut },
+    });
+    expect(splitClipTransitions(clip, 2900)).toEqual({
+      first: { transitionIn: clip.transitionIn },
+      second: { transitionOut: { type: 'wipe', durationMs: 100, direction: 'left' } },
+    });
+  });
+
+  it('keeps a zero-duration cut on its external edge', () => {
+    const cut = { type: 'cut' as const, durationMs: 0 };
+    expect(splitClipTransitions({ startMs: 0, endMs: 1000, transitionIn: cut }, 500))
+      .toEqual({ first: { transitionIn: cut }, second: {} });
   });
 });

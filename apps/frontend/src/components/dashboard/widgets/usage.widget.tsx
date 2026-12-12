@@ -16,22 +16,31 @@ import {
 // tab in /analytics, which this card's "View all" opens.
 export const UsageWidget: FC = () => {
   const t = useT();
-  const { data: usage, isLoading: usageLoading } = useUsage();
+  const { data: usage, error: usageError, isLoading: usageLoading } = useUsage();
   const { data: aiUsage, error: aiError, isLoading: aiLoading } = useAiUsage();
 
   if (usageLoading) return <TabSkeleton variant="list" />;
 
   const hasPlan = hasPlanUsage(usage);
+  if (!hasPlan && aiLoading && !aiUsage) return <TabSkeleton variant="list" />;
+
   const hasAi = !aiError && aiUsage;
 
   if (!hasPlan && !hasAi) {
     return (
       <EmptyState
         title={t('usage_data_unavailable_title', 'Usage data unavailable')}
-        description={t(
-          'usage_data_unavailable_description',
-          'Plan usage and AI budget will appear here.'
-        )}
+        description={
+          usageError || aiError
+            ? t(
+                'usage_tab_forbidden_description',
+                'Plan usage and AI spend need billing access. Ask an admin for it.'
+              )
+            : t(
+                'usage_data_unavailable_description',
+                'Plan usage and AI budget will appear here.'
+              )
+        }
       />
     );
   }
@@ -55,9 +64,14 @@ export const UsageWidget: FC = () => {
           <AiSpendTotals usage={aiUsage} />
           {!!aiUsage.byProvider?.length && (
             <div className="flex flex-col gap-[8px] mt-[4px]">
-              <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
-                {t('spend_by_provider', 'Spend by Provider')}
-              </h5>
+              <div>
+                <h5 className="text-[11px] font-medium text-newTableText uppercase tracking-wide">
+                  {t('spend_by_provider', 'Spend by Provider')}
+                </h5>
+                <div className="text-[11px] text-newTableText">
+                  {t('month_to_date_and_today', 'Month to date and today (UTC)')}
+                </div>
+              </div>
               <AiSpendByProvider usage={aiUsage} />
             </div>
           )}
