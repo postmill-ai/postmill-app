@@ -228,7 +228,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Sensitive routes carry tighter per-minute `@Throttle()` overrides (login 10/min,
   register 5/min, AI 10-30/min, billing native verify 10/min — comment :62-68). Endpoints the
   frontend **polls** at a few seconds (job status, notifications) must raise the hourly cap
-  instead — a 5s poll is 720/h and blows the 600/h default on its own.
+  instead — a 5s poll is 720/h and blows the 600/h default on its own. Organization export
+  status (`GET /org-portability/jobs`) polls every 2s while a job is active (1,800/h) and
+  carries a 3,600/h per-(handler, org) override; its hook also pauses polling on failure and
+  surfaces a retry instead of revalidating a throttled bucket.
 - CopilotKit `/copilot/chat` is policy-, guardrail- and budget-gated:
   `@CheckPolicies([AuthorizationActions.Create, Sections.MCP])`, `AiGuardMiddleware`
   (reads user messages out of the `{ method, params, body }` single-route envelope), and the

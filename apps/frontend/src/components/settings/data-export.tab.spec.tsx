@@ -73,6 +73,29 @@ describe('DataExportTab', () => {
     );
   });
 
+  it('shows a jobs error without automatic retries and recovers on demand', async () => {
+    let attempts = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/org-portability/jobs') {
+        attempts += 1;
+        return attempts === 1
+          ? response({ message: 'Too many requests' }, false)
+          : response([completedJob]);
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    renderTab();
+    expect(await screen.findByText('Failed to load data')).toBeTruthy();
+    expect(screen.getByText('Could not load organization exports.')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(attempts).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Create download link' })).toBeTruthy();
+    expect(attempts).toBe(2);
+  });
+
   it('hides the export workflow from non-owners without fetching jobs', async () => {
     role = 'admin';
     renderTab();
