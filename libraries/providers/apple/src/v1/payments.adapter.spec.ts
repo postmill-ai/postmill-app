@@ -137,6 +137,83 @@ describe('verifyPurchase', () => {
     expect(lib.getAllSubscriptionStatuses).toHaveBeenCalledWith('otx_1');
   });
 
+  it('builds state from the status API current transaction, not a replayed older receipt', async () => {
+    const oldReceipt = tx({
+      productId: 'postmill.agency.monthly',
+      expiresDate: Date.parse('2025-02-01T00:00:00Z'),
+      offerType: 1,
+      offerDiscountType: 'FREE_TRIAL',
+    });
+    const currentTransaction = tx({
+      productId: 'postmill.starter.monthly',
+      expiresDate: Date.parse('2031-03-01T00:00:00Z'),
+    });
+    lib.decodeTransaction.mockImplementation(async (jws: string) => {
+      if (jws === 'old-jws') return oldReceipt;
+      if (jws === 'current-jws') return currentTransaction;
+      throw new Error(`unexpected jws ${jws}`);
+    });
+    lib.decodeRenewal.mockResolvedValue({ autoRenewStatus: 1, autoRenewProductId: 'postmill.starter.monthly' });
+    lib.getAllSubscriptionStatuses.mockResolvedValue({
+      data: [{
+        lastTransactions: [{
+          originalTransactionId: 'otx_1',
+          status: 1,
+          signedTransactionInfo: 'current-jws',
+          signedRenewalInfo: 'ri-jws',
+        }],
+      }],
+    });
+
+    const events = await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'old-jws' } });
+
+    expect(events).toEqual([
+      {
+        type: 'subscription.activated',
+        customerRef: 'otx_1',
+        orgIdHint: ORG,
+        state: {
+          tier: 'STARTER',
+          period: 'MONTHLY',
+          status: 'active',
+          identifier: 'otx_1',
+          providerSubscriptionRef: 'otx_1',
+          isTrialing: false,
+          cancelAt: null,
+          pendingTier: null,
+          expiresAt: new Date('2031-03-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2031-03-01T00:00:00Z'),
+        },
+      },
+    ]);
+  });
+
+  it('fails closed when the status API omits the current signed transaction', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue({
+      data: [{ lastTransactions: [{ originalTransactionId: 'otx_1', status: 1, signedRenewalInfo: 'ri-jws' }] }],
+    });
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /no current signed transaction/,
+    );
+  });
+
+  it('rejects a status transaction for another subscription or app', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(1, { signedTransactionInfo: 'other-jws' }));
+    lib.decodeTransaction.mockImplementation(async (jws: string) =>
+      jws === 'other-jws' ? tx({ originalTransactionId: 'otx_other' }) : tx(),
+    );
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /another subscription or app/,
+    );
+    lib.decodeTransaction.mockImplementation(async (jws: string) =>
+      jws === 'other-jws' ? tx({ bundleId: 'other.app' }) : tx(),
+    );
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /another subscription or app/,
+    );
+  });
+
   it('rejects a token for another org, another bundle, a missing jws, or a failed signature', async () => {
     await expect(adapter.verifyPurchase({ orgId: 'someone-else', payload: { jws: 'x' } })).rejects.toBeInstanceOf(PaymentsWebhookVerificationError);
     lib.decodeTransaction.mockImplementation(async () => tx({ bundleId: 'other.app' }));
