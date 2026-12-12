@@ -469,28 +469,48 @@ export class OrgShortLinkSettingsService {
     credentials?: Record<string, string>,
     customDomain?: string,
   ) {
-    if (credentials) {
+    // An untouched edit form posts `{}` (or blank fields), and a partly edited
+    // form posts only the typed fields because the form never receives stored
+    // secrets. Blank values mean "keep the stored value" — the same rule as the
+    // save path — and the stored domain/OAuth extraConfig stay in play unless
+    // the user supplied a replacement.
+    const edits = this._nonBlankCredentials(credentials);
+    const config = await this._repository.getByIdentifier(orgId, identifier);
+
+    if (!config) {
+      // First-time setup: nothing is stored, so validate exactly what was typed.
+      if (Object.keys(edits).length === 0) {
+        throw new BadRequestException(
+          `Short-link provider "${identifier}" not configured for this organization`,
+        );
+      }
       const adapter = this.requireAdapter(identifier);
       return adapter.validateCredentials({
         orgId,
-        credentials,
+        credentials: edits,
         customDomain,
       });
-    }
-
-    const config = await this._repository.getByIdentifier(orgId, identifier);
-    if (!config) {
-      throw new BadRequestException(`Short-link provider "${identifier}" not configured for this organization`);
     }
 
     const adapter = this.requireAdapter(identifier);
     const decrypted = this._decryptCredentials(config.credentials);
     return adapter.validateCredentials({
       orgId,
-      credentials: decrypted,
-      customDomain: config.customDomain || undefined,
+      credentials: { ...decrypted, ...edits },
+      customDomain: customDomain || config.customDomain || undefined,
       extraConfig: this._parseExtraConfig(config.extraConfig),
     });
+  }
+
+  private _nonBlankCredentials(
+    credentials?: Record<string, string>,
+  ): Record<string, string> {
+    if (!credentials) return {};
+    return Object.fromEntries(
+      Object.entries(credentials).filter(
+        ([, value]) => typeof value === 'string' && value.trim().length > 0,
+      ),
+    );
   }
 
   private _decryptCredentials(encrypted: string | null): Record<string, string> {
