@@ -128,6 +128,9 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
   for (const [key, val] of Object.entries(headers)) {
     if (isSensitiveField(key)) {
       scrubbed[key] = REDACTED;
+    } else if (key.toLowerCase() === 'referer' && typeof val === 'string') {
+      // A callback page sends its own `?code=…&state=…` URL as the Referer.
+      scrubbed[key] = scrubUrl(val);
     } else {
       scrubbed[key] = val;
     }
@@ -321,6 +324,11 @@ export function scrubBreadcrumb(breadcrumb: any): any {
       if (typeof scrubbed.data[key] === 'string') {
         scrubbed.data[key] = scrubUrl(scrubbed.data[key]);
       }
+    }
+    // Sentry's http/fetch integrations strip the query from `url` and store it
+    // separately in `http.query`.
+    if (typeof scrubbed.data['http.query'] === 'string') {
+      scrubbed.data['http.query'] = scrubQueryString(scrubbed.data['http.query']);
     }
   }
   if (typeof scrubbed.message === 'string') {

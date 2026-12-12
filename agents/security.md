@@ -302,9 +302,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `SENSITIVE_FIELDS` set redacts header, cookie, body, extra and breadcrumb-data keys,
   matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
   header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,
-  `proxy-authorization`, `set-cookie` and `client_secret`; `SENSITIVE_QUERY_PARAMS`
-  (`code`, `state`, `signature` plus the credential names) redacts secrets in
-  `request.url`, `query_string` (string, object and tuple forms) and breadcrumb URLs;
+  `proxy-authorization`, `set-cookie` and `client_secret`; the `referer` header URL is
+  query-scrubbed too; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
+  credential names) redacts secrets in `request.url`, `query_string` (string, object and
+  tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
   OAuth request bodies are narrower: `code`/`state` are scrubbed only when the
   event route is an OAuth handshake (`/integrations/social*`,
   `/integrations/(public/)provider/*/connect`, `/auth/oauth*`, `/oauth/*` and the
