@@ -6,6 +6,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
+import { DeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/users/deletion.service';
 import { RolesRepository } from './roles.repository';
 
 // Regression coverage for KAN-1032. Every owner-destructive path must serialize
@@ -30,6 +31,9 @@ describe('owner invariant under concurrent membership mutations (integration)', 
     new PrismaRepository<'userOrganization'>(prismaService),
     new PrismaTransaction(prismaService)
   );
+  const deletionService = new DeletionService(prismaService, {
+    create: async () => ({}),
+  } as any);
 
   let ownerRoleId: string;
   let adminRoleId: string;
@@ -190,6 +194,23 @@ describe('owner invariant under concurrent membership mutations (integration)', 
     ]);
 
     expectOneMutationRejected(results);
+    expect(await enabledOwners(organization.id)).toBe(1);
+  });
+
+  it('keeps one enabled owner when account self-deletion races a demotion of the other owner', async () => {
+    const { organization, users } = await seedTwoOwners('self-delete');
+
+    const results = await Promise.allSettled([
+      deletionService.deleteUser(users[0].id),
+      rolesRepository.assignRoleToMember(organization.id, users[1].id, adminRoleId),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    expect([403, 409]).toContain(rejected?.reason?.status);
+    expect(rejected?.reason?.message).toMatch(/last owner/i);
     expect(await enabledOwners(organization.id)).toBe(1);
   });
 });
