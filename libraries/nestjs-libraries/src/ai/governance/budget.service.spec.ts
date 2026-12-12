@@ -816,6 +816,84 @@ describe('BudgetService', () => {
   });
 
   describe('budget alerts (threshold firing + dedupe)', () => {
+    it('does not re-fire a monthly alert when the 60s accumulator refreshes', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date(2026, 11, 12, 9, 0, 0));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(80);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Past SPEND_ACCUMULATOR_TTL: the accumulator is rebuilt from the
+        // ledger, but the alert for this window already fired.
+        vi.setSystemTime(new Date(2026, 11, 12, 9, 1, 1));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('fires the alert again in a new window after pruning stale keys', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date(2026, 11, 12, 9, 0, 0));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(80);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(new Date(2026, 11, 13, 9, 0, 0));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('fires a global-monthly budget alert once when crossing the 80% threshold', async () => {
       mockGetSettings.mockResolvedValue({
         budgetSettings: { monthlyCap: 100 },

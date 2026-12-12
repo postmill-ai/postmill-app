@@ -136,7 +136,15 @@ export class BudgetService {
       return;
     }
 
-    this._thresholdFired.clear();
+    // Keep dedupe keys for the current window and only drop keys from earlier
+    // windows. Clearing the whole set let a threshold alert re-fire on every
+    // 60s accumulator refresh, sending duplicate email and in-app notifications.
+    const accumKey = this._getAccumKey();
+    for (const key of this._thresholdFired) {
+      if (!key.endsWith(`:${accumKey}`)) {
+        this._thresholdFired.delete(key);
+      }
+    }
 
     const { startOfMonth, startOfDay } = this._getUtcWindows();
 
@@ -146,7 +154,7 @@ export class BudgetService {
     ]);
 
     this._spendAccum = {
-      key: this._getAccumKey(),
+      key: accumKey,
       ...this._computeMaps(totals, providerTotals),
       ts: Date.now(),
     };
