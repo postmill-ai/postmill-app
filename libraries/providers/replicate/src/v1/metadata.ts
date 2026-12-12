@@ -2036,47 +2036,6 @@ export const metadata: ProviderMetadata = {
     ],
     "image-inpaint": [
       {
-        "id": "bria/eraser",
-        "label": "Bria Eraser",
-        "fields": [
-          {
-            "name": "mask_type",
-            "label": "Mask type",
-            "help": "Use automatic for algorithm-generated masks and manual for user-drawn masks.",
-            "type": "select",
-            "options": [
-              {
-                "value": "manual",
-                "label": "manual"
-              },
-              {
-                "value": "automatic",
-                "label": "automatic"
-              }
-            ],
-            "default": "manual"
-          },
-          {
-            "name": "preserve_alpha",
-            "label": "Preserve alpha",
-            "type": "toggle",
-            "default": true
-          },
-          {
-            "name": "sync",
-            "label": "Synchronous response",
-            "type": "toggle",
-            "default": true
-          },
-          {
-            "name": "content_moderation",
-            "label": "Content moderation",
-            "type": "toggle",
-            "default": false
-          }
-        ]
-      },
-      {
         "id": "black-forest-labs/flux-fill-pro",
         "label": "flux-fill-pro",
         "fields": [
@@ -2414,6 +2373,47 @@ export const metadata: ProviderMetadata = {
             "name": "disable_safety_checker",
             "label": "Disable Safety Checker",
             "help": "Disable safety checker for generated images. This feature is only available through the API. See [https://replicate.com/docs/how-does-replicate-work#safety](https://replicate.com/docs/how-does-replicate-work#safety)",
+            "type": "toggle",
+            "default": false
+          }
+        ]
+      },
+      {
+        "id": "bria/eraser",
+        "label": "Bria Eraser",
+        "fields": [
+          {
+            "name": "mask_type",
+            "label": "Mask type",
+            "help": "Use automatic for algorithm-generated masks and manual for user-drawn masks.",
+            "type": "select",
+            "options": [
+              {
+                "value": "manual",
+                "label": "manual"
+              },
+              {
+                "value": "automatic",
+                "label": "automatic"
+              }
+            ],
+            "default": "manual"
+          },
+          {
+            "name": "preserve_alpha",
+            "label": "Preserve alpha",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "name": "sync",
+            "label": "Synchronous response",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "name": "content_moderation",
+            "label": "Content moderation",
             "type": "toggle",
             "default": false
           }

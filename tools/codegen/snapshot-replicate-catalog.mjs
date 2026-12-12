@@ -146,12 +146,15 @@ async function fetchModel(owner, name) {
   return res.json();
 }
 
-// Kernel media categories served by Replicate that have no Replicate-studio tab,
-// so they are absent from MODEL_ALLOWLIST. Without this list a re-run silently
-// drops them from metadata.ts and the defaults resolver stops offering Replicate
-// for them (#221 dropped `image-outpaint` this way, breaking Expand Image).
+// Models that must stay in metadata.ts but are intentionally absent from the
+// Replicate Studio picker. Without this list a re-run silently drops them from
+// metadata.ts and the defaults resolver stops offering Replicate for them
+// (#221 dropped `image-outpaint` this way, breaking Expand Image). Magic Grab
+// pins `bria/eraser` directly in the adapter instead of listing it in the
+// inpaint picker, so it belongs here rather than in MODEL_ALLOWLIST.
 const METADATA_ONLY_MODELS = {
   'image-outpaint': ['black-forest-labs/flux-fill-pro'],
+  'image-inpaint': ['bria/eraser'],
 };
 
 async function main() {
