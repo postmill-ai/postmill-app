@@ -520,6 +520,14 @@ export class PaymentsService {
     // Snapshot the plan/vendor before the grant rewrites both: the audit trail
     // explicitly needs the previous vendor and tier, not just the new plan.
     const previous = await this._subscriptionService.getSubscription(organizationId);
+    if (previous?.isLifetime) {
+      // A lifetime row cannot be modified (`modifySubscription` returns false), so
+      // the grant would only rebind the org to `manual` while the audit row claimed
+      // a tier the org never received. Refuse before any vendor read or write.
+      throw new BadRequestException(
+        'The organization has a lifetime plan, which an operator grant cannot replace.'
+      );
+    }
     const cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
     const result = await this._subscriptionService.addSubscription(
       organizationId,

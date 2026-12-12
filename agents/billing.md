@@ -181,7 +181,9 @@ super-admin branch to the billing path.
   also writes one non-fatal `billing.subscription.granted` audit row with the operator id, the new
   tier, the previous tier/vendor, and the vendor subscription that was cancelled (if any); a
   refused grant writes none. The audit row is the durable record of who granted a plan now that
-  `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref.
+  `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref. A grant to an org with a
+  lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
+  modified, so the grant would rebind the org without changing its plan.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with

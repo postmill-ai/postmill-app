@@ -1068,6 +1068,24 @@ describe('operator plan grants', () => {
     );
   });
 
+  it('refuses a grant to a lifetime org without a vendor call, a rebind or an audit row', async () => {
+    const { service, capability, subscriptionService, audit } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'AGENCY',
+      provider: 'manual',
+      isLifetime: true,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/lifetime plan/);
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
   it.each(['active', 'trialing', 'past_due', 'incomplete'])(
     'cancels a %s vendor subscription before rebinding the org to the manual plan',
     async (status) => {
