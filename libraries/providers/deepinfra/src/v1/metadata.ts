@@ -10,7 +10,6 @@ export const metadata: ProviderMetadata = {
   ],
   "mediaCategories": [
     "image-slide",
-    "image-to-image",
     "image-to-video",
     "text-to-image",
     "text-to-music",
@@ -21,9 +20,6 @@ export const metadata: ProviderMetadata = {
   "modelHints": {
     "text-to-image": [
       "FLUX-1-schnell",
-      "FLUX"
-    ],
-    "image-to-image": [
       "FLUX"
     ],
     "text-to-video": [
