@@ -69,6 +69,25 @@ export const nextBestTimeDate = (
   slot: BestTimeSlotValue,
   now: dayjs.Dayjs = newDayjs(),
 ) => {
+  const timezoneName = (now as any).$x?.$calendarZone as string | undefined;
+  if (timezoneName) {
+    const daysUntilSlot = (slot.day - now.day() + 7) % 7;
+    const targetDate = dayjs.utc(
+      Date.UTC(now.year(), now.month(), now.date() + daysUntilSlot),
+    );
+    const atBestTime = (date: dayjs.Dayjs) =>
+      newDayjs(
+        date.hour(slot.hour).format('YYYY-MM-DDTHH:mm:ss'),
+        timezoneName,
+      );
+
+    let zonedCandidate = atBestTime(targetDate);
+    if (!zonedCandidate.isAfter(now)) {
+      zonedCandidate = atBestTime(targetDate.add(7, 'day'));
+    }
+    return zonedCandidate;
+  }
+
   let candidate = now
     .day(slot.day)
     .hour(slot.hour)
