@@ -204,13 +204,19 @@ export class FileService {
   async backfillDesignMetadata(org: string) {
     const stats = { scanned: 0, updated: 0, skipped: 0, failed: 0 };
     const batchSize = 25;
-    const maxFiles = 100;
+    // Bound the expensive work per run, not the rows we look at. Files that can
+    // never be backfilled (missing bytes, over the import cap, or unchanged)
+    // stay in the filter, so counting them would let the first 100 disable the
+    // sweep for every later file. Page past them and stop after `maxUpdates`
+    // successful backfills instead; updated rows leave the filter, so repeated
+    // runs make progress until the set is exhausted.
+    const maxUpdates = 100;
     let cursor: string | undefined;
 
-    while (stats.scanned < maxFiles) {
+    while (stats.updated < maxUpdates) {
       const rows = await this._fileRepository.findDesignFilesForMetadataBackfill(
         org,
-        Math.min(batchSize, maxFiles - stats.scanned),
+        batchSize,
         cursor
       );
       if (!rows.length) break;
@@ -241,8 +247,12 @@ export class FileService {
             ...existing,
             ...metadata,
           });
-          if (result.count === 1) stats.updated++;
-          else stats.skipped++;
+          if (result.count === 1) {
+            stats.updated++;
+            if (stats.updated >= maxUpdates) break;
+          } else {
+            stats.skipped++;
+          }
         } catch (err) {
           stats.failed++;
           this._logger.warn(
