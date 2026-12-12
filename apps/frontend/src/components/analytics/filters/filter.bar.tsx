@@ -18,6 +18,10 @@ import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { ChannelFilterSelect } from '@postmill-ai/frontend/components/launches/channel-filter-select';
 import { CampaignFilterSelect } from '@postmill-ai/frontend/components/launches/campaign-filter-select';
+import {
+  formatAnalyticsRange,
+  formatPreviousAnalyticsRange,
+} from '../date-range';
 
 type WindowMode = 'day' | 'week' | 'month' | 'custom';
 const FMT = 'YYYY-MM-DD';
@@ -157,14 +161,11 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ ...rangeFor(mode, newDayjs()), compare });
   }, [win, compare, onRangeChange]);
 
-  const displayText = useMemo(() => {
-    const f = newDayjs(from);
-    const tt = newDayjs(to);
-    if (win === 'day') return f.format('MMM D, YYYY');
-    if (win === 'month') return f.format('MMMM YYYY');
-    if (win === 'week') return `${f.format('MMM D')} – ${tt.format('MMM D')}`;
-    return `${f.format('MMM D')} – ${tt.format('MMM D, YYYY')}`;
-  }, [from, to, win]);
+  const displayText = useMemo(() => formatAnalyticsRange(from, to), [from, to]);
+  const previousDisplayText = useMemo(
+    () => formatPreviousAnalyticsRange(from, to),
+    [from, to]
+  );
 
   // --- Applied filters (chips) ----------------------------------------------
   const resetDate = useCallback(() => {
@@ -174,15 +175,8 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ from: d.from, to: d.to, compare });
   }, [compare, onRangeChange]);
 
-  const dateApplied = useMemo(() => {
-    const d = defaultRange();
-    return !(from === d.from && to === d.to);
-  }, [from, to]);
-
   const chips = useMemo<Chip[]>(() => {
     const list: Chip[] = [];
-    if (dateApplied)
-      list.push({ key: 'date', label: displayText, onClear: resetDate });
     if (selectedChannels.length) {
       const label =
         selectedChannels.length === 1
@@ -213,9 +207,6 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     }
     return list;
   }, [
-    dateApplied,
-    displayText,
-    resetDate,
     selectedChannels,
     selectedCampaigns,
     integrations,
@@ -225,7 +216,11 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     t,
   ]);
 
-  const appliedCount = chips.length;
+  const dateApplied = useMemo(() => {
+    const d = defaultRange();
+    return from !== d.from || to !== d.to;
+  }, [from, to]);
+  const appliedCount = chips.length + (dateApplied ? 1 : 0);
 
   const clearAll = useCallback(() => {
     resetDate();
@@ -481,9 +476,19 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   );
 
   return (
-    <div className="flex items-center gap-[10px]">
+    <div className="flex items-center gap-[10px] flex-wrap">
       {/* Applied-filter chip track — fills the left, buttons pinned right. */}
-      <div className="flex-1 min-w-0 flex flex-wrap gap-[8px] items-center">
+      <div className="flex-1 min-w-0 mobile:basis-full flex flex-wrap gap-[8px] items-center">
+        <div className="flex items-center h-[30px] px-[12px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-full">
+          <span className="truncate">{displayText}</span>
+        </div>
+        {compare && (
+          <div className="flex items-center h-[30px] px-[12px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] text-newTableText max-w-full">
+            <span className="truncate">
+              {t('analytics_vs_range', 'vs {{range}}', { range: previousDisplayText })}
+            </span>
+          </div>
+        )}
         {chips.map((chip) => (
           <div
             key={chip.key}
