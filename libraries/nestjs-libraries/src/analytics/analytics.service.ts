@@ -11,6 +11,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricDetailResponse,
   AnalyticsOverviewResponse,
@@ -43,6 +44,7 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // Retention defaults: keep raw daily channel snapshots for ~18 months, then
 // roll them up to one weekly row per (integration, metric). Per-post daily
@@ -53,13 +55,11 @@ const DEFAULT_DAILY_RETENTION_DAYS = 548; // ~18 months
 const DEFAULT_POST_RETENTION_DAYS = 90;
 // R1.8: the post rollup only re-reads/deletes/re-creates rows within this
 // window below the post-retention cutoff each sweep (instead of the org's entire
-// pre-cutoff history). Chronological aging guarantees every week receiving newly
-// aged dailies has its weekly row (dated startOf('isoWeek')) inside the window,
-// so bounded delete+recreate stays correct and — with R1.7 latest-wins —
-// idempotent. The boundary week's week start can precede the floor; the
-// repository clears that week's stale below-floor rows for the replaced keys so
-// the weekly row is never dropped by skipDuplicates (KAN-1137). Rows that miss
-// the window after a >30-day sweep outage stay daily.
+// pre-cutoff history). The floor is rounded down to the start of its ISO week so
+// no weekly row can precede it: every weekly row is dated inside
+// [floor, cutoff), which the bounded range delete clears, so delete+recreate
+// stays correct and — with R1.7 latest-wins — idempotent. Rows that miss the
+// window after a >30-day sweep outage stay daily.
 const POST_ROLLUP_LOOKBACK_DAYS = 30;
 
 // Float env reader (for ANALYTICS_ANOMALY_Z) — invalid/≤0 falls back.
@@ -750,9 +750,10 @@ export class AnalyticsService {
     //    cases. Bounded below by `postFloor` (R1.8) so the sweep only compacts a
     //    fixed recent window, not the org's whole pre-cutoff history. Same atomic
     //    delete+createMany-in-$transaction machinery as the channel rollup below.
-    const postFloor = dayjs(postCutoff)
+    const postFloor = dayjs
+      .utc(postCutoff)
       .subtract(POST_ROLLUP_LOOKBACK_DAYS, 'day')
-      .startOf('day')
+      .startOf('isoWeek')
       .toDate();
 
     // No silent truncation: report rows aging past the bounded window (they stay
