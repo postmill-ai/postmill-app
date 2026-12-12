@@ -814,11 +814,14 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         await agent.like(commentId, commentCid);
         return { liked: true };
       } else {
-        // Page through likes — the caller's like may not be on the first page.
-        // Most likes are recent; cap at 5 pages to bound API cost.
+        // Page through the complete like listing — the caller's like may be on
+        // any page, and a page bound would report an unlike that never happened.
+        // Only report success after the like is deleted or fail when the listing
+        // cannot prove it is gone (KAN-1226).
         const myDid = agent.session?.did;
         let likesCursor: string | undefined;
-        for (let page = 0; page < 5; page++) {
+        const seenCursors = new Set<string>();
+        for (;;) {
           const likes = await agent.app.bsky.feed.getLikes({
             uri: commentId,
             cursor: likesCursor,
@@ -833,15 +836,24 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
           if (myLike) {
             // @ts-ignore
             await agent.deleteLike(myLike.uri);
-            break;
+            return { liked: false };
           }
 
           // @ts-ignore
-          likesCursor = likes.data.cursor;
-          if (!likesCursor) break;
+          const nextCursor = likes.data.cursor as string | undefined;
+          if (!nextCursor) break;
+          if (nextCursor === likesCursor || seenCursors.has(nextCursor)) {
+            throw new Error(
+              'Bluesky unlike failed: the like listing returned a repeated cursor'
+            );
+          }
+          seenCursors.add(nextCursor);
+          likesCursor = nextCursor;
         }
 
-        return { liked: false };
+        throw new Error(
+          'Bluesky unlike failed: the account like was not found in the complete like listing'
+        );
       }
     } catch (err) {
       this.logger.error(

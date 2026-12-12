@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
+  getLikesMock: vi.fn(),
+  deleteLikeMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -75,10 +77,14 @@ vi.mock('@atproto/api', () => ({
     async uploadBlob() {
       return { data: { blob: { $link: 'blob-ref' } } };
     }
+    async deleteLike(uri: string) {
+      return h.deleteLikeMock(uri);
+    }
     app = {
       bsky: {
         feed: {
           getAuthorFeed: h.getAuthorFeedMock,
+          getLikes: h.getLikesMock,
         },
       },
     };
@@ -144,6 +150,8 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
+  h.getLikesMock.mockReset();
+  h.deleteLikeMock.mockReset();
 
   installPorts();
 });
@@ -712,6 +720,92 @@ describe('BlueskyProvider.listPublishedPosts', () => {
         thumbnail: 'https://video.example.com/poster.jpg',
       }],
     }]);
+  });
+});
+
+describe('BlueskyProvider.likeComment unlike pagination (KAN-1226)', () => {
+  const integration = { customInstanceDetails: 'encrypted' } as any;
+
+  it('pages past the fifth page and deletes the account like when it is found later', async () => {
+    for (let page = 1; page <= 5; page++) {
+      h.getLikesMock.mockResolvedValueOnce({
+        data: {
+          likes: [{ actor: { did: 'did:plc:someone-else' }, uri: `at://like/other-${page}` }],
+          cursor: `cursor-${page}`,
+        },
+      });
+    }
+    h.getLikesMock.mockResolvedValueOnce({
+      data: {
+        likes: [{ actor: { did: 'did:plc:abc' }, uri: 'at://like/mine' }],
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
+    expect(h.getLikesMock).toHaveBeenCalledTimes(6);
+    expect(h.getLikesMock.mock.calls.map(([args]) => args.cursor)).toEqual([
+      undefined,
+      'cursor-1',
+      'cursor-2',
+      'cursor-3',
+      'cursor-4',
+      'cursor-5',
+    ]);
+    expect(h.deleteLikeMock).toHaveBeenCalledWith('at://like/mine');
+  });
+
+  it('fails instead of reporting a successful unlike when the like is absent from the complete listing', async () => {
+    h.getLikesMock.mockResolvedValueOnce({
+      data: {
+        likes: [{ actor: { did: 'did:plc:someone-else' }, uri: 'at://like/other' }],
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    await expect(
+      provider.likeComment(
+        'me.bsky.social',
+        'tok',
+        'at://post/1',
+        'at://comment/1',
+        false,
+        integration
+      )
+    ).rejects.toThrow('Bluesky unlike failed: the account like was not found');
+    expect(h.deleteLikeMock).not.toHaveBeenCalled();
+  });
+
+  it('fails when the like listing repeats a cursor instead of reporting success', async () => {
+    h.getLikesMock.mockResolvedValue({
+      data: {
+        likes: [{ actor: { did: 'did:plc:someone-else' }, uri: 'at://like/other' }],
+        cursor: 'same-cursor',
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    await expect(
+      provider.likeComment(
+        'me.bsky.social',
+        'tok',
+        'at://post/1',
+        'at://comment/1',
+        false,
+        integration
+      )
+    ).rejects.toThrow('Bluesky unlike failed: the like listing returned a repeated cursor');
+    expect(h.getLikesMock).toHaveBeenCalledTimes(2);
+    expect(h.deleteLikeMock).not.toHaveBeenCalled();
   });
 });
 
