@@ -49,6 +49,10 @@ The app resolves both well-known documents at runtime and learns the paired API 
 
 `TEMPLATE_STORE_URL` and `FEDERATION_TRUSTED_REDIRECT_URIS` must agree on the exact store Postmill ID callback. The store must also reach this install’s `/.well-known/postmill-identity` endpoint. `/settings/templates/callback` has an explicit frontend proxy rule: signed-out returns go through local login with a `returnUrl`, never through the GitHub/Generic OAuth callback exchange.
 
+### Selling a design
+
+Once paired, the Designer's Sell Design dialog submits through `POST /template-store/submissions/image` or `/submissions/video` (`media:create`) and polls `GET /template-store/submissions/:id`; each submission is a `TemplateStoreSubmission` row processed by the `template-store-submission` Inngest function. `GET /template-store/designs/:designId/preflight` reports job readiness, and creation is refused with 503 when Inngest is disabled or unhealthy. `/health` treats `template-store-submission` as a required function (`REQUIRED_INNGEST_FUNCTION_IDS`), so a build without the handler reports Inngest unhealthy and lists it in `missingRequiredFunctions`. A submission still `queued` after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with `handler_unavailable`; `POST /template-store/submissions/:id/retry` (**Resume submission**) re-queues it with the same id and idempotency key.
+
 ## Errors
 
 | Status | Body | Meaning |
@@ -67,4 +71,4 @@ card). That path needs no federation at all and works for instances unreachable 
 the store backend. Format v2 bundles are self-contained (media + fonts included), so
 a downloaded file imports cleanly into any org.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

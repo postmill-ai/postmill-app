@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openComposer } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 
 // Drive the REAL composer UI like a user: open it, pick a channel, type content,
 // and try to save/schedule. Screenshot every step; capture network + console.
@@ -8,7 +8,7 @@ test('compose a post through the UI', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('response', r => {
     const u = r.url();
-    if (u.includes('/api/') && (u.includes('/posts') || u.includes('preflight') || u.includes('valid') || u.includes('media'))) {
+    if (u.includes('/posts') || u.includes('preflight') || u.includes('valid') || u.includes('media')) {
       apiCalls.push(`${r.status()} ${r.request().method()} ${u.replace('https://app.postmill.ai','').split('?')[0]}`);
     }
   });
@@ -24,15 +24,9 @@ test('compose a post through the UI', async ({ page }) => {
   await page.screenshot({ path: 'ui-01-composer-open.png' });
   console.log('STEP 1 — composer opened. URL:', page.url());
 
-  // 2) Select a channel — the picks.socials avatar wrapper:
-  //    div.cursor-pointer.rounded-full containing img[alt=<identifier>]
-  const channelPick = page.locator('div.cursor-pointer.rounded-full:has(img[alt])').first();
-  const channelCount = await channelPick.count();
-  console.log('STEP 2 — channel picks found:', channelCount);
-  if (channelCount > 0) {
-    await channelPick.click({ timeout: 5000 }).catch(e => console.log('  channel click failed:', e.message));
-    await page.waitForTimeout(2000);
-  }
+  // 2) Select a channel through the shared picker beneath the tiles.
+  await selectFirstChannel(page);
+  await page.waitForTimeout(2000);
   await page.screenshot({ path: 'ui-02-channel-selected.png' });
   // The submit button label flips from "Check the circles above" once a channel is picked
   const submitNow = await page.getByRole('button').allTextContents();
@@ -57,8 +51,8 @@ test('compose a post through the UI', async ({ page }) => {
   await page.waitForTimeout(1000);
   await page.screenshot({ path: 'ui-03-content-typed.png' });
 
-  // 4) Submit via "Save as draft" first (safe — no live publish), exercising preflight/valid/create
-  const submitLabels = [/save as draft/i, /add to calendar/i, /schedule/i, /post now/i, /publish/i];
+  // 4) Submit via "Save draft" first (safe — no live publish), exercising preflight/valid/create
+  const submitLabels = [/save draft/i, /add to calendar/i, /schedule/i, /post now/i, /publish/i];
   const buttons = await page.getByRole('button').allTextContents();
   console.log('STEP 4 — buttons available:', buttons.filter(Boolean).join(' | '));
 
