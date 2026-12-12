@@ -130,6 +130,103 @@ describe('parseSvgDocument', () => {
     expect(shape.fill).toBe('#ff0000');
   });
 
+  it('resolves paint from a simple class selector in a <style> block', () => {
+    // Illustrator's "Internal CSS" export puts paint in a stylesheet and refers
+    // to it with a class, rather than using presentation attributes.
+    const { shapes, skipped } = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000;stroke:#0000ff;stroke-width:2}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(shapes).toHaveLength(1);
+    expect(shapes[0].fill).toBe('#ff0000');
+    expect(shapes[0].stroke).toBe('#0000ff');
+    expect(shapes[0].strokeWidth).toBe(2);
+    expect(skipped).toEqual([]);
+  });
+
+  it('matches any of several classes and lets a later rule win at equal specificity', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}.b{fill:#00ff00}.a,.b{stroke:#0000ff}</style>
+      <rect class="a b" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#00ff00');
+    expect(shape.stroke).toBe('#0000ff');
+  });
+
+  it('ranks a class rule above a presentation attribute and below an inline style', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}</style>
+      <rect class="a" fill="#00ff00" style="fill:#0000ff" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#0000ff');
+  });
+
+  it('lets an important class rule outrank a normal inline style', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000 !important}</style>
+      <rect class="a" style="fill:#00ff00" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#ff0000');
+  });
+
+  it('inherits class paint from a group and stops it when the class does not match', () => {
+    const shapes = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}</style>
+      <g class="a"><rect width="10" height="10"/></g>
+      <rect width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shapes.map((shape) => shape.fill)).toEqual(['#ff0000', '#000000']);
+  });
+
+  it('resolves element and id selectors', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>rect{fill:#ff0000}#special{stroke:#0000ff}</style>
+      <rect id="special" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#ff0000');
+    expect(shape.stroke).toBe('#0000ff');
+  });
+
+  it('discloses a class selector it cannot evaluate instead of importing silently', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>.a .b{fill:#ff0000}</style>
+      <rect class="a b" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#000000');
+    expect(result.skipped).toContain('style-class');
+  });
+
+  it('ignores state-only class rules without reporting them', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>.a:hover{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#000000');
+    expect(result.skipped).toEqual([]);
+  });
+
+  it('does not treat a commented-out <style> element as a stylesheet', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <!-- <style>.a{fill:#ff0000}</style> -->
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#000000');
+  });
+
+  it('reads CSS wrapped in the legacy HTML-comment or CDATA form', () => {
+    const [commented] = parseSvgDocument(`<svg>
+      <style><!-- .a{fill:#ff0000} --></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(commented.fill).toBe('#ff0000');
+
+    const [cdata] = parseSvgDocument(`<svg>
+      <style><![CDATA[ .a{fill:#00ff00} ]]></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(cdata.fill).toBe('#00ff00');
+  });
+
   it('lets an own attribute outrank inherited group paint', () => {
     const [shape] = parseSvgDocument(
       '<svg><g style="fill:#ff0000"><rect width="10" height="10" fill="#00ff00"/></g></svg>'
