@@ -30,6 +30,7 @@ import { UserAgent } from '@postmill-ai/nestjs-libraries/user/user.agent';
 import { Provider } from '@prisma/client';
 import * as Sentry from '@sentry/nestjs';
 import { issueCsrfToken } from '@postmill-ai/backend/services/auth/csrf.middleware';
+import { assertTrustedAuthOrigin } from '@postmill-ai/backend/services/auth/auth.origin';
 import { AuthProviderManager } from '@postmill-ai/backend/services/auth/providers/auth-provider.manager';
 
 const clearInviteCookie = (response: Response) =>
@@ -69,6 +70,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertTrustedAuthOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
@@ -159,6 +161,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertTrustedAuthOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
