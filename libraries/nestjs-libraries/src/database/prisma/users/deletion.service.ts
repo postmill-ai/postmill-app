@@ -11,6 +11,13 @@ type DeletionMembership = {
   organization?: { name: string } | null;
 };
 
+const DELETION_MEMBERSHIP_SELECT = {
+  organizationId: true,
+  disabled: true,
+  roleRef: { select: { id: true, key: true, isSystem: true } },
+  organization: { select: { name: true } },
+} satisfies Prisma.UserOrganizationSelect;
+
 /**
  * DeletionService (ENHANCEMENTS_2 I1) — GDPR erasure of an organization or a user
  * and all of their owned children.
@@ -85,12 +92,7 @@ export class DeletionService {
   async deleteUser(userId: string): Promise<{ id: string }> {
     const memberships = await this._prisma.userOrganization.findMany({
       where: { userId },
-      select: {
-        organizationId: true,
-        disabled: true,
-        roleRef: { select: { id: true, key: true, isSystem: true } },
-        organization: { select: { name: true } },
-      },
+      select: DELETION_MEMBERSHIP_SELECT,
     });
 
     // 1. Erase only organizations where this user is the SOLE MEMBER (no co-tenants).
@@ -121,27 +123,34 @@ export class DeletionService {
       // Repeat the owner check under the per-org owner lock that member removal
       // and role changes take, so a concurrent demotion or removal of the other
       // Owner cannot commit between the check above and the membership delete.
-      // Sorted so two deletions that share orgs lock them in the same order.
-      const ownedSharedOrgIds = [
+      // Lock every shared org, not only those where the snapshot shows an Owner,
+      // and re-read this user's memberships under the locks: a concurrent
+      // promotion of this user is then seen too. Sorted so two deletions that
+      // share orgs lock them in the same order.
+      const sharedOrgIds = [
         ...new Set(
           memberships
-            .filter((m) =>
-              this._isEnabledOwnerOfSharedOrg(m, soleMemberOrgIdSet)
-            )
             .map((m) => m.organizationId)
+            .filter((orgId) => !soleMemberOrgIdSet.has(orgId))
         ),
       ].sort();
-      for (const orgId of ownedSharedOrgIds) {
-        await lockOwnerMembershipChanges(tx, orgId);
+      if (sharedOrgIds.length > 0) {
+        for (const orgId of sharedOrgIds) {
+          await lockOwnerMembershipChanges(tx, orgId);
+        }
+        const lockedMemberships = await tx.userOrganization.findMany({
+          where: { userId, organizationId: { in: sharedOrgIds } },
+          select: DELETION_MEMBERSHIP_SELECT,
+        });
+        this._assertNoStrandedOrgs(
+          await this._lastOwnerSharedOrgNames(
+            userId,
+            lockedMemberships,
+            soleMemberOrgIdSet,
+            tx
+          )
+        );
       }
-      this._assertNoStrandedOrgs(
-        await this._lastOwnerSharedOrgNames(
-          userId,
-          memberships,
-          soleMemberOrgIdSet,
-          tx
-        )
-      );
 
       // Required-FK rows that would block the user delete (no cascade).
       // (DesignTemplate has no creator FK — nothing to delete there.
