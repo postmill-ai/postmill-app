@@ -31,11 +31,48 @@ export class GatewayAdapter implements AIProviderAdapter {
   // 4.11: bounded LRU so rotated keys age out instead of being retained forever.
   private _gatewayCache = new BoundedProviderCache<ReturnType<typeof createGateway>>();
 
+  // 0.4: SSRF-safe fetch, injected by the provider module's create/validate.
+  private _safeFetch?: SafeFetchPort;
+
+  setSafeFetch(fetch: SafeFetchPort): void {
+    this._safeFetch = fetch;
+  }
+
+  /**
+   * Inference on an ORG-SUPPLIED base URL must route through the injected
+   * SSRF-safe fetch — the save-time public-HTTPS check does not survive DNS
+   * rebinding, and the SDK's default global fetch has no per-request
+   * re-validation. The canonical Gateway endpoint keeps the SDK default.
+   */
+  private _sdkFetch(baseURL?: string): typeof globalThis.fetch | undefined {
+    if (!baseURL || baseURL.replace(/\/+$/, '') === GATEWAY_DEFAULT_BASE_URL) return undefined;
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('Vercel AI custom base URL requires the SSRF-safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        });
+      }
+      return safeFetch(String(input), { ...init, timeoutMs: 300_000 });
+    };
+  }
+
   private _getGateway(creds: Record<string, string>) {
     const key = `${creds.apiKey}||${creds.baseURL || ''}`;
     let gw = this._gatewayCache.get(key);
     if (!gw) {
-      gw = createGateway({ apiKey: creds.apiKey, baseURL: creds.baseURL || undefined });
+      gw = createGateway({
+        apiKey: creds.apiKey,
+        baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
+      });
       this._gatewayCache.set(key, gw);
     }
     return gw;
@@ -51,13 +88,6 @@ export class GatewayAdapter implements AIProviderAdapter {
   ];
   readonly capabilities: AICapabilities = { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true };
   readonly privacy = { dataRetention: 'Managed by your gateway policy', trainingOnData: false, description: 'Vercel AI — unified API gateway with caching, rate limiting, and observability' };
-
-  // 0.4: SSRF-safe fetch, injected by the provider module's create/validate.
-  private _safeFetch?: SafeFetchPort;
-
-  setSafeFetch(fetch: SafeFetchPort): void {
-    this._safeFetch = fetch;
-  }
 
   async listModels(creds: Record<string, string>): Promise<ModelInfo[]> {
     // Live-first: the gateway's /models endpoint is OpenAI-shaped
@@ -81,6 +111,7 @@ export class GatewayAdapter implements AIProviderAdapter {
       const provider = createGateway({
         apiKey: creds.apiKey,
         baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
       });
       await (provider as any).getAvailableModels();
       return { ok: true };
@@ -117,7 +148,12 @@ export class GatewayAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatOpenAI({
       apiKey: creds.apiKey,
-      configuration: { baseURL: creds.baseURL || GATEWAY_DEFAULT_BASE_URL },
+      configuration: {
+        baseURL: creds.baseURL || GATEWAY_DEFAULT_BASE_URL,
+        // Tenant-supplied Base URL → safeFetch; the canonical endpoint keeps the
+        // SDK default (see _sdkFetch).
+        fetch: this._sdkFetch(creds.baseURL),
+      },
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,

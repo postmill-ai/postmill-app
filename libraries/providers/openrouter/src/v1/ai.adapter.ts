@@ -43,6 +43,32 @@ export class OpenRouterAdapter implements AIProviderAdapter {
     this._safeFetch = fetch;
   }
 
+  /**
+   * Inference on an ORG-SUPPLIED base URL must route through the injected
+   * SSRF-safe fetch — the save-time public-HTTPS check does not survive DNS
+   * rebinding, and the SDK's default global fetch has no per-request
+   * re-validation. The canonical OpenRouter endpoint keeps the SDK default.
+   */
+  private _sdkFetch(baseURL?: string): typeof globalThis.fetch | undefined {
+    if (!baseURL || baseURL.replace(/\/+$/, '') === OPENROUTER_BASE_URL) return undefined;
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('OpenRouter custom base URL requires the SSRF-safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        });
+      }
+      return safeFetch(String(input), { ...init, timeoutMs: 300_000 });
+    };
+  }
+
   private _getProvider(creds: Record<string, string>) {
     const key = `${creds.apiKey}||${creds.baseURL || ''}`;
     let provider = this._providerCache.get(key);
@@ -50,6 +76,7 @@ export class OpenRouterAdapter implements AIProviderAdapter {
       provider = createOpenRouter({
         apiKey: creds.apiKey,
         baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
       });
       this._providerCache.set(key, provider);
     }
@@ -107,7 +134,12 @@ export class OpenRouterAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatOpenAI({
       apiKey: creds.apiKey,
-      configuration: { baseURL: creds.baseURL || OPENROUTER_BASE_URL },
+      configuration: {
+        baseURL: creds.baseURL || OPENROUTER_BASE_URL,
+        // Tenant-supplied Base URL → safeFetch; the canonical endpoint keeps the
+        // SDK default (see _sdkFetch).
+        fetch: this._sdkFetch(creds.baseURL),
+      },
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,
