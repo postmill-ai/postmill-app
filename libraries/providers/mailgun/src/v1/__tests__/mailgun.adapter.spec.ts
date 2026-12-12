@@ -20,8 +20,23 @@ interface MockClient {
   messages: MockMessages;
 }
 
+class FakeRedis {
+  readonly store = new Map<string, string>();
+
+  async set(key: string, value: string, ...args: Array<string | number>) {
+    if (args.includes('NX') && this.store.has(key)) return null;
+    this.store.set(key, value);
+    return 'OK';
+  }
+
+  async del(key: string) {
+    return this.store.delete(key) ? 1 : 0;
+  }
+}
+
 describe('MailgunAdapter', () => {
   let adapter: MailgunAdapter;
+  let redis: FakeRedis;
   let mockMessagesCreate: ReturnType<typeof vi.fn>;
   let mockClient: MockClient;
 
@@ -30,6 +45,7 @@ describe('MailgunAdapter', () => {
     process.env.EMAIL_FROM_ADDRESS = 'noreply@example.com';
     process.env.EMAIL_FROM_NAME = 'Test Sender';
     process.env.EMAIL_MAILGUN_DOMAIN = 'mg.example.com';
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test-signing-key';
 
     vi.clearAllMocks();
 
@@ -45,7 +61,8 @@ describe('MailgunAdapter', () => {
       } as any;
     });
 
-    adapter = new MailgunAdapter();
+    redis = new FakeRedis();
+    adapter = new MailgunAdapter({ redis: redis as any });
   });
 
   afterEach(() => {
@@ -53,6 +70,7 @@ describe('MailgunAdapter', () => {
     delete process.env.EMAIL_FROM_ADDRESS;
     delete process.env.EMAIL_FROM_NAME;
     delete process.env.EMAIL_MAILGUN_DOMAIN;
+    delete process.env.EMAIL_WEBHOOK_SECRET;
     delete process.env.EMAIL_REGION;
   });
 
@@ -141,61 +159,179 @@ describe('MailgunAdapter', () => {
   });
 
   describe('verifyWebhook', () => {
-    it('returns true with correct HMAC signature', () => {
-      const timestamp = '1529006854';
-      const token = 'a8ce0edb2dd8301dee6c339523000000';
-      const apiKey = process.env.EMAIL_API_KEY!;
-      const signature = crypto
-        .createHmac('sha256', apiKey)
-        .update(timestamp + token)
-        .digest('hex');
+    const token = 'a8ce0edb2dd8301dee6c339523000000';
+    const eventData = {
+      event: 'delivered',
+      timestamp: 1529006854,
+      recipient: 'user@example.com',
+      message: { headers: { 'message-id': '<msg_001@mg.example.com>' } },
+    };
 
-      const rawBody = Buffer.from(JSON.stringify({ signature: '{}', 'event-data': {} }));
-      const headers = {
-        'x-mailgun-signature-timestamp': timestamp,
-        'x-mailgun-signature-token': token,
-        'x-mailgun-signature-signature': signature,
+    function currentTimestamp(): string {
+      return String(Math.floor(Date.now() / 1000));
+    }
+
+    function signedBody(options: {
+      signingKey?: string;
+      timestamp?: string | number;
+      token?: string;
+      signature?: string;
+      signatureObject?: unknown;
+      eventData?: unknown;
+    } = {}): Buffer {
+      const signingKey = options.signingKey ?? process.env.EMAIL_WEBHOOK_SECRET!;
+      const signedTimestamp = options.timestamp ?? currentTimestamp();
+      const signedToken = options.token ?? token;
+      const signatureObject = options.signatureObject ?? {
+        timestamp: signedTimestamp,
+        token: signedToken,
+        signature:
+          options.signature ??
+          crypto
+            .createHmac('sha256', signingKey)
+            .update(`${signedTimestamp}${signedToken}`)
+            .digest('hex'),
       };
 
-      const result = adapter.verifyWebhook(rawBody, headers);
+      return Buffer.from(
+        JSON.stringify({
+          signature: signatureObject,
+          'event-data': options.eventData ?? eventData,
+        }),
+      );
+    }
+
+    it('accepts a documented body signature signed with the Webhook Signing Key', async () => {
+      // EMAIL_API_KEY is intentionally different from EMAIL_WEBHOOK_SECRET:
+      // Mailgun signs with the account's webhook signing key, not the API key.
+      expect(process.env.EMAIL_API_KEY).not.toBe(process.env.EMAIL_WEBHOOK_SECRET);
+
+      const result = await adapter.verifyWebhook(signedBody(), {});
       expect(result).toBe(true);
     });
 
-    it('returns false with wrong signature', () => {
-      const timestamp = '1529006854';
-      const token = 'a8ce0edb2dd8301dee6c339523000000';
+    it('accepts a numeric timestamp from the signature object', async () => {
+      const result = await adapter.verifyWebhook(
+        signedBody({ timestamp: Number(currentTimestamp()) }),
+        {},
+      );
+      expect(result).toBe(true);
+    });
 
-      const rawBody = Buffer.from(JSON.stringify({}));
+    it('ignores legacy signature headers and verifies the body signature', async () => {
+      const apiKey = process.env.EMAIL_API_KEY!;
       const headers = {
-        'x-mailgun-signature-timestamp': timestamp,
+        'x-mailgun-signature-timestamp': currentTimestamp(),
         'x-mailgun-signature-token': token,
-        'x-mailgun-signature-signature': 'deadbeef',
+        'x-mailgun-signature-signature': crypto
+          .createHmac('sha256', apiKey)
+          .update(currentTimestamp() + token)
+          .digest('hex'),
       };
 
-      const result = adapter.verifyWebhook(rawBody, headers);
+      const result = await adapter.verifyWebhook(signedBody(), headers);
+      expect(result).toBe(true);
+    });
+
+    it('rejects a stale timestamp outside the freshness window', async () => {
+      const staleTimestamp = String(Math.floor(Date.now() / 1000) - 13 * 60 * 60);
+
+      const result = await adapter.verifyWebhook(
+        signedBody({ timestamp: staleTimestamp }),
+        {},
+      );
       expect(result).toBe(false);
     });
 
-    it('returns false when signature header is missing', () => {
-      const rawBody = Buffer.from(JSON.stringify({}));
-      const headers = {
-        'x-mailgun-signature-timestamp': '1529006854',
-        'x-mailgun-signature-token': 'token123',
-      };
-
-      const result = adapter.verifyWebhook(rawBody, headers);
+    it('rejects a body signature signed with the API key', async () => {
+      const result = await adapter.verifyWebhook(
+        signedBody({ signingKey: process.env.EMAIL_API_KEY! }),
+        {},
+      );
       expect(result).toBe(false);
     });
 
-    it('returns false when token header is missing', () => {
-      const rawBody = Buffer.from(JSON.stringify({}));
-      const headers = {
-        'x-mailgun-signature-timestamp': '1529006854',
-        'x-mailgun-signature-signature': 'sig123',
-      };
-
-      const result = adapter.verifyWebhook(rawBody, headers);
+    it('rejects a wrong signature', async () => {
+      const result = await adapter.verifyWebhook(
+        signedBody({ signature: 'deadbeef' }),
+        {},
+      );
       expect(result).toBe(false);
+    });
+
+    it('fails closed when EMAIL_WEBHOOK_SECRET is not set', async () => {
+      delete process.env.EMAIL_WEBHOOK_SECRET;
+
+      const result = await adapter.verifyWebhook(
+        signedBody({ signingKey: 'some-other-key' }),
+        {},
+      );
+      expect(result).toBe(false);
+    });
+
+    it('fails closed when the shared replay store is unavailable', async () => {
+      const withoutRedis = new MailgunAdapter();
+      const result = await withoutRedis.verifyWebhook(signedBody(), {});
+      expect(result).toBe(false);
+    });
+
+    it('rejects malformed JSON', async () => {
+      const result = await adapter.verifyWebhook(Buffer.from('not-json'), {});
+      expect(result).toBe(false);
+    });
+
+    it('rejects a body without a signature object', async () => {
+      const rawBody = Buffer.from(
+        JSON.stringify({ 'event-data': eventData }),
+      );
+
+      const result = await adapter.verifyWebhook(rawBody, {});
+      expect(result).toBe(false);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['token', { timestamp: currentTimestamp(), token: undefined }],
+      ['timestamp', { timestamp: undefined, token }],
+      ['signature', { timestamp: currentTimestamp(), token, signature: undefined }],
+    ])('rejects a signature object without %s', async (_field, signatureObject) => {
+      const result = await adapter.verifyWebhook(
+        signedBody({ signatureObject }),
+        {},
+      );
+      expect(result).toBe(false);
+    });
+
+    it('rejects a replayed token even when event-data differs', async () => {
+      const rawBody = signedBody();
+
+      await expect(adapter.verifyWebhook(rawBody, {})).resolves.toBe(true);
+      await expect(
+        adapter.verifyWebhook(
+          signedBody({ eventData: { ...eventData, event: 'complained' } }),
+          {},
+        ),
+      ).resolves.toBe(false);
+    });
+
+    it('accepts the same token again after releaseWebhook', async () => {
+      const rawBody = signedBody();
+
+      await expect(adapter.verifyWebhook(rawBody, {})).resolves.toBe(true);
+      await expect(adapter.verifyWebhook(rawBody, {})).resolves.toBe(false);
+
+      await adapter.releaseWebhook(rawBody, {});
+
+      await expect(adapter.verifyWebhook(rawBody, {})).resolves.toBe(true);
+    });
+
+    it('does not claim a token when the signature is invalid', async () => {
+      const result = await adapter.verifyWebhook(
+        signedBody({ signature: 'deadbeef' }),
+        {},
+      );
+
+      expect(result).toBe(false);
+      expect(redis.store.size).toBe(0);
     });
   });
 

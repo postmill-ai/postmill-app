@@ -52,7 +52,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_API_KEY` | — | API key for Resend, SendGrid, Mailgun, or Postmark |
 | `EMAIL_FROM_ADDRESS` | — | Sender email address |
 | `EMAIL_FROM_NAME` | — | Sender display name |
-| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook |
+| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset |
 | `EMAIL_MAILGUN_DOMAIN` | — | Mailgun sending domain (required for `mailgun`) |
 | `EMAIL_REGION` | `us` | API region for Mailgun (`us`/`eu`) and SES region |
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
@@ -67,7 +67,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, and `GENERIC` OIDC sign-ins still provision |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
-The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn.
+The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
 
 ### Provider credential setup
 
@@ -75,7 +75,7 @@ The webhook endpoint is at `POST /webhooks/email`, signature-verified, and regis
 |----------|---------------|------------------------|
 | **Resend** | Create an API key at resend.com | In webhook settings on the Resend dashboard |
 | **SendGrid** | Create a "Full Access" API key at sendgrid.com/settings/api_keys | Enable Event Webhook and copy the Verification Key |
-| **Mailgun** | Use SMTP credentials or create a Mailgun API key | Sent via the Mailgun webhook setup page. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
+| **Mailgun** | Use SMTP credentials or create a Mailgun API key | HTTP webhook signing key under Settings → API Security. This is not `EMAIL_API_KEY`. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
 | **Postmark** | Create a server API token at postmarkapp.com | Generated when creating a webhook in the server settings |
 | **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` can pin the TopicArn |
 | **SMTP** | No API key — set host/port/secure/user/pass | Webhooks are not supported |
