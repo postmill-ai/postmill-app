@@ -695,7 +695,9 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const rateLimitKey = `mcp-id:${req.params.id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `mcp-id:${createHash('sha256').update(req.params.id as string).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
@@ -804,7 +806,9 @@ export const startMcp = async (app: INestApplication) => {
     }
 
     const id = req.params.id as string;
-    const rateLimitKey = `sse:${id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `sse:${createHash('sha256').update(id).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;

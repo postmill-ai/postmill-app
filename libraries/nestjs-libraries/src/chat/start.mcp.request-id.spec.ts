@@ -64,6 +64,8 @@ vi.mock('./oauth-middleware', () => ({
   createOAuthMiddleware: vi.fn(),
 }));
 
+import { createHash } from 'crypto';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { startMcp } from './start.mcp';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
@@ -166,6 +168,7 @@ const makeReq = (overrides: Record<string, any>) => ({
 describe('startMcp request correlation id', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.clearAllMocks();
     runWithContextCalls.contexts.length = 0;
   });
 
@@ -214,5 +217,20 @@ describe('startMcp request correlation id', () => {
       expect(ctx.requestId).toMatch(UUID);
       expect(JSON.stringify(ctx)).not.toContain(CREDENTIAL);
     }
+
+    // The ioredis instrumentation serializes command arguments into
+    // db.statement, so the rate-limit keys must not carry the raw path key.
+    const redisCalls = JSON.stringify([
+      (ioRedis.incr as any).mock.calls,
+      (ioRedis.pexpire as any).mock.calls,
+    ]);
+    expect((ioRedis.incr as any).mock.calls.length).toBeGreaterThan(0);
+    expect((ioRedis.pexpire as any).mock.calls.length).toBeGreaterThan(0);
+    expect(redisCalls).not.toContain(CREDENTIAL);
+    const hashed = createHash('sha256').update(CREDENTIAL).digest('hex');
+    expect((ioRedis.incr as any).mock.calls.map((call: any[]) => call[0])).toEqual([
+      `ratelimit:mcp:mcp-id:${hashed}`,
+      `ratelimit:mcp:sse:${hashed}`,
+    ]);
   });
 });
