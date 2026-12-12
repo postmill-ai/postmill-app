@@ -50,12 +50,9 @@ vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
   default: () => <div data-testid="loading" />,
 }));
 
-vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
-  SafeContent: ({ content }: any) => <div>{content}</div>,
-}));
-
 import NotificationComponent, {
   NotificationOpenComponent,
+  NotificationRow,
 } from './notification.component';
 
 const throttled = {
@@ -154,6 +151,40 @@ describe('NotificationOpenComponent list (C4)', () => {
     // The preferences link stays put.
     expect(screen.getByText('Notification preferences').getAttribute('href')).toBe(
       '/user/me/notifications'
+    );
+  });
+});
+
+describe('NotificationRow content escaping (KAN-1539)', () => {
+  const notification = {
+    id: 'n1',
+    type: 'post_published',
+    title: 'Published',
+    content:
+      'Your post on <img src="https://attacker.example/p"> was published. <a href="https://evil.example">Reconnect</a> <strong>now</strong>',
+    link: null,
+    metadata: null,
+    createdAt: new Date().toISOString(),
+    readAt: null,
+  };
+
+  it('renders user-controlled markup as literal text and keeps system emphasis', () => {
+    const { container } = render(
+      <NotificationRow
+        notification={notification}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('strong')).not.toBeNull();
+    expect(container.textContent).toContain(
+      '<img src="https://attacker.example/p">'
+    );
+    expect(container.textContent).toContain(
+      '<a href="https://evil.example">Reconnect</a>'
     );
   });
 });
