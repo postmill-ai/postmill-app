@@ -473,6 +473,19 @@ describe('RagService', () => {
       expect(result.pgvectorAvailable).toBe(false);
     });
 
+    it('keeps reporting unavailable after a failed probe', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('pgvector not installed'));
+      const service = createService();
+
+      const first = await (service as any)._ensureSideTable();
+      const second = await (service as any)._ensureSideTable();
+
+      expect(first.pgvectorAvailable).toBe(false);
+      expect(second.pgvectorAvailable).toBe(false);
+      expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(1);
+    });
+
     it('uses cached side table when dimension matches', async () => {
       enableRag();
       const service = createService();
