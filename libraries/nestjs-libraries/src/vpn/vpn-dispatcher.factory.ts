@@ -2,7 +2,10 @@ import { Agent, ProxyAgent, buildConnector, Dispatcher } from 'undici';
 import dns from 'node:dns';
 import net from 'node:net';
 import { SocksClient } from 'socks';
-import { isBlockedIp } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
+import {
+  blockedIpError,
+  isBlockedIp,
+} from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { VpnProxyAuth, VpnProxyRegion } from './vpn.types';
 
 const CONNECT_TIMEOUT = 10_000;
@@ -13,8 +16,9 @@ const CONNECT_TIMEOUT = 10_000;
 const ssrfLookup: net.LookupFunction = (hostname, options, callback) => {
   if (net.isIP(hostname)) {
     const family = net.isIP(hostname);
-    if (isBlockedIp(hostname)) {
-      return callback(new Error('Blocked IP'), '', 0);
+    const blocked = blockedIpError(hostname);
+    if (blocked) {
+      return callback(blocked, '', 0);
     }
     return (options as any) && (options as any).all
       ? callback(null, [{ address: hostname, family }] as any, family)
@@ -25,14 +29,16 @@ const ssrfLookup: net.LookupFunction = (hostname, options, callback) => {
     if (err) return callback(err, '', 0);
     if (Array.isArray(address)) {
       for (const entry of address) {
-        if (isBlockedIp(entry.address)) {
-          return callback(new Error('Blocked IP'), '', 0);
+        const blocked = blockedIpError(entry.address);
+        if (blocked) {
+          return callback(blocked, '', 0);
         }
       }
       return callback(null, address as any, 0);
     }
-    if (isBlockedIp(address)) {
-      return callback(new Error('Blocked IP'), '', 0);
+    const blocked = blockedIpError(address);
+    if (blocked) {
+      return callback(blocked, '', 0);
     }
     callback(null, address, family);
   });
