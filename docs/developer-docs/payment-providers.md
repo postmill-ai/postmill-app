@@ -67,10 +67,11 @@ Every optional feature is a **flag with a method behind it**:
 | `planChange` | `changePlan` | plan switches return 400 |
 | `periodEndCancel` | semantics of `setCancelAtPeriodEnd` | see below |
 
-`verifyPaymentMethod` must return `false` only after a definitive card rejection (detach the
-card and cancel the vendor subscription first). A transient vendor or network failure must throw
-instead, so the payment webhook stays unrecorded and the vendor can retry the activation; treating
-an outage as an invalid card permanently drops a legitimate trial.
+`verifyPaymentMethod` must return `false` only after a definitive rejection (a decline, or a
+request the vendor will never accept for this payment method); detach the card and cancel the
+vendor subscription first. A transient vendor or network failure must throw instead, so the
+payment webhook stays unrecorded and the vendor can retry the activation; treating an outage as an
+invalid card permanently drops a legitimate trial.
 
 A conformance helper (`runPaymentsConformance`) fails your package's tests if a flag is on and its
 method is missing, so the orchestrator can trust the flags. Honest flags are the whole game: a

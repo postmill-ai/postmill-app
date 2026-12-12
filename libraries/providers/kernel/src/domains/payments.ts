@@ -350,10 +350,11 @@ export interface PaymentsCapability {
 
   // ---- orchestrator hooks ----
   /**
-   * Authorise-and-void card check. `false` is a definitive card rejection and
-   * means the adapter already cancelled the vendor subscription. Transient
+   * Authorise-and-void card check. `false` is a definitive rejection (a decline,
+   * or a request the vendor will never accept for this payment method) and means
+   * the adapter already cancelled the vendor subscription. Transient
    * vendor/network failures must throw so the webhook stays unrecorded and
-   * retryable; only a definitive invalid-card outcome may cancel the trial.
+   * retryable; only a definitive rejection may cancel the trial.
    */
   verifyPaymentMethod?(input: {
     customerRef: string;

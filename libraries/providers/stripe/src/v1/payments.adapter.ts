@@ -803,11 +803,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- orchestrator hooks
 
   /**
-   * Authorise $1 on the latest payment method and void it. A definitive card
-   * rejection detaches the method and cancels the subscription at Stripe, so a
-   * trial cannot start on a card that will never charge. Transient
-   * vendor/network failures are rethrown instead: the payment webhook must stay
-   * unrecorded so the vendor can retry the activation.
+   * Authorise $1 on the latest payment method and void it. A definitive
+   * rejection (an issuer decline, or a request Stripe will never accept for
+   * this payment method) detaches the method and cancels the subscription at
+   * Stripe, so a trial cannot start on a method that will never charge.
+   * Transient vendor/network failures are rethrown instead: the payment webhook
+   * must stay unrecorded so the vendor can retry the activation.
    */
   async verifyPaymentMethod(input: {
     customerRef: string;
@@ -843,8 +844,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         confirm: true,
       });
     } catch (err) {
-      // Only an issuer decline is definitive. Anything else (connection, rate
-      // limit, API outage) must leave the trial and card intact for a retry.
+      // Only a definitive rejection is terminal: an issuer decline, or a request
+      // Stripe will never accept for this payment method (for example a debit
+      // type that manual capture cannot authorise). Anything else (connection,
+      // rate limit, API outage, lock timeout) must leave the trial and card
+      // intact for a retry.
       if (this._isDefinitiveCardRejection(err)) {
         await detachAndCancel();
         return false;
@@ -861,9 +865,17 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return true;
   }
 
-  /** Stripe signals an issuer decline with the `StripeCardError` type. */
+  /**
+   * A decline (`StripeCardError`), or a request Stripe will never accept for
+   * this payment method (`StripeInvalidRequestError`). `lock_timeout` is a
+   * retryable conflict and must stay retryable.
+   */
   private _isDefinitiveCardRejection(err: unknown): boolean {
-    return (err as { type?: string })?.type === 'StripeCardError';
+    const error = err as { type?: string; code?: string };
+    return (
+      error?.type === 'StripeCardError' ||
+      (error?.type === 'StripeInvalidRequestError' && error.code !== 'lock_timeout')
+    );
   }
 
   async fetchSubscriptionState(input: {
