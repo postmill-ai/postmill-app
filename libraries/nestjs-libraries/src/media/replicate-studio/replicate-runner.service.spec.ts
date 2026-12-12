@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { renderWorkDir } from '../design-render/render-job-spec';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -684,6 +686,10 @@ describe('ReplicateRunnerService', () => {
     beforeEach(() => {
       mockResolveClipsToFiles.mockReset();
       mockResolveClipsToFiles.mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      fs.rmSync(renderWorkDir('job-1'), { recursive: true, force: true });
     });
 
     it('passes the File folder through so the clip reads from its own storage provider', async () => {
