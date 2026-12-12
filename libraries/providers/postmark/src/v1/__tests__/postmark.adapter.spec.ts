@@ -212,18 +212,54 @@ describe('PostmarkAdapter', () => {
     ]);
   });
 
-  it('maps Bounce RecordType to bounced', () => {
+  it.each(['HardBounce', 'BadEmailAddress'])(
+    'maps a %s Bounce RecordType to bounced',
+    (bounceType) => {
+      const rawBody = Buffer.from(
+        JSON.stringify({
+          RecordType: 'Bounce',
+          Type: bounceType,
+          MessageID: 'msg-bad',
+          Recipient: 'bad@example.com',
+          ReceivedAt: '2024-01-15T10:00:00Z',
+        }),
+      );
+
+      const events = adapter.parseWebhook!(rawBody, {});
+      expect(events[0].status).toBe('bounced');
+    },
+  );
+
+  it.each(['SoftBounce', 'Transient', 'Blocked'])(
+    'ignores a %s Bounce RecordType',
+    (bounceType) => {
+      const rawBody = Buffer.from(
+        JSON.stringify({
+          RecordType: 'Bounce',
+          Type: bounceType,
+          MessageID: 'msg-soft',
+          Recipient: 'temporary@example.com',
+          ReceivedAt: '2024-01-15T10:00:00Z',
+        }),
+      );
+
+      const events = adapter.parseWebhook!(rawBody, {});
+      expect(events).toEqual([]);
+    },
+  );
+
+  it('ignores a Bounce RecordType without a type', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
         RecordType: 'Bounce',
-        MessageID: 'msg-bad',
-        Recipient: 'bad@example.com',
+        MessageID: 'msg-unknown',
+        Recipient: 'unknown@example.com',
         ReceivedAt: '2024-01-15T10:00:00Z',
       }),
     );
 
     const events = adapter.parseWebhook!(rawBody, {});
-    expect(events[0].status).toBe('bounced');
+    expect(events).toEqual([]);
   });
 
   it('maps SpamComplaint RecordType to complained', () => {

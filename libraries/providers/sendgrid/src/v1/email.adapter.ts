@@ -71,12 +71,17 @@ export class SendGridAdapter implements EmailCapability {
       open: 'opened',
       click: 'clicked',
     };
-    return events.map((e) => ({
-      providerMessageId: e.sg_message_id?.split('.')[0],
-      recipient: e.email,
-      status: statusMap[e.event] || 'delivered',
-      occurredAt: new Date((e.timestamp as number) * 1000),
-    }));
+    // SendGrid reports temporary "blocked" bounces with the same `bounce`
+    // event as hard bounces. Only hard bounces are terminal; ignore blocked
+    // (soft) bounces so they do not suppress the address from later campaigns.
+    return events
+      .filter((e) => !(e.event === 'bounce' && e.type === 'blocked'))
+      .map((e) => ({
+        providerMessageId: e.sg_message_id?.split('.')[0],
+        recipient: e.email,
+        status: statusMap[e.event] || 'delivered',
+        occurredAt: new Date((e.timestamp as number) * 1000),
+      }));
   }
 }
 
