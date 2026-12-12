@@ -942,8 +942,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
+      // Both post-level and comment-level replies are created through the
+      // target object's /comments edge. The /replies edge is read-only.
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://graph.facebook.com/v20.0/${parentCommentId}/comments?access_token=${accessToken}`,
         {
           method: 'POST',
           headers: {
