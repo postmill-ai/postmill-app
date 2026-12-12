@@ -468,10 +468,7 @@ export class FileRepository {
     // run mints ~15 internal files. Hidden by default; internal AI-designer
     // code paths that genuinely need them opt in. Direct access (getFileById,
     // path loads) is unaffected, so delivered designs keep rendering.
-    includeAiDesigner?: boolean,
-    // Comma-separated extensions a picker cannot render (e.g. `tif,tiff`).
-    // Filtering here keeps that picker's count/pages/empty state truthful.
-    excludeExtensions?: string
+    includeAiDesigner?: boolean
   ) {
     const pageNum = (page || 1) - 1;
     const pageSize = limit || 18;
@@ -506,23 +503,6 @@ export class FileRepository {
 
     if (tag) {
       where.tags = { contains: tag, mode: 'insensitive' };
-    }
-
-    const excludedExtensions = (excludeExtensions || '')
-      .split(',')
-      .map((extension) => extension.trim().toLowerCase())
-      .filter((extension) => /^[a-z0-9]{1,10}$/.test(extension))
-      .map((extension) => `.${extension}`);
-    if (excludedExtensions.length) {
-      and.push({
-        NOT: {
-          OR: excludedExtensions.flatMap((extension) => [
-            { path: { endsWith: extension, mode: 'insensitive' } },
-            { name: { endsWith: extension, mode: 'insensitive' } },
-            { originalName: { endsWith: extension, mode: 'insensitive' } },
-          ]),
-        },
-      });
     }
 
     const direction = order === 'asc' ? 'asc' : 'desc';

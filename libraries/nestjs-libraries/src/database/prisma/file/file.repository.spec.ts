@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { extname, join } from 'path';
 import sharp from 'sharp';
 import { FileRepository } from './file.repository';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function makeModel() {
   return {
@@ -105,10 +108,12 @@ describe('FileRepository — metadata storage', () => {
   });
 
   it.each(['scan.tif', 'scan.tiff'])(
-    'stores %s as an image with its TIFF MIME and dimensions',
-    async (fileName) => {
+    'stores the PNG conversion of %s as an image with PNG MIME and dimensions',
+    async (originalName) => {
       const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-'));
-      const filePath = join(dir, fileName);
+      const tiffPath = join(dir, originalName);
+      const pngName = originalName.replace(/\.tiff?$/i, '.png');
+      const pngPath = join(dir, pngName);
       const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
       try {
         await sharp({
@@ -120,20 +125,25 @@ describe('FileRepository — metadata storage', () => {
           },
         })
           .tiff()
-          .toFile(filePath);
+          .toFile(tiffPath);
+        const png = await convertTiffToPng(await readFile(tiffPath));
+        await writeFile(pngPath, png.data);
         vi.stubEnv('UPLOAD_DIRECTORY', dir);
 
         const { repo, model } = makeRepo();
         model.file.create.mockResolvedValue({ id: 'file-tiff' });
 
-        await repo.saveFile('org-1', fileName, filePath, fileName);
+        await repo.saveFile('org-1', pngName, pngPath, originalName);
 
         const data = model.file.create.mock.calls[0][0].data;
         expect(data.type).toBe('image');
+        expect(data.name).toBe(pngName);
+        expect(extname(data.path)).toBe('.png');
         expect(data.metadata).toEqual(expect.objectContaining({
-          mimeType: 'image/tiff',
+          mimeType: 'image/png',
           dimensions: { width: 37, height: 21 },
         }));
+        expect((await readFile(pngPath)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
       } finally {
         vi.unstubAllEnvs();
         if (previousUploadDirectory === undefined) {
@@ -388,34 +398,6 @@ describe('FileRepository — type filter', () => {
     ]);
   });
 
-  it('excludes picker-unsupported extensions in SQL so counts stay truthful', async () => {
-    const { repo, model } = makeRepo();
-    model.file.count.mockResolvedValue(0);
-    model.file.findMany.mockResolvedValue([]);
-
-    await repo.getFiles(
-      'org-1', 1, undefined, undefined, 'image', undefined,
-      undefined, undefined, 24, undefined, 'tif,tiff'
-    );
-
-    expect(findManyArgs(model).where.AND).toEqual([
-      AI_DESIGNER_EXCLUSION,
-      INTERNAL_EXCLUSION,
-      { OR: [{ type: 'image' }, { type: { startsWith: 'image/' } }] },
-      {
-        NOT: {
-          OR: [
-            { path: { endsWith: '.tif', mode: 'insensitive' } },
-            { name: { endsWith: '.tif', mode: 'insensitive' } },
-            { originalName: { endsWith: '.tif', mode: 'insensitive' } },
-            { path: { endsWith: '.tiff', mode: 'insensitive' } },
-            { name: { endsWith: '.tiff', mode: 'insensitive' } },
-            { originalName: { endsWith: '.tiff', mode: 'insensitive' } },
-          ],
-        },
-      },
-    ]);
-  });
 });
 
 describe('FileRepository — AI Designer intermediate visibility', () => {

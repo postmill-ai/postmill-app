@@ -5,7 +5,6 @@ import {
   getDesignLabel,
   getFileMediaKind,
   getFilePresentation,
-  hasAnyExtension,
   isDesignFile,
 } from './file-presentation';
 
@@ -33,8 +32,6 @@ describe('file presentation', () => {
     [{ type: 'document', path: '/clip.mov?download=1', name: 'clip.mov' }, 'video'],
     [{ type: 'document', path: '/storage/clip.bin', name: 'clip.bin', originalName: 'clip.webm' }, 'video'],
     [{ type: 'document', path: '/image.webp', name: 'image.webp' }, 'image'],
-    [{ type: 'document', path: '/scan.tif', name: 'scan.tif' }, 'image'],
-    [{ type: 'document', path: '/scan.tiff?download=1', name: 'scan.tiff' }, 'image'],
     [{ type: 'document', path: '/sound.bin', name: 'sound.bin', metadata: { mimeType: 'audio/mpeg' } }, 'audio'],
     [{ type: 'document', path: '/file.pdf', name: 'file.pdf' }, null],
   ] as const)('detects real media from categories, MIME types, and extensions', (input, expected) => {
@@ -84,13 +81,6 @@ describe('file presentation', () => {
     [{ path: '/legacy.mp3', name: 'legacy.mp3' }, 'audio'],
   ] as const)('keeps extension fallback for document and unknown rows', (input, expected) => {
     expect(getFileMediaKind(file(input))).toBe(expected);
-  });
-
-  it('matches extensions case-insensitively across path, name, and originalName', () => {
-    expect(hasAnyExtension(file({ path: '/SCAN.TIF' }), ['tif', 'tiff'])).toBe(true);
-    expect(hasAnyExtension(file({ name: 'scan.TIFF' }), ['tif', 'tiff'])).toBe(true);
-    expect(hasAnyExtension(file({ originalName: 'scan.tif' }), ['tif', 'tiff'])).toBe(true);
-    expect(hasAnyExtension(file({ path: '/scan.png' }), ['tif', 'tiff'])).toBe(false);
   });
 
   it('recognizes pdesign before its generic document category', () => {

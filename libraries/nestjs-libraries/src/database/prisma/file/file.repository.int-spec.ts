@@ -1,9 +1,10 @@
 import { inject } from 'vitest';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { extname, join } from 'path';
 import sharp from 'sharp';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import {
   PrismaRepository,
   PrismaService,
@@ -215,7 +216,7 @@ describe('FileRepository source design provenance (integration)', () => {
 });
 
 describe('FileRepository TIFF uploads (integration)', () => {
-  it('stores an uploaded .tif as image and lists it under type=image', async () => {
+  it('stores the converted PNG and lists it under type=image', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new FileRepository(
       new PrismaRepository<'file'>(prisma as unknown as PrismaService),
@@ -228,7 +229,8 @@ describe('FileRepository TIFF uploads (integration)', () => {
 
     try {
       await prisma.organization.create({ data: { id: org, name: 'File TIFF org' } });
-      const filePath = join(dir, 'scan.tif');
+      const tiffPath = join(dir, 'scan.tif');
+      const pngPath = join(dir, 'scan.png');
       await sharp({
         create: {
           width: 37,
@@ -238,27 +240,24 @@ describe('FileRepository TIFF uploads (integration)', () => {
         },
       })
         .tiff()
-        .toFile(filePath);
+        .toFile(tiffPath);
+      const png = await convertTiffToPng(await readFile(tiffPath));
+      await writeFile(pngPath, png.data);
       process.env.UPLOAD_DIRECTORY = dir;
 
-      const saved = await repository.saveFile(org, 'scan.tif', filePath, 'scan.tif');
+      const saved = await repository.saveFile(org, 'scan.png', pngPath, 'scan.tif');
       const listed = await repository.getFiles(org, 1, undefined, undefined, 'image');
 
       expect(listed.results.map((file) => file.id)).toContain(saved.id);
       const [row] = listed.results.filter((file) => file.id === saved.id);
+      expect(extname(row.path)).toBe('.png');
       expect(row).toMatchObject({
         type: 'image',
         metadata: {
-          mimeType: 'image/tiff',
+          mimeType: 'image/png',
           dimensions: { width: 37, height: 21 },
         },
       });
-
-      const pickerList = await repository.getFiles(
-        org, 1, undefined, undefined, 'image', undefined,
-        undefined, undefined, 24, undefined, 'tif,tiff'
-      );
-      expect(pickerList.results.map((file) => file.id)).not.toContain(saved.id);
     } finally {
       if (previousUploadDirectory === undefined) {
         delete process.env.UPLOAD_DIRECTORY;

@@ -20,12 +20,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
 vi.mock('./brand-kit-context', () => ({ useBrandKit: () => brandKit }));
-vi.mock('./elements', () => ({
-  probeImageNaturalSize: vi.fn(async () => ({ width: 100, height: 80 })),
-  useLoadedImage: (src?: string) => ({
-    src: src?.endsWith('.tif') ? 'blob:proxied-tiff' : src,
-  }),
-}));
+vi.mock('./elements', () => ({ probeImageNaturalSize: vi.fn(async () => ({ width: 100, height: 80 })) }));
 vi.mock('./sticker-preview', () => ({
   StickerPreview: ({ settings }: { settings: Record<string, unknown> }) => (
     <div data-testid="sticker-preview">{JSON.stringify(settings)}</div>
@@ -85,19 +80,6 @@ describe('BackgroundRemovalDialog', () => {
     expect(screen.getByRole('radio', { name: 'Keep manual geometry' })).toHaveProperty('checked', true);
     fireEvent.click(screen.getByRole('button', { name: 'Apply result' }));
     expect(onApply).toHaveBeenCalledWith('manual', undefined);
-  });
-
-  it('renders the proxied source in the Before preview for a TIFF', () => {
-    render(
-      <BackgroundRemovalDialog
-        originalUrl="/uploads/scan.tif"
-        asset={{ url: '/cutout.png', naturalWidth: 100, naturalHeight: 80 }}
-        onApply={vi.fn()}
-        onCancel={vi.fn()}
-      />
-    );
-
-    expect(screen.getByAltText('Before').getAttribute('src')).toBe('blob:proxied-tiff');
   });
 
   it('adds the default editable sticker in two clicks', () => {

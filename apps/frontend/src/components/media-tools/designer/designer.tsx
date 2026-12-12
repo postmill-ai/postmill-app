@@ -1273,9 +1273,6 @@ const DesignerContent: FC<
   // modal around an untitled one.
   const mediaPicker = useMediaPicker({
     title: translate('add_media', 'Add media'),
-    // The Designer can draw TIFF: loadImage retries through DesignerProxy,
-    // which converts TIFF bytes to PNG. Every other picker hides it.
-    excludeFileExtensions: [],
     onSelect: (item) => addImageFromMedia(item as any),
   });
   const onOpenMedia = mediaPicker.open;

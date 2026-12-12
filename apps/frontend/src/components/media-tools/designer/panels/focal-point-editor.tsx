@@ -45,7 +45,6 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
   const currentPage = store((s: any) => s.currentPage);
   const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const loaded = useLoadedImage(element.src);
-  const previewSrc = loaded?.src;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const dragStartRef = useRef<PreviewPoint>(DEFAULT_FOCAL);
@@ -208,9 +207,7 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
     if (!element.src) return;
     setDetecting(true);
     try {
-      // `loaded.src` is the proxy blob for a TIFF, so the client heuristic can
-      // read pixels instead of failing on a format the browser cannot decode.
-      const next = await detectFocalPoint(previewSrc || element.src, fetch);
+      const next = await detectFocalPoint(element.src, fetch);
       applyFocal(next, { sourcePoint: !!element.crop, targetIds: [element.id] });
     } catch {
       toaster.show(t('designer_subject_detection_failed', 'Subject detection failed; using center fallback'), 'warning');
@@ -283,10 +280,10 @@ export const FocalPointEditor: React.FC<FocalPointEditorProps> = ({ element, ids
             transformOrigin: '0 0',
           }}
         >
-          {previewSrc && (
+          {element.src && (
             // eslint-disable-next-line @next/next/no-img-element -- external media file
             <img
-              src={previewSrc}
+              src={element.src}
               alt=""
               draggable={false}
               className="absolute max-w-none select-none"

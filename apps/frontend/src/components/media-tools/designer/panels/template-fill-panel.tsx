@@ -38,8 +38,6 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
   const picker = useMediaPicker({
     title: t('designer_choose_image', 'Choose an image'),
     kinds: ['image'],
-    // Template images land on the canvas, where DesignerProxy renders TIFF.
-    excludeFileExtensions: [],
   });
 
   const chooseImage = (elementId: string) =>

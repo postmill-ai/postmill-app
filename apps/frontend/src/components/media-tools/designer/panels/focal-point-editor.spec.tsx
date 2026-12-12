@@ -18,11 +18,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     : fallback,
 }));
 vi.mock('../elements', () => ({
-  useLoadedImage: (src?: string) => ({
-    src: src?.endsWith('.tif') ? 'blob:proxied-tiff' : src,
-    naturalWidth: 400,
-    naturalHeight: 200,
-  }),
+  useLoadedImage: () => ({ naturalWidth: 400, naturalHeight: 200 }),
 }));
 vi.mock('../reflow', () => ({ detectFocalPoint: vi.fn() }));
 
@@ -80,14 +76,6 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('FocalPointEditor', () => {
-  it('draws the proxied image for a TIFF element', () => {
-    const tiff = { ...image, src: '/uploads/scan.tif' } as DesignerElement;
-    const { store } = makeStore(tiff);
-    const { container } = render(<FocalPointEditor element={tiff} ids={[tiff.id]} store={store} />);
-
-    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:proxied-tiff');
-  });
-
   it('offers all nine quick positions', () => {
     const { store } = makeStore();
     render(<FocalPointEditor element={image} ids={[image.id]} store={store} />);

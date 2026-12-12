@@ -17,15 +17,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
-vi.mock('../elements', () => ({
-  useLoadedImage: (src?: string) => ({
-    src: src?.includes('loaded')
-      ? 'blob:loaded-source'
-      : src?.endsWith('.tif')
-        ? 'blob:proxied-tiff'
-        : src,
-  }),
-}));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toasterShow }),
 }));
@@ -89,30 +80,6 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('ImageAiTools', () => {
-  it('disables AI actions for a TIFF element so no raw TIFF URL is posted', () => {
-    const tiff = { ...element(), src: '/uploads/scan.tif' } as DesignerElement;
-    render(<ImageAiTools element={tiff} store={store} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Image to Image', exact: true }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Image to Image' }), {
-      target: { value: 'watercolor' },
-    });
-    expect(screen.getByRole('button', { name: 'Generate', exact: true })).toHaveProperty('disabled', true);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    expect(screen.getByRole('button', { name: 'Draw mask…', exact: true })).toHaveProperty('disabled', true);
-    expect(mocks.aiImageToImage).not.toHaveBeenCalled();
-    expect(mocks.aiInpaint).not.toHaveBeenCalled();
-  });
-
-  it('draws the inpaint mask preview from the loaded image source', () => {
-    render(<ImageAiTools element={element('loaded-image')} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
-
-    expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:loaded-source');
-  });
-
   it('groups each description, prompt, and Generate action in an accessible expandable card', async () => {
     mocks.aiImageToImage.mockResolvedValue(true);
     render(<ImageAiTools element={element()} store={store} />);

@@ -159,13 +159,6 @@ export const FileManager: FC<{
    */
   lockedType?: 'image' | 'video' | 'audio' | 'document';
   /**
-   * Hide files with these extensions from the grid. A picker host whose
-   * surface cannot draw a format (browsers other than Safari cannot decode
-   * TIFF in an <img>) passes it here rather than offering a file the caller
-   * has to reject. The library itself never sets this.
-   */
-  excludeFileExtensions?: readonly string[];
-  /**
    * Mirror the open folder into the address bar as `/files/<name>/<name>`, and
    * follow the URL back on deep links and browser Back. Opt-in: only the /files
    * page owns that route — a picker modal must never rewrite the location.
@@ -179,7 +172,6 @@ export const FileManager: FC<{
   refreshKey,
   sidebarMode,
   lockedType,
-  excludeFileExtensions,
   urlSync,
 }) => {
   const fetch = useFetch();
@@ -311,16 +303,10 @@ export const FileManager: FC<{
   if (filterTag) params.set('tag', filterTag);
   if (sortField) params.set('sort', sortField);
   if (sortOrder) params.set('order', sortOrder);
-  if (excludeFileExtensions?.length) {
-    params.set(
-      'excludeExtensions',
-      excludeFileExtensions.map((extension) => extension.replace(/^\./, '').toLowerCase()).join(',')
-    );
-  }
   params.set('limit', '24');
 
   const { data, mutate, isLoading, isValidating } = useSWR(
-    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${excludeFileExtensions?.join(',') || ''}-${refreshKey ?? 0}`,
+    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}`,
     async () => (await fetch(`/files?${params.toString()}`)).json(),
     // Keep the previous folder's grid on screen while the next one loads —
     // blanking to a full-area spinner on every folder click made navigation

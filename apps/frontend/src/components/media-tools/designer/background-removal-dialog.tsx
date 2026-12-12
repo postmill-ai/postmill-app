@@ -9,7 +9,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import type { BackgroundRemovalAsset, BackgroundRemovalFit } from './background-removal';
 import { ColorSwatch, SegmentedControl, Slider } from './controls';
-import { probeImageNaturalSize, useLoadedImage } from './elements';
+import { probeImageNaturalSize } from './elements';
 import { useBrandKit } from './brand-kit-context';
 import { DEFAULT_STICKER_SETTINGS, type StickerSettings, type StickerShape } from './sticker-preset';
 import { StickerPreview } from './sticker-preview';
@@ -25,10 +25,6 @@ export const BackgroundRemovalDialog: FC<{
   const toaster = useToaster();
   const permissions = usePermissions();
   const { activeBrand, refreshBrands } = useBrandKit();
-  const loadedOriginal = useLoadedImage(originalUrl);
-  // The canvas loader caches the proxy blob for a TIFF under the original URL;
-  // render that resolved source instead of the raw file the browser cannot draw.
-  const originalPreviewSrc = loadedOriginal?.src || originalUrl;
   const [mode, setMode] = useState<'review' | 'sticker'>('review');
   const [fit, setFit] = useState<BackgroundRemovalFit>('manual');
   const [settings, setSettings] = useState<StickerSettings>(DEFAULT_STICKER_SETTINGS);
@@ -185,7 +181,7 @@ export const BackgroundRemovalDialog: FC<{
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {[
-          { label: t('designer_before', 'Before'), src: originalPreviewSrc },
+          { label: t('designer_before', 'Before'), src: originalUrl },
           { label: t('designer_after', 'After'), src: asset.url },
         ].map((preview) => (
           <div key={preview.label} className="flex flex-col gap-1.5">

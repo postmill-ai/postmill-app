@@ -43,6 +43,7 @@ import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifica
 import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
@@ -148,14 +149,25 @@ export class PublicIntegrationsController {
     if (!detected || !PUBLIC_API_ALLOWED_MIME.has(detected.mime)) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);
     }
-    const mimetype = detected.mime;
-    const ext = detected.ext;
+    let mimetype = detected.mime;
+    let ext = detected.ext;
+    let bytes = buffer;
+    if (mimetype === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(bytes);
+        bytes = png.data;
+        mimetype = 'image/png';
+        ext = 'png';
+      } catch {
+        throw new HttpException({ msg: 'Unsupported file type.' }, 400);
+      }
+    }
 
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile({
-      buffer,
+      buffer: bytes,
       mimetype,
-      size: buffer.length,
+      size: bytes.length,
       path: '',
       fieldname: '',
       destination: '',

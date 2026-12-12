@@ -104,9 +104,7 @@ export class FilesController {
       query.tag,
       query.sort,
       query.order,
-      query.limit,
-      undefined,
-      query.excludeExtensions
+      query.limit
     );
   }
 

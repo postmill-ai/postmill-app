@@ -16,7 +16,7 @@ export type FilePresentation = {
   };
 };
 
-const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp', 'tif', 'tiff'];
+const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp'];
 const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm'];
 const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'm4a'];
 
@@ -27,7 +27,7 @@ const extensionOf = (value: string | null | undefined) => {
   return dot > 0 ? name.slice(dot + 1) : '';
 };
 
-export const hasAnyExtension = (file: FileItem, extensions: readonly string[]) =>
+const hasAnyExtension = (file: FileItem, extensions: string[]) =>
   [file.path, file.name, file.originalName].some((value) => extensions.includes(extensionOf(value)));
 
 export const isDesignFile = (file: FileItem) =>

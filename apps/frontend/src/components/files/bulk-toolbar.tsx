@@ -51,7 +51,7 @@ export const BulkToolbar: FC<{
     const designable = selectedFiles.filter((f) => {
       const isVideo = hasExtension(f.path, 'mp4', 'mov', 'webm');
       const isImage = hasExtension(
-        f.path, 'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp', 'tif', 'tiff'
+        f.path, 'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp'
       );
       // A video needs a poster image to place on the canvas (Konva can't draw a raw video).
       if (isVideo) return !!f.thumbnail;

@@ -2,7 +2,6 @@
 
 import { detectFocalPoint } from './reflow';
 import { probeImageNaturalSize } from './elements';
-import { isTiffImageSource } from './image-source';
 import type { DesignerElement } from './designer.store';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
@@ -37,17 +36,6 @@ const getElement = (store: StoreApi, elementId: string): DesignerElement | undef
 
 const getSrc = (store: StoreApi, elementId: string): string | undefined =>
   getElement(store, elementId)?.src;
-
-/**
- * AI endpoints receive the raw storage URL, so a TIFF would reach the provider
- * undecoded. The Inspector disables these actions for TIFF elements; this guard
- * keeps a programmatic caller from bypassing that.
- */
-const assertAiRenderableSource = (src: string): void => {
-  if (isTiffImageSource(src)) {
-    throw new Error('TIFF images must be converted to PNG before AI edits');
-  }
-};
 
 // Shared by the inspector AI Tools and the Tools menu so the implementation
 // lives in exactly one place (D-10).
@@ -84,7 +72,6 @@ export const aiRemoveBackground = async ({
 }: AiActionArgs): Promise<StaticBackgroundRemovalCandidate | null> => {
   const before = getElement(store, elementId);
   if (!before?.src) throw new Error('No image');
-  assertAiRenderableSource(before.src);
   const history = store.getState().history;
   const res = await fetch('/media/remove-background', {
     method: 'POST',
@@ -200,7 +187,6 @@ const runDirectImageEdit = async ({
   const { fetch, store, elementId } = args;
   const before = getElement(store, elementId);
   if (!before?.src) throw new Error('No image');
-  assertAiRenderableSource(before.src);
   const history = store.getState().history;
   let sequences = directSequences.get(store);
   if (!sequences) {
@@ -268,7 +254,6 @@ export const aiImageToImage = async (args: AiActionArgs, prompt: string): Promis
 export const aiDetectSubject = async ({ fetch, store, elementId }: AiActionArgs): Promise<void> => {
   const src = getSrc(store, elementId);
   if (!src) throw new Error('No image');
-  assertAiRenderableSource(src);
   const fp = await detectFocalPoint(src, fetch);
   store.getState().updateElement(elementId, { focalPoint: fp });
 };

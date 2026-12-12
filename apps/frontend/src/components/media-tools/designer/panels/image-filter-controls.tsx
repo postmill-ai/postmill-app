@@ -3,7 +3,6 @@
 import React, { FC, useRef } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Slider } from '../controls';
-import { useLoadedImage } from '../elements';
 import type { DesignerElement } from '../designer.store';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
@@ -42,8 +41,6 @@ export const withFilterEnabled = (filters: string[], token: string, enabled: boo
 
 export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids, store }) => {
   const t = useT();
-  const loaded = useLoadedImage(element.src);
-  const thumbnailSrc = loaded?.src;
   const changed = useRef(false);
   const filters = element.filters || [];
   const active = activeFilterPreset(filters);
@@ -130,8 +127,8 @@ export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids
                   aria-hidden
                   className="block h-10 rounded-xs mb-1 bg-center bg-cover"
                   style={{
-                    backgroundImage: thumbnailSrc
-                      ? `url(${JSON.stringify(thumbnailSrc)})`
+                    backgroundImage: element.src
+                      ? `url(${JSON.stringify(element.src)})`
                       : 'linear-gradient(135deg, #f472b6 0%, #fbbf24 35%, #34d399 65%, #60a5fa 100%)',
                     filter: filterPresetCss(preset),
                   }}

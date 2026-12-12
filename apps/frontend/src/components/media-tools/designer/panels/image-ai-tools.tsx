@@ -10,8 +10,6 @@ import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Slider } from '../controls';
-import { useLoadedImage } from '../elements';
-import { isTiffImageSource } from '../image-source';
 import type { DesignerElement } from '../designer.store';
 import {
   aiDetectSubject,
@@ -49,11 +47,6 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const fetch = useFetch();
   const modals = useModals();
   const { operationAvailable } = useMediaToolsStatus();
-  const loaded = useLoadedImage(element.src);
-  const previewSrc = loaded?.src;
-  // AI endpoints receive the storage URL, not the proxy blob, so a TIFF would
-  // reach the provider undecoded. Disable the AI actions for TIFF elements.
-  const tiffSource = isTiffImageSource(element.src);
   const aiActive = useAiActive();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<string | false>(false);
@@ -348,7 +341,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             expanded={expanded === 'remove-bg'}
             onToggle={() => toggle('remove-bg')}
           >
-            <AiGenerateButton busy={aiLoading === 'remove-bg'} disabled={!!aiLoading || !element.src || tiffSource} onClick={handleRemoveBackground} />
+            <AiGenerateButton busy={aiLoading === 'remove-bg'} disabled={!!aiLoading || !element.src} onClick={handleRemoveBackground} />
           </AiToolCard>
         )}
 
@@ -360,7 +353,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             expanded={expanded === 'magic-grab'}
             onToggle={() => toggle('magic-grab')}
           >
-            <AiGenerateButton busy={aiLoading === 'magic-grab'} disabled={!!aiLoading || !element.src || tiffSource} onClick={handleMagicGrab} />
+            <AiGenerateButton busy={aiLoading === 'magic-grab'} disabled={!!aiLoading || !element.src} onClick={handleMagicGrab} />
           </AiToolCard>
         )}
 
@@ -382,7 +375,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
               <option value={2}>{t('designer_upscale_2x', '2× Upscale')}</option>
               <option value={4}>{t('designer_upscale_4x', '4× Upscale')}</option>
             </select>
-            <AiGenerateButton busy={aiLoading === 'upscale'} disabled={!!aiLoading || !element.src || tiffSource} onClick={handleUpscale} />
+            <AiGenerateButton busy={aiLoading === 'upscale'} disabled={!!aiLoading || !element.src} onClick={handleUpscale} />
           </AiToolCard>
         )}
 
@@ -397,7 +390,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             <button
               type="button"
               onClick={handleProductScene}
-              disabled={!element.src || tiffSource}
+              disabled={!element.src}
               className="w-full rounded-sm border border-designerAccent bg-designerAccent/10 px-3 py-1.5 text-xs text-btnPrimaryAccent hover:bg-designerAccent/20 disabled:opacity-40"
             >
               {t('designer_product_scene_create', 'Create product scene…')}
@@ -422,7 +415,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             />
             <AiGenerateButton
               busy={aiLoading === 'image-to-image'}
-              disabled={!!aiLoading || !element.src || tiffSource || !imageToImagePrompt.trim()}
+              disabled={!!aiLoading || !element.src || !imageToImagePrompt.trim()}
               onClick={handleImageToImage}
             />
           </AiToolCard>
@@ -468,7 +461,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                   {/* eslint-disable-next-line @next/next/no-img-element -- external media file */}
                   <img
                     ref={previewImgRef}
-                    src={previewSrc}
+                    src={element.src}
                     alt=""
                     className="w-full h-auto block"
                     onLoad={initMaskCanvases}
@@ -480,7 +473,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                   <button className="flex-1 px-2 py-1.5 bg-newBgColor hover:bg-studioBorder/10 text-xs rounded-sm border border-studioBorder" onClick={clearMask}>
                     {t('clear', 'Clear')}
                   </button>
-                  <button className="flex-1 px-2 py-1.5 bg-designerAccent/10 hover:bg-designerAccent/20 text-xs rounded-sm border border-designerAccent/30" onClick={uploadMask} disabled={!!aiLoading || tiffSource}>
+                  <button className="flex-1 px-2 py-1.5 bg-designerAccent/10 hover:bg-designerAccent/20 text-xs rounded-sm border border-designerAccent/30" onClick={uploadMask} disabled={!!aiLoading}>
                     {aiLoading === 'mask-upload' ? t('designer_uploading_ellipsis_dots', 'Uploading…') : t('done', 'Done')}
                   </button>
                 </div>
@@ -491,7 +484,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
               <button
                 className="w-full px-3 py-1.5 bg-newBgColor hover:bg-studioBorder/10 text-sm rounded-sm border border-studioBorder text-start"
                 onClick={() => setMasking(true)}
-                disabled={!!aiLoading || tiffSource}
+                disabled={!!aiLoading}
               >
                 {inpaintMaskUrl ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
               </button>
@@ -499,7 +492,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             {inpaintMaskUrl && !masking && <div className="text-[10px] text-positive">{t('designer_mask_ready', 'Mask ready')}</div>}
             <AiGenerateButton
               busy={aiLoading === 'inpaint'}
-              disabled={!!aiLoading || !element.src || tiffSource || !inpaintPrompt.trim() || !inpaintMaskUrl}
+              disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !inpaintMaskUrl}
               onClick={handleInpaint}
             />
           </AiToolCard>
@@ -513,7 +506,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             expanded={expanded === 'outpaint'}
             onToggle={() => toggle('outpaint')}
           >
-            <AiGenerateButton disabled={!!aiLoading || !element.src || tiffSource} onClick={handleOutpaint} />
+            <AiGenerateButton disabled={!!aiLoading || !element.src} onClick={handleOutpaint} />
           </AiToolCard>
         )}
 
@@ -529,7 +522,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
               busy={aiLoading === 'detect-subject'}
               busyLabelKey="designer_detecting_ellipsis"
               busyLabel="Detecting…"
-              disabled={!!aiLoading || !element.src || tiffSource}
+              disabled={!!aiLoading || !element.src}
               onClick={handleDetectSubject}
             />
           </AiToolCard>

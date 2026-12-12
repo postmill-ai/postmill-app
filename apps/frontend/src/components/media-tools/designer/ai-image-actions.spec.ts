@@ -41,18 +41,6 @@ const candidateFor = async (store: ReturnType<typeof createDesignerStore>) => ai
 });
 
 describe('AI background removal review', () => {
-  it('refuses to post a raw TIFF source to image AI endpoints', async () => {
-    const store = setup();
-    store.getState().updateElement('image-1', { src: '/uploads/scan.tif' });
-    const fetch = vi.fn();
-
-    await expect(aiUpscale({ fetch, store, elementId: 'image-1' }, 2))
-      .rejects.toThrow('TIFF images must be converted to PNG before AI edits');
-    await expect(aiRemoveBackground({ fetch, store, elementId: 'image-1' }))
-      .rejects.toThrow('TIFF images must be converted to PNG before AI edits');
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it('generates without editing, then applies original pixels plus the reviewed mask', async () => {
     const store = setup();
     const historyLength = store.getState().history.length;

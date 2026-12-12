@@ -21,11 +21,6 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
   FileService: class {},
 }));
 
-const mockSafeFetch = vi.fn();
-vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
-  safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
-}));
-
 vi.mock('@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service', () => ({
   DesignerDocService: class {},
 }));
@@ -58,12 +53,10 @@ import {
   DesignController,
   DesignRenderFrameController,
   DesignTemplateController,
-  DesignerProxyController,
 } from './design.controller';
 import { reportRenderProgress } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
 import { resolveRenderAsset } from '@postmill-ai/nestjs-libraries/media/design-render/render-assets';
 import { PassThrough } from 'stream';
-import sharp from 'sharp';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1309,89 +1302,5 @@ describe('DesignRenderFrameController render-asset route', () => {
       'Content-Range',
       `bytes */${fixtureBytes.byteLength}`,
     );
-  });
-});
-
-describe('DesignerProxyController — TIFF rendering', () => {
-  const makeRes = () => {
-    const res = {
-      setHeader: vi.fn(),
-      status: vi.fn(),
-      json: vi.fn(),
-      write: vi.fn(),
-      end: vi.fn(),
-    };
-    res.status.mockReturnValue(res);
-    return res;
-  };
-
-  beforeEach(() => mockSafeFetch.mockReset());
-
-  it('converts an upstream TIFF to PNG so Chrome can draw it', async () => {
-    const tiff = await sharp({
-      create: {
-        width: 6,
-        height: 4,
-        channels: 4,
-        background: { r: 12, g: 34, b: 56, alpha: 1 },
-      },
-    })
-      .tiff()
-      .toBuffer();
-    mockSafeFetch.mockResolvedValue(
-      new Response(tiff, {
-        status: 200,
-        headers: { 'content-type': 'image/tiff' },
-      })
-    );
-
-    const controller = new DesignerProxyController({} as any);
-    const res = makeRes();
-
-    await controller.proxyImage(org, undefined, 'https://cdn.example/scan.tif', res as any);
-
-    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
-    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, max-age=86400');
-    const body = res.end.mock.calls[0][0] as Buffer;
-    expect(body.subarray(0, 8)).toEqual(
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    );
-    const metadata = await sharp(body).metadata();
-    expect(metadata).toMatchObject({ format: 'png', width: 6, height: 4 });
-  });
-
-  it('streams other image responses unchanged', async () => {
-    mockSafeFetch.mockResolvedValue({
-      ok: true,
-      headers: new Headers({ 'content-type': 'image/png' }),
-      body: null,
-    });
-
-    const controller = new DesignerProxyController({} as any);
-    const res = makeRes();
-
-    await controller.proxyImage(org, undefined, 'https://cdn.example/scan.png', res as any);
-
-    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
-    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, max-age=86400');
-    expect(res.end).toHaveBeenCalled();
-    expect(res.end.mock.calls[0]).toHaveLength(0);
-  });
-
-  it('does not mark a failed TIFF conversion as cacheable', async () => {
-    mockSafeFetch.mockResolvedValue(
-      new Response(Buffer.from('not a tiff'), {
-        status: 200,
-        headers: { 'content-type': 'image/tiff' },
-      })
-    );
-
-    const controller = new DesignerProxyController({} as any);
-    const res = makeRes();
-
-    await controller.proxyImage(org, undefined, 'https://cdn.example/broken.tif', res as any);
-
-    expect(res.status).toHaveBeenCalledWith(415);
-    expect(res.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
   });
 });

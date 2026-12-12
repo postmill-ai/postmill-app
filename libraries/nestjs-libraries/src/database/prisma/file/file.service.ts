@@ -8,6 +8,7 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -293,10 +294,9 @@ export class FileService {
     sort?: string,
     order?: string,
     limit?: number,
-    includeAiDesigner?: boolean,
-    excludeExtensions?: string
+    includeAiDesigner?: boolean
   ) {
-    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner, excludeExtensions);
+    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner);
   }
 
   /**
@@ -845,12 +845,25 @@ export class FileService {
     if (!ALLOWED_MIME_TYPES.has(contentType)) {
       throw new HttpException(`File type not allowed: ${contentType}`, 415);
     }
+
+    let dimensions: { width: number; height: number } | undefined;
+    if (contentType === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        contentType = 'image/png';
+        dimensions = { width: png.width, height: png.height };
+      } catch {
+        throw new HttpException('File type not allowed: image/tiff', 415);
+      }
+    }
+
     if (buffer.length > MAX_IMPORT_SIZE) {
       throw new HttpException('File too large (max 512 MB)', 413);
     }
 
     // Quota is checked once, against the bytes actually written — a converted
-    // SVG→PNG can be much larger than the download.
+    // SVG→PNG or TIFF→PNG can be much larger than the download.
     await this._storageService.assertWithinProviderQuota(
       adapter,
       orgId,
@@ -869,6 +882,7 @@ export class FileService {
       folderId: ownedFolderId,
       fileSize,
       metadata: {
+        ...(dimensions ? { dimensions } : {}),
         ...(data.source ? { source: data.source } : {}),
         ...(data.attribution ? { attribution: data.attribution } : {}),
         ...(data.aiDesigner
