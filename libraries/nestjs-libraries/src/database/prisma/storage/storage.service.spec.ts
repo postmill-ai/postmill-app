@@ -208,7 +208,7 @@ describe('StorageService — quota enforcement (#57)', () => {
     expect(mockFileRepository.getStorageBytes).toHaveBeenCalled();
   });
 
-  it('waives the hosted meter for a TEAM org with a non-LOCAL provider mounted', async () => {
+  it('does not waive the hosted meter for a platform write when a non-LOCAL provider is mounted', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
     const repo = makeRepo({
       findMountedByOrg: vi
@@ -225,6 +225,30 @@ describe('StorageService — quota enforcement (#57)', () => {
 
     await expect(
       service.assertWithinQuota('org-1', 1024 * 1024 * 1024)
+    ).rejects.toMatchObject({ status: 402 });
+    expect(mockFileRepository.getStorageBytes).toHaveBeenCalled();
+  });
+
+  it('waives the hosted meter for a write destined to a mounted BYO config on an entitled plan', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      }),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'TEAM',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(200 * 1024 * 1024 * 1024);
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await expect(
+      service.assertWithinQuota('org-1', 1024 * 1024 * 1024, 's3-1')
     ).resolves.toBeUndefined();
     expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
   });
@@ -1070,6 +1094,71 @@ describe('StorageService — operator-selected S3 base', () => {
       null,
     );
 
-    expect(quota).toHaveBeenCalledWith('org-1', 100);
+    expect(quota).toHaveBeenCalledWith('org-1', 100, null);
+  });
+
+  it('rejects a platform/root write at the hosted cap even when a BYO bucket is mounted', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    try {
+      const repo = makeRepo({
+        findMountedByOrg: vi
+          .fn()
+          .mockResolvedValue([{ type: StorageProviderType.S3 }]),
+      });
+      mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      mockFileRepository.getStorageBytes.mockResolvedValue(
+        200 * 1024 * 1024 * 1024,
+      );
+      const service = makeStorageService(repo);
+
+      await expect(
+        service.assertWithinProviderQuota(
+          { type: StorageProviderType.S3 } as any,
+          'org-1',
+          100,
+          null,
+        ),
+      ).rejects.toMatchObject({ status: 402 });
+    } finally {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+    }
+  });
+
+  it('does not charge a BYO-destination upload to the hosted meter', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    try {
+      const repo = makeRepo({
+        findById: vi.fn().mockResolvedValue({
+          id: 's3-1',
+          organizationId: 'org-1',
+          type: StorageProviderType.S3,
+          mounted: true,
+          quotaBytes: null,
+        }),
+      });
+      mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      mockFileRepository.getStorageBytes.mockResolvedValue(
+        200 * 1024 * 1024 * 1024,
+      );
+      const service = makeStorageService(repo);
+
+      await expect(
+        service.assertWithinProviderQuota(
+          { type: StorageProviderType.S3, getUsageBytes: vi.fn() } as any,
+          'org-1',
+          100,
+          's3-1',
+        ),
+      ).resolves.toBeUndefined();
+      expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+    }
   });
 });

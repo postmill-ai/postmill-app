@@ -31,7 +31,7 @@ function makeController() {
       const resolvedAdapter = await storageService.resolveAdapterForFolder(folderId, orgId);
       try {
         const buffer = await resolvedAdapter.readFile(filePath);
-        return { buffer, fileSize: buffer.length };
+        return { buffer, fileSize: buffer.length, configId: null };
       } catch (err) {
         throw new HttpException('Storage object not found', 404);
       }
@@ -224,6 +224,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         'owned.png',
         undefined,
         5,
+        { storageConfigId: null },
       );
       expect(result).toEqual({ id: 'file-1' });
     });
@@ -276,8 +277,8 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
 
       expect(adapter.readFile).toHaveBeenCalledTimes(2);
       expect(fileService.bulkSave).toHaveBeenCalledWith('org-1', [
-        { name: 'a.png', path: 'https://app.example.com/uploads/a.png', fileSize: 5 },
-        { name: 'b.png', path: 'https://app.example.com/uploads/b.png', fileSize: 5 },
+        { name: 'a.png', path: 'https://app.example.com/uploads/a.png', fileSize: 5, storageConfigId: null },
+        { name: 'b.png', path: 'https://app.example.com/uploads/b.png', fileSize: 5, storageConfigId: null },
       ]);
       expect(result).toEqual([{ id: 'file-1' }, { id: 'file-2' }]);
     });

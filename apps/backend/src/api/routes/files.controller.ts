@@ -160,6 +160,7 @@ export class FilesController {
             ...(body.sourceDesignName
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
+            storageConfigId: configId,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -232,6 +233,7 @@ export class FilesController {
           outputId: body.outputId,
           formatId: body.formatId,
           pageNumber: body.pageNumber,
+          storageConfigId: configId,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -263,14 +265,15 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+    const { fileSize, configId } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
     return this._fileService.saveFile(
       org.id,
       body.name,
       body.path,
       body.originalName || undefined,
       body.folderId,
-      fileSize
+      fileSize,
+      { storageConfigId: configId }
     );
   }
 
@@ -467,8 +470,8 @@ export class FilesController {
   ) {
     const items = await Promise.all(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        const { fileSize, configId } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+        return { ...item, fileSize, storageConfigId: configId };
       })
     );
     return this._fileService.bulkSave(org.id, items);

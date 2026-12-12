@@ -907,6 +907,9 @@ export class MediaJobLifecycleService {
       folderId,
       fileSize: params.buffer.length,
       metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
+      // The artifact may have been written to a BYO bucket: tell the hosted
+      // meter the destination so only platform writes are charged against it.
+      storageConfigId: config?.storageProviderId ?? null,
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
