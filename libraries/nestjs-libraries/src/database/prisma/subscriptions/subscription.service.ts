@@ -46,8 +46,16 @@ export class SubscriptionService {
   }
 
   // Record one credit for an already-completed operation (plain insert, no transaction).
-  recordCredit(organization: Organization, type = 'video_export') {
-    return this._subscriptionRepository.recordCredit(organization.id, type);
+  // Pass `jobId` for job-scoped metering so the repository's unique key makes retries
+  // and reconciliation idempotent.
+  recordCredit(
+    organization: Organization | string,
+    type = 'video_export',
+    jobId?: string
+  ) {
+    const organizationId =
+      typeof organization === 'string' ? organization : organization.id;
+    return this._subscriptionRepository.recordCredit(organizationId, type, jobId);
   }
 
   getCode(code: string) {

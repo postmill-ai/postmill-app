@@ -236,11 +236,15 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    `media-render`, `concurrency: { limit: getRenderConcurrency() }` (default 3). Calls
    `MediaJobsActivity.processRenderJob(jobId)`
    (`libraries/nestjs-libraries/src/inngest/activities/media-jobs.activity.ts`), which:
-   - No-ops unless the job is still `pending` (idempotency — guarantees exactly one
-     credit charge).
+   - Renders only a `pending` job; a pending chargeable job gets `AIMediaJob.creditDueAt`
+     before rendering. A `completed` job that still carries the flag is charged without
+     re-rendering. The insert is keyed by `jobId` (`Credits.jobId` unique per `type`) and
+     then clears the flag. The minutely `processPendingMediaJobs` sweep charges completed
+     jobs that still carry it; legacy jobs never carry the flag, so they are not charged
+     again.
    - Routes merge jobs to `processMergeRender`, design jobs to `processVideoRender`.
    - After a **confirmed-completed** render, charges one credit:
-     `SubscriptionService.recordCredit(org, 'video_export')` — a plain insert,
+     `SubscriptionService.recordCredit(org, 'video_export', jobId)` — a plain insert,
      deliberately **not** transaction-wrapped (a ~5 s interactive-transaction timeout
      would abort a long render and silently skip metering). A terminal-`failed` after-read
      returns cleanly (the render recorded its own error; throwing would burn every

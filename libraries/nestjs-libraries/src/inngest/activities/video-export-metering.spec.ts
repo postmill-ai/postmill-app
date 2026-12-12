@@ -17,7 +17,7 @@ describe('MediaJobsActivity — video export metering', () => {
     // The render is charged via a plain `recordCredit` AFTER a confirmed-completed render
     // (not a $transaction-wrapped useCredit — that would time out on a multi-second render
     // and roll the charge back). A failed render never calls recordCredit at all.
-    const credits: Array<{ type: string; orgId: string }> = [];
+    const credits: Array<{ type: string; orgId: string; jobId?: string }> = [];
     return {
       credits,
       subscriptionService: {
@@ -27,8 +27,10 @@ describe('MediaJobsActivity — video export metering', () => {
           extraVideoExports: 0,
         }),
         getCreditsFrom: vi.fn().mockResolvedValue(0),
-        recordCredit: vi.fn(async (_orgArg: any, type: string) => {
-          credits.push({ type, orgId: _orgArg.id });
+        // Model the repository's `(jobId, type)` idempotency key.
+        recordCredit: vi.fn(async (_orgArg: any, type: string, jobId?: string) => {
+          if (jobId && credits.some((c) => c.jobId === jobId && c.type === type)) return;
+          credits.push({ type, orgId: typeof _orgArg === 'string' ? _orgArg : _orgArg.id, jobId });
         }),
       },
     };
@@ -49,6 +51,9 @@ describe('MediaJobsActivity — video export metering', () => {
           status: 'pending',
         }),
       getPendingMediaJobs: vi.fn().mockResolvedValue([]),
+      getUnmeteredCompletedRenderJobs: vi.fn().mockResolvedValue([]),
+      markMediaJobCreditDue: vi.fn().mockResolvedValue(undefined),
+      clearMediaJobCreditDue: vi.fn().mockResolvedValue(undefined),
       ...((overrides.aiSettings as any) || {}),
     };
     const videoRenderService = {
@@ -110,15 +115,17 @@ describe('MediaJobsActivity — video export metering', () => {
         provider: 'chromium-ffmpeg',
         model: null,
         status: 'completed',
+        creditDueAt: new Date(),
       });
 
     await activity.processRenderJob(jobId);
 
+    expect(aiSettings.markMediaJobCreditDue).toHaveBeenCalledWith(jobId);
     expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
-    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(org, 'video_export');
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(org, 'video_export', jobId);
     expect(videoRenderService.processVideoRender).toHaveBeenCalledWith(jobId);
     expect(credits).toHaveLength(1);
-    expect(credits[0]).toMatchObject({ type: 'video_export', orgId });
+    expect(credits[0]).toMatchObject({ type: 'video_export', orgId, jobId });
   });
 
   it('charges one credit for the local/ffmpeg-merge path', async () => {
@@ -138,6 +145,7 @@ describe('MediaJobsActivity — video export metering', () => {
         provider: 'other',
         model: 'local/ffmpeg-merge',
         status: 'completed',
+        creditDueAt: new Date(),
       });
 
     await activity.processRenderJob(jobId);
@@ -173,12 +181,14 @@ describe('MediaJobsActivity — video export metering', () => {
     await activity.processRenderJob(jobId);
 
     expect(videoRenderService.processVideoRender).toHaveBeenCalledWith(jobId);
+    expect(aiSettings.markMediaJobCreditDue).not.toHaveBeenCalled();
     expect(subscriptionService.recordCredit).not.toHaveBeenCalled();
     expect(credits).toHaveLength(0);
   });
 
-  it('does NOT charge when the job is already terminal — idempotent retry (B3.1)', async () => {
-    // A retried / re-dispatched job that a prior invocation already completed.
+  it('charges a completed-but-unmetered render on retry without re-rendering', async () => {
+    // A retried / re-dispatched job that a prior invocation completed but never
+    // metered (the credit insert failed after the completion write).
     const { activity, subscriptionService, videoRenderService, credits, aiSettings } =
       buildActivity();
     aiSettings.getMediaJobByIdUnscoped.mockResolvedValue({
@@ -187,14 +197,82 @@ describe('MediaJobsActivity — video export metering', () => {
       provider: 'chromium-ffmpeg',
       model: null,
       status: 'completed',
+      creditDueAt: new Date(),
     });
 
     await activity.processRenderJob(jobId);
 
-    // The pending-status guard must short-circuit: no render, no second credit.
+    // The retry must repair the missing credit, not return at a pending-only guard.
+    expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(org, 'video_export', jobId);
+    expect(videoRenderService.processVideoRender).not.toHaveBeenCalled();
+    expect(credits).toHaveLength(1);
+  });
+
+  it('does NOT charge a completed job that carries no credit-due flag (already metered or legacy)', async () => {
+    const { activity, subscriptionService, videoRenderService, credits, aiSettings } =
+      buildActivity();
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValue({
+      id: jobId,
+      organizationId: orgId,
+      provider: 'chromium-ffmpeg',
+      model: null,
+      status: 'completed',
+      creditDueAt: null,
+    });
+
+    await activity.processRenderJob(jobId);
+
     expect(subscriptionService.recordCredit).not.toHaveBeenCalled();
     expect(videoRenderService.processVideoRender).not.toHaveBeenCalled();
     expect(credits).toHaveLength(0);
+  });
+
+  it('does not double-charge a completed render when a retry races an already-metered job', async () => {
+    const { activity, subscriptionService, videoRenderService, credits, aiSettings } =
+      buildActivity();
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValue({
+      id: jobId,
+      organizationId: orgId,
+      provider: 'chromium-ffmpeg',
+      model: null,
+      status: 'completed',
+      creditDueAt: new Date(),
+    });
+
+    await activity.processRenderJob(jobId);
+    await activity.processRenderJob(jobId);
+
+    // Two idempotent insert attempts, one ledger row.
+    expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(2);
+    expect(videoRenderService.processVideoRender).not.toHaveBeenCalled();
+    expect(credits).toHaveLength(1);
+  });
+
+  it('repairs the missing credit when the completed render retry follows a failed insert', async () => {
+    const { activity, subscriptionService, videoRenderService, credits, aiSettings } =
+      buildActivity();
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValue({
+      id: jobId,
+      organizationId: orgId,
+      provider: 'chromium-ffmpeg',
+      model: null,
+      status: 'completed',
+      creditDueAt: new Date(),
+    });
+    subscriptionService.recordCredit.mockRejectedValueOnce(
+      new Error('credit insert failed')
+    );
+
+    // First attempt (the Inngest retry target) fails on the insert…
+    await expect(activity.processRenderJob(jobId)).rejects.toThrow('credit insert failed');
+    expect(credits).toHaveLength(0);
+
+    // …the retry reads `completed`, skips the render, and records the credit.
+    await activity.processRenderJob(jobId);
+    expect(videoRenderService.processVideoRender).not.toHaveBeenCalled();
+    expect(credits).toHaveLength(1);
+    expect(credits[0]).toMatchObject({ type: 'video_export', orgId, jobId });
   });
 
   it('does not charge when the render ends terminal failed — and does NOT throw (no Inngest retry burn)', async () => {

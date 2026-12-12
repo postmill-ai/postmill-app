@@ -457,11 +457,23 @@ export class SubscriptionRepository {
 
   // Plain single-credit insert (no $transaction) — for metering an operation that has
   // ALREADY succeeded, where wrapping the work in an interactive transaction would risk a
-  // timeout rollback. Idempotency is the caller's responsibility.
-  recordCredit(organizationId: string, type: string) {
-    return this._credits.model.credits.create({
-      data: { organizationId, credits: 1, type },
-    });
+  // timeout rollback. When `jobId` is supplied, the `(jobId, type)` unique index makes
+  // the insert idempotent: a retry that races or follows a committed insert resolves to
+  // the existing row instead of charging twice.
+  async recordCredit(organizationId: string, type: string, jobId?: string) {
+    try {
+      return await this._credits.model.credits.create({
+        data: { organizationId, credits: 1, type, ...(jobId ? { jobId } : {}) },
+      });
+    } catch (err) {
+      if (jobId && (err as { code?: string })?.code === 'P2002') {
+        const existing = await this._credits.model.credits.findFirst({
+          where: { jobId, type },
+        });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   }
 
   updateAddonQuantities(

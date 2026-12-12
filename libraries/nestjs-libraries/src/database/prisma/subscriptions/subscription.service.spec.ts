@@ -63,6 +63,32 @@ describe('SubscriptionService', () => {
     vi.clearAllMocks();
   });
 
+  describe('recordCredit', () => {
+    it('passes the job id through for idempotent job-scoped metering', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.recordCredit({ id: orgId } as any, 'video_export', 'job-1');
+
+      expect(subscriptionRepository.recordCredit).toHaveBeenCalledWith(
+        orgId,
+        'video_export',
+        'job-1'
+      );
+    });
+
+    it('accepts an organization id string (reconciliation sweep path)', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.recordCredit(orgId, 'video_export', 'job-2');
+
+      expect(subscriptionRepository.recordCredit).toHaveBeenCalledWith(
+        orgId,
+        'video_export',
+        'job-2'
+      );
+    });
+  });
+
   describe('BillingTier type', () => {
     it('matches the four Postmill tiers exactly', () => {
       expectTypeOf<BillingTier>().toEqualTypeOf<

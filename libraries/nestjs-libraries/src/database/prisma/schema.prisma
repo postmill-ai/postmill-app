@@ -272,10 +272,15 @@ model Credits {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   type           String       @default("ai_images")
+  // Optional idempotency key for metering an operation identified by a job id.
+  // Legacy rows (and non-job credits) leave it NULL; PostgreSQL treats NULLs as
+  // distinct in a unique index, so they never collide.
+  jobId          String?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([createdAt])
+  @@unique([jobId, type])
 }
 
 model Subscription {
@@ -1750,6 +1755,12 @@ model AIMediaJob {
   provenance     String?
   costUsd        Float        @default(0)
   creditType     String?
+  // Set before a chargeable local render starts and cleared after its usage
+  // credit is durably recorded. The reconciliation sweep selects completed jobs
+  // that still carry this flag, so a failed credit insert is retried without
+  // re-rendering or double-charging. Legacy jobs completed by an earlier build
+  // never carry it, so they are never retroactively charged.
+  creditDueAt    DateTime?
   error          String?
   folderId    String?
   model       String?
@@ -1770,6 +1781,7 @@ model AIMediaJob {
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
+  @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])
   @@index([folderId])
