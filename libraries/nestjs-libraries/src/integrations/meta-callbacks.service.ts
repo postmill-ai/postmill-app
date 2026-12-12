@@ -261,8 +261,8 @@ export class MetaCallbacksService {
 
   /**
    * Hard-delete what came from the platform (synced comments, analytics,
-   * plugs), unpin alert rules, and soft-delete the channel with its
-   * credentials and profile scrubbed. Posts are handled by the caller.
+   * plugs), delete the channel-scoped alert rules, and soft-delete the channel
+   * with its credentials and profile scrubbed. Posts are handled by the caller.
    */
   purgeChannelData(org: string, id: string) {
     const where = { organizationId: org, integrationId: id };
@@ -272,7 +272,10 @@ export class MetaCallbacksService {
       this._prisma.postAnalyticsSnapshot.deleteMany({ where }),
       this._prisma.analyticsSnapshot.deleteMany({ where }),
       this._prisma.analyticsAnomaly.deleteMany({ where }),
-      this._prisma.analyticsAlertRule.updateMany({ where, data: { integrationId: null } }),
+      // A scoped rule must die with its channel, exactly like the schema's
+      // onDelete: Cascade. Nulling integrationId would turn it into an
+      // org-wide rule and silently widen it to every channel.
+      this._prisma.analyticsAlertRule.deleteMany({ where }),
       this._prisma.integration.update({
         where: { id, organizationId: org },
         data: {
