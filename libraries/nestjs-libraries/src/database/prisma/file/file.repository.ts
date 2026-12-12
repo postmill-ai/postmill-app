@@ -454,6 +454,22 @@ export class FileRepository {
   }
 
   /**
+   * Re-check, immediately before the object delete, that the row is still a
+   * trashed file past the cutoff. A file restored during the sweep must survive
+   * with its bytes intact, so it is skipped before the adapter is touched.
+   */
+  isExpiredTrashedFile(org: string, id: string, cutoff: Date) {
+    return this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
    * Hard-delete an expired trashed row after its storage object is gone.
    * The predicate is re-asserted so a file restored between the candidate read
    * and this write is not destroyed; returns the number of rows actually

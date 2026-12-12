@@ -119,6 +119,7 @@ describe('FileService — retention hard-purge', () => {
     resolveAdapterForFolder = vi.fn().mockResolvedValue({ removeFile })
   ) {
     const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
     const storageService = { resolveAdapterForFolder };
     const service = new FileService(fileRepo, storageService as any);
     return { service, model, resolveAdapterForFolder };
@@ -191,6 +192,50 @@ describe('FileService — retention hard-purge', () => {
         deletedAt: { not: null, lt: cutoff },
       },
     });
+  });
+
+  it.each([
+    ['MediaLocker wrong bucket', new Error('Bucket not found')],
+    ['misrouted media base URL', new Error('Route GET:/api/media/file not found')],
+    [
+      'S3 missing bucket',
+      Object.assign(new Error('The specified bucket does not exist'), {
+        Code: 'NoSuchBucket',
+      }),
+    ],
+  ])(
+    'keeps the row when the storage delete fails with %s',
+    async (_label, failure) => {
+      const removeFile = vi.fn().mockRejectedValue(failure);
+      const { service, model } = makePurgeService(removeFile);
+      model.file.findMany
+        .mockResolvedValueOnce([
+          { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        ])
+        .mockResolvedValue([]);
+      model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+      expect(model.file.deleteMany).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips a row restored before its object is touched', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFolder } =
+      makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.findFirst.mockResolvedValue(null);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
 
   it('treats an already-missing storage object as a successful purge', async () => {

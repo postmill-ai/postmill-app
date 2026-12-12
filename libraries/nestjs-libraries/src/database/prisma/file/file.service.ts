@@ -43,19 +43,29 @@ const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 const FILE_PURGE_BATCH = 500;
 const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
 
-/** A storage object that is already gone is a successful delete, not a retry. */
-function isMissingStorageObject(error: unknown): boolean {
-  const err = error as {
-    code?: string;
-    status?: number;
-    statusCode?: number;
-    message?: string;
-  } | null;
+/**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
+ * and must stay retryable.
+ */
+function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
   return (
-    ['ENOENT', 'NoSuchKey', 'NotFound'].includes(err?.code ?? '') ||
-    err?.statusCode === 404 ||
-    err?.status === 404 ||
-    /not found|does not exist|no such key|ENOENT/i.test(err?.message ?? '')
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
   );
 }
 
@@ -174,9 +184,10 @@ export class FileService {
 
   /**
    * Hard-purge files trashed before `cutoff` together with their storage
-   * objects. Unlike interactive empty-trash, a failed object delete must keep
-   * the row (and its path/folder/org) so the next sweep can retry rather than
-   * leaking an unreferenced object. A missing object counts as success.
+   * objects. The purge follows the same rule as `deleteFile`: only a
+   * confirmed-absent object lets the row go; any other object-delete failure
+   * keeps the row (and its path/folder/org) so the next sweep can retry rather
+   * than leaking an unreferenced object.
    *
    * Returns the number of rows actually hard-deleted.
    */
@@ -214,11 +225,22 @@ export class FileService {
 
       for (const file of rows) {
         try {
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
           const adapter = await adapterFor(file);
           try {
             await adapter.removeFile(file.path);
           } catch (err) {
-            if (!isMissingStorageObject(err)) throw err;
+            if (!isStorageObjectAlreadyAbsent(err)) throw err;
             this._logger.warn(
               `Retention: storage object for file ${file.id} is already gone; removing the row.`
             );
