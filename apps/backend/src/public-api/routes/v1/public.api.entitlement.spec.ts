@@ -7,6 +7,7 @@ import path from 'path';
 import { ApiKeysController } from '@postmill-ai/backend/api/routes/api-keys.controller';
 import {
   AbilityPolicy,
+  CHECK_INTEGRATOR_POLICIES_KEY,
   CHECK_POLICIES_KEY,
 } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
@@ -14,6 +15,7 @@ import {
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { PublicIntegrationsController } from './public.integrations.controller';
+import { PublicAnalyticsV1Controller } from './public.analytics.v1.controller';
 
 // ---------------------------------------------------------------------------
 // KAN-1350 — public API entitlement coverage.
@@ -25,9 +27,10 @@ import { PublicIntegrationsController } from './public.integrations.controller';
 // and GET /public/v1/social/:integration). Creating or rotating an API key is
 // the same paid capability and carries the same non-read API policy.
 //
-// Analytics stays intentionally exempt: the dashboard consumes it with a
-// session cookie on Starter orgs (`Sections.API` is false there), so gating
-// those handlers would break the in-app analytics surface.
+// KAN-1609 adds the analytics surface: the dashboard consumes it with a
+// session cookie on Starter orgs (`Sections.API` is false there), so the API
+// entitlement is declared as an integrator-only policy on the mutating
+// handlers. Reads stay on the documented read-parity posture.
 // ---------------------------------------------------------------------------
 
 interface RouteHandler {
@@ -35,6 +38,7 @@ interface RouteHandler {
   httpMethod: number;
   path: string | undefined;
   policies: AbilityPolicy[];
+  integratorPolicies: AbilityPolicy[];
 }
 
 function routeHandlers(ctor: any): RouteHandler[] {
@@ -52,6 +56,8 @@ function routeHandlers(ctor: any): RouteHandler[] {
       httpMethod,
       path: Reflect.getMetadata(PATH_METADATA, handler),
       policies: Reflect.getMetadata(CHECK_POLICIES_KEY, handler) || [],
+      integratorPolicies:
+        Reflect.getMetadata(CHECK_INTEGRATOR_POLICIES_KEY, handler) || [],
     });
   }
   return handlers;
@@ -64,14 +70,28 @@ function hasNonReadApiPolicy(handler: RouteHandler): boolean {
   );
 }
 
+function hasIntegratorApiPolicy(handler: RouteHandler): boolean {
+  return handler.integratorPolicies.some(
+    ([action, section]) =>
+      section === Sections.API && action !== AuthorizationActions.Read
+  );
+}
+
+const MUTATING_METHODS = new Set<number>([
+  RequestMethod.POST,
+  RequestMethod.PUT,
+  RequestMethod.PATCH,
+  RequestMethod.DELETE,
+]);
+
 // Controllers under the public v1 prefix. A new one must be added here so the
 // entitlement decision is explicit rather than silently uncovered.
 const PUBLIC_V1_CONTROLLERS = new Set<string>([
   // Every route below carries a non-read API policy (asserted below).
   'PublicIntegrationsController',
-  // Documented analytics read parity. The dashboard consumes this surface with
-  // a session cookie on Starter orgs, where Sections.API is false, so gating it
-  // would break the in-app analytics pages.
+  // Documented analytics read parity + integrator-only mutation gate: reads are
+  // ungated for header credentials, mutations require the API entitlement, and
+  // the dashboard (session cookie) stays ungated on this surface.
   'PublicAnalyticsV1Controller',
 ]);
 
@@ -149,4 +169,62 @@ describe('public API entitlement coverage — KAN-1350', () => {
       expect(hasNonReadApiPolicy(handler!)).toBe(false);
     }
   );
+});
+
+describe('public analytics mutation entitlement coverage — KAN-1609', () => {
+  const handlers = routeHandlers(PublicAnalyticsV1Controller);
+  const mutating = handlers.filter((handler) =>
+    MUTATING_METHODS.has(handler.httpMethod)
+  );
+  const reads = handlers.filter(
+    (handler) => !MUTATING_METHODS.has(handler.httpMethod)
+  );
+
+  const describeRoute = (handler: RouteHandler) =>
+    `${RequestMethod[handler.httpMethod]} ${handler.path ?? ''} (${handler.name})`;
+
+  it('discovers the analytics surface', () => {
+    expect(mutating.length).toBeGreaterThanOrEqual(10);
+    expect(reads.length).toBeGreaterThan(15);
+  });
+
+  it('every mutating analytics route carries the integrator-only API policy', () => {
+    const offenders = mutating
+      .filter((handler) => !hasIntegratorApiPolicy(handler))
+      .map(describeRoute);
+
+    expect(
+      offenders,
+      'Mutating analytics routes must carry ' +
+        '@CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API]) so a ' +
+        'Starter API-key/OAuth caller gets 402 without gating the dashboard.'
+    ).toEqual([]);
+  });
+
+  it('never gates the dashboard with a regular API policy on analytics', () => {
+    // A regular @CheckPolicies binds the session cookie too. The dashboard
+    // consumes analytics on Starter orgs (Sections.API is false), so the API
+    // entitlement must be integrator-only here.
+    const offenders = handlers
+      .filter((handler) => hasNonReadApiPolicy(handler))
+      .map(describeRoute);
+
+    expect(
+      offenders,
+      'Analytics routes must use @CheckIntegratorPolicies for the API ' +
+        'entitlement; @CheckPolicies would break the dashboard on Starter.'
+    ).toEqual([]);
+  });
+
+  it('keeps read analytics routes on the read-parity posture', () => {
+    const offenders = reads
+      .filter((handler) => hasIntegratorApiPolicy(handler))
+      .map(describeRoute);
+
+    expect(
+      offenders,
+      'Read analytics routes stay ungated for API-key/OAuth callers ' +
+        '(documented read parity). Only mutations carry the API entitlement.'
+    ).toEqual([]);
+  });
 });
