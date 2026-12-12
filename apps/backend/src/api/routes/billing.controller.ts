@@ -70,9 +70,10 @@ export class BillingController {
 
   @Post('/finish-trial')
   async finishTrial(@GetOrgFromRequest() org: Organization) {
-    try {
-      await this._payments.finishTrial(org);
-    } catch (err) {}
+    // Only acknowledge once the provider has actually ended the trial. Let
+    // config/provider errors reach the client instead of reporting success for
+    // an unchanged subscription.
+    await this._payments.finishTrial(org);
     return {
       finish: true,
     };
