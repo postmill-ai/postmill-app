@@ -116,7 +116,10 @@ function makeService() {
     getStandardFolderId: vi.fn().mockResolvedValue('folder-video-1'),
   };
 
-  const storageAdapter = { writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4') };
+  const storageAdapter = {
+    writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
     getAdapter: vi.fn().mockResolvedValue(storageAdapter),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
@@ -127,6 +130,7 @@ function makeService() {
     getFileById: vi.fn().mockResolvedValue({ metadata: {} }),
     saveMediaInformation: vi.fn().mockResolvedValue(undefined),
     saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
+    deleteFile: vi.fn().mockResolvedValue(undefined),
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
     // null = not owned → fall through to standard folder resolution (default behaviour).
     resolveOwnedFolderId: vi.fn().mockResolvedValue(null),
@@ -1279,7 +1283,72 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('does not expose a successful job when poster finalization fails', async () => {
       const { service, job, jobs, mediaRepository } = bufferCtx();
+      mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/artifact.mp4' })
+        .mockResolvedValueOnce({ id: 'media-2', path: '/uploads/org-1/thumb.jpg' });
       mediaRepository.saveRenderedVideoPoster.mockRejectedValue(new Error('poster write failed'));
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+        undefined,
+        tinyJpeg,
+        undefined,
+        { poster: { customPath: '/uploads/org-1/custom.jpg', timestamp: 1250 } },
+      );
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('poster write failed');
+      // Both File rows written by this attempt (artifact + thumbnail) are
+      // removed, thumbnail first, so the failed job owns no library media.
+      expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(2);
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(1, 'org-1', 'media-2');
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(2, 'org-1', 'media-1');
+    });
+
+    it('removes the stored object when the File row cannot be persisted', async () => {
+      const { service, job, jobs, mediaRepository, storageAdapter } = bufferCtx();
+      mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('quota exceeded'));
+
+      const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('quota exceeded');
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the main artifact when thumbnail storage fails', async () => {
+      const { service, job, jobs, mediaRepository, storageAdapter } = bufferCtx();
+      mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/artifact.mp4' })
+        .mockRejectedValueOnce(new Error('thumbnail disk full'));
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+        undefined,
+        tinyJpeg,
+      );
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('thumbnail disk full');
+      expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(1);
+      expect(mediaRepository.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
+      // The thumbnail object itself was never persisted as a File row, so the
+      // write-failure compensation removes it from storage directly.
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+    });
+
+    it('still reaches the failed state when cleanup itself fails', async () => {
+      const { service, job, jobs, mediaRepository } = bufferCtx();
+      mediaRepository.saveRenderedVideoPoster.mockRejectedValue(new Error('poster write failed'));
+      mediaRepository.deleteFile.mockRejectedValue(new Error('cleanup failed'));
 
       const ok = await service.completeJobWithBuffer(
         job,
