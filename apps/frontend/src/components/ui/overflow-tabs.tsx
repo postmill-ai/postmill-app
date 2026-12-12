@@ -71,6 +71,10 @@ export interface OverflowTabsProps {
    * `className` already carries the responsive-hide class — a bespoke look must
    * compose it (or use `hiddenOnOverflow`), or its overflow items would stay
    * visible in the folded layout and defeat the whole component.
+   *
+   * For `semantics="tabs"` also spread `tabProps` onto the element that carries
+   * `role="tab"` — it supplies the roving tab stop, arrow/Home/End handling and
+   * the marker used to move focus after selection.
    */
   renderItem?: (
     item: OverflowTabItem,
@@ -79,6 +83,11 @@ export interface OverflowTabsProps {
       className: string;
       hiddenOnOverflow: boolean;
       slotProps: { 'data-overflow-slot': string; className: string };
+      tabProps: {
+        'data-overflow-tab-key': string;
+        onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
+        tabIndex?: number;
+      };
     }
   ) => ReactNode;
   /**
@@ -133,6 +142,14 @@ export const splitOverflowItems = (
   };
 };
 
+// The rendered tab elements are the source of truth for focus: custom
+// `renderItem` output may put the keyboard props on a nested element, and a
+// ref map registered during render trips the React compiler's refs rule.
+const findTab = (track: HTMLElement | null, key: string) =>
+  Array.from(
+    track?.querySelectorAll<HTMLButtonElement>('[data-overflow-tab-key]') ?? []
+  ).find((tab) => tab.dataset.overflowTabKey === key);
+
 /** Section headers are emitted whenever the group changes, as in the nav rails. */
 const toMenuItems = (
   items: OverflowTabItem[],
@@ -171,8 +188,6 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   const overflowMenuClass = containerAware
     ? 'hidden @max-[1025px]:flex'
     : 'hidden mobile:flex';
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pendingFocusKey = useRef<string | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const tabbableKey = items.some((item) => item.key === activeKey)
     ? activeKey
@@ -199,22 +214,33 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
 
     event.preventDefault();
     const next = items[nextIndex];
-    pendingFocusKey.current = next.key;
+    // Use the event target rather than the track ref: this handler is handed to
+    // custom renderers through `tabProps`, where the React compiler cannot see
+    // it as a DOM event prop.
+    const track = event.currentTarget.closest<HTMLElement>('[data-slot="tabs-track"]');
     select(next);
-    tabRefs.current.get(next.key)?.focus();
+    const nextTab = findTab(track, next.key);
+    nextTab?.focus();
+    // A tab hidden by the responsive fold cannot take focus until the active
+    // item is pulled into a visible slot. Mark the DOM and retry in the layout
+    // effect after the activeKey render that makes it visible.
+    if (track && nextTab && document.activeElement !== nextTab) {
+      track.dataset.pendingFocus = next.key;
+    }
   };
 
   useLayoutEffect(() => {
-    const key = pendingFocusKey.current;
-    if (!key) return;
-    pendingFocusKey.current = null;
-    if (key === activeKey) tabRefs.current.get(key)?.focus();
+    const track = trackRef.current;
+    const key = track?.dataset.pendingFocus;
+    if (!track || !key) return;
+    delete track.dataset.pendingFocus;
+    if (key === activeKey) findTab(track, key)?.focus();
   }, [activeKey]);
 
   useEffect(() => {
     if (!activeKey) return;
-    const tab = tabRefs.current.get(activeKey);
     const track = trackRef.current;
+    const tab = findTab(track, activeKey);
     if (!tab || !track) return;
 
     const tabRect = tab.getBoundingClientRect();
@@ -282,6 +308,14 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     const hideOnOverflow = !visibleKeys.has(item.key);
     const itemHiddenClass = hiddenClass(item);
     const cls = clsx(itemClass(active), itemHiddenClass);
+    const tabProps = {
+      'data-overflow-tab-key': item.key,
+      onKeyDown:
+        semantics === 'tabs'
+          ? (event: KeyboardEvent<HTMLButtonElement>) => onTabKeyDown(event, item)
+          : undefined,
+      tabIndex: semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined,
+    };
     if (renderItem) {
       return (
         <Fragment key={item.key}>
@@ -293,6 +327,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
               'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline',
               className: itemHiddenClass,
             },
+            tabProps,
           })}
         </Fragment>
       );
@@ -336,18 +371,13 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     ) : (
       <button
         key={item.key}
-        ref={(node) => {
-          if (node) tabRefs.current.set(item.key, node);
-          else tabRefs.current.delete(item.key);
-        }}
         type="button"
         aria-label={item.ariaLabel}
         onClick={() => select(item)}
-        onKeyDown={semantics === 'tabs' ? (event) => onTabKeyDown(event, item) : undefined}
-        tabIndex={semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined}
         className={cls}
         {...a11y}
         {...slot}
+        {...tabProps}
       >
         {inner}
       </button>
