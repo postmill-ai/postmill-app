@@ -767,6 +767,241 @@ describe('AnalyticsService', () => {
     });
   });
 
+  // ── UTC snapshot window (KAN-1593) ──
+  // AnalyticsSnapshot.date / PostAnalyticsSnapshot.date are @db.Date (UTC
+  // calendar days), so the overview must query a UTC day window. Vitest worker
+  // threads ignore `process.env.TZ`, so simulate the host zone by giving Date
+  // local-time behaviour for the zone under test (the same idea as the Date
+  // getter spies in the AI budget spec): the native constructor and
+  // get/setHours then produce zoned midnights regardless of the CI host zone.
+  describe('getOverview (UTC snapshot window)', () => {
+    const stubHostZone = (timeZone: string) => {
+      const RealDate = Date;
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hour12: false,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const wallParts = (ms: number) => {
+        const values: Record<string, string> = {};
+        for (const part of formatter.formatToParts(ms)) {
+          if (part.type !== 'literal') values[part.type] = part.value;
+        }
+        return {
+          year: Number(values.year),
+          month: Number(values.month) - 1,
+          day: Number(values.day),
+          hour: Number(values.hour) % 24,
+          minute: Number(values.minute),
+          second: Number(values.second),
+        };
+      };
+      // Offset of `timeZone` at the given instant, in ms.
+      const zoneOffset = (ms: number) => {
+        const p = wallParts(ms);
+        return (
+          RealDate.UTC(p.year, p.month, p.day, p.hour, p.minute, p.second) -
+          Math.floor(ms / 1000) * 1000
+        );
+      };
+      // Resolve a wall-clock time in `timeZone` to an instant.
+      const fromWall = (
+        year: number,
+        month: number,
+        day: number,
+        hour = 0,
+        minute = 0,
+        second = 0,
+        ms = 0
+      ) => {
+        const guess = RealDate.UTC(
+          year,
+          month,
+          day,
+          hour,
+          minute,
+          second,
+          ms
+        );
+        return guess - zoneOffset(guess);
+      };
+
+      class HostDate extends RealDate {
+        constructor(...args: any[]) {
+          if (args.length === 0) {
+            super();
+          } else if (args.length === 1) {
+            super(args[0]);
+          } else {
+            const [
+              year,
+              month,
+              day = 1,
+              hour = 0,
+              minute = 0,
+              second = 0,
+              ms = 0,
+            ] = args as number[];
+            super(
+              fromWall(year, month, day, hour, minute, second, ms)
+            );
+          }
+        }
+
+        private wall() {
+          return wallParts(this.getTime());
+        }
+
+        getFullYear() {
+          return this.wall().year;
+        }
+
+        getMonth() {
+          return this.wall().month;
+        }
+
+        getDate() {
+          return this.wall().day;
+        }
+
+        getDay() {
+          const p = this.wall();
+          return new RealDate(
+            RealDate.UTC(p.year, p.month, p.day)
+          ).getUTCDay();
+        }
+
+        getHours() {
+          return this.wall().hour;
+        }
+
+        getMinutes() {
+          return this.wall().minute;
+        }
+
+        getSeconds() {
+          return this.wall().second;
+        }
+
+        getMilliseconds() {
+          return new RealDate(this.getTime()).getUTCMilliseconds();
+        }
+
+        getTimezoneOffset() {
+          return -zoneOffset(this.getTime()) / 60_000;
+        }
+
+        setHours(hours: number, minutes?: number, seconds?: number, ms?: number) {
+          const p = this.wall();
+          this.setTime(
+            fromWall(
+              p.year,
+              p.month,
+              p.day,
+              hours,
+              minutes ?? p.minute,
+              seconds ?? p.second,
+              ms ?? this.getMilliseconds()
+            )
+          );
+          return this.getTime();
+        }
+
+        setDate(day: number) {
+          const p = this.wall();
+          this.setTime(
+            fromWall(
+              p.year,
+              p.month,
+              day,
+              p.hour,
+              p.minute,
+              p.second,
+              this.getMilliseconds()
+            )
+          );
+          return this.getTime();
+        }
+      }
+
+      vi.stubGlobal('Date', HostDate);
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'queries the current and previous windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        // Full coverage for both 30-day windows so no live fallback runs.
+        (analyticsRepository.checkCoverage as any).mockResolvedValue(
+          Array.from({ length: 31 }, () => ({ date: new Date() }))
+        );
+
+        await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-30',
+          ['i1'],
+          true
+        );
+
+        const calls = (analyticsRepository.getSnapshots as any).mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+
+        // Follower baselines read the @db.Date boundary too.
+        const baselineCalls = (
+          analyticsRepository.getLatestFollowerBaselines as any
+        ).mock.calls;
+        expect(baselineCalls).toHaveLength(2);
+        expect(baselineCalls[0][2].toISOString()).toBe(
+          '2026-06-01T00:00:00.000Z'
+        );
+        expect(baselineCalls[1][2].toISOString()).toBe(
+          '2026-05-02T00:00:00.000Z'
+        );
+      }
+    );
+
+    it('applies the same UTC window to campaign-scoped post snapshots', async () => {
+      stubHostZone('America/Los_Angeles');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+
+      await service.getOverview(
+        mockOrg as any,
+        '2026-06-01',
+        '2026-06-30',
+        [],
+        true,
+        { campaignIds: ['A'] }
+      );
+
+      const calls = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+        .mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+      expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+      expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+      expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+    });
+  });
+
   describe('getOverview (campaign scope, 1.3)', () => {
     const from = '2024-01-01';
     const to = '2024-01-03';
