@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
 const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
@@ -94,5 +94,135 @@ describe('MainBillingComponent cancellation actions', () => {
 
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('MainBillingComponent pending downgrade', () => {
+  it('labels the pending plan as a renewal downgrade', () => {
+    render(<MainBillingComponent sub={{ ...subscription(), pendingTier: 'PRO' }} />);
+
+    expect(screen.getByText('Downgrade at renewal')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Current Plan' })).toBeTruthy();
+  });
+
+  it('does not announce a downgrade when the subscription is already scheduled to cancel', () => {
+    render(
+      <MainBillingComponent
+        sub={{
+          ...subscription(new Date('2031-01-01')),
+          pendingTier: 'PRO',
+        }}
+      />
+    );
+
+    expect(screen.queryByText(/Downgrade/)).toBeNull();
+  });
+
+  it('refuses a lower-tier selection with a different billing period before calling the API', async () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    // Monthly → yearly switch while selecting a lower tier.
+    const toggle = screen.getByText('MONTHLY').nextElementSibling
+      ?.firstElementChild as HTMLElement;
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Purchase' })[1]);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
+        'warning'
+      )
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('shows a lower-tier selection as a pending downgrade instead of switching the plan', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ pendingTier: 'PRO' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Your plan will change at the end of the current billing period'
+      )
+    );
+    expect(
+      within(screen.getByText('PRO').parentElement!).getByText(
+        'Downgrade at renewal'
+      )
+    ).toBeTruthy();
+    expect(
+      within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+        name: 'Current Plan',
+      })
+    ).toBeTruthy();
+  });
+
+  it('allows a same-period downgrade right after an immediate period switch', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'x' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    // Monthly → yearly switch on the current TEAM plan (same tier, immediate).
+    const toggle = screen.getByText('MONTHLY').nextElementSibling
+      ?.firstElementChild as HTMLElement;
+    fireEvent.click(toggle);
+    fireEvent.click(
+      within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Subscription updated successfully'
+      )
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+          name: 'Current Plan',
+        })
+      ).toBeTruthy()
+    );
+
+    // The local period state now says YEARLY even though the subscription prop
+    // still carries MONTHLY; the downgrade guard must use the local state.
+    mockFetch.mockClear();
+    mockToast.mockClear();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'x' }),
+    });
+
+    fireEvent.click(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/billing/subscribe',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"period":"YEARLY"'),
+        })
+      )
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(
+      'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
+      'warning'
+    );
   });
 });
