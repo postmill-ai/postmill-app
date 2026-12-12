@@ -15,7 +15,7 @@ import {
   guardOutbound,
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import {
@@ -186,7 +186,7 @@ If the tools return errors, you would need to rerun it with the right parameters
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireWrite(toolContext);
+        requireToolPermission(toolContext, 'integrationSchedulePostTool', inputData);
         const org = parseOrg(toolContext);
         const organizationId = org.id;
         const userId = parseUser(toolContext).id;

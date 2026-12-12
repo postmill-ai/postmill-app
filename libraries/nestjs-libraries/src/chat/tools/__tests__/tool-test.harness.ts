@@ -1,5 +1,27 @@
 import type { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 
+const RESOURCES = [
+  'posts', 'media', 'channels', 'analytics', 'comments', 'webhooks',
+  'autopost', 'settings', 'organization', 'members', 'brands',
+  'ai-config', 'media-config', 'storage-config', 'shortlink-config', 'billing',
+  'notifications', 'oauth_apps',
+];
+const ACTIONS = ['create', 'read', 'update', 'delete', 'manage'];
+
+/** Full-role default for user/comms tool tests; pass `permissions` to narrow. */
+export const FULL_PERMISSIONS = RESOURCES.flatMap((resource) =>
+  ACTIONS.map((action) => `${resource}:${action}`),
+);
+
+function withDefaultPermissions(access: Record<string, any> | string | undefined) {
+  if (access === undefined) return access;
+  const parsed = typeof access === 'string' ? JSON.parse(access) : access;
+  if (parsed?.mode === 'user' || parsed?.mode === 'comms') {
+    return { role: 'test-full', permissions: FULL_PERMISSIONS, ...parsed };
+  }
+  return access;
+}
+
 export type ToolContextInput = {
   inputData: Record<string, any>;
   organization?: Record<string, any> | string;
@@ -64,7 +86,7 @@ export async function executeTool(
   const requestContext = new RequestContext({
     organization,
     user,
-    access,
+    access: withDefaultPermissions(access),
     ui,
   });
   return tool.execute(inputData, { requestContext });

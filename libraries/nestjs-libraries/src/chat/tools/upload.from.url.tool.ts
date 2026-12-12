@@ -10,7 +10,7 @@ import { Readable } from 'stream';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import {
   parseOrg,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 // Mirror FileService's MAX_IMPORT_SIZE (not exported) — cap remote reads at 512 MB.
@@ -64,7 +64,7 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'uploadFromUrlTool', inputData);
         const org = parseOrg(ctx);
 
         const response = await safeFetch(inputData.url);

@@ -6,7 +6,7 @@ import { Injectable } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import {
   parseOrg,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -39,18 +39,22 @@ export class PostsRescheduleTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireWrite(toolContext);
+        requireToolPermission(toolContext, 'reschedulePost', inputData);
         const org = parseOrg(toolContext);
 
         // 4.2a — load the post first (org-scoped). Reject an unknown/foreign id
-        // (would 500 in changeDate) and refuse to re-queue an already-PUBLISHED
-        // post (would republish it).
+        // (would 500 in changeDate), an already-PUBLISHED post (would republish
+        // it), and an in-flight PUBLISHING post (would re-queue a run that
+        // already owns the row).
         const post = await this._postsService.getPostById(inputData.id, org.id);
         if (!post) {
           throw new Error('Post not found');
         }
         if (post.state === 'PUBLISHED') {
           throw new Error('Cannot reschedule a post that has already been published');
+        }
+        if (post.state === 'PUBLISHING') {
+          throw new Error('Cannot reschedule a post that is currently publishing');
         }
 
         await this._postsService.changeDate(

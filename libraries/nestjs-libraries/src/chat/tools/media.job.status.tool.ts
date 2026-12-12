@@ -5,7 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { z } from 'zod';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 const jobStatusSchema = z.object({
   id: z.string(),
@@ -53,7 +53,7 @@ export class MediaJobStatusTool implements AgentToolInterface {
       ]),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context);
+        requireToolPermission(context, 'mediaJobStatus', inputData);
         const org = parseOrg(context);
 
         if (inputData.provider) {

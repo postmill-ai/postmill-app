@@ -22,6 +22,7 @@ describe('CampaignUpdateTool', () => {
         id: 'c1',
         name: 'Renamed',
         archived: true,
+        brandId: null,
         endDate: '2026-02-28T00:00:00.000Z',
       },
       organization: org,
@@ -35,10 +36,29 @@ describe('CampaignUpdateTool', () => {
       expect.objectContaining({
         name: 'Renamed',
         archived: true,
+        brandId: null,
         endDate: new Date('2026-02-28T00:00:00.000Z'),
       })
     );
     expect(result).toEqual({ id: 'c1', name: 'Renamed' });
+  });
+
+  it('denies a user with posts:create but not posts:update', async () => {
+    const campaignsService = { update: vi.fn() };
+    const tool = new CampaignUpdateTool(campaignsService as any);
+
+    await expect(
+      executeTool(tool, {
+        inputData: { id: 'c1', name: 'Renamed' },
+        organization: org,
+        user,
+        access: {
+          mode: 'user',
+          permissions: ['posts:create', 'posts:read', 'posts:delete'],
+        },
+      }),
+    ).rejects.toThrow('Access denied: posts:update permission required');
+    expect(campaignsService.update).not.toHaveBeenCalled();
   });
 
   it('denies write without the required scope', async () => {

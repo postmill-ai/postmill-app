@@ -96,10 +96,14 @@ credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no
 - **Agent turn** (`CommsAgentActivity`, mirrors `agent-digest.activity.ts`): budget + AI-config
   pre-checks (each degrades to a short DM), then `mastra.getAgent('postmill').generate` with
   `memory: {resource: orgId, thread: 'comms:{linkId}:{channelKey}'}` (deterministic → multi-turn,
-  visible under `/agents/[id]`), RequestContext `user = the real linked user`,
-  `access.mode = 'comms'` (recognized read+write in `chat/tools/tool.helpers.ts`), bounded by
-  `COMMS_AGENT_TIMEOUT_MS` / `COMMS_AGENT_MAX_STEPS`. Errors collapse into an apology DM —
-  internals never reach the chat app.
+  visible under `/agents/[id]`), RequestContext `user = the real linked user`, and
+  `access.mode = 'comms'` plus the **effective permissions resolved from that user's current
+  org role every turn** (a demoted/removed member immediately loses tools; no snapshot is
+  stored on the link). Each tool enforces its REST-equivalent resource/action through
+  `requireToolPermission` / `tool-permissions.ts`; the confirmation gate re-checks before
+  parking and the tool re-checks on the confirmed run, so YES cannot override a denial.
+  Bounded by `COMMS_AGENT_TIMEOUT_MS` / `COMMS_AGENT_MAX_STEPS`. Errors collapse into an
+  apology DM — internals never reach the chat app.
 - **Notifications**: `notify()` (notification.service.ts) collects the active-member comms
   bucket and calls `CommsDeliveryService.sendToUsers` — gated per link row's `categories`
   (`override` bypasses, so broadcasts reach every linked user); failures are logged redacted

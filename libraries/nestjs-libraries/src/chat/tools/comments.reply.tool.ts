@@ -8,7 +8,7 @@ import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/gu
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
   guardOutbound,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
@@ -72,7 +72,7 @@ export class CommentReplyTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'commentReply', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
 

@@ -7,7 +7,7 @@ import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/post
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -40,7 +40,7 @@ export class PostsApproveTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireWrite(toolContext);
+        requireToolPermission(toolContext, 'approveDraft', inputData);
         const org = parseOrg(toolContext);
         const user = parseUser(toolContext);
         try {

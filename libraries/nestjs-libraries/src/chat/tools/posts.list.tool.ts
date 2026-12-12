@@ -7,7 +7,7 @@ import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/post
 import {
   parseOrg,
   parseUser,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import {
   expandPostItem,
@@ -110,7 +110,7 @@ export class PostsListTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireRead(toolContext);
+        requireToolPermission(toolContext, 'listPosts', inputData);
         const org = parseOrg(toolContext);
         const user = parseUser(toolContext);
 

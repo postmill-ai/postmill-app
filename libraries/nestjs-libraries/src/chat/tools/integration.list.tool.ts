@@ -6,7 +6,7 @@ import { Injectable } from '@nestjs/common';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import z from 'zod';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class IntegrationListTool implements AgentToolInterface {
@@ -46,7 +46,7 @@ export class IntegrationListTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'integrationList', inputData);
         const organizationId = parseOrg(context as any).id;
 
         const output = (

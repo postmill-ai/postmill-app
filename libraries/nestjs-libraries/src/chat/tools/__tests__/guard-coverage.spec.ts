@@ -2,22 +2,25 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { TOOL_PERMISSIONS } from '../tool-permissions';
 
 /**
  * Invariant: every tool registered in `tool.list.ts` carries an in-`execute`
- * access guard (`requireRead(` or `requireWrite(`). Over MCP/A2A the HTTP-layer
+ * access guard (`requireToolPermission(...)`). Over MCP/A2A the HTTP-layer
  * scope check is not enough — a tool with no in-tool guard executes for any
  * authenticated caller regardless of scope/mode (this is exactly how the
  * unguarded generateImage/generateVideo/designerDesign spend tools shipped).
- * This test fails the moment a guard is deleted from any registered tool, or a
- * new tool is registered without one.
+ * The guard also resolves the acting member's effective RBAC for the web/comms
+ * agent surfaces. This test fails the moment a guard is deleted from any
+ * registered tool, a new tool is registered without one, or a new tool has no
+ * policy entry (which would fail closed at runtime anyway).
  *
  * PLACEMENT check, not just presence. For each tool we slice source from the
  * `execute` keyword to end of file (fine for these single-tool files), strip
- * comments, then require that a `requireRead`/`requireWrite` call appears AND
- * that it precedes the first `await this._<work>` call. This catches the two
- * false-green cases a plain "file contains require(Read|Write)(" match missed:
- *   1. a guard that was commented out (`// requireRead(...)`), and
+ * comments, then require that a `requireToolPermission` call appears AND that
+ * it precedes the first `await this._<work>` call. This catches the two
+ * false-green cases a plain "file contains requireToolPermission(" match missed:
+ *   1. a guard that was commented out, and
  *   2. a guard placed AFTER the spend/work (post-spend — the caller is charged
  *      before the scope is ever checked).
  * It is a HEURISTIC — a lexical scan, not a control-flow analysis. It assumes
@@ -73,12 +76,31 @@ function registeredClassNames(): string[] {
     .filter((s) => /^[A-Za-z0-9_]+$/.test(s));
 }
 
+function toolNameFor(basename: string): string {
+  const src = readFileSync(join(TOOLS_DIR, `${basename}.ts`), 'utf8');
+  const match = src.match(/name = '([^']+)'/);
+  if (!match) throw new Error(`Could not resolve tool name for ${basename}`);
+  return match[1];
+}
+
 describe('tool guard coverage', () => {
   const classToBasename = buildClassToBasename();
   const registered = registeredClassNames();
 
   it('registers a non-trivial set of tools', () => {
     expect(registered.length).toBeGreaterThanOrEqual(30);
+  });
+
+  it('every registered tool has a permission policy', () => {
+    for (const className of registered) {
+      const basename = classToBasename[className];
+      expect(basename, `no import mapping for ${className}`).toBeTruthy();
+      const toolName = toolNameFor(basename);
+      expect(
+        TOOL_PERMISSIONS[toolName],
+        `${className} (${toolName}) is registered but has no tool-permissions entry`,
+      ).toBeTruthy();
+    }
   });
 
   it.each(registered)('%s guards before it works', (className) => {
@@ -96,13 +118,19 @@ describe('tool guard coverage', () => {
     ).toBeGreaterThanOrEqual(0);
     const body = stripComments(rawSrc.slice(execIdx));
 
-    const readIdx = body.indexOf('requireRead');
-    const writeIdx = body.indexOf('requireWrite');
-    const guardIdx = [readIdx, writeIdx].filter((i) => i !== -1).sort((a, b) => a - b)[0] ?? -1;
+    const guardIdx = body.indexOf('requireToolPermission');
     expect(
       guardIdx,
-      `${basename} (${className}) is registered but has no requireRead/requireWrite guard in execute`
+      `${basename} (${className}) is registered but has no requireToolPermission guard in execute`
     ).not.toBe(-1);
+
+    // The guard must name the tool whose policy it enforces.
+    const toolName = toolNameFor(basename);
+    const callMatch = body.match(/requireToolPermission\([^,]+,\s*'([^']+)'/);
+    expect(
+      callMatch?.[1],
+      `${basename} (${className}) must call requireToolPermission(..., '${toolName}', ...)`
+    ).toBe(toolName);
 
     // The first `await this._…` is the tool's guarded work; the guard must precede it.
     const workIdx = body.search(/await\s+this\._/);

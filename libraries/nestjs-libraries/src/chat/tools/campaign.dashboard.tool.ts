@@ -6,7 +6,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import {
   parseOrg,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 const CHANNEL_CAP = 20;
@@ -88,7 +88,7 @@ export class CampaignDashboardTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'campaignDashboard', inputData);
         const org = parseOrg(ctx);
 
         try {

@@ -7,7 +7,7 @@ import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/pr
 import {
   parseOrg,
   parseUser,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 /**
@@ -36,7 +36,11 @@ export class CommentsInboxTool implements AgentToolInterface {
         cursor: z
           .string()
           .optional()
-          .describe('Pagination cursor from a previous call'),
+          .describe('Pagination timestamp from a previous call'),
+        cursorId: z
+          .string()
+          .optional()
+          .describe('Pagination comment id from a previous call'),
         unreadOnly: z
           .boolean()
           .optional()
@@ -89,6 +93,7 @@ export class CommentsInboxTool implements AgentToolInterface {
           })
         ),
         nextCursor: z.string().optional(),
+        nextCursorId: z.string().optional(),
       }),
       mcp: {
         annotations: {
@@ -102,7 +107,7 @@ export class CommentsInboxTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'commentsInbox', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
 
@@ -112,13 +117,14 @@ export class CommentsInboxTool implements AgentToolInterface {
           status: inputData.status,
           assigneeId: inputData.assigneeId,
           cursor: inputData.cursor,
+          cursorId: inputData.cursorId,
           unreadOnly: inputData.unreadOnly,
           campaignIds: inputData.campaignIds,
           integrationIds: inputData.integrationIds,
           limit: inputData.limit ?? 25,
         };
 
-        const { comments, nextCursor } =
+        const { comments, nextCursor, nextCursorId } =
           await this._socialCommentsService.getInbox(org.id, user.id, filters);
 
         return {
@@ -165,6 +171,7 @@ export class CommentsInboxTool implements AgentToolInterface {
             },
           })),
           nextCursor,
+          nextCursorId,
         };
       },
     });

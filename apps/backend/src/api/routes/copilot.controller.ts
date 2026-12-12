@@ -9,6 +9,7 @@ import {
   Param,
   HttpException,
   HttpStatus,
+  ForbiddenException,
 } from '@nestjs/common';
 import {
   CopilotRuntime,
@@ -29,6 +30,7 @@ import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/au
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
 export type AgentRequestContext = {
   // Set by @ag-ui/mastra from the CopilotKit readables, never by this controller.
@@ -45,6 +47,7 @@ export class CopilotController {
     private _mastraService: MastraService,
     private _aiModelProvider: AIModelProvider,
     private _featureFlagsService: FeatureFlagsService,
+    private _rolesService: RolesService,
   ) {}
 
   // The CopilotKit runtime (GraphQL Yoga under the hood) writes its own
@@ -151,8 +154,12 @@ export class CopilotController {
 
   @Post('/agent')
   @CheckPolicies([AuthorizationActions.Create, Sections.MCP])
-  // The agent's tools run in `access.mode: 'user'`, which grants writes
-  // (schedulePost, deletePost, …) — so the caller must hold posts:create.
+  // `@RequirePermission` gates entry (and keeps the route covered by the RBAC
+  // sweep), but it is NOT the tools' authorization: every tool re-checks the
+  // acting member's effective resource/action below via the permissions
+  // resolved here. The old blanket `posts:create`-only gate let a custom role
+  // delete posts, update campaigns, or read analytics/comments/media it could
+  // not reach through the equivalent REST routes.
   @RequirePermission('posts', 'create')
   async agent(
     @Req() req: Request,
@@ -166,6 +173,17 @@ export class CopilotController {
 
     try {
       await this._assertAgentConfigured(organization.id);
+
+      // Resolve the member's current role once per turn. Tool calls read this
+      // snapshot; they never re-interpret `user` mode as universal access.
+      // Super-admins bypass org RBAC exactly like OrgRbacGuard.
+      const effective = user.isSuperAdmin
+        ? { role: 'super-admin', permissions: [] as string[] }
+        : await this._rolesService.getEffectivePermissions(organization.id, user.id);
+      if (!effective) {
+        throw new ForbiddenException('Not a member of this organization');
+      }
+
       const mastra = await this._mastraService.mastra();
       const requestContext = new RequestContext<AgentRequestContext>();
       // Only the identity/access keys are set here. Page context (`ag-ui`) is
@@ -176,7 +194,15 @@ export class CopilotController {
       requestContext.set('organization', JSON.stringify(organization));
       requestContext.set('user', JSON.stringify({ id: user.id }));
       requestContext.set('ui', 'true');
-      requestContext.set('access', JSON.stringify({ mode: 'user' }));
+      requestContext.set(
+        'access',
+        JSON.stringify({
+          mode: 'user',
+          role: effective.role,
+          permissions: effective.permissions,
+          ...(user.isSuperAdmin ? { superAdmin: true } : {}),
+        }),
+      );
 
       const agents = MastraAgent.getLocalAgents({
         resourceId: organization.id,

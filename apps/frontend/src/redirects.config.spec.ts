@@ -43,6 +43,29 @@ describe('redirects.config', () => {
         ])
       );
     });
+
+    it.each([
+      ['kit', '/settings/ai/brands/:id/kit', '/brands/:id/kit'],
+      [
+        'knowledge',
+        '/settings/ai/brands/:id/knowledge',
+        '/brands/:id/knowledge',
+      ],
+      ['voice', '/settings/ai/brands/:id/voice', '/brands/:id/voice'],
+    ])(
+      'redirects the legacy Brand Studio %s section to /brands/:id/* permanently',
+      (_section, source, destination) => {
+        expect(redirectsList).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              source,
+              destination,
+              permanent: true,
+            }),
+          ]),
+        );
+      },
+    );
   });
 
   describe('redirects()', () => {
