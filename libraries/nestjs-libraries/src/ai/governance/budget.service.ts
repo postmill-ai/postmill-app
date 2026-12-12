@@ -885,6 +885,7 @@ export class BudgetService {
       inputTokens: number;
       outputTokens: number;
       costUsd: number;
+      createdAt: Date;
     } | null = null;
 
     try {
@@ -906,6 +907,11 @@ export class BudgetService {
           inputTokens: 0,
           outputTokens: 0,
           costUsd: -charge.costUsd,
+          // Date the refund to the charge so it nets out inside the same daily
+          // and monthly windows. A timeout refund always lands on a later day,
+          // and a refund dated "now" would free headroom in a window it was
+          // never charged to while the charged window keeps the debit.
+          createdAt: charge.createdAt,
         };
         await tx.aISpendLog.create({ data: refund });
       });

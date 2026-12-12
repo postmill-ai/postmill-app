@@ -658,6 +658,21 @@ describe('BudgetService', () => {
       expect(mockAdvisoryLock).toHaveBeenCalled();
     });
 
+    it('dates the refund to the charge so it nets out in the charge window', async () => {
+      const chargedAt = new Date('2026-11-30T23:30:00.000Z');
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, createdAt: chargedAt });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockCreateSpendLog).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          costUsd: -0.04,
+          createdAt: chargedAt,
+        }),
+      });
+    });
+
     it('records the deterministic charge id on the spend row', async () => {
       mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
       service = freshService();

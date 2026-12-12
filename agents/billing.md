@@ -177,8 +177,11 @@ super-admin branch to the billing path.
   Reversal is keyed to the job's charge row (`media-charge-<jobId>`): if no such row
   exists — the job was never charged, or the ledger write failed — nothing is credited.
   The refund row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or
-  sweep re-run a no-op, so a job is reversed at most once. A storage failure *after*
-  the provider completed keeps the charge — the provider did the work.
+  sweep re-run a no-op, so a job is reversed at most once. The refund is dated to the
+  charge (`createdAt` copied from `media-charge-<jobId>`), so it nets out inside the
+  same daily and monthly cap windows instead of freeing headroom on a later day. A
+  storage failure *after* the provider completed keeps the charge — the provider did
+  the work.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
