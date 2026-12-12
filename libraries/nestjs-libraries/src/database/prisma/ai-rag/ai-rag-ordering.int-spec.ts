@@ -539,4 +539,88 @@ describe('AiRagRepository index ordering (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('a stale retry leaves only the newer generation when that has the same content', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-order-org-${suffix}`;
+    const sourceType = 'text';
+    const sourceId = 'same-content-retry-source';
+    const adapter = new RecordingVectorStoreAdapter();
+    let failingVersion: number | undefined;
+    let failed = false;
+    const baseUpsert = adapter.upsertBatch.bind(adapter);
+    adapter.upsertBatch = async (org, points) => {
+      await baseUpsert(org, points);
+      if (points[0]?.indexVersion === failingVersion && !failed) {
+        failed = true;
+        throw new Error('store blip');
+      }
+    };
+    const service = createExternalService(repository, adapter);
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'RAG ordering org' } });
+      // v3 (content A) commits locally, then its external write fails.
+      await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      const failing = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      failingVersion = Number(failing);
+      await expect(
+        (service as any)._doIndex(
+          organizationId,
+          sourceType,
+          sourceId,
+          ['A.'],
+          'hash-a',
+          failing,
+        ),
+      ).rejects.toThrow('store blip');
+
+      // v4 (B) then v5 (A) both apply and write; v5 prunes below its version.
+      const bVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['B.'],
+        'hash-b',
+        bVersion,
+      );
+      const aVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['A.'],
+        'hash-a',
+        aVersion,
+      );
+
+      // The v3 retry is stale, and its own rows are gone even though the stored
+      // content hash matches. It must not write a second generation.
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['A.'],
+        'hash-a',
+        failing,
+      );
+
+      const points = Array.from(adapter.points.values()).map((entry) => entry.point);
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({
+        text: 'A.',
+        sourceId,
+        indexVersion: Number(aVersion),
+      });
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
 });

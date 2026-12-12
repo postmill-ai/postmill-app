@@ -36,7 +36,6 @@ const mockRepo = {
   findContentHash: vi.fn().mockResolvedValue(null),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
-  findSourceRows: vi.fn().mockResolvedValue([]),
   sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
@@ -127,7 +126,7 @@ function defaultReplace() {
     return {
       applied: true,
       rows: params.chunks.map((chunk: string, i: number) => ({
-        id: `idx-${i}`,
+        id: params.rowIds?.[i] ?? `idx-${i}`,
         chunkIndex: i,
         chunk,
       })),
@@ -161,7 +160,6 @@ describe('RagService', () => {
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
-    mockRepo.findSourceRows.mockResolvedValue([]);
     mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
@@ -1063,6 +1061,7 @@ describe('RagService', () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'old-hash', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).not.toHaveBeenCalled();
@@ -1174,38 +1173,117 @@ describe('RagService', () => {
       });
     });
 
-    it('completes a stale retry when its content is still the stored generation', async () => {
+    it('completes a stale retry when its own rows are still the stored generation', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       // v3's first external write failed after its local commit. An unchanged
       // v4 save was allocated and skipped, so v3's retry is stale by version but
       // still owns the live local rows; it must write and prune, not no-op.
       mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
-      mockRepo.findSourceRows.mockResolvedValue([
-        { id: 'idx-0', chunkIndex: 0, chunk: 'only chunk.', contentHash: 'hash-1' },
-      ]);
       mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
       const service = createService();
 
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 3n);
+      const rowIds = mockRepo.replaceSourceChunks.mock.calls[0][0].rowIds;
+      expect(mockRepo.sourceRowsStillPresent).toHaveBeenCalledWith(
+        'org-1',
+        'post',
+        'p1',
+        rowIds,
+      );
       expect(mockQdrantUpsert).toHaveBeenCalled();
+      const points = mockQdrantUpsert.mock.calls[0][0];
+      expect(points.map((p: any) => p.id)).toEqual(rowIds);
       expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
       expect(mockQdrantDelete.mock.calls[0][1].filter.should)
         .toEqual([{ key: 'indexVersion', range: { lt: 3 } }, { is_empty: { key: 'indexVersion' } }]);
     });
 
-    it('skips a stale retry whose content belongs to a different generation', async () => {
+    it('skips a stale retry whose own rows are no longer the stored generation', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
-      mockRepo.findSourceRows.mockResolvedValue([
-        { id: 'idx-0', chunkIndex: 0, chunk: 'newer chunk.', contentHash: 'newer-hash' },
-      ]);
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
       const service = createService();
 
       await (service as any)._doIndex('org-1', 'post', 'p1', ['old chunk.'], 'old-hash', 3n);
       expect(mockQdrantUpsert).not.toHaveBeenCalled();
       expect(mockQdrantDelete).not.toHaveBeenCalled();
+    });
+
+    it('a stale retry leaves only the newer generation when that has the same content', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+
+      // Stateful repository: a job applies only while its version is the newest
+      // allocated, and stores the caller-supplied row ids.
+      let newest = 0;
+      let storedRows: Array<{ id: string; chunkIndex: number; chunk: string }> = [];
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        if (Number(params.indexVersion) < newest) {
+          return { applied: false, rows: [] };
+        }
+        newest = Number(params.indexVersion);
+        storedRows = params.chunks.map((chunk: string, i: number) => ({
+          id: params.rowIds[i],
+          chunkIndex: i,
+          chunk,
+        }));
+        return { applied: true, rows: storedRows };
+      });
+      mockRepo.sourceRowsStillPresent.mockImplementation(async (
+        _org: string,
+        _type: string,
+        _id: string,
+        ids: string[],
+      ) => {
+        if (!ids.length) return false;
+        const present = new Set(storedRows.map((row) => row.id));
+        return ids.every((id) => present.has(id));
+      });
+
+      // Stateful external store: upserts record the version, deletes apply the
+      // range filter the adapter would send.
+      const store = new Map<string, number>();
+      const originalUpsert = mockQdrantUpsert.getMockImplementation();
+      const originalDelete = mockQdrantDelete.getMockImplementation();
+      mockQdrantUpsert.mockImplementation(async (points: any[]) => {
+        for (const point of points) {
+          store.set(point.id, point.payload.indexVersion);
+        }
+      });
+      mockQdrantDelete.mockImplementation(async (_collection: string, args: any) => {
+        const range = args.filter.should?.[0]?.range;
+        for (const [id, version] of store) {
+          const remove =
+            range?.lt !== undefined ? version < range.lt : version <= range.lte;
+          if (remove) store.delete(id);
+        }
+      });
+
+      try {
+        const service = createService();
+        // v3 (content A) commits locally, then its upsert fails and is requeued.
+        mockQdrantUpsert.mockRejectedValueOnce(new Error('store blip'));
+        await expect(
+          (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 3n),
+        ).rejects.toThrow('store blip');
+
+        // v4 (content B) and v5 (content A) both apply and write.
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['B.'], 'hash-b', 4n);
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 5n);
+
+        // v3 retries: it is stale, and its own row ids are gone even though the
+        // stored content hash matches. It must not write alongside v5.
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 3n);
+
+        expect(Array.from(store.values())).toEqual([5]);
+      } finally {
+        mockQdrantUpsert.mockReset();
+        mockQdrantDelete.mockReset();
+        if (originalUpsert) mockQdrantUpsert.mockImplementation(originalUpsert);
+        if (originalDelete) mockQdrantDelete.mockImplementation(originalDelete);
+      }
     });
 
     it('enqueues a durable source-removal job when a Knowledge item is deleted', async () => {

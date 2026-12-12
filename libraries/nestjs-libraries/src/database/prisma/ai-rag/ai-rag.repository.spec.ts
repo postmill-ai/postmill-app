@@ -103,25 +103,6 @@ describe('AiRagRepository', () => {
     });
   });
 
-  describe('findSourceRows', () => {
-    it('returns the source rows ordered by chunk index', async () => {
-      const rows = [
-        { id: 'idx-0', chunkIndex: 0, chunk: 'a.', contentHash: 'hash-1' },
-        { id: 'idx-1', chunkIndex: 1, chunk: 'b.', contentHash: 'hash-1' },
-      ];
-      model.aIContentIndex.findMany.mockResolvedValue(rows);
-
-      const result = await repository.findSourceRows('org-1', 'post', 'p1');
-
-      expect(model.aIContentIndex.findMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', sourceType: 'post', sourceId: 'p1' },
-        select: { id: true, chunkIndex: true, chunk: true, contentHash: true },
-        orderBy: { chunkIndex: 'asc' },
-      });
-      expect(result).toEqual(rows);
-    });
-  });
-
   describe('sourceRowsStillPresent', () => {
     it('is true only when every org-scoped row id still exists', async () => {
       model.aIContentIndex.findMany.mockResolvedValue([{ id: 'idx-0' }, { id: 'idx-1' }]);
@@ -180,7 +161,10 @@ describe('AiRagRepository', () => {
   describe('replaceSourceChunks', () => {
     beforeEach(() => {
       model.aIContentIndex.create.mockImplementation((data: any) =>
-        Promise.resolve({ ...data.data, id: `idx-${data.data.chunkIndex}` }),
+        Promise.resolve({
+          ...data.data,
+          id: data.data.id ?? `idx-${data.data.chunkIndex}`,
+        }),
       );
       model.$queryRawUnsafe.mockResolvedValue([{ version: 1n }]);
     });
@@ -218,6 +202,27 @@ describe('AiRagRepository', () => {
       });
       // No embedding writes when pgvector is unavailable.
       expect(model.$executeRawUnsafe).not.toHaveBeenCalled();
+    });
+
+    it('creates rows with the caller-supplied ids', async () => {
+      const result = await repository.replaceSourceChunks({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        contentHash: 'hash-1',
+        indexVersion: 1n,
+        chunks: ['a.', 'b.'],
+        embeddings: [],
+        pgvectorAvailable: false,
+        rowIds: ['row-a', 'row-b'],
+        formatVector: (arr) => '[' + arr.join(',') + ']',
+      });
+
+      expect(model.aIContentIndex.create).toHaveBeenCalledTimes(2);
+      expect(
+        model.aIContentIndex.create.mock.calls.map((call) => call[0].data.id),
+      ).toEqual(['row-a', 'row-b']);
+      expect(result.rows.map((row) => row.id)).toEqual(['row-a', 'row-b']);
     });
 
     it('materializes a version-0 row before locking so a legacy job cannot race a new submission', async () => {
