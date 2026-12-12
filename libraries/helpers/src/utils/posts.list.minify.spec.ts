@@ -16,6 +16,7 @@ const post = {
   releaseId: 'abc',
   state: 'PUBLISHED',
   group: 'grp1',
+  campaignColor: '#0091ff',
   tags: [{ tag: { id: 't1', name: 'test', color: '#fff' } }],
   integration: { id: 'i1', providerIdentifier: 'x', name: 'X', picture: 'x.png' },
   intervalInDays: null,
@@ -36,6 +37,7 @@ describe('minifyPostItem', () => {
     expect(result.lc).toBe(56);
     expect(result.cc).toBe(56);
     expect(result.ur).toBe(3);
+    expect(result.ccl).toBe('#0091ff');
   });
 
   it('maps original fields correctly', () => {
@@ -69,12 +71,14 @@ describe('minifyPostItem', () => {
       lastComments: null,
       commentCount: null,
       unreadComments: null,
+      campaignColor: null,
     });
     expect(result.lv).toBeNull();
     expect(result.ll).toBeNull();
     expect(result.lc).toBeNull();
     expect(result.cc).toBeNull();
     expect(result.ur).toBeNull();
+    expect(result.ccl).toBeNull();
   });
 
   it('handles undefined values for optional fields', () => {
@@ -149,6 +153,7 @@ describe('round-trip', () => {
     expect(result.intervalInDays).toBe(post.intervalInDays);
     expect(result.actualDate).toBe(post.actualDate);
     expect(result.creationMethod).toBe(post.creationMethod);
+    expect(result.campaignColor).toBe(post.campaignColor);
   });
 
   it('passes through unknown fields after round-trip', () => {

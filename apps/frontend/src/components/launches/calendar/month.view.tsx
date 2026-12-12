@@ -9,7 +9,7 @@ import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const MonthView = () => {
-  const { startDate } = useCalendar();
+  const { startDate, timezone } = useCalendar();
   const t = useT();
 
   // Re-render (and recompute localized day names) when the UI language changes —
@@ -29,38 +29,41 @@ export const MonthView = () => {
 
     const days = [];
     for (let i = 1; i <= 7; i++) {
-      days.push(newDayjs().day(i).format('dddd'));
+      days.push(newDayjs(undefined, timezone).day(i).format('dddd'));
     }
     return days;
-  }, [resolvedLanguage]);
+  }, [resolvedLanguage, timezone]);
 
   const calendarDays = useMemo(() => {
-    const monthStart = newDayjs(startDate);
+    const monthStart = newDayjs(startDate, timezone);
     const currentMonth = monthStart.month();
     const currentYear = monthStart.year();
 
-    const startOfMonth = newDayjs(new Date(currentYear, currentMonth, 1));
-
-    const startDayOfWeek = startOfMonth.isoWeekday();
-    const daysBeforeMonth = startDayOfWeek - 1;
-
-    const calendarStartDate = startOfMonth.subtract(daysBeforeMonth, 'day');
+    // Step through calendar dates in UTC (no DST there), then turn each date
+    // into midnight in the selected calendar timezone. Adding days to a zoned
+    // dayjs keeps the old UTC offset, so across a DST change a day repeats or
+    // goes missing.
+    const startOfMonth = dayjs.utc(
+      `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`
+    );
+    const calendarStartDate = startOfMonth.subtract(
+      startOfMonth.isoWeekday() - 1,
+      'day'
+    );
 
     const calendarDays = [];
-    let currentDay = calendarStartDate;
     for (let i = 0; i < 42; i++) {
+      const date = calendarStartDate.add(i, 'day');
       let label = 'current-month';
-      if (currentDay.month() < currentMonth) label = 'previous-month';
-      if (currentDay.month() > currentMonth) label = 'next-month';
+      if (date.month() < currentMonth) label = 'previous-month';
+      if (date.month() > currentMonth) label = 'next-month';
       calendarDays.push({
-        day: currentDay,
+        day: newDayjs(date.format('YYYY-MM-DD'), timezone),
         label,
       });
-
-      currentDay = currentDay.add(1, 'day');
     }
     return calendarDays;
-  }, [startDate]);
+  }, [startDate, timezone]);
 
   return (
     <div className="flex flex-col text-textColor flex-1">
@@ -80,7 +83,7 @@ export const MonthView = () => {
               className="text-center items-center justify-center flex"
             >
               <CalendarColumn
-                getDate={newDayjs(date.day).endOf('day')}
+                getDate={date.day.endOf('day')}
                 randomHour={true}
               />
             </div>
