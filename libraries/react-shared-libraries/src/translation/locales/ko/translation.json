@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "프롬프트 템플릿 로드 실패",
   "failed_to_load_prompt_library": "프롬프트 라이브러리를 불러오지 못했습니다",
   "failed_to_load_media_providers": "미디어 공급자 로드 실패",
+  "failed_to_load_media_config": "미디어 구성 로드 실패",
   "default_model_for_category": "기본 모델 {{category}}",
   "failed_to_reset_default": "기본값 재설정 실패",
   "failed_to_save_default": "기본값 저장 실패",

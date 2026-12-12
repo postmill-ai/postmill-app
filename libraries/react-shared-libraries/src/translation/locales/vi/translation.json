@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "Không tải được mẫu lời nhắc",
   "failed_to_load_prompt_library": "Không thể tải thư viện lờii nhắc",
   "failed_to_load_media_providers": "Không tải được nhà cung cấp phương tiện",
+  "failed_to_load_media_config": "Không tải được cấu hình phương tiện",
   "default_model_for_category": "Mô hình mặc định cho {{category}}",
   "failed_to_reset_default": "Không thể đặt lại mặc định",
   "failed_to_save_default": "Không lưu được mặc định",

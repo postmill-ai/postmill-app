@@ -4539,6 +4539,7 @@
   "failed_to_load_prompt_templates": "Nie udało się wczytać szablonów promptów",
   "failed_to_load_prompt_library": "Nie udało się wczytać biblioteki promptów",
   "failed_to_load_media_providers": "Nie udało się wczytać dostawców mediów",
+  "failed_to_load_media_config": "Nie udało się wczytać konfiguracji mediów",
   "default_model_for_category": "Domyślny model dla kategorii {{category}}",
   "failed_to_reset_default": "Nie udało się przywrócić ustawienia domyślnego",
   "failed_to_save_default": "Nie udało się zapisać ustawienia domyślnego",

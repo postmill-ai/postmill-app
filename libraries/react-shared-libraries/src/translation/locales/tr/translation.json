@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "Bilgi istemi şablonları yüklenemedi",
   "failed_to_load_prompt_library": "İstem kütüphanesi yüklenemedi",
   "failed_to_load_media_providers": "Başarısız medya sağlayıcılarını yükle",
+  "failed_to_load_media_config": "Medya yapılandırması yüklenemedi",
   "default_model_for_category": "{{category}} için varsayılan model",
   "failed_to_reset_default": "Varsayılan sıfırlanamadı",
   "failed_to_save_default": "Varsayılan kaydedilemedi",

@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "プロンプトテンプレートのロードに失敗しました",
   "failed_to_load_prompt_library": "プロンプトライブラリの読み込みに失敗しました",
   "failed_to_load_media_providers": "ロードに失敗しましたメディア プロバイダー",
+  "failed_to_load_media_config": "メディア設定の読み込みに失敗しました",
   "default_model_for_category": "{{category}} のデフォルト モデル",
   "failed_to_reset_default": "デフォルトのリセットに失敗しました",
   "failed_to_save_default": "デフォルトの保存に失敗しました",

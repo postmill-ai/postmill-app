@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "Eingabeaufforderungsvorlagen konnten nicht geladen werden",
   "failed_to_load_prompt_library": "Prompt-Bibliothek konnte nicht geladen werden",
   "failed_to_load_media_providers": "Medienanbieter konnten nicht geladen werden",
+  "failed_to_load_media_config": "Medienkonfiguration konnte nicht geladen werden",
   "default_model_for_category": "Standardmodell für {{category}}",
   "failed_to_reset_default": "Fehler beim Zurücksetzen auf Standard",
   "failed_to_save_default": "Standardeinstellung konnte nicht gespeichert werden",

@@ -4543,6 +4543,7 @@
   "failed_to_load_prompt_templates": "Failed to load prompt templates",
   "failed_to_load_prompt_library": "Failed to load prompt library",
   "failed_to_load_media_providers": "Failed to load media providers",
+  "failed_to_load_media_config": "Failed to load media configuration",
   "default_model_for_category": "Default model for {{category}}",
   "failed_to_reset_default": "Failed to reset default",
   "failed_to_save_default": "Failed to save default",

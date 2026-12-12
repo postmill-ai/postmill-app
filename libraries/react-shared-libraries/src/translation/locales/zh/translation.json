@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "提示模板加载失败",
   "failed_to_load_prompt_library": "加载提示库失败",
   "failed_to_load_media_providers": "媒体提供程序加载失败",
+  "failed_to_load_media_config": "加载媒体配置失败",
   "default_model_for_category": "默认模型{{category}}",
   "failed_to_reset_default": "重置默认值失败",
   "failed_to_save_default": "保存默认值失败",
