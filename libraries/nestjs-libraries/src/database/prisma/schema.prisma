@@ -2198,6 +2198,10 @@ model DesignTemplate {
   category        String
   doc             Json
   thumbnailFileId String?
+  // Bumped on every saved doc revision. An animated preview render carries the
+  // revision it started from and only links its artifact while that is still
+  // current, so a late render of an older save cannot overwrite a newer preview.
+  previewRevision Int           @default(0)
   isSystem        Boolean       @default(false)
   folderId        String?
   brandProfileId  String?

@@ -38,6 +38,7 @@ describe('DesignService', () => {
     update: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -100,6 +101,7 @@ describe('DesignService', () => {
       update: vi.fn(),
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
+      linkTemplatePreview: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -731,6 +733,53 @@ describe('DesignService', () => {
           doc: expect.objectContaining({ mode: 'image' }),
         })
       );
+    });
+
+    it('bumps previewRevision on a document save so older previews go stale', async () => {
+      await service.updateTemplate('org-1', 't1', { doc: makeDoc() });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.objectContaining({ previewRevision: { increment: 1 } })
+      );
+    });
+
+    it('does not bump previewRevision for metadata-only updates', async () => {
+      await service.updateTemplate('org-1', 't1', { name: 'Renamed' });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.not.objectContaining({ previewRevision: expect.anything() })
+      );
+    });
+
+    it('links an animated preview only when its revision is still current', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'static-jpeg',
+        previousThumbnailFileId: 'static-jpeg',
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 4, 'anim-webp');
+
+      expect(repository.linkTemplatePreview).toHaveBeenCalledWith('t1', 'org-1', 4, 'anim-webp');
+      expect(result.linked).toBe(true);
+      expect(fileService.softDelete).toHaveBeenCalledWith('static-jpeg', 'org-1');
+    });
+
+    it('leaves the current thumbnail and File untouched for a stale revision', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: false,
+        currentThumbnailFileId: 'newer-webp',
+        previousThumbnailFileId: null,
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 3, 'older-webp');
+
+      expect(result.linked).toBe(false);
+      expect(fileService.softDelete).not.toHaveBeenCalled();
     });
   });
 

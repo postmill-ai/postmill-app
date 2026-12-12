@@ -15,6 +15,7 @@ function makeModel() {
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       count: vi.fn(),
     },
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
@@ -49,7 +50,7 @@ function makeModel() {
     designShare: {
       updateMany: vi.fn(),
     },
-    $transaction: vi.fn(async (operations) => operations),
+    $transaction: vi.fn(async (operations) => Promise.all(operations)),
   };
 }
 
@@ -464,5 +465,96 @@ describe('DesignRepository — targeted template preview regeneration', () => {
         OR: [{ organizationId: 'org-1' }, { isSystem: true }],
       },
     }));
+  });
+});
+
+describe('DesignRepository — animated preview linking', () => {
+  it('writes the thumbnail only while the captured revision is still current', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'static-jpeg',
+      previewRevision: 4,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(model.designTemplate.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'tpl-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        previewRevision: 4,
+      },
+      data: { thumbnailFileId: 'anim-webp' },
+    });
+    expect(result).toEqual({
+      linked: true,
+      currentThumbnailFileId: 'static-jpeg',
+      previousThumbnailFileId: 'static-jpeg',
+    });
+  });
+
+  it('reports a stale render and never writes when the revision moved on', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'newer-webp',
+      previewRevision: 5,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'older-webp');
+
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: 'newer-webp',
+      previousThumbnailFileId: null,
+    });
+  });
+
+  it('loses the revision race when a save bumps it between the read and the write', async () => {
+    const { repo, model } = makeRepo();
+    // The read still sees the old revision, but the guarded UPDATE matches 0 rows
+    // because a concurrent save already bumped it.
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'static-jpeg',
+      previewRevision: 4,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(result.linked).toBe(false);
+    expect(result.previousThumbnailFileId).toBeNull();
+  });
+
+  it('reports a missing template without writing', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue(null);
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: null,
+      previousThumbnailFileId: null,
+    });
+  });
+});
+
+describe('DesignRepository — animated preview linking (legacy payloads)', () => {
+  it('refuses a payload with no revision instead of dropping the WHERE clause', async () => {
+    const { repo, model } = makeRepo();
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', undefined as any, 'anim-webp');
+
+    expect(model.$transaction).not.toHaveBeenCalled();
+    expect(model.designTemplate.updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: null,
+      previousThumbnailFileId: null,
+    });
   });
 });

@@ -12,7 +12,7 @@ with one `video_export` credit charged. Sibling docs: `agents/backend.md`,
 |---|---|---|---|
 | `design` | `provider = 'chromium-ffmpeg'` | Encodes a Designer timeline composition (headless Chromium frame capture → FFmpeg) to mp4/webm/gif/animated-webp + thumbnail | `POST /design/render-video` → `VideoRenderService.enqueueRender` |
 | `merge` | `model = 'local/ffmpeg-merge'` | FFmpeg trim + xfade merge of stored clips | Replicate-studio clip-merge flow → `ReplicateRunnerService` (~line 450) resolves clips host-side into the workdir, then `VideoRenderService.enqueueMerge` |
-| template preview | `provider = 'chromium-ffmpeg'`, `creditType = 'none'`, payload carries `templateId` | Cheap animated-WebP thumbnail for a video-mode template (first 3 s, 12 fps, 0.5× scale) | Automatic fire-and-forget from `DesignTemplateController` create/update → `VideoRenderService.enqueueTemplatePreview` |
+| template preview | `provider = 'chromium-ffmpeg'`, `creditType = 'none'`, payload carries `templateId` + `previewRevision` | Cheap animated-WebP thumbnail for a video-mode template (first 3 s, 12 fps, 0.5× scale) | Automatic fire-and-forget from `DesignTemplateController` create/update → `VideoRenderService.enqueueTemplatePreview` |
 
 ## Template animated previews
 
@@ -34,14 +34,19 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
   creditType and ARE charged — never switch to a null-means-free rule. The
   VIDEO_EXPORTS in-flight gate (`countInFlightVideoExports`) counts only
   `creditType = 'video_export'` rows, so previews hold no entitlement slot.
-- **Completion links the thumbnail.** The payload's `templateId` routes the
-  completion in `processVideoRender`: the animated WebP is stored via
-  `completeJobWithBuffer` with `metadata.internal = 'design-preview'` (hidden
-  from the media-library listing), no separate JPEG thumbnail artifact, and
-  `notify: false`; then `linkTemplatePreview` resolves the stored File row by
-  `artifactUrl` and `DesignService.updateTemplate` points `thumbnailFileId` at
-  it (soft-deleting the replaced static thumbnail). Linking is best-effort — a
-  failure leaves the static JPEG in place and never fails the job.
+- **Completion links the thumbnail — but only for the current revision.** The
+  payload carries `templateId` and the template's `previewRevision` captured at
+  enqueue time; every saved document bumps `DesignTemplate.previewRevision`.
+  `processVideoRender` stores the animated WebP via `completeJobWithBuffer` with
+  `metadata.internal = 'design-preview'` (hidden from the media-library listing),
+  no separate JPEG thumbnail artifact, and `notify: false`; then
+  `linkTemplatePreview` resolves the stored File row by `artifactUrl` and asks
+  `DesignService.linkTemplatePreview` for a **conditional** thumbnail write
+  (revision still current). A late render of an older save is discarded — its
+  artifact is soft-deleted and neither the current preview nor its File is
+  touched — so an older animation can never overwrite a newer edit. Linking is
+  best-effort — a failure leaves the static JPEG in place and never fails the
+  job.
 - Template panel tiles render the thumbnail in a plain `<img>`, so the WebP
   animates on its own; no frontend changes.
 
