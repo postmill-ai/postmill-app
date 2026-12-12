@@ -99,6 +99,19 @@ describe('credential headers and extra keys', () => {
     expect(JSON.stringify(event)).not.toContain(credential);
   });
 
+  it('redacts OAuth secrets from the referer header', () => {
+    const event = scrubEvent(
+      eventWithHeaders({
+        referer:
+          'https://app.example.test/integrations/social/facebook?code=oauth-code&state=oauth-state&keep=visible',
+      })
+    );
+
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+  });
+
   it('redacts sensitive extra keys case-insensitively, including nested values', () => {
     const event = scrubEvent({
       extra: {
@@ -234,6 +247,25 @@ describe('scrubBreadcrumb', () => {
     expect(breadcrumb.message).not.toContain('message-code');
     expect(breadcrumb.message).not.toContain('message-state');
   });
+
+  it.each(['http', 'fetch'])(
+    'redacts OAuth secrets from the http.query of Sentry %s breadcrumbs',
+    (category) => {
+      const breadcrumb = scrubBreadcrumb({
+        category,
+        data: {
+          url: 'https://graph.facebook.com/v20.0/oauth/access_token',
+          'http.method': 'GET',
+          'http.query': '?client_id=123&code=oauth-code&state=oauth-state&keep=visible',
+          status_code: 200,
+        },
+      });
+
+      expect(breadcrumb.data['http.query']).toBe(
+        '?client_id=123&code=[REDACTED]&state=[REDACTED]&keep=visible'
+      );
+    }
+  );
 
   it('redacts bare token prefixes and caps message length', () => {
     const breadcrumb = scrubBreadcrumb({
