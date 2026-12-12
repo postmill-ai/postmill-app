@@ -15,6 +15,7 @@ vi.mock('@postmill-ai/nestjs-libraries/services/email.service', () => ({
 }));
 
 import { CommentsActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/comments.activity';
+import { getCommentRetentionCutoff } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.retention';
 
 const makePost = (overrides: any = {}) => ({
   id: 'post-1',
@@ -107,6 +108,26 @@ describe('CommentsActivity', () => {
     it('handles empty result without error', async () => {
       await activity.pruneComments('org-1');
       expect(socialCommentsService.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('prunes with the same cutoff parser as comment sync', async () => {
+      vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+      try {
+        // `Number('1e1')` is 10 days; parseInt stops at the `e`.
+        process.env.SOCIAL_COMMENT_RETENTION_DAYS = '1e1';
+
+        await activity.pruneComments('org-1');
+
+        const expectedCutoff = getCommentRetentionCutoff();
+        expect(expectedCutoff.toISOString()).toBe('2026-12-02T12:00:00.000Z');
+        expect(socialCommentsService.findCommentsToPrune).toHaveBeenCalledWith(
+          'org-1',
+          expectedCutoff,
+          1000
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
