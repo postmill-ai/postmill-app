@@ -363,6 +363,22 @@ export class MediaJobLifecycleService {
     return count === 1;
   }
 
+  private async _latestJobOrNull(job: AIMediaJob): Promise<AIMediaJob | null> {
+    try {
+      return await this.getJob(job.id, job.organizationId);
+    } catch {
+      return null;
+    }
+  }
+
+  // Did the terminal `completed` write land? `updateMediaJob` can commit and
+  // still throw, so a failed write is not proof the job did not complete. Re-read
+  // the row and compare the artifact it points at with this attempt's artifact.
+  private async _completionLanded(job: AIMediaJob, stored: StoredArtifact): Promise<boolean> {
+    const latest = await this._latestJobOrNull(job);
+    return latest?.status === 'completed' && latest.artifactUrl === stored.path;
+  }
+
   // Land extra artifacts from a single generation as independent sibling completed jobs.
   // Public entry point shared by the async poll path (extraArtifactUrls) and the sync
   // studio path (a multi-image generateImage returns the full set inline); applies the
@@ -441,8 +457,9 @@ export class MediaJobLifecycleService {
       return winner?.status === 'completed';
     }
 
+    let stored: StoredArtifact | undefined;
     try {
-      const stored = await this._writeToTenantStorage({
+      stored = await this._writeToTenantStorage({
         organizationId: current.organizationId,
         provider: current.provider,
         operation: current.operation,
@@ -503,21 +520,36 @@ export class MediaJobLifecycleService {
         error: null,
       });
 
-      if (options?.notify !== false) {
-        await this._notify(
-          current,
-          'success',
-          `AI ${current.operation} ready`,
-          `Your generated ${current.operation} is ready in the media library.`,
-        );
-      }
-      return true;
+      return this._afterBufferCompletion(current, options);
     } catch (err) {
+      // updateMediaJob can commit and still throw (e.g. the connection drops before
+      // the reply arrives). Re-read the row: if it already points at this attempt's
+      // artifact, the completion landed — keep the artifact and do not fail the job.
+      if (stored && (await this._completionLanded(current, stored))) {
+        return this._afterBufferCompletion(current, options);
+      }
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
       });
       return false;
     }
+  }
+
+  // Runs after the terminal `completed` write for a buffer job. The job already
+  // reached success, so a notification failure must not flip it to failed.
+  private async _afterBufferCompletion(
+    job: AIMediaJob,
+    options?: { notify?: boolean },
+  ): Promise<boolean> {
+    if (options?.notify !== false) {
+      await this._notify(
+        job,
+        'success',
+        `AI ${job.operation} ready`,
+        `Your generated ${job.operation} is ready in the media library.`,
+      );
+    }
+    return true;
   }
 
   async completeJob(

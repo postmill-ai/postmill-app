@@ -1200,6 +1200,29 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalled();
     });
 
+    it('keeps the artifact when the completion write committed before it threw', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, notificationService } = bufferCtx();
+      // The update commits, then the connection drops before the reply arrives.
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          await applyUpdate(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+
+      const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(ok).toBe(true);
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.error).toBeNull();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
     it('preserves explicit caller provenance', async () => {
       const { service, job, mediaRepository } = bufferCtx();
 
