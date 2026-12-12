@@ -47,6 +47,15 @@ export class BoundedProviderCache<V> {
     this._map.set(key, value);
   }
 
+  /**
+   * Drop every cached entry. Config-mutation paths call this (via the provider
+   * module's `invalidate` hook) so a rotated credential is released immediately
+   * instead of waiting for LRU pressure to evict it.
+   */
+  clear(): void {
+    this._map.clear();
+  }
+
   get size(): number {
     return this._map.size;
   }
