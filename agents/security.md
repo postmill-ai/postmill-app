@@ -281,7 +281,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   before the scopes reach `access.scopes`, which the per-tool gate (`requireWrite` in
   `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always inside the ceiling; unset
   `allowedScopes` = no ceiling. Never turn `allowedScopes` back into a required set — that
-  locks read-only `pos_` tokens and non-admin API keys out of MCP entirely.
+  locks read-only `pos_` tokens and non-admin API keys out of MCP entirely. The MCP
+  entrypoints and the strategy read `mcpsettings` from `AiSettingsManager` per request
+  (never capture it at boot), so disabling MCP or revoking a scope applies without a
+  restart.
 
 ## Sentry / logs — no secrets or PII
 
