@@ -682,3 +682,35 @@ describe('FfmpegVideoEncoderService.downloadAudio byte cap', () => {
     expect(res.arrayBuffer).not.toHaveBeenCalled();
   });
 });
+
+describe('FfmpegVideoEncoderService.downloadAudio failure redaction', () => {
+  beforeEach(() => {
+    mockSafeFetch.mockReset();
+    mockWriteFileSync.mockReset();
+  });
+
+  it('keeps status and host context but drops signed URL secrets', async () => {
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    } as any);
+
+    const service = new FfmpegVideoEncoderService();
+    const error = await (service as any)
+      .downloadAudio(
+        'https://user:pass@cdn.example.com/audio.mp3?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+        '/tmp',
+        2,
+      )
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe(
+      'Audio download failed (403) for audio-2 from https://cdn.example.com',
+    );
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('X-Amz-Credential');
+    expect(error.message).not.toContain('user:pass');
+    expect(error.message).not.toContain('/audio.mp3');
+  });
+});

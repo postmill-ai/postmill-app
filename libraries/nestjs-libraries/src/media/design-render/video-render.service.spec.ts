@@ -731,13 +731,18 @@ describe('VideoRenderService', () => {
     expect(encoder.encode).toHaveBeenCalledWith(rewritten, expect.anything());
   });
 
-  it('fails the job fast when a required remote clip fails to download', async () => {
+  it('fails the job fast when a required remote clip fails to download and redacts the URL', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({ organizationId: orgId, composition }),
     );
+    const errorLog = vi
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => undefined);
     renderAssets.preloadRenderMedia.mockRejectedValueOnce(
-      new Error('Render media download failed (503): https://example.com/image.png'),
+      new Error(
+        'Render media download failed (503) for asset-0 from https://example.com/image.png?X-Amz-Signature=secret',
+      ),
     );
 
     await service.processVideoRender('job-1');
@@ -748,9 +753,15 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({
         status: 'failed',
-        error: expect.stringContaining('Render media download failed (503)'),
+        error: 'Render media download failed (503) for asset-0 from https://example.com',
       }),
     );
+    expect(String(errorLog.mock.calls[0][0])).toContain(
+      'Render media download failed (503) for asset-0 from https://example.com',
+    );
+    expect(String(errorLog.mock.calls[0][0])).not.toContain('secret');
+    expect(vi.mocked(Sentry.captureException)).toHaveBeenCalled();
+    errorLog.mockRestore();
   });
 
   it('does not capture a missing render image per job and stores a generic error', async () => {

@@ -11,6 +11,7 @@ import { PodmanRenderService } from './podman-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
+import { redactErrorForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
 import {
@@ -289,15 +290,18 @@ export class VideoRenderService {
       return RENDER_UNAVAILABLE_MESSAGE;
     }
 
+    // Download errors carry the source URL, which may be a presigned CDN URL.
+    // Keep status/host context but never persist or log query/userinfo secrets.
+    const safeMessage = redactErrorForTelemetry(err, 1000);
     this.logger.error(
       op === 'merge'
-        ? `Merge render failed: ${jobId}: ${(err as Error).message}`
-        : `Video render failed: ${jobId}: ${(err as Error).message}`,
+        ? `Merge render failed: ${jobId}: ${safeMessage}`
+        : `Video render failed: ${jobId}: ${safeMessage}`,
     );
     Sentry.captureException(err, {
       tags: { subsystem: 'video-render', ...(op ? { op } : {}) },
     });
-    return (err as Error).message.slice(0, 1000);
+    return safeMessage;
   }
 
   /**

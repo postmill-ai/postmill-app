@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { redactUrlForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 import { ChromiumFrameCaptureService } from './chromium-frame-capture.service';
 import type { FrameCaptureProgress } from './chromium-frame-capture.service';
 import { hasVolumeKeyframes } from '../designer-doc/keyframes';
@@ -597,13 +598,16 @@ export class FfmpegVideoEncoderService {
     index: number,
   ): Promise<string> {
     const res = await safeFetch(url);
+    const safeUrl = redactUrlForTelemetry(url);
     if (!res.ok) {
-      throw new Error(`Audio download failed (${res.status}): ${url}`);
+      throw new Error(
+        `Audio download failed (${res.status}) for audio-${index} from ${safeUrl}`,
+      );
     }
     // Content-Length is advisory (absent on chunked responses, spoofable), so
     // it is only an early-out. Stream the body with a hard byte cap and abort
     // as soon as it is crossed instead of buffering an unbounded body.
-    const tooLargeReason = `Audio download exceeds the 500 MB limit: ${url}`;
+    const tooLargeReason = `Audio download exceeds the 500 MB limit for audio-${index} from ${safeUrl}`;
     const declared = Number(res.headers.get('content-length') || 0);
     if (declared > MAX_AUDIO_SOURCE_BYTES) {
       throw new Error(tooLargeReason);
