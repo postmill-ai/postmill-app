@@ -53,6 +53,36 @@ describe('SSRF IP blocking', () => {
     expect(isBlockedIp('fd00:0:0:0:0:0:0:1')).toBe(true);
   });
 
+  it('blocks the full link-local and deprecated site-local ranges', () => {
+    expect(isBlockedIp('fe80::1')).toBe(true);
+    expect(isBlockedIp('fe90::1')).toBe(true);
+    expect(isBlockedIp('febf::1')).toBe(true);
+    expect(isBlockedIp('fec0::1')).toBe(true);
+    expect(isBlockedIp('feff::1')).toBe(true);
+    // Parsed 16-bit groups, not string prefixes: expanded spellings count too.
+    expect(isBlockedIp('FE90:0:0:0:0:0:0:1')).toBe(true);
+    expect(isBlockedIp('FEC0:0:0:0:0:0:0:1')).toBe(true);
+  });
+
+  it('rejects link-local and site-local URL literals', async () => {
+    for (const address of ['fe90::1', 'febf::1', 'fec0::1', 'feff::1']) {
+      await expect(
+        isSafePublicHttpsUrl(`https://[${address}]/secret.mp4`)
+      ).resolves.toBe(false);
+    }
+  });
+
+  it('rejects DNS answers in the link-local and site-local ranges', async () => {
+    for (const address of ['fe90::1', 'febf::1', 'fec0::1', 'feff::1']) {
+      vi.mocked(dns.lookup).mockResolvedValueOnce([
+        { address, family: 6 },
+      ] as any);
+      await expect(
+        isSafePublicHttpsUrl('https://media.example/secret.mp4')
+      ).resolves.toBe(false);
+    }
+  });
+
   it('rejects URL spellings that normalize to blocked IPv4-mapped IPv6', async () => {
     await expect(
       isSafePublicHttpsUrl('https://[::ffff:127.0.0.1]/secret.mp4')
@@ -125,6 +155,18 @@ describe('SSRF IP blocking', () => {
     expect(isBlockedIp('fd00::1234')).toBe(false);
     // outside the range -> still blocked
     expect(isBlockedIp('fe80::1')).toBe(true);
+  });
+
+  it('allows link-local and site-local ranges only when explicitly allowlisted', () => {
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'fe80::/10';
+    expect(isBlockedIp('fe90::1')).toBe(false);
+    expect(isBlockedIp('febf::1')).toBe(false);
+    expect(isBlockedIp('fec0::1')).toBe(true);
+
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'fec0::/10';
+    expect(isBlockedIp('fec0::1')).toBe(false);
+    expect(isBlockedIp('feff::1')).toBe(false);
+    expect(isBlockedIp('fe90::1')).toBe(true);
   });
 
   it('throws on malformed entries at parse time', () => {
