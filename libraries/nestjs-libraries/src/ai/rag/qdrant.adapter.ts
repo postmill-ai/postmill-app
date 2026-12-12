@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { VectorStoreAdapter, RagHit, VectorStorePoint } from './vector-store.adapter';
+import {
+  VectorStoreAdapter,
+  RagHit,
+  VectorSourceVersionFilter,
+  VectorStorePoint,
+} from './vector-store.adapter';
 
 interface QdrantConfig {
   url: string;
@@ -72,12 +77,38 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
           sourceType: p.sourceType,
           sourceId: p.sourceId,
           brandProfileId: p.brandProfileId ?? null,
+          indexVersion: p.indexVersion ?? null,
         },
       })),
     );
   }
 
-  async removeSource(_organizationId: string, _sourceType: string, _sourceId: string): Promise<void> {
-    // Qdrant handles deletion via the parent deleteContentIndexEntries flow
+  async removeSource(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    versionFilter?: VectorSourceVersionFilter,
+  ): Promise<void> {
+    const client = await this._getClient();
+    const filter: Record<string, any> = {
+      must: [
+        { key: 'organizationId', match: { value: organizationId } },
+        { key: 'sourceType', match: { value: sourceType } },
+        { key: 'sourceId', match: { value: sourceId } },
+      ],
+    };
+    if (versionFilter) {
+      filter.should = [
+        {
+          key: 'indexVersion',
+          range: versionFilter.below !== undefined
+            ? { lt: Number(versionFilter.below) }
+            : { lte: Number(versionFilter.atOrBelow) },
+        },
+        // Points written before versioning existed have no indexVersion.
+        { is_empty: { key: 'indexVersion' } },
+      ];
+    }
+    await (client as any).client.delete(this._cfg.collectionName, { filter });
   }
 }

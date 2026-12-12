@@ -114,6 +114,26 @@ export class AiRagRepository {
   }
 
   /**
+   * True when every given chunk row is still present for this org/source. A
+   * replacement deletes the previous generation in the same transaction, so a
+   * missing id means the job's local generation has been replaced or deleted.
+   */
+  async sourceRowsStillPresent(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    ids: string[],
+  ): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const rows = (await this._aiContentIndex.model.aIContentIndex.findMany({
+      where: { organizationId, sourceType, sourceId, id: { in: ids } },
+      select: { id: true },
+    })) as Array<{ id: string }>;
+    const present = new Set(rows.map((row) => row.id));
+    return ids.every((id) => present.has(id));
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *
@@ -137,8 +157,15 @@ export class AiRagRepository {
     embeddings: number[][];
     pgvectorAvailable: boolean;
     brandProfileId?: string;
+    // Optional caller-supplied primary keys (one per chunk). The service derives
+    // them from (org, source, version, chunk) so the external point ids and the
+    // local chunk-row ids match, letting a job identify its own generation.
+    rowIds?: string[];
     formatVector: (arr: number[]) => string;
-  }): Promise<{ applied: boolean; rows: Array<{ id: string; chunkIndex: number; chunk: string }> }> {
+  }): Promise<{
+    applied: boolean;
+    rows: Array<{ id: string; chunkIndex: number; chunk: string }>;
+  }> {
     const {
       organizationId,
       sourceType,
@@ -149,6 +176,7 @@ export class AiRagRepository {
       embeddings,
       pgvectorAvailable,
       brandProfileId,
+      rowIds,
       formatVector,
     } = params;
 
@@ -211,6 +239,7 @@ export class AiRagRepository {
         if (chunk === undefined) break;
         const record = await tx.aIContentIndex.create({
           data: {
+            ...(rowIds?.[i] ? { id: rowIds[i] } : {}),
             organizationId,
             sourceType,
             sourceId,
