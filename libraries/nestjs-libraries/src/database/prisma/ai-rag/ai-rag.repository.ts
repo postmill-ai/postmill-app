@@ -138,7 +138,11 @@ export class AiRagRepository {
     pgvectorAvailable: boolean;
     brandProfileId?: string;
     formatVector: (arr: number[]) => string;
-  }): Promise<{ applied: boolean; rows: Array<{ id: string; chunkIndex: number; chunk: string }> }> {
+  }): Promise<{
+    applied: boolean;
+    rows: Array<{ id: string; chunkIndex: number; chunk: string }>;
+    previousIds: string[];
+  }> {
     const {
       organizationId,
       sourceType,
@@ -192,9 +196,16 @@ export class AiRagRepository {
         const incoming = BigInt(indexVersion);
         const current = typeof newest === 'bigint' ? newest : BigInt(newest);
         if (incoming < current) {
-          return { applied: false, rows: [] };
+          return { applied: false, rows: [], previousIds: [] };
         }
       }
+
+      // Capture the generation being replaced so external stores can prune it
+      // after the new batch has been written.
+      const previousRows = (await tx.aIContentIndex.findMany({
+        where: { organizationId, sourceType, sourceId },
+        select: { id: true },
+      })) as Array<{ id: string }>;
 
       await tx.aIContentIndex.deleteMany({
         where: { organizationId, sourceType, sourceId },
@@ -238,7 +249,7 @@ export class AiRagRepository {
         }
       }
 
-      return { applied: true, rows: indices };
+      return { applied: true, rows: indices, previousIds: previousRows.map((row) => row.id) };
     });
   }
 

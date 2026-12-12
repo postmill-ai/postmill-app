@@ -164,6 +164,16 @@ export class RemotePgVectorStoreAdapter implements VectorStoreAdapter {
     }
   }
 
+  async removePoints(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this._ensureTable();
+    const pool = await this._getPool();
+    await pool.query(
+      `DELETE FROM ${this._ident(this._table)} WHERE "id" = ANY($1::text[])`,
+      [ids]
+    );
+  }
+
   async removeSource(
     organizationId: string,
     sourceType: string,

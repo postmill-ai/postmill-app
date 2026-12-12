@@ -235,7 +235,9 @@ Invariants:
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
-  External vector stores persist and filter brand metadata natively. Brand backfills include only
+  External vector stores persist and filter brand metadata natively; after a successful write they
+  prune the previous generation by chunk id, and deleting a Knowledge item removes its points from
+  the configured store (best-effort). Brand backfills include only
   posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with

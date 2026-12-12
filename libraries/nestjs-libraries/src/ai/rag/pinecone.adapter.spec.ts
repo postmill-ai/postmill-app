@@ -47,4 +47,11 @@ describe('PineconeVectorStoreAdapter Brand Kit metadata', () => {
     });
     expect(body.vectors[0].metadata).not.toHaveProperty('brandProfileId');
   });
+
+  it('deletes replaced point ids without touching the new generation', async () => {
+    await adapter().removePoints(['old-1', 'old-2']);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://index.example.test/vectors/delete');
+    expect(body).toEqual({ ids: ['old-1', 'old-2'] });
+  });
 });

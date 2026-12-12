@@ -163,6 +163,7 @@ describe('AiRagRepository', () => {
           { id: 'idx-0', chunkIndex: 0, chunk: 'a.' },
           { id: 'idx-1', chunkIndex: 1, chunk: 'b.' },
         ],
+        previousIds: [],
       });
       // No embedding writes when pgvector is unavailable.
       expect(model.$executeRawUnsafe).not.toHaveBeenCalled();
@@ -198,7 +199,29 @@ describe('AiRagRepository', () => {
       expect(model.aIRagSourceVersion.createMany.mock.invocationCallOrder[0]).toBeLessThan(
         model.$queryRawUnsafe.mock.invocationCallOrder[0],
       );
-      expect(result).toEqual({ applied: false, rows: [] });
+      expect(result).toEqual({ applied: false, rows: [], previousIds: [] });
+    });
+
+    it('returns the replaced generation ids so external stores can prune them', async () => {
+      model.aIContentIndex.findMany.mockResolvedValue([{ id: 'old-1' }, { id: 'old-2' }]);
+
+      const result = await repository.replaceSourceChunks({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        contentHash: 'hash-2',
+        indexVersion: 1n,
+        chunks: ['new.'],
+        embeddings: [],
+        pgvectorAvailable: false,
+        formatVector: (arr) => '[' + arr.join(',') + ']',
+      });
+
+      expect(model.aIContentIndex.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', sourceType: 'post', sourceId: 'p1' },
+        select: { id: true },
+      });
+      expect(result.previousIds).toEqual(['old-1', 'old-2']);
     });
 
     it('no-ops an older job version without touching the committed rows', async () => {
@@ -216,7 +239,7 @@ describe('AiRagRepository', () => {
         formatVector: (arr) => '[' + arr.join(',') + ']',
       });
 
-      expect(result).toEqual({ applied: false, rows: [] });
+      expect(result).toEqual({ applied: false, rows: [], previousIds: [] });
       expect(model.aIContentIndex.deleteMany).not.toHaveBeenCalled();
       expect(model.aIContentIndex.create).not.toHaveBeenCalled();
     });

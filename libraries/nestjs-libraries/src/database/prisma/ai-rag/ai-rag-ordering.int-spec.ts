@@ -49,7 +49,7 @@ describe('AiRagRepository index ordering (integration)', () => {
         pgvectorAvailable: false,
         formatVector,
       });
-      expect(stale).toEqual({ applied: false, rows: [] });
+      expect(stale).toEqual({ applied: false, rows: [], previousIds: [] });
 
       expect(await repository.findContentHash(organizationId, sourceType, sourceId))
         .toEqual({ contentHash: 'new-hash' });
