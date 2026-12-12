@@ -63,11 +63,13 @@ import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
 
-// Provider speech-to-text APIs cap audio at about 25 MB. Bound the download
-// before it reaches the provider and stop reading as soon as the ceiling is
-// crossed, rather than buffering an endless chunked body into heap.
-export const SPEECH_AUDIO_MAX_BYTES = 25 * 1024 * 1024;
-export const SPEECH_AUDIO_TOO_LARGE_MESSAGE = 'Audio file is too large (max 25 MB)';
+// Designer auto-captions send each clip's full source — video included — to
+// speech-to-text-words, so the bound matches the 250 MB transcription source
+// limit in DeepgramService rather than the providers' usual ~25 MB audio cap.
+// Stop reading as soon as the ceiling is crossed, rather than buffering an
+// endless chunked body into heap.
+export const SPEECH_AUDIO_MAX_BYTES = 250 * 1024 * 1024;
+export const SPEECH_AUDIO_TOO_LARGE_MESSAGE = 'Audio file is too large (max 250 MB)';
 
 @ApiTags('Media')
 @Controller('/media')

@@ -118,7 +118,8 @@ describe('MediaController — speech-to-text audio download cap', () => {
       (controller: MediaController) => controller.speechToTextWords(org, audioUrl),
     ],
   ])('%s aborts an endless chunked body at the cap with 413', async (_name, call) => {
-    const body = endlessAudio();
+    const chunkSize = 16 * 1024 * 1024;
+    const body = endlessAudio(chunkSize);
     safeFetchMock.mockResolvedValue(responseFrom(body.stream));
     const { controller, aiMediaService } = build();
 
@@ -129,9 +130,40 @@ describe('MediaController — speech-to-text audio download cap', () => {
 
     // The reader stops after the chunk that crosses the cap: it never drains
     // the endless body into a single buffer.
-    expect(body.pulls()).toBe(Math.floor(SPEECH_AUDIO_MAX_BYTES / (1024 * 1024)) + 1);
+    expect(body.pulls()).toBe(Math.floor(SPEECH_AUDIO_MAX_BYTES / chunkSize) + 1);
     expect(aiMediaService.speechToText).not.toHaveBeenCalled();
     expect(aiMediaService.speechToTextWords).not.toHaveBeenCalled();
+  });
+
+  it('aborts a real fetch body at the cap with 413 and cancels it without unhandled rejections', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(16 * 1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    safeFetchMock.mockResolvedValue(new Response(body));
+    const { controller } = build();
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(controller.speechToText(org, audioUrl)).rejects.toMatchObject({
+        status: HttpStatus.PAYLOAD_TOO_LARGE,
+        message: SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+      });
+      // Give any escaped rejection a turn to surface before asserting none did.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    expect(unhandled).toEqual([]);
+    expect(cancelled).toBe(true);
   });
 
   it('rejects a declared oversized upload from content-length with 413 before reading it', async () => {
