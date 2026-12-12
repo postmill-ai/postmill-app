@@ -280,6 +280,7 @@ const CreateMenu = () => {
   const permissions = usePermissions();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -295,7 +296,11 @@ const CreateMenu = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      // Escape unmounts the focused menu row, so put focus back on the trigger
+      // instead of letting it fall to <body> and losing the keyboard user's place.
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     if (open) {
       document.addEventListener('keydown', handleKeyDown);
@@ -307,12 +312,13 @@ const CreateMenu = () => {
     <div className="relative" ref={ref}>
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-haspopup={true}
         aria-label={t('create_new', 'Create new')}
         title={t('create_new', 'Create new')}
-        className="flex items-center gap-[4px] h-[32px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover"
+        className="flex items-center gap-[4px] h-[32px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         <svg
           width="18"
