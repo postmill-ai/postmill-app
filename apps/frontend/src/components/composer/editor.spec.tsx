@@ -241,6 +241,17 @@ describe('EditorWrapper follow-up deletion', () => {
     useLaunchStore.getState().reset();
   });
 
+  it('names each delete button with the action it performs', () => {
+    renderEditor(PostComment.COMMENT);
+
+    expect(
+      screen.getAllByRole('button', { name: 'Delete comment' })
+    ).not.toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'Delete Post' })).toHaveLength(
+      1
+    );
+  });
+
   it.each([
     {
       postComment: PostComment.COMMENT,

@@ -272,6 +272,7 @@
   "original_link": "Lien original",
   "clicks": "Clics",
   "repeat_post_every": "Répéter : Jamais",
+  "repeat_interval": "Intervalle de répétition",
   "use_this_media": "Utiliser ce média",
   "create_new_post": "Créer une publication",
   "update_post": "Mettre à jour le post existant",
