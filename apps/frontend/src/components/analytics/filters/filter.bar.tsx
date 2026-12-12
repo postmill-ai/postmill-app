@@ -411,7 +411,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
                   onRangeChange({ from, to, compare: e.target.checked })
                 }
               />
-              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary" />
+              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
               {t('compare_previous', 'Compare to previous period')}
             </label>
           </Section>
