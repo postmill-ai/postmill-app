@@ -303,7 +303,7 @@ export const PicksSocialsComponent: FC<{
               // shrink-0: this pill now shares its row with the brand picker,
               // whose label can be long enough to squeeze "Select Channels" onto
               // two lines.
-              'flex h-[36px] shrink-0 items-center gap-[8px] rounded-[8px] border px-[12px] text-[13px] font-[600] text-textColor transition-colors select-none whitespace-nowrap lg:h-[44px] lg:px-[16px] lg:text-[15px]',
+              'flex h-[36px] shrink-0 items-center gap-[8px] rounded-[8px] border px-[12px] text-[13px] font-[600] text-textColor transition-colors select-none whitespace-nowrap lg:h-[44px] lg:px-[16px] lg:text-[15px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60',
               open ? 'border-btnPrimary' : 'border-newTextColor/10',
             )}
           >
@@ -438,7 +438,7 @@ export const PicksSocialsComponent: FC<{
                               : toggle(integration))
                           }
                           className={clsx(
-                            'flex w-full items-center gap-[10px] rounded-[8px] px-[8px] py-[8px] text-start transition-colors',
+                            'flex w-full items-center gap-[10px] rounded-[8px] px-[8px] py-[8px] text-start transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60',
                             selected
                               ? 'bg-btnPrimary/15 text-textColor'
                               : 'text-textColor hover:bg-boxHover',

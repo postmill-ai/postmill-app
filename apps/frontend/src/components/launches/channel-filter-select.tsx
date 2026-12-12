@@ -119,7 +119,7 @@ export const ChannelFilterSelect: FC<{
           onClick={() => setOpen((v) => !v)}
           aria-haspopup="listbox"
           aria-expanded={open}
-          className="flex w-full items-center gap-[10px] px-[12px] py-[6px] rounded-full border border-newColColor bg-newBgColor hover:bg-boxHover transition-colors"
+          className="flex w-full items-center gap-[10px] px-[12px] py-[6px] rounded-full border border-newColColor bg-newBgColor hover:bg-boxHover transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
         >
           <div className="flex space-x-[-10px]">
             {selectedList.slice(0, 4).map((integration) => (
@@ -225,7 +225,7 @@ export const ChannelFilterSelect: FC<{
                           aria-selected={selected}
                           onClick={() => onToggle(integration)}
                           className={clsx(
-                            'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-left transition-colors',
+                            'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60',
                             selected
                               ? 'bg-[#2B5CD3]/15 text-textColor'
                               : 'hover:bg-boxHover text-textColor'
