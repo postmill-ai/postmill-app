@@ -33,6 +33,8 @@ Token resolution uses a two-layer strategy:
 1. **Token type detection**: tokens starting with `pos_` resolve via `OAuthService.getOrgByOAuthToken`. All other tokens resolve as per-user API keys (`ApiKeysService.findActiveByHash`).
 2. **Scope enforcement**: via `@reaatech/a2a-reference-auth` `AuthStrategy`. The resolved identity must hold `mcp:read`; its scopes are capped by `mcpsettings.allowedScopes` (below).
 
+The `Authorization` scheme is parsed case-insensitively per RFC 7235, so `bearer`, `Bearer`, and `BEARER` are equivalent. The raw token value (no scheme) is still accepted for backwards compatibility.
+
 ### Scopes
 
 | Scope | API-key default | OAuth default | Description |
