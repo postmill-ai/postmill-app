@@ -1,10 +1,11 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
 
 // ---------------------------------------------------------------------------
 // F1 — Auth/OAuth behavioural tests.
@@ -399,6 +400,137 @@ describe('AuthController — F1 behavioural tests', () => {
         'agent'
       );
 
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired refresh token' });
+    });
+
+    it('accepts an empty body under the global validation pipe (cookie-only refresh)', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      });
+      const metadata = { type: 'body' as const, metatype: RefreshTokenDto };
+
+      await expect(pipe.transform({}, metadata)).resolves.toEqual({});
+      await expect(pipe.transform({ refreshToken: 'body-token' }, metadata)).resolves.toEqual({
+        refreshToken: 'body-token',
+      });
+    });
+
+    it('still rejects a non-string body token under the global validation pipe', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      });
+      const metadata = { type: 'body' as const, metatype: RefreshTokenDto };
+
+      await expect(pipe.transform({ refreshToken: 123 }, metadata)).rejects.toMatchObject({
+        status: 400,
+      });
+    });
+
+    it('rotates both credentials when only the refresh_token cookie is present', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          refreshAccessToken: vi.fn().mockResolvedValue({
+            jwt: 'new-jwt',
+            refreshToken: 'new-refresh-token',
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.refresh(
+        { cookies: { refresh_token: 'cookie-token' } } as any,
+        {} as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.refreshAccessToken).toHaveBeenCalledWith(
+        'cookie-token',
+        '1.2.3.4',
+        'agent'
+      );
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'new-jwt', expect.any(Object));
+      expect(res.cookie).toHaveBeenCalledWith(
+        'refresh_token',
+        'new-refresh-token',
+        expect.any(Object)
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+
+    it('rotates from the cookie when the request has no body at all', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          refreshAccessToken: vi.fn().mockResolvedValue({
+            jwt: 'new-jwt',
+            refreshToken: 'new-refresh-token',
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.refresh(
+        { cookies: { refresh_token: 'cookie-token' } } as any,
+        undefined as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.refreshAccessToken).toHaveBeenCalledWith(
+        'cookie-token',
+        '1.2.3.4',
+        'agent'
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('prefers an explicitly supplied body token over the cookie', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          refreshAccessToken: vi.fn().mockResolvedValue({
+            jwt: 'new-jwt',
+            refreshToken: 'new-refresh-token',
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.refresh(
+        { cookies: { refresh_token: 'cookie-token' } } as any,
+        { refreshToken: 'body-token' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.refreshAccessToken).toHaveBeenCalledWith(
+        'body-token',
+        '1.2.3.4',
+        'agent'
+      );
+    });
+
+    it('rejects when neither a body token nor a refresh_token cookie is present', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+
+      await controller.refresh(
+        { cookies: {} } as any,
+        {} as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.refreshAccessToken).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired refresh token' });
     });

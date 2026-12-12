@@ -395,7 +395,7 @@ export class AuthController {
     @UserAgent() userAgent: string
   ) {
     try {
-      const refreshToken = body.refreshToken || req.cookies?.refresh_token;
+      const refreshToken = body?.refreshToken || req.cookies?.refresh_token;
       if (!refreshToken) {
         throw new HttpException('Refresh token is missing', 400);
       }
