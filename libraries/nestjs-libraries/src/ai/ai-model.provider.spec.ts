@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ChatOpenAI } from '@langchain/openai';
+import { ChatPromptTemplate } from '@langchain/core/prompts';
+import { OutputParserException } from '@langchain/core/output_parsers';
+import { z } from 'zod';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
 import { BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
 // AI SDK V2 result shape: text lives in a `content` array of parts, and usage uses
@@ -21,6 +26,24 @@ const mockDoGenerate = vi.fn().mockImplementation(async (opts: any) => {
 });
 const mockLanguageModel = { modelId: 'gpt-4.1', doGenerate: mockDoGenerate };
 
+// LangChain models return new Runnables from bindTools()/withStructuredOutput().
+// These stubs let the budget-wrapper tests observe whether the underlying call
+// actually ran (and what usage it reported) without a network round-trip.
+const mockLangchainBoundInvoke = vi.fn().mockResolvedValue({
+  content: 'tool result',
+  usage_metadata: { input_tokens: 11, output_tokens: 13 },
+});
+const mockLangchainBindTools = vi.fn().mockReturnValue({ invoke: mockLangchainBoundInvoke });
+const mockLangchainStructuredInvoke = vi.fn();
+const mockLangchainWithStructuredOutput = vi.fn().mockImplementation((_schema: any, config?: any) => ({
+  invoke: vi.fn().mockImplementation(async (input: any, options?: any) => {
+    mockLangchainStructuredInvoke(input, options);
+    return config?.includeRaw
+      ? { raw: { usage_metadata: { input_tokens: 17, output_tokens: 19 } }, parsed: { title: 'test' } }
+      : { title: 'test' };
+  }),
+}));
+
 // The legacy AIProviderRegistry was deleted; the facade now resolves adapters through
 // ProviderResolutionService.resolveAI(id). Mock it with the same per-id adapter logic.
 vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', () => ({
@@ -38,6 +61,8 @@ vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', (
           createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
           createLangchainModel: vi.fn().mockReturnValue({
             invoke: vi.fn().mockResolvedValue({ usage_metadata: { input_tokens: 5, output_tokens: 7 } }),
+            bindTools: mockLangchainBindTools,
+            withStructuredOutput: mockLangchainWithStructuredOutput,
           }),
           createImageModel: vi.fn().mockReturnValue({ doGenerate: vi.fn().mockResolvedValue({ images: ['b64-image-data'] }) }),
           createEmbeddingModel: vi.fn().mockReturnValue({}),
@@ -407,6 +432,587 @@ describe('AIModelProvider', () => {
       expect(spend.provider).toBe('openai');
       expect(spend.model).toBe('gpt-4.1');
       expect(spend.scope).toBe('utility');
+    });
+
+    it('records usage after bindTools(...).invoke() via the budget wrapper', async () => {
+      (budget.recordSpend as any).mockClear();
+      (mockLangchainBoundInvoke as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = (model as any).bindTools([{ name: 'lookup' }]);
+      const result = await runnable.invoke('hi');
+
+      expect(result).toBeDefined();
+      expect(mockLangchainBoundInvoke).toHaveBeenCalledTimes(1);
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 11,
+        outputTokens: 13,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records usage after withStructuredOutput(...).invoke() via the budget wrapper', async () => {
+      (budget.recordSpend as any).mockClear();
+      (mockLangchainStructuredInvoke as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }));
+      const result = await structured.invoke('hi');
+
+      expect(result).toEqual({ title: 'test' });
+      expect(mockLangchainStructuredInvoke).toHaveBeenCalledTimes(1);
+      expect(mockLangchainWithStructuredOutput).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ includeRaw: true }),
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 17,
+        outputTokens: 19,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('preserves the caller request for the raw structured-output envelope', async () => {
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }), {
+        includeRaw: true,
+      });
+      const result = await structured.invoke('hi');
+
+      expect(result).toMatchObject({
+        raw: { usage_metadata: { input_tokens: 17, output_tokens: 19 } },
+        parsed: { title: 'test' },
+      });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses an over-budget org before bindTools invokes the provider', async () => {
+      const model = await provider.langchainModel('utility', 'org-123');
+      (mockLangchainBoundInvoke as any).mockClear();
+      budgetAllowed = false;
+
+      await expect((model as any).bindTools([{ name: 'lookup' }]).invoke('hi')).rejects.toThrow(
+        BudgetExceeded,
+      );
+
+      expect(mockLangchainBoundInvoke).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('refuses an over-budget org before withStructuredOutput invokes the provider', async () => {
+      const model = await provider.langchainModel('utility', 'org-123');
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }));
+      (mockLangchainStructuredInvoke as any).mockClear();
+      budgetAllowed = false;
+
+      await expect(structured.invoke('hi')).rejects.toThrow(BudgetExceeded);
+
+      expect(mockLangchainStructuredInvoke).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('langchainModel with a real ChatOpenAI', () => {
+    const fakeOpenAiFetch = vi.fn().mockImplementation(async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      const jsonSchema = body.response_format?.type === 'json_schema';
+      const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+      const message = jsonSchema
+        ? { role: 'assistant', content: JSON.stringify({ title: 'ok' }) }
+        : {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: toolName,
+                  arguments: JSON.stringify({ title: 'ok', value: 'ok' }),
+                },
+              },
+            ],
+          };
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1,
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              finish_reason: jsonSchema ? 'stop' : 'tool_calls',
+              message,
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const useRealChatOpenAi = () => {
+      const realModel = new ChatOpenAI({
+        apiKey: 'sk-test',
+        model: 'gpt-4.1',
+        maxRetries: 0,
+        configuration: { fetch: fakeOpenAiFetch as any },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) =>
+        id === 'openai'
+          ? {
+              identifier: 'openai',
+              name: 'OpenAI',
+              type: 'direct' as const,
+              credentialFields: [{ key: 'apiKey', required: true }],
+              capabilities: { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true },
+              listModels: vi.fn().mockResolvedValue([]),
+              validateCredentials: vi.fn().mockResolvedValue({ ok: true }),
+              createLangchainModel: vi.fn().mockReturnValue(realModel),
+            }
+          : undefined,
+      );
+    };
+
+    it('records spend for bindTools(...).invoke() from usage_metadata', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = model.bindTools([
+        { name: 'lookup', description: 'Look up a value', schema: z.object({ value: z.string() }) },
+      ]);
+      const result: any = await runnable.invoke('Find it');
+
+      expect(result.tool_calls?.[0]?.name).toBe('lookup');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records spend for withStructuredOutput(...).invoke() from the raw message', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = model.withStructuredOutput(z.object({ title: z.string() }));
+      const result = await structured.invoke('Extract a title');
+
+      expect(result).toEqual({ title: 'ok' });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('still throws a structured-output parse failure and records its spend once', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: {
+                        name: toolName,
+                        arguments: JSON.stringify({ nope: 1 }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() }), { method: 'functionCalling' }),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+  });
+
+  describe('deferred fallback and failure accounting', () => {
+    const OPENAI_401 =
+      '{"error":{"message":"Incorrect API key provided: sk-abc***","type":"invalid_request_error"}}';
+    const deferredUpstreamError = (statusCode: number, body: string) => {
+      const err: any = new Error(`Upstream ${statusCode}`);
+      err[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      err.statusCode = statusCode;
+      err.responseBody = body;
+      err.isRetryable = statusCode >= 500;
+      return err;
+    };
+
+    function wireDeferredFallback(primaryModel: any, fallbackModel: any) {
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(primaryModel),
+        createLangchainModel: vi.fn().mockReturnValue(primaryModel),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(fallbackModel),
+        createLangchainModel: vi.fn().mockReturnValue(fallbackModel),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o-mini' }
+          : null,
+      );
+      return { primaryAdapter, fallbackAdapter };
+    }
+
+    it('does not record model construction as a provider success', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const success = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.languageModel('utility', 'org-123');
+      await provider.langchainModel('utility', 'org-123');
+      expect(success).not.toHaveBeenCalled();
+
+      const model = await provider.languageModel('utility', 'org-123');
+      await (model as any).doGenerate({ prompt: [] });
+      expect(success).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+    });
+
+    it('opens the breaker after repeated deferred outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const model: any = await provider.languageModel('utility', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          new ProviderUpstreamError(
+            { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+            'unavailable',
+            'upstream overloaded',
+          ),
+        );
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('unavailable');
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+    });
+
+    it('does not let deferred auth failures for org A pause the provider for org B', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(401, OPENAI_401));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      // A revoked key is the org's account problem, not a provider outage.
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-b', 'openai'))).toBe('closed');
+    });
+
+    it('opens the breaker for the failing org only after repeated deferred outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(503, 'upstream overloaded'));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+
+      // Org B still reaches the provider and does not close org A's breaker.
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('releases a failed attempt lease and records the fallback under its own lease', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+      (budget.checkBudget as any).mockImplementation(
+        async (_scope: string, _orgId: string, provider: string) => ({
+          allowed: true,
+          reservationId: provider === 'anthropic' ? 'lease-primary' : 'lease-fallback',
+        }),
+      );
+      const releaseReservation = vi.fn().mockResolvedValue(undefined);
+      (budget as any).releaseReservation = releaseReservation;
+      (budget.recordSpend as any).mockClear();
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      await model.doGenerate({ prompt: [] });
+
+      expect(releaseReservation).toHaveBeenCalledWith('lease-primary');
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'openai', reservationId: 'lease-fallback' }),
+      );
+    });
+
+    it('falls back for deferred LanguageModel doGenerate failures', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const result = await model.doGenerate({ prompt: [] });
+
+      expect(result.content[0].text).toBe('Fallback response');
+      expect(primaryModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackAdapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-openai-own' },
+        'gpt-4o-mini',
+        expect.any(Object),
+      );
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LanguageModel doStream failures', async () => {
+      const primaryModel = {
+        doStream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        doStream: vi.fn().mockResolvedValue({
+          stream: new ReadableStream({ start(controller) { controller.close(); } }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const response = await model.doStream({ prompt: [] });
+
+      expect(response.stream).toBeInstanceOf(ReadableStream);
+      expect(primaryModel.doStream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doStream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain invoke failures', async () => {
+      const primaryModel = {
+        invoke: vi.fn().mockRejectedValue(new Error('primary invoke down')),
+      };
+      const fallbackModel = {
+        invoke: vi.fn().mockResolvedValue({
+          content: 'Fallback response',
+          usage_metadata: { input_tokens: 4, output_tokens: 6 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const result: any = await model.invoke([{ role: 'user', content: 'hi' }]);
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.invoke).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.invoke).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain stream failures', async () => {
+      const primaryModel = {
+        stream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        stream: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            yield { content: 'Fallback ' };
+            yield { content: 'response' };
+          },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const stream: any = await model.stream([{ role: 'user', content: 'hi' }]);
+      const chunks: any[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe('Fallback response');
+      expect(primaryModel.stream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.stream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for Runnables returned by bindTools (AgentGraphService path)', async () => {
+      const primaryModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('bound primary down')),
+        }),
+      };
+      const fallbackModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({
+            content: 'Fallback response',
+            usage_metadata: { input_tokens: 1, output_tokens: 1 },
+          }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const bound: any = model.bindTools([]);
+      const result: any = await bound.invoke('hello');
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.bindTools).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.bindTools).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back for Runnables returned by withStructuredOutput', async () => {
+      const primaryModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('structured primary down')),
+        }),
+      };
+      const fallbackModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({
+            raw: { usage_metadata: { input_tokens: 3, output_tokens: 4 } },
+            parsed: { category: 'technology' },
+          }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+      (budget.recordSpend as any).mockClear();
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const structured: any = model.withStructuredOutput({ name: 'category' });
+      const result = await structured.invoke('classify this');
+
+      expect(result).toEqual({ category: 'technology' });
+      expect(primaryModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.withStructuredOutput).toHaveBeenCalledWith(
+        { name: 'category' },
+        expect.objectContaining({ includeRaw: true }),
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 3,
+        outputTokens: 4,
+        provider: 'openai',
+        scope: 'generator',
+      });
+    });
+
+    it('does not call an unconfigured deferred fallback, even with OPENAI_API_KEY in the environment', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = { doGenerate: vi.fn() };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+      mockGetByIdentifier.mockResolvedValue(null);
+
+      const prev = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-deployment-env';
+      try {
+        const model: any = await provider.languageModel('utility', 'org-123');
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('primary down');
+      } finally {
+        if (prev === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prev;
+      }
+
+      expect(fallbackAdapter.createLanguageModel).not.toHaveBeenCalled();
     });
   });
 
