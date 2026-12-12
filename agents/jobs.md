@@ -205,7 +205,6 @@ store and black-holes every later send (reschedules silently never fire). Real p
   - `email/send` enqueue (`email.service.ts:50`): `` `email_${sha256(to:subject:html).slice(0,32)}_${minuteBucket}` ``
     — body in the digest so two distinct same-minute mails (rotated reset tokens) are not collapsed.
   - Digest fan-out: `` `digest:daily:${userId}:${organizationId}:${today}` ``.
-  - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
   - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
     The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
     retries of that occurrence while preventing different occurrences from deduping each other.
