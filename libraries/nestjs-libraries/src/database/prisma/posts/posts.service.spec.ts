@@ -83,7 +83,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { Prisma, State } from '@prisma/client';
+import { CreationMethod, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
@@ -2342,6 +2342,78 @@ describe('imported post mutation guards', () => {
       id: 'post-1',
     });
     expect(postRepository.updatePostTags).toHaveBeenCalledWith('org-1', 'post-1', tags);
+  });
+});
+
+describe('PostsService.deletePostsForChannel', () => {
+  it('deletes ordinary groups and deliberately preserves imported snapshots', async () => {
+    const { service, integrationService } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi
+          .fn()
+          .mockResolvedValue([
+            { group: 'ordinary-1' },
+            { group: 'imported-1' },
+            { group: 'ordinary-2' },
+          ]),
+      },
+      postRepository: {
+        getPostsByGroup: vi.fn(async (_orgId: string, group: string) =>
+          group === 'imported-1'
+            ? [{ creationMethod: CreationMethod.IMPORT }]
+            : [{ creationMethod: CreationMethod.WEB }]
+        ),
+      },
+    });
+    const deleteSpy = vi.spyOn(service, 'deletePost').mockResolvedValue({
+      error: false,
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1'
+    );
+    expect(deleteSpy.mock.calls).toEqual([
+      ['org-1', 'ordinary-1'],
+      ['org-1', 'ordinary-2'],
+    ]);
+  });
+
+  it('attempts every eligible group and surfaces cleanup failures', async () => {
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi
+          .fn()
+          .mockResolvedValue([
+            { group: 'fails' },
+            { group: 'succeeds' },
+            { group: 'misses' },
+          ]),
+      },
+      postRepository: {
+        getPostsByGroup: vi
+          .fn()
+          .mockResolvedValue([{ creationMethod: CreationMethod.WEB }]),
+      },
+    });
+    const deleteSpy = vi
+      .spyOn(service, 'deletePost')
+      .mockRejectedValueOnce(new Error('database unavailable'))
+      .mockResolvedValueOnce({ error: false })
+      .mockResolvedValueOnce({ error: true });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(deleteSpy).toHaveBeenCalledTimes(3);
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    errorSpy.mockRestore();
   });
 });
 

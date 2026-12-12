@@ -977,6 +977,57 @@ export class PostsService {
     return { error: count === 0 };
   }
 
+  /**
+   * Remove the active post groups attached to a channel before the channel is
+   * soft-deleted. Imported snapshots are read-only, so they are deliberately
+   * preserved instead of being routed through deletePost's guard. Every
+   * eligible group is attempted; if any cleanup fails, the caller receives an
+   * error so it cannot report a successful channel deletion over orphaned
+   * posts.
+   */
+  async deletePostsForChannel(orgId: string, integrationId: string) {
+    const groups = await this._integrationService.getPostsForChannel(
+      orgId,
+      integrationId
+    );
+    const failures: Array<{ group: string; error: unknown }> = [];
+
+    for (const { group } of groups) {
+      const posts = await this._postRepository.getPostsByGroup(orgId, group);
+      if (posts.some((post) => post.creationMethod === CreationMethod.IMPORT)) {
+        // Imported groups are intentionally preserved on channel deletion.
+        continue;
+      }
+
+      try {
+        const result = await this.deletePost(orgId, group);
+        if (result.error) {
+          failures.push({
+            group,
+            error: new Error('The post group was not deleted'),
+          });
+        }
+      } catch (error) {
+        failures.push({ group, error });
+      }
+    }
+
+    if (failures.length) {
+      for (const failure of failures) {
+        Logger.error(
+          `Failed to delete post group ${failure.group} while deleting channel ${integrationId}: ${
+            (failure.error as Error)?.message
+          }`
+        );
+      }
+
+      throw new HttpException(
+        `Failed to delete ${failures.length} associated post group(s) for channel ${integrationId}`,
+        HttpStatus.INTERNAL_SERVER_ERROR
+      );
+    }
+  }
+
   async countPostsFromDay(orgId: string, date: Date) {
     return this._postRepository.countPostsFromDay(orgId, date);
   }

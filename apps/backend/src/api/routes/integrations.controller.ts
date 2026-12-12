@@ -338,15 +338,7 @@ export class IntegrationsController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: ChannelIdBodyDto
   ) {
-    const isTherePosts = await this._integrationService.getPostsForChannel(
-      org.id,
-      body.id
-    );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postService.deletePost(org.id, post.group).catch((err) => {});
-      }
-    }
+    await this._postService.deletePostsForChannel(org.id, body.id);
 
     const result = await this._integrationService.deleteChannel(org.id, body.id);
     await this._integrationManager.invalidateIntegrationListCache(org.id);
