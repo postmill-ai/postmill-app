@@ -104,6 +104,9 @@ describe('OrganizationRepository', () => {
   describe('leaveOrganization', () => {
     beforeEach(() => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner' });
+      // #1882 adds a digest-cleanup failure case whose rejected implementation
+      // would otherwise survive `vi.clearAllMocks()` into this block.
+      digestQueueModel.deleteMany.mockResolvedValue({ count: 0 });
     });
 
     it('deletes this organization’s digest rows and the membership in one transaction', async () => {
