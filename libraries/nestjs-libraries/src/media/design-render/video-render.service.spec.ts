@@ -86,7 +86,7 @@ describe('VideoRenderService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       }),
-      completeJobWithBuffer: vi.fn().mockResolvedValue(true),
+      completeJobWithBuffer: vi.fn().mockResolvedValue('completed'),
     } as any;
 
     aiSettings = {
@@ -1009,7 +1009,7 @@ describe('VideoRenderService', () => {
     });
     vi.mocked(lifecycle.completeJobWithBuffer).mockImplementation(async () => {
       state.status = 'completed';
-      return true;
+      return 'completed';
     });
 
     const tmpDir = makeTmpDir('postmill-resume-');
@@ -1168,6 +1168,35 @@ describe('VideoRenderService', () => {
       undefined,
       { poster: { customPath: undefined, timestamp: 1500 } },
     );
+  });
+
+  it('reports a lost completion when the stale-landing sweep finalized the artifact first', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+    vi.mocked(ioRedis.set).mockResolvedValueOnce('OK');
+    vi.mocked(lifecycle.completeJobWithBuffer).mockResolvedValueOnce('lost');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-lost-'));
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('v'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+    });
+
+    const completionOwned = await service.processVideoRender('job-1');
+
+    expect(completionOwned).toBe(false);
+    // The sweep owns the terminal state: never overwrite it as failed.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('does not double-render or spuriously fail a job when two runners race the claim', async () => {

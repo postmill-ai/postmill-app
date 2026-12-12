@@ -52,8 +52,8 @@ describe('MediaJobsActivity — video export metering', () => {
       ...((overrides.aiSettings as any) || {}),
     };
     const videoRenderService = {
-      processVideoRender: vi.fn().mockResolvedValue(undefined),
-      processMergeRender: vi.fn().mockResolvedValue(undefined),
+      processVideoRender: vi.fn().mockResolvedValue(true),
+      processMergeRender: vi.fn().mockResolvedValue(true),
       ...((overrides.videoRenderService as any) || {}),
     };
     const organizationService = {
