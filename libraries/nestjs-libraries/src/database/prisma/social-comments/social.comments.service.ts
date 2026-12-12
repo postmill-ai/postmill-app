@@ -185,7 +185,10 @@ export class SocialCommentsService {
       );
     }
 
-    if (query.assigneeId && !isCuid(query.assigneeId)) {
+    // assigneeId is a User.id, and users use Prisma `@default(uuid())` — not a
+    // cuid. Validate it as a UUID so the inbox filter accepts real teammates
+    // while malformed identifiers still get a 400.
+    if (query.assigneeId && !isUUID(query.assigneeId)) {
       throw new BadRequestException('Invalid assigneeId');
     }
 

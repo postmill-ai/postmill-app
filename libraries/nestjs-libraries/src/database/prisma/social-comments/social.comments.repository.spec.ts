@@ -363,6 +363,21 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getInbox assignee filter', () => {
+    it('filters by the selected user UUID', async () => {
+      const assigneeId = '123e4567-e89b-42d3-a456-426614174000';
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', { assigneeId } as any);
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ organizationId: 'org1', assigneeId }),
+        })
+      );
+    });
+  });
+
   describe('isOrganizationMember', () => {
     it('returns true when the user belongs to the organization', async () => {
       mockUserOrganization.findFirst.mockResolvedValue({ userId: 'u1' });
