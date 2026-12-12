@@ -345,9 +345,10 @@ subscription is billed by the store, so only the customer can cancel it in their
 the grant succeeds once it has expired. Auto-renew off still counts as live until then.
 
 If the vendor reports the subscription as already cancelled or absent — for example because a
-`customer.subscription.deleted` webhook was missed — the stale local row is removed and the grant
-proceeds. Vendor authentication and network failures are real errors, so they still refuse the
-grant. Organizations with no vendor binding are granted without any vendor call.
+`customer.subscription.deleted` webhook was missed — the grant proceeds and overwrites the stale
+local row in place. No Starter teardown runs, so the grant does not prune channels or team members
+before reapplying the new tier. Vendor authentication and network failures are real errors, so they
+still refuse the grant. Organizations with no vendor binding are granted without any vendor call.
 
 ## Lifetime codes
 

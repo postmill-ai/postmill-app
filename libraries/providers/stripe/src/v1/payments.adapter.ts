@@ -641,12 +641,20 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     };
   }
 
+  // A subscription still exists at Stripe unless it was canceled or its
+  // incomplete checkout expired. Teardown paths must reach these rows too:
+  // past_due/unpaid add-ons are not "active", but they still exist and can
+  // bill again once paid.
+  private _isCancelable(sub: Stripe.Subscription) {
+    return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
+  }
+
   async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
     let subscriptions: Stripe.Subscription[];
     try {
       subscriptions = (
         await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-      ).data.filter((f) => f.status !== 'canceled');
+      ).data.filter((s) => this._isCancelable(s));
     } catch (err) {
       // The customer is already gone from Stripe (deleted account/data). There
       // is nothing left to cancel, so this is a confirmed teardown — not an
@@ -659,16 +667,24 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!subscriptions.length) {
       return { canceled: false };
     }
-    try {
-      await this.stripe.subscriptions.cancel(subscriptions[0].id);
-    } catch (err) {
-      // Lost a race with the dashboard/customer cancelling it first.
-      if (this._isStripeNotFound(err)) {
-        return { canceled: false };
-      }
-      throw err;
-    }
-    return { canceled: true };
+    // Tear down the base AND every add-on. Cancelling one arbitrary row (the
+    // list is newest-first, so usually an add-on) left the rest billing while
+    // the caller deleted the org's subscription row (KAN-711). Handle a raced
+    // 404 per row so one lost race cannot hide another row's real error.
+    const cancelled = await Promise.all(
+      subscriptions.map((s) =>
+        this.stripe.subscriptions.cancel(s.id).then(
+          () => true,
+          (err) => {
+            if (this._isStripeNotFound(err)) {
+              return false;
+            }
+            throw err;
+          }
+        )
+      )
+    );
+    return { canceled: cancelled.some(Boolean) };
   }
 
   private _isStripeNotFound(err: unknown): boolean {

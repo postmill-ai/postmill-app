@@ -521,11 +521,13 @@ export class PaymentsService {
     return this._subscriptionService.addSubscription(organizationId, userId, tier);
   }
 
-  private async _cancelVendorSubscriptionForGrant(org: Organization) {
+  private async _cancelVendorSubscriptionForGrant(
+    org: Organization
+  ): Promise<{ provider: string; customerRef: string } | null> {
     const providerId = org.paymentProvider;
     const customerRef = org.paymentId;
     if (!providerId || providerId === MANUAL_PROVIDER || !customerRef) {
-      return;
+      return null;
     }
 
     const capability = this._config.tryResolve(providerId);
@@ -539,7 +541,7 @@ export class PaymentsService {
           `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before granting a plan.`
         );
       }
-      return;
+      return null;
     }
 
     const liveState = await this._vendorSubscriptionStateForGrant(
@@ -549,11 +551,11 @@ export class PaymentsService {
       capability
     );
     if (liveState === 'none') {
-      return;
+      return null;
     }
     if (liveState === 'canceled') {
-      await this._reconcileCanceledVendorRow(org, providerId, customerRef);
-      return;
+      this._warnStaleVendorRow(org, providerId);
+      return null;
     }
 
     const cancelNow = capability.cancelNow;
@@ -568,14 +570,6 @@ export class PaymentsService {
     try {
       result = await cancelNow.call(capability, customerRef);
     } catch (err) {
-      // An org whose `customer.subscription.deleted` webhook was missed still
-      // has a live-looking row locally, while the vendor has nothing left to
-      // cancel. That is not a failure to cancel — reconcile the stale row and
-      // let the grant proceed. Auth/network failures still refuse the grant.
-      if (this._isAlreadyCanceledVendorError(err)) {
-        await this._reconcileCanceledVendorRow(org, providerId, customerRef);
-        return;
-      }
       throw new BadRequestException(
         `Failed to cancel the organization's ${providerId} subscription: ${
           (err as Error)?.message ?? String(err)
@@ -583,12 +577,13 @@ export class PaymentsService {
       );
     }
     if (result && result.canceled === false) {
-      await this._reconcileCanceledVendorRow(org, providerId, customerRef);
-      return;
+      this._warnStaleVendorRow(org, providerId);
+      return null;
     }
     this._logger.log(
       `Cancelled live ${providerId} subscription ${customerRef} before granting a manual plan to org ${org.id}`
     );
+    return { provider: providerId, customerRef };
   }
 
   /**
@@ -636,34 +631,15 @@ export class PaymentsService {
   }
 
   /**
-   * Drop a local row whose vendor subscription no longer exists (missed
-   * `customer.subscription.deleted` webhook). Going through the normal
-   * cancellation teardown keeps org resources within the vendor-free plan
-   * before the grant reapplies its tier.
+   * A missed `customer.subscription.deleted` webhook left a live-looking local
+   * row while the vendor has nothing left to cancel. Do not run the normal
+   * cancellation teardown: that would prune the org to Starter (disabling
+   * channels and members) before the grant reapplies its tier. The grant's
+   * `addSubscription` upsert rewrites the stale row in place.
    */
-  private async _reconcileCanceledVendorRow(
-    org: Organization,
-    providerId: string,
-    customerRef: string
-  ) {
+  private _warnStaleVendorRow(org: Organization, providerId: string) {
     this._logger.warn(
-      `Vendor ${providerId} reports no live subscription for org ${org.id}; removing the stale local row before granting a manual plan`
-    );
-    await this._subscriptionService.deleteSubscription(customerRef, providerId);
-  }
-
-  /**
-   * Adapters that predate the `PaymentsCancelResult` return (and some vendor
-   * errors surfaced through them) still signal "nothing to cancel" by
-   * throwing. Keep that distinguishable from an auth/network failure.
-   */
-  private _isAlreadyCanceledVendorError(err: unknown): boolean {
-    const error = err as { statusCode?: number; code?: string; message?: string };
-    if (error?.statusCode === 404 || error?.code === 'resource_missing') {
-      return true;
-    }
-    return /no active subscription|no such subscription|subscription (?:is )?already cancel(?:l)?ed/i.test(
-      error?.message ?? ''
+      `Vendor ${providerId} reports no live subscription for org ${org.id}; the manual plan grant replaces the stale local row`
     );
   }
 
