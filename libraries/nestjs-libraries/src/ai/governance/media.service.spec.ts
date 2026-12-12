@@ -528,6 +528,120 @@ describe('AiMediaService', () => {
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
       expect(mockImageModel).not.toHaveBeenCalled();
     });
+
+    it('never falls back to a text-to-video-only provider when a source image is supplied', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx key rejected')),
+      });
+      // Google advertises text-to-video only and ignores sourceUrl.
+      const google = makeAdapter('google', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? { providerId: 'ltx', version: 'v1', model: 'ltx-2-3-pro' }
+            : null,
+        ),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? [{ providerId: 'ltx', version: 'v1' }]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service } = setup([ltx, google], undefined, defaultsResolution);
+
+      await expect(service.generateVideo('animate this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.png',
+      })).rejects.toThrow('ltx key rejected');
+
+      expect(ltx.generateVideo).toHaveBeenCalled();
+      expect(google.generateVideo).not.toHaveBeenCalled();
+    });
+
+    it('falls back to an image-to-video provider with the source image and that category model', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx down')),
+      });
+      const kling = makeAdapter('kling', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? { providerId: 'ltx', version: 'v1', model: 'ltx-2-3-pro' }
+            : null,
+        ),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? [
+                { providerId: 'ltx', version: 'v1' },
+                { providerId: 'kling', version: 'v1' },
+              ]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue('kling-i2v'),
+      };
+      const { service } = setup([ltx, kling], undefined, defaultsResolution);
+
+      const result = await service.generateVideo('animate this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.png',
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(defaultsResolution.resolveCategoryModel).toHaveBeenCalledWith(
+        'media',
+        'image-to-video',
+        'kling',
+        'v1',
+        'org-1',
+      );
+      expect(kling.generateVideo).toHaveBeenCalledWith(
+        'animate this',
+        expect.objectContaining({
+          sourceUrl: 'https://cdn.example.test/source.png',
+          model: 'kling-i2v',
+        }),
+      );
+    });
+
+    it('keeps only video-to-video fallbacks for an explicit video-to-video request', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx down')),
+      });
+      const google = makeAdapter('google', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue({
+          providerId: 'ltx',
+          version: 'v1',
+          model: 'ltx-2-3-pro',
+        }),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'video-to-video'
+            ? [{ providerId: 'ltx', version: 'v1' }]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service } = setup([ltx, google], undefined, defaultsResolution);
+
+      await expect(service.generateVideo('restyle this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.mp4',
+        category: 'video-to-video',
+      })).rejects.toThrow('ltx down');
+
+      expect(defaultsResolution.candidates).toHaveBeenCalledWith(
+        'media',
+        'video-to-video',
+        'org-1',
+      );
+      expect(defaultsResolution.candidates).not.toHaveBeenCalledWith(
+        'media',
+        'image-to-video',
+        'org-1',
+      );
+      expect(google.generateVideo).not.toHaveBeenCalled();
+    });
   });
 
   describe('generateAudio / generateAvatar', () => {

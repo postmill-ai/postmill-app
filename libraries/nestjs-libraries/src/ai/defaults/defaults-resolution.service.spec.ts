@@ -362,6 +362,80 @@ describe('DefaultsResolutionService', () => {
     expect(result?.model).toBeUndefined();
   });
 
+  it('resolves the category model for a specific fallback provider', async () => {
+    const repository = makeRepository();
+    const mediaSettings = makeMediaSettings([
+      { identifier: 'kling', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      getMetadata: vi.fn().mockReturnValue({
+        id: 'kling',
+        displayName: 'Kling',
+        kind: 'direct',
+        domains: ['media'],
+        mediaCategories: ['image-to-video'],
+        hasModelList: false,
+        mediaModels: {
+          'image-to-video': [
+            { id: 'kling-i2v', label: 'Kling image-to-video', fields: [] },
+            { id: 'kling-i2v-pro', label: 'Kling image-to-video Pro', fields: [] },
+          ],
+        },
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      makeAiSettings() as any,
+      mediaSettings as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const model = await service.resolveCategoryModel(
+      'media',
+      'image-to-video',
+      'kling',
+      'v1',
+      'org-1',
+    );
+
+    expect(model).toBe('kling-i2v');
+  });
+
+  it('does not resolve a category model for a provider that does not advertise it', async () => {
+    const repository = makeRepository();
+    const mediaSettings = makeMediaSettings([
+      { identifier: 'google', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      getMetadata: vi.fn().mockReturnValue({
+        id: 'google',
+        displayName: 'Google AI Studio',
+        kind: 'direct',
+        domains: ['media'],
+        mediaCategories: ['text-to-video'],
+        hasModelList: false,
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      makeAiSettings() as any,
+      mediaSettings as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const model = await service.resolveCategoryModel(
+      'media',
+      'image-to-video',
+      'google',
+      'v1',
+      'org-1',
+    );
+
+    expect(model).toBeUndefined();
+  });
+
   it('auto-picks a concrete model from static mediaModels for direct providers', async () => {
     const repository = makeRepository();
     const aiSettings = makeAiSettings([
