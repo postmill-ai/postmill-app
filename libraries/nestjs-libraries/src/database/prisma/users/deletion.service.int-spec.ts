@@ -127,11 +127,21 @@ describe('DeletionService.deleteUser (integration)', () => {
 
   it('deleteOrganization removes analytics shares and org-wide alert rules', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
-    const service = new DeletionService(prisma as unknown as PrismaService, {
-      create: async () => ({}),
-      // #1519 writes the erasure tombstone via createInTransaction.
-      createInTransaction: async () => ({}),
-    } as any);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        // #1519 writes the erasure tombstone via createInTransaction.
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
     let orgId: string | undefined;
     try {
       const org = await prisma.organization.create({ data: { name: 'Analytics teardown' } });

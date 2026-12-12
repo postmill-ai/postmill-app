@@ -64,7 +64,6 @@ export type StorageObjectSnapshot = {
   endpoint: string | null;
   publicUrl: string | null;
 };
-};
 
 @Injectable()
 export class StorageService {
