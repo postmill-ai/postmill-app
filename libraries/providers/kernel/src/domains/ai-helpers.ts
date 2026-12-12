@@ -62,7 +62,7 @@ export class BoundedProviderCache<V> {
  * `refus`) would also match "connection refused"-style transport messages and
  * reclassify an ordinary ECONNREFUSED as an SSRF rejection.
  */
-function isBlockedUrlError(err: unknown): boolean {
+export function isBlockedUrlError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return /blocked url|ssrf/i.test(err.message);
 }
@@ -72,7 +72,7 @@ function isBlockedUrlError(err: unknown): boolean {
  * ECONNREFUSED / ETIMEDOUT / TLS / timeout) — enough for a "Test connection" to
  * report a failed connection, without echoing any fetched body back to the tenant.
  */
-function transportErrorMessage(err: unknown): string {
+export function transportErrorMessage(err: unknown): string {
   const code = (err as { code?: string })?.code;
   if (code) return `Could not reach the Base URL (${code})`;
   const message = (err as Error)?.message;
