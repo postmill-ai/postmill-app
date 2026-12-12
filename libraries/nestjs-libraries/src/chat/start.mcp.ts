@@ -988,9 +988,20 @@ export const startMcp = async (app: INestApplication) => {
               return;
             }
 
+            // The master switch applies to every mounted entrypoint, including
+            // this one: disabling MCP stops /media-mcp even if mediaEnabled is
+            // still true.
+            const currentMediaSettings = await getMcpSettings();
+            if (currentMediaSettings?.enabled === false) {
+              res.status(403).json({
+                error: 'mcp_disabled',
+                error_description: 'MCP server is disabled',
+              });
+              return;
+            }
+
             // mediaEnabled is live: a governance save disables or re-enables
             // this surface without waiting for a restart (once it was mounted).
-            const currentMediaSettings = await getMcpSettings();
             if (currentMediaSettings?.mediaEnabled !== true) {
               res.status(403).json({
                 error: 'media_mcp_disabled',
