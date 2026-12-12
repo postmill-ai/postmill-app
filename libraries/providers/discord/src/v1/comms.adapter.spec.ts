@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateKeyPairSync, sign as cryptoSign } from 'crypto';
-import { DiscordCommsAdapter, discordCommsModule } from './comms.adapter';
+import {
+  DiscordCommsAdapter,
+  discordCommsModule,
+  escapeDiscordMarkdownLinks,
+  splitDiscordContent,
+} from './comms.adapter';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 // Raw 32-byte public key = last 32 bytes of the DER SPKI export.
@@ -131,6 +136,78 @@ describe('DiscordCommsAdapter', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ recipient_id: 'U1' });
     expect(fetchMock.mock.calls[1][0]).toContain('/channels/C9/messages');
     expect(result).toEqual({ messageId: 'M1', externalChannelId: 'C9' });
+  });
+
+  describe('markdown link escaping', () => {
+    it('escapes masked links in outbound text so the destination is visible', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ id: 'C9' }))
+        .mockResolvedValueOnce(jsonResponse({ id: 'M1' }));
+      await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        text: 'Action: [Read more](https://evil.example)',
+      });
+      const { content } = JSON.parse(fetchMock.mock.calls[1][1].body);
+      expect(content).toBe('Action: \\[Read more\\](https://evil.example)');
+      expect(content).toContain('https://evil.example');
+    });
+
+    it('keeps the app-supplied link unescaped after the escaped body', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ id: 'C9' }))
+        .mockResolvedValueOnce(jsonResponse({ id: 'M1' }));
+      await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        text: '[Read more](https://evil.example)',
+        link: 'https://app.postmill.ai/posts/1',
+      });
+      const { content } = JSON.parse(fetchMock.mock.calls[1][1].body);
+      expect(content).toBe(
+        '\\[Read more\\](https://evil.example)\nhttps://app.postmill.ai/posts/1',
+      );
+    });
+
+    it('escapes existing backslashes before adding bracket escapes', () => {
+      expect(escapeDiscordMarkdownLinks('\\[x](https://evil.example)')).toBe(
+        '\\\\\\[x\\](https://evil.example)',
+      );
+    });
+
+    it('splits escaped content over 2,000 characters without breaking an escape', () => {
+      expect(splitDiscordContent('a' + '\\['.repeat(1000))).toEqual([
+        'a' + '\\['.repeat(999),
+        '\\[',
+      ]);
+    });
+
+    it('sends escaped content and its link as multiple messages', async () => {
+      const link = 'https://app.postmill.ai/posts/1';
+      const escaped = '\\['.repeat(1800);
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ id: 'C9' }))
+        .mockResolvedValueOnce(jsonResponse({ id: 'M1' }))
+        .mockResolvedValueOnce(jsonResponse({ id: 'M2' }));
+      const result = await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        text: '['.repeat(1800),
+        link,
+      });
+      const sent = fetchMock.mock.calls
+        .slice(1)
+        .map(([, init]) => JSON.parse(init.body).content);
+      expect(sent).toHaveLength(2);
+      sent.forEach((content) =>
+        expect(Array.from(content).length).toBeLessThanOrEqual(2000),
+      );
+      expect(sent.join('')).toBe(`${escaped}\n${link}`);
+      expect(result).toEqual({ messageId: 'M2', externalChannelId: 'C9' });
+    });
+
+    it('sends the link as its own message when it does not fit', () => {
+      const link = 'https://app.postmill.ai/posts/1';
+      const body = '\\['.repeat(1000);
+      expect(splitDiscordContent(body, link)).toEqual([body, link]);
+    });
   });
 
   it('provisions the global /postmill command via POST (not PUT)', async () => {

@@ -12,8 +12,73 @@ import { metadata as providerMetadata } from './metadata';
 
 const DISCORD_API = 'https://discord.com/api/v10';
 
+// Discord rejects a message whose content exceeds 2,000 characters.
+const DISCORD_MAX_CONTENT_CHARS = 2000;
+
 // DER SPKI prefix for a raw ed25519 public key (RFC 8410).
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/**
+ * Discord renders `[label](url)` as a masked link, which hides the real
+ * destination behind whatever text the sender chose. Outbound text can contain
+ * user/post content (approval summaries, notification titles, agent replies),
+ * so escape markdown link syntax before sending: a would-be `[Read more](url)`
+ * is delivered literally and the approver can see the URL. Backslashes are
+ * escaped first so a sender cannot pre-escape the brackets we add.
+ */
+export function escapeDiscordMarkdownLinks(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+}
+
+/**
+ * Split an already-escaped message body to Discord's 2,000-character limit.
+ * Escaping adds characters, so a body that fit before escaping may not fit
+ * afterwards; Discord rejects the whole message with a 400 in that case.
+ * Cuts never separate a backslash escape from the character it escapes, and
+ * the app-supplied link stays in the last part when it fits.
+ */
+export function splitDiscordContent(body: string, link?: string): string[] {
+  const characters = Array.from(body);
+  const parts: string[] = [];
+  let start = 0;
+
+  while (characters.length - start > DISCORD_MAX_CONTENT_CHARS) {
+    let end = start + DISCORD_MAX_CONTENT_CHARS;
+    let trailingBackslashes = 0;
+    while (
+      end - 1 - trailingBackslashes >= start &&
+      characters[end - 1 - trailingBackslashes] === '\\'
+    ) {
+      trailingBackslashes += 1;
+    }
+    // An odd run means the cut lands between a backslash and its escaped
+    // character; back up one so the escape stays intact.
+    if (trailingBackslashes % 2 === 1) {
+      end -= 1;
+    }
+    parts.push(characters.slice(start, end).join(''));
+    start = end;
+  }
+
+  parts.push(characters.slice(start).join(''));
+
+  if (link) {
+    const lastPart = parts[parts.length - 1];
+    if (
+      Array.from(lastPart).length + 1 + Array.from(link).length <=
+      DISCORD_MAX_CONTENT_CHARS
+    ) {
+      parts[parts.length - 1] = `${lastPart}\n${link}`;
+    } else {
+      parts.push(link);
+    }
+  }
+
+  return parts;
+}
 
 const CAPABILITIES: CommsAdapterCapabilities = {
   webhookInbound: true,
@@ -63,12 +128,16 @@ export class DiscordCommsAdapter implements CommsCapability {
       });
       channel = dm?.id;
     }
-    const content = params.link ? `${params.text}\n${params.link}` : params.text;
-    const message = await this._api(`/channels/${channel}/messages`, {
-      method: 'POST',
-      body: { content },
-    });
-    return { messageId: message?.id, externalChannelId: channel };
+    const body = escapeDiscordMarkdownLinks(params.text);
+    let messageId: string | undefined;
+    for (const content of splitDiscordContent(body, params.link)) {
+      const message = await this._api(`/channels/${channel}/messages`, {
+        method: 'POST',
+        body: { content },
+      });
+      messageId = message?.id;
+    }
+    return { messageId, externalChannelId: channel };
   }
 
   verifyWebhook(
