@@ -1965,6 +1965,34 @@ describe('AnalyticsActivity', () => {
       expect(payload.metrics[0]).toMatchObject({ label: 'Impressions', thisWeek: 190, changePct: 90 });
     });
 
+    it('compares only complete days, excluding the partial current day', async () => {
+      // Monday 02:00 UTC — the moment the weekly sweep fires. Today's rows are
+      // only ~2 hours old, so both windows must end yesterday.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-06-15T02:00:00.000Z'));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([]) // this week
+          .mockResolvedValueOnce([]); // last week
+
+        await activity.buildWeeklySummary('org-1');
+
+        const [thisCall, lastCall] =
+          analyticsRepository.getSnapshots.mock.calls;
+        // Two adjacent, equal 7-day windows, both of complete days.
+        expect(thisCall[2]).toEqual(new Date('2026-06-08T00:00:00.000Z'));
+        expect(thisCall[3]).toEqual(new Date('2026-06-14T23:59:59.999Z'));
+        expect(lastCall[2]).toEqual(new Date('2026-06-01T00:00:00.000Z'));
+        expect(lastCall[3]).toEqual(new Date('2026-06-07T23:59:59.999Z'));
+        // The current day (00:00 Monday onward) is never included.
+        expect(thisCall[3].getTime()).toBeLessThan(
+          new Date('2026-06-15T00:00:00.000Z').getTime()
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('yields null changePct when last week has no data', async () => {
       analyticsRepository.getSnapshots
         .mockResolvedValueOnce([snap('i1', 'impressions', 200)])
