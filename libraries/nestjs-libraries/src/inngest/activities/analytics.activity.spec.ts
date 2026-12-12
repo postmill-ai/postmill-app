@@ -1415,6 +1415,30 @@ describe('AnalyticsActivity', () => {
       }
     });
 
+    it('honours a fractional post-retention window in hours', async () => {
+      const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
+      const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+      const now = dayjs('2026-12-11T09:00:00');
+      vi.useFakeTimers();
+      vi.setSystemTime(now.toDate());
+
+      try {
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const postCutoff = dayjs(
+          (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
+        );
+        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
+          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        );
+      } finally {
+        vi.useRealTimers();
+        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+      }
+    });
+
     it('no-ops the rollup when there are no rows beyond daily retention', async () => {
       (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([]);
 

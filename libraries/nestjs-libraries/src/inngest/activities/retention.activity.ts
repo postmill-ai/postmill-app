@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
 
 /**
@@ -103,16 +104,7 @@ export class RetentionActivity {
   }
 
   private _days(envKey: string, fallback: number): number {
-    const raw = process.env[envKey];
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      this._logger.warn(
-        `RetentionActivity: invalid ${envKey}="${raw}", falling back to ${fallback}`
-      );
-      return fallback;
-    }
-    return Math.floor(parsed);
+    return getRetentionDays(envKey, fallback);
   }
 
   private async _safe(

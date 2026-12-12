@@ -1,9 +1,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import dayjs from 'dayjs';
 import {
   aggregatePostSnapshotTotal,
   buildPostSnapshotSeries,
   computeStockGrowth,
   getRetentionDays,
+  tagSeriesGranularity,
   PostSnapshotLike,
 } from './analytics-aggregation';
 import type { SnapshotLike } from './analytics.types';
@@ -223,5 +225,24 @@ describe('getRetentionDays', () => {
   it('falls back when a positive value is too small to form a cutoff', () => {
     process.env.ANALYTICS_POST_RETENTION_DAYS = '0.000000001';
     expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(90);
+  });
+});
+
+describe('tagSeriesGranularity', () => {
+  afterEach(() => {
+    delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+  });
+
+  it('labels points inside a fractional retention window as daily', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+    const now = dayjs('2026-12-11T09:00:00');
+    const series = [
+      { date: now.subtract(11, 'hour').toISOString(), value: 1 },
+      { date: now.subtract(34, 'hour').toISOString(), value: 2 },
+    ];
+
+    expect(
+      tagSeriesGranularity(series, now).map((point) => point.granularity)
+    ).toEqual(['daily', 'weekly']);
   });
 });

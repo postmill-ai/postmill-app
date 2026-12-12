@@ -717,13 +717,14 @@ export class AnalyticsService {
   }
 
   async pruneAndRollupSnapshots(orgId: string): Promise<void> {
+    // Hours subtract as exact milliseconds; `day` rounds 0.5 to zero.
     const dailyCutoff = dayjs()
       .subtract(
         getRetentionDays(
           'ANALYTICS_DAILY_RETENTION_DAYS',
           DEFAULT_DAILY_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -732,8 +733,8 @@ export class AnalyticsService {
         getRetentionDays(
           'ANALYTICS_POST_RETENTION_DAYS',
           DEFAULT_POST_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -931,7 +932,7 @@ export class AnalyticsService {
       }
 
       const cooldownFrom = dayjs()
-        .subtract(cooldownDays, 'day')
+        .subtract(cooldownDays * 24, 'hour')
         .startOf('day')
         .toDate();
 

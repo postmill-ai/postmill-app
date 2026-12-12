@@ -228,8 +228,8 @@ export function getRetentionDays(envKey: string, fallback: number): number {
     windowMs > MAX_DATE_MS
   ) {
     Logger.warn(
-      `AnalyticsAggregation: invalid ${envKey}="${raw}", falling back to ${fallback}`,
-      'AnalyticsAggregation'
+      `Invalid ${envKey}="${raw}", falling back to ${fallback}`,
+      'RetentionDays'
     );
     return fallback;
   }
@@ -253,7 +253,10 @@ export function tagSeriesGranularity(
   series: MetricSeries[],
   now: dayjs.Dayjs = dayjs()
 ): MetricSeries[] {
-  const cutoff = now.subtract(postSnapshotRetentionDays(), 'day').startOf('day');
+  // Hours subtract as exact milliseconds; `day` would round 0.5 to zero.
+  const cutoff = now
+    .subtract(postSnapshotRetentionDays() * 24, 'hour')
+    .startOf('day');
   for (const point of series) {
     point.granularity = dayjs(point.date).isBefore(cutoff) ? 'weekly' : 'daily';
   }

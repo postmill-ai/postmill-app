@@ -800,7 +800,10 @@ export class AnalyticsActivity {
   async pruneShortLinkSnapshots(orgId: string): Promise<void> {
     const retentionDays = getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90);
 
-    const before = dayjs().subtract(retentionDays, 'day').startOf('day').toDate();
+    const before = dayjs()
+      .subtract(retentionDays * 24, 'hour')
+      .startOf('day')
+      .toDate();
     await this._shortLinkSettingsService.pruneSnapshots(orgId, before);
   }
 
