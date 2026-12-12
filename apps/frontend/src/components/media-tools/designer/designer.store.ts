@@ -46,6 +46,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
+import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -2738,8 +2739,16 @@ export const createDesignerStore = (
         // (filters, scale, position…), or the whole inspector goes dead.
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
-        if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const freezeAtMs = Math.max(0, patched.freezeAtMs ?? clip.freezeAtMs ?? 0);
+        const timingEdited = updates.startMs !== undefined || updates.endMs !== undefined;
+        const freezeEdited = Object.prototype.hasOwnProperty.call(updates, 'freezeAtMs');
+        if (timingEdited) {
+          // A freeze written in the same update is the value the timing must
+          // reserve room for; otherwise the clip's current freeze still applies.
+          // An explicit `freezeAtMs: undefined` clears it before the base end is
+          // clamped, so clearing a freeze can also extend the clip in one edit.
+          const freezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
           // The freeze tail is visible content: the BASE end must leave room
           // for it inside the composition. A move that would overflow is
           // shifted back as a whole (keeping its duration); an edge trim is
@@ -2806,6 +2815,29 @@ export const createDesignerStore = (
                 ).keyframes,
               };
             }
+          }
+        }
+        // The freeze field is a timing edit too: its visible tail is content.
+        // Clamp it against the output end and the next clip on this track,
+        // like a move would be, instead of letting the held frame overrun
+        // either boundary. Timing edits also re-clamp an existing freeze that
+        // no longer fits after the base interval moved.
+        if (timingEdited || freezeEdited) {
+          const nextEndMs = patched.endMs ?? clip.endMs;
+          const requestedFreezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
+          const boundedFreezeAtMs = clampFreezeAtMs(
+            requestedFreezeAtMs,
+            { id: clip.id, endMs: nextEndMs },
+            track.clips,
+            vo.durationMs
+          );
+          if (freezeEdited || boundedFreezeAtMs !== (clip.freezeAtMs ?? 0)) {
+            patched = {
+              ...patched,
+              freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+            };
           }
         }
         // Linked-by-default across video variants: content/style updates

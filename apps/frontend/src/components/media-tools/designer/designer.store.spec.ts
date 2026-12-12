@@ -3100,6 +3100,63 @@ describe('updateClipSilent timing rules', () => {
     expect(clip.freezeAtMs).toBe(2000);
   });
 
+  it('clamps a freeze that would overrun the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 8000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+  });
+
+  it('clamps a freeze that would run into the next clip on the track', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 9000, endMs: 10_000 } as never);
+
+    // 2000ms fits before the output end, but only 1000ms before clip b.
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(1000);
+  });
+
+  it('rejects a freeze when the next clip starts at the base end', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    // No room past the base end — the freeze is cleared rather than allowed
+    // to cover the next clip.
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('accepts a valid freeze and clears it with undefined', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 6000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 2000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: undefined })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('re-clamps an existing freeze when a timing edit moves the tail into the next clip', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 1000, endMs: 4000, freezeAtMs: 2000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+
+    // Extend a's base end to 7000: its 2000ms tail would reach 9000 and cover b.
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { endMs: 7000 })).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect(clip.endMs).toBe(7000);
+    expect(clip.freezeAtMs).toBe(1000);
+  });
+
   it('still rejects a degenerate (zero-length) clip', () => {
     const store = videoStore();
     const trackId = seedClip(store);
