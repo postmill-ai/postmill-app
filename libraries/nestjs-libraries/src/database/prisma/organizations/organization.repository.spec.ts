@@ -342,6 +342,31 @@ describe('OrganizationRepository', () => {
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
+    it('escapes LIKE metacharacters in the duplicate lookup but stores them literally', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'a%b_c@example.com' });
+
+      await repository.createTeamUser(
+        'org-1',
+        'A%b_C@example.com',
+        'secret123',
+        'member'
+      );
+
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: 'a\\%b\\_c@example.com',
+            mode: 'insensitive',
+          },
+        },
+      });
+      expect(userModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'a%b_c@example.com' }),
+      });
+    });
+
     it('409s when only the letter case differs from an existing address', async () => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
       userModel.findFirst.mockResolvedValue({ id: 'u-existing' });

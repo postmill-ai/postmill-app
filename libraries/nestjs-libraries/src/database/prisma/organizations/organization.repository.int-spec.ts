@@ -70,8 +70,11 @@ describe('OrganizationRepository createTeamUser email case (integration)', () =>
     const repository = makeRepository(prisma as unknown as PrismaService);
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const organizationId = `case-org-${suffix}`;
-    const existingEmail = `bob-${suffix}@example.com`;
-    const newEmail = `alice-${suffix}@example.com`;
+    const domain = `case-${suffix}.example.com`;
+    const existingEmail = `bob@${domain}`;
+    // `_` is a single-character LIKE wildcard; unescaped it would match `bob@`.
+    const wildcardEmail = `b_b@${domain}`;
+    const newEmail = `alice@${domain}`;
 
     try {
       await prisma.organization.create({ data: { id: organizationId, name: 'Case test org' } });
@@ -88,6 +91,11 @@ describe('OrganizationRepository createTeamUser email case (integration)', () =>
         })
       ).toBe(1);
 
+      // A literal underscore must not be treated as a wildcard and 409 against `bob@`.
+      await expect(
+        repository.createTeamUser(organizationId, wildcardEmail, 'secret123', 'member')
+      ).resolves.toMatchObject({ email: wildcardEmail });
+
       const created = await repository.createTeamUser(
         organizationId,
         `  ${newEmail.toUpperCase()}  `,
@@ -102,7 +110,7 @@ describe('OrganizationRepository createTeamUser email case (integration)', () =>
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await prisma.user
         .deleteMany({
-          where: { email: { in: [existingEmail, newEmail] } },
+          where: { email: { in: [existingEmail, wildcardEmail, newEmail] } },
         })
         .catch(() => undefined);
       await prisma.$disconnect();

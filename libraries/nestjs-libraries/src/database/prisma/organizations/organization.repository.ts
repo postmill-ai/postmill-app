@@ -535,12 +535,19 @@ export class OrganizationRepository {
     // Store the canonical form (trimmed + lowercase) so a typed case variant
     // cannot create a second LOCAL account for the same mailbox. The lookup is
     // case-insensitive too, because rows created before this normalization may
-    // still carry mixed-case addresses. A duplicate used to surface as a bare
-    // Prisma P2002 → 500 (POSTMILL-APP-X); answer with an actionable 409.
+    // still carry mixed-case addresses. Prisma renders `equals` with
+    // `mode: 'insensitive'` as `ILIKE`, so escape the LIKE metacharacters in
+    // the lookup value; otherwise `%`/`_` in a typed address become wildcards
+    // that probe other users' emails. The stored value stays unescaped. A
+    // duplicate used to surface as a bare Prisma P2002 → 500 (POSTMILL-APP-X);
+    // answer with an actionable 409.
     const normalizedEmail = email.trim().toLowerCase();
     const existing = await this._user.model.user.findFirst({
       where: {
-        email: { equals: normalizedEmail, mode: 'insensitive' },
+        email: {
+          equals: normalizedEmail.replace(/[\\%_]/g, '\\$&'),
+          mode: 'insensitive',
+        },
       },
     });
     if (existing) {
