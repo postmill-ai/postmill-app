@@ -835,6 +835,18 @@ describe('RagService', () => {
       expect(embeds.length).toBeGreaterThan(0);
     });
 
+    it('requests the configured RAG embedding model instead of the chat model', async () => {
+      enableRag({ embeddingModel: 'text-embedding-3-large' });
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      const service = createService();
+      await (service as any)._computeEmbeddings(['chunk'], 'org-1');
+      expect(mockAiModelProvider.embeddingModel).toHaveBeenCalledWith(
+        'utility',
+        'org-1',
+        { modelId: 'text-embedding-3-large' },
+      );
+    });
+
     it('returns empty array when embedding model is null', async () => {
       enableRag();
       mockAiModelProvider.embeddingModel.mockResolvedValue(null);

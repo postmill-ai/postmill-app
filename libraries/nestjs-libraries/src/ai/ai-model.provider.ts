@@ -11,9 +11,10 @@ import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/pri
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from './ai-settings.manager';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
-import type { ImageModel, LanguageModel } from './ai-provider.interface';
+import type { ImageModel, LanguageModel, ModelInfo } from './ai-provider.interface';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
+import { getOrCacheModelList } from './defaults/defaults-cache';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 
 import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
@@ -643,7 +644,11 @@ export class AIModelProvider {
     };
   }
 
-  async embeddingModel(scope: AIScope, orgId?: string): Promise<any> {
+  async embeddingModel(
+    scope: AIScope,
+    orgId?: string,
+    options?: { modelId?: string },
+  ): Promise<any> {
     return this._withFallback(async (config) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
       if (!budgetCheck.allowed) {
@@ -651,17 +656,59 @@ export class AIModelProvider {
       }
 
       return this._telemetry.startSpan('ai.embeddingModel', async (span) => {
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
-        if (orgId) span.setAttribute('ai.organizationId', orgId);
         if (!config.adapter.createEmbeddingModel) {
           throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
         }
-        const model = config.adapter.createEmbeddingModel(config.creds, config.modelId);
+        // Never build an embedding model from the org's chat model id: the
+        // utility scope's modelId is a text model (e.g. gpt-4.1), and providers
+        // reject it on their embeddings endpoint. Resolve an embedding-kind
+        // model instead — an explicit override (RAG settings) wins, otherwise
+        // the provider's catalog default.
+        const embeddingModelId = await this._resolveEmbeddingModelId(config, options?.modelId);
+        if (!embeddingModelId) {
+          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+        }
+        const model = config.adapter.createEmbeddingModel(config.creds, embeddingModelId);
+        if (!model) {
+          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+        }
+        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, embeddingModelId);
+        if (orgId) span.setAttribute('ai.organizationId', orgId);
         this._health.recordSuccess(config.providerId);
-        return this._wrapEmbeddingModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId);
+        return this._wrapEmbeddingModelWithBudget(model, span, scope, orgId, config.providerId, embeddingModelId);
       }, { 'ai.scope': scope });
     }, scope, orgId);
+  }
+
+  /**
+   * Resolve the model id used for embeddings. The utility scope's configured
+   * modelId is a chat model and must never be used here. Prefer an explicit
+   * caller override (the RAG settings), then the provider's first catalog entry
+   * of kind "embedding". The catalog is cached (24h) behind `listModels`, so a
+   * live models request is not made on every index job.
+   */
+  private async _resolveEmbeddingModelId(
+    config: ResolvedConfig,
+    override?: string,
+  ): Promise<string | undefined> {
+    const explicit = override?.trim();
+    if (explicit) return explicit;
+    if (!config.adapter.listModels) return undefined;
+    try {
+      const models = await getOrCacheModelList<ModelInfo>(
+        'ai',
+        config.providerId,
+        config.version ?? 'v1',
+        config.creds,
+        () => config.adapter.listModels(config.creds),
+      );
+      return models?.find(
+        (model) => model.kind === 'embedding' && model.capabilities?.embeddings !== false,
+      )?.id;
+    } catch {
+      return undefined;
+    }
   }
 
   private _wrapEmbeddingModelWithBudget(

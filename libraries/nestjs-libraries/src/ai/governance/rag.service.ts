@@ -21,6 +21,9 @@ export type VectorStoreKind = 'pgvector' | 'pgvector-remote' | 'qdrant' | 'pinec
 
 export interface RagSettings {
   enabled: boolean;
+  // Optional explicit embedding model id. When unset, the org's AI provider
+  // catalog supplies its default embedding model (never the chat model).
+  embeddingModel?: string;
   embeddingDimension?: number;
   chunkSize?: number;
   chunkOverlap?: number;
@@ -141,6 +144,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         : 'pgvector';
       result = {
         enabled: raw.enabled,
+        embeddingModel: typeof raw.embeddingModel === 'string' && raw.embeddingModel.trim()
+          ? raw.embeddingModel.trim()
+          : undefined,
         embeddingDimension: typeof raw.embeddingDimension === 'number' ? raw.embeddingDimension : undefined,
         chunkSize: typeof raw.chunkSize === 'number' ? raw.chunkSize : undefined,
         chunkOverlap: typeof raw.chunkOverlap === 'number' ? raw.chunkOverlap : undefined,
@@ -573,7 +579,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     userId?: string,
   ): Promise<number[][]> {
     try {
-      const model = await this._aiModelProvider.embeddingModel('utility', organizationId);
+      const rag = await this._getRagSettings();
+      const model = await this._aiModelProvider.embeddingModel('utility', organizationId, {
+        modelId: rag.embeddingModel,
+      });
       if (!model) {
         this._logger.warn('No embedding model available, skipping embedding computation');
         return [];
@@ -1739,7 +1748,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     );
     const activeProvider = utilityDefault?.providerId || 'openai';
     const activeModel =
-      (rag as any)?.embeddingModel ||
+      rag.embeddingModel ||
       utilityDefault?.model ||
       'text-embedding-3-small';
 
