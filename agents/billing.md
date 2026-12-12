@@ -84,7 +84,9 @@ Per-section enforcement inside `check()`:
 **Dunning/grace:** a past-due base subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
 (downgrade to `STARTER`). Failed add-on invoices notify the billing contact without changing the
-organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. The
+organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. A
+manual or lifetime grant (`provider: 'manual'`) clears it in
+`SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
