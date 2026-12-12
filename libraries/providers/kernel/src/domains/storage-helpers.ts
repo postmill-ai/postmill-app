@@ -124,7 +124,8 @@ export const DEFAULT_REMOTE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
  * Read a remote `uploadSimple` response into a Buffer with a hard byte cap.
  * Unlike `response.arrayBuffer()`, this stops reading the moment the cap is
  * exceeded, so a missing/false Content-Length cannot buffer the whole body.
- * An over-cap response is a client-visible upload error (400), not a 500.
+ * An over-cap response throws `UploadValidationError`, the same error an
+ * unsupported type raises.
  */
 export async function readRemoteUploadBody(
   response: Response,
