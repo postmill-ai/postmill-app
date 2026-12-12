@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
-import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { GetUserFromRequest, GetActorFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { sign } from 'jsonwebtoken';
 import { Organization, User } from '@prisma/client';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -311,10 +311,26 @@ export class UsersController {
 
   @Post('/logout')
   async logout(
+    @GetActorFromRequest() actor: User,
     @GetUserFromRequest() user: User,
+    @Req() req: Request,
     @Res({ passthrough: true }) response: Response
   ) {
-    await this._authService.revokeAllSessions(user.id);
+    // During super-admin impersonation `req.user` is the target. Revoking
+    // `user.id` would sign the customer out of every device, so session
+    // revocation is always scoped to the authenticated actor. When the caller
+    // is impersonating, only the actor's current session is revoked (the
+    // refresh token cookie belongs to the administrator); a non-impersonated
+    // logout keeps the existing all-session behaviour.
+    const impersonating = actor.id !== user.id;
+    const revokedCurrent =
+      impersonating &&
+      (await this.revokeCurrentSession(actor.id, req.cookies?.refresh_token));
+
+    if (!revokedCurrent) {
+      await this._authService.revokeAllSessions(actor.id);
+    }
+
     response.header('logout', 'true');
     response.cookie('auth', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -371,6 +387,30 @@ export class UsersController {
     response.status(200).send();
   }
 
+  /**
+   * Revoke exactly the session behind the supplied refresh token, but only if
+   * it belongs to `userId`. Returns false when the token is missing or does not
+   * resolve to that account so callers can fall back to a safe actor-scoped
+   * revocation.
+   */
+  private async revokeCurrentSession(userId: string, refreshToken?: string) {
+    if (!refreshToken) {
+      return false;
+    }
+
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(refreshToken)
+      .digest('hex');
+    const session = await this._authService.getSessionByTokenHash(tokenHash);
+    if (!session || session.userId !== userId) {
+      return false;
+    }
+
+    await this._authService.revokeSession(userId, session.id);
+    return true;
+  }
+
   // Read-only team-member profile. Tenant-guarded: only resolves a user who is a
   // member of the requester's org (getMemberProfile returns null otherwise).
   @Get('/profile/:userId')
@@ -406,22 +446,22 @@ export class UsersController {
   }
 
   @Get('/sessions')
-  async getSessions(@GetUserFromRequest() user: User) {
-    return this._authService.getUserSessions(user.id);
+  async getSessions(@GetActorFromRequest() actor: User) {
+    return this._authService.getUserSessions(actor.id);
   }
 
   @Post('/sessions/:id/revoke')
   async revokeSession(
-    @GetUserFromRequest() user: User,
+    @GetActorFromRequest() actor: User,
     @Param('id') id: string
   ) {
-    await this._authService.revokeSession(user.id, id);
+    await this._authService.revokeSession(actor.id, id);
     return { success: true };
   }
 
   @Post('/sessions/revoke-all')
   async revokeAllSessions(
-    @GetUserFromRequest() user: User,
+    @GetActorFromRequest() actor: User,
     @Req() req: Request
   ) {
     const refreshToken = req.cookies?.refresh_token;
@@ -429,7 +469,7 @@ export class UsersController {
     if (refreshToken) {
       currentTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
     }
-    await this._authService.revokeAllSessions(user.id, currentTokenHash || '');
+    await this._authService.revokeAllSessions(actor.id, currentTokenHash || '');
     return { success: true };
   }
 

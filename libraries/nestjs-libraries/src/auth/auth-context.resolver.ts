@@ -27,7 +27,14 @@ export interface AuthContextInput {
 }
 
 export interface ResolvedAuthContext {
+  /** The effective user: the impersonation target when impersonating. */
   user: User;
+  /**
+   * The authenticated account behind the request (the JWT subject). Equal to
+   * `user` for normal requests; for super-admin impersonation this stays the
+   * administrator so session-scoped actions never act on the target's account.
+   */
+  actor: User;
   org: ResolvedOrg;
   isSuperAdmin: boolean;
   roleKey: string;
@@ -92,6 +99,9 @@ export class AuthContextResolver {
       return { ok: false, reason: 'user_not_found' };
     }
 
+    // Keep the JWT subject separate from the effective user before any
+    // impersonation swap; session mutations must always target the actor.
+    const actor = user;
     let isSuperAdmin = !!user.isSuperAdmin;
     let org: ResolvedOrg | undefined;
     let impersonated = false;
@@ -128,11 +138,13 @@ export class AuthContextResolver {
       org.users?.[0]?.roleRef?.key ?? (org.users?.[0] as any)?.role ?? 'member';
 
     delete user.password;
+    delete actor.password;
 
     return {
       ok: true,
       context: {
         user,
+        actor,
         org,
         isSuperAdmin,
         roleKey,
