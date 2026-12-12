@@ -103,18 +103,26 @@ describe('MainBillingComponent plan changes with a scheduled cancellation', () =
     mockCapabilities.proration = false;
   });
 
-  it('offers plan purchases while the subscription is active', () => {
+  it('offers plan purchases while the subscription is active', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
     render(<MainBillingComponent sub={subscription()} />);
 
     expect(screen.getAllByRole('button', { name: 'Purchase' }).length).toBeGreaterThan(0);
+    await waitFor(
+      () => expect(mockFetch).toHaveBeenCalledWith('/billing/prorate', expect.anything()),
+      { timeout: 1500 }
+    );
   });
 
-  it('hides plan changes and points to Resume when cancelled', () => {
+  it('hides plan changes and points to Resume when cancelled', async () => {
     mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
     render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
 
     expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 700));
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
   });
 });
