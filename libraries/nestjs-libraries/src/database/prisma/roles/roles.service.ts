@@ -201,10 +201,6 @@ export class RolesService {
     return this._repository.countOwners(orgId);
   }
 
-  getOwnerRoleIds() {
-    return this._repository.getOwnerRoleIds();
-  }
-
   // Mirrors OrgRbacGuard's wildcard semantics: `resource:manage` implies all
   // five actions. Both sides of the subset check are expanded so an owner
   // holding only the 18 seeded `resource:manage` rows can still assign the

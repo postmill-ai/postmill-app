@@ -157,12 +157,6 @@ export class RolesRepository {
     return roles.map((role) => role.id);
   }
 
-  // Canonical (oldest) system owner role id, for assignment paths.
-  async getOwnerRoleId(): Promise<string | null> {
-    const [roleId] = await this.getOwnerRoleIds();
-    return roleId ?? null;
-  }
-
   // Enabled members holding any system owner role — the input to the
   // last-owner guard (a zero-owner org is never valid). Filtering by the role
   // relation (rather than one role id) counts every enabled Owner even if

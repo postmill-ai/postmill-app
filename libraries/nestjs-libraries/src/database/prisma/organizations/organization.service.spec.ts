@@ -4,7 +4,6 @@ import { HttpException } from '@nestjs/common';
 const mockRepo = {
   markSetupCompleted: vi.fn(),
   getOrgsByUserId: vi.fn(),
-  getOwnerRoleId: vi.fn(),
   getOwnerRoleIds: vi.fn(),
   deleteTeamMember: vi.fn(),
   changeTeamMemberRole: vi.fn(),

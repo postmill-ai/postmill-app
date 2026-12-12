@@ -119,9 +119,6 @@ describe('RolesRepository owner accounting (integration)', () => {
         canonicalId,
         duplicateId,
       ]);
-      expect(await repository.getOwnerRoleId()).toBe(
-        baselineOwnerIds[0] ?? canonicalId,
-      );
       // Two enabled owners across the two role ids; the disabled third is ignored.
       expect(await repository.countOwners(organizationId)).toBe(2);
     } finally {

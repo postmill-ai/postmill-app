@@ -736,11 +736,6 @@ export class OrganizationRepository {
     return roles.map((role) => role.id);
   }
 
-  async getOwnerRoleId() {
-    const [roleId] = await this.getOwnerRoleIds();
-    return roleId || '';
-  }
-
   async disableOrEnableNonSuperAdminUsers(orgId: string, disable: boolean) {
     const ownerRoleIds = await this.getOwnerRoleIds();
     return this._userOrg.model.userOrganization.updateMany({

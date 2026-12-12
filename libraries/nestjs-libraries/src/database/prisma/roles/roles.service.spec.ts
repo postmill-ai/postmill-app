@@ -12,7 +12,6 @@ interface MockRolesRepository {
   getPermissions: ReturnType<typeof vi.fn>;
   getMemberEffectivePermissions: ReturnType<typeof vi.fn>;
   getMemberRoleId: ReturnType<typeof vi.fn>;
-  getOwnerRoleId: ReturnType<typeof vi.fn>;
   getOwnerRoleIds: ReturnType<typeof vi.fn>;
   countOwners: ReturnType<typeof vi.fn>;
 }
@@ -93,7 +92,6 @@ describe('RolesService', () => {
       getPermissions: vi.fn(),
       getMemberEffectivePermissions: vi.fn(),
       getMemberRoleId: vi.fn(),
-      getOwnerRoleId: vi.fn(),
       getOwnerRoleIds: vi.fn(),
       countOwners: vi.fn(),
     };
@@ -273,7 +271,7 @@ describe('RolesService', () => {
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(OWNER_EFF)
       );
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-viewer' });
       repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
 
@@ -291,7 +289,7 @@ describe('RolesService', () => {
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(ADMIN_EFF)
       );
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-viewer' });
       repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
 
@@ -328,7 +326,7 @@ describe('RolesService', () => {
 
     it('lets a superadmin assign any role without an actor permission lookup', async () => {
       repository.getRole.mockResolvedValue(ownerRole);
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
 
       await expect(
@@ -342,7 +340,6 @@ describe('RolesService', () => {
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(OWNER_EFF)
       );
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
       repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
       repository.countOwners.mockResolvedValue(1);
@@ -358,7 +355,6 @@ describe('RolesService', () => {
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(OWNER_EFF)
       );
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
       repository.getOwnerRoleIds.mockResolvedValue([
         'role-owner',
         'role-owner-legacy',
@@ -376,7 +372,6 @@ describe('RolesService', () => {
 
     it('applies the last-owner guard even to a superadmin', async () => {
       repository.getRole.mockResolvedValue(adminRole);
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
       repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
       repository.countOwners.mockResolvedValue(1);
@@ -392,7 +387,6 @@ describe('RolesService', () => {
       repository.getMemberEffectivePermissions.mockResolvedValue(
         membershipFromEff(OWNER_EFF)
       );
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
       repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
       repository.countOwners.mockResolvedValue(2);
@@ -405,7 +399,7 @@ describe('RolesService', () => {
 
     it('404s when the member is not part of the org', async () => {
       repository.getRole.mockResolvedValue(memberRole);
-      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-viewer' });
       repository.assignRoleToMember.mockResolvedValue(null);
       await expect(
