@@ -72,8 +72,10 @@ Per-section enforcement inside `check()`:
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window (or a row more than a day
 past `cancelAt`) as no subscription (downgrade to `STARTER`) via `isSubscriptionLive`. Recovery
-clears the marker in `PaymentsService.applyEvent`. Public API credentials use the same liveness
-rule, so an unrevoked key/token cannot outlive the paid entitlement.
+clears the marker in `PaymentsService.applyEvent`. Public API v1 credentials
+(`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness rule, so an unrevoked
+key/token cannot outlive the paid entitlement there. The MCP routes check only the plan tier
+(`checkMcpAccess` in `start.mcp.ts`) and do not apply liveness yet (KAN-1353).
 
 ## Super-admin scope
 
