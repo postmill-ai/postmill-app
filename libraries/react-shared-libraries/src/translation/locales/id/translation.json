@@ -1559,7 +1559,7 @@
   "provider_field_region": "Region",
   "provider_field_bucket": "Bucket",
   "provider_field_endpoint": "Endpoint kustom (opsional)",
-  "provider_field_publicUrl": "URL publik (opsional)",
+  "provider_field_publicUrl": "URL publik",
   "provider_field_placeholder_name": "Penyimpanan saya",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",

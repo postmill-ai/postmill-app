@@ -1569,7 +1569,7 @@
   "provider_field_region": "Region",
   "provider_field_bucket": "Bucket",
   "provider_field_endpoint": "Własny endpoint (opcjonalnie)",
-  "provider_field_publicUrl": "Publiczny URL (opcjonalnie)",
+  "provider_field_publicUrl": "Publiczny URL",
   "provider_field_placeholder_name": "Mój magazyn",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",

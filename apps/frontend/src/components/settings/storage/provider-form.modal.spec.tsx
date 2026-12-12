@@ -41,12 +41,12 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     fireEvent.click(screen.getByText('Add Provider'));
 
     expect(
-      await screen.findByText(/Missing required fields: Bucket, Endpoint/)
+      await screen.findByText(/Missing required fields: Bucket, Endpoint \(required\), Public URL/)
     ).toBeTruthy();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('saves once bucket and endpoint are filled', async () => {
+  it('saves once bucket, endpoint and public URL are filled', async () => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
     const onSaved = vi.fn();
     render(
@@ -56,6 +56,7 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     fill('My Storage', 'My R2');
     fill('my-bucket', 'media');
     fill('https://<accountId>.r2.cloudflarestorage.com', 'https://acct.r2.cloudflarestorage.com');
+    fill('https://cdn.example.com', 'https://cdn.acct.example.com');
     fill('AKIA...', 'AKIAEXAMPLE');
     fill('••••••••', 'secret');
     fireEvent.click(screen.getByText('Add Provider'));
@@ -67,6 +68,7 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     expect(body.type).toBe('CLOUDFLARE_R2');
     expect(body.bucket).toBe('media');
     expect(body.endpoint).toBe('https://acct.r2.cloudflarestorage.com');
+    expect(body.publicUrl).toBe('https://cdn.acct.example.com');
   });
 
   it('shows Configured + last-updated when editing an existing provider', () => {
@@ -131,6 +133,7 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
           bucket: 'media',
           endpoint: 'https://acct.r2.cloudflarestorage.com',
           region: 'auto',
+          publicUrl: 'https://cdn.example.com',
         }}
       />
     );
@@ -151,5 +154,97 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     );
     expect(screen.queryByText(/^Configured$/)).toBeNull();
     expect(screen.queryByText(/Last updated/)).toBeNull();
+  });
+});
+
+describe('ProviderFormModal — Public URL required for R2, MediaLocker and Storj', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const fill = (placeholder: string, value: string) =>
+    fireEvent.change(screen.getByPlaceholderText(placeholder), {
+      target: { value },
+    });
+
+  const publicUrlLabel = () =>
+    screen.getByText(
+      (_content, element) => element?.tagName === 'LABEL' && element.textContent === 'Public URL*'
+    );
+
+  it.each<[string, RegExp]>([
+    ['CLOUDFLARE_R2', /Missing required fields: Bucket, Endpoint \(required\), Public URL/],
+    ['MEDIALOCKER', /Missing required fields: Public URL/],
+    ['STORJ', /Missing required fields: Public URL/],
+  ])('marks Public URL required and blocks %s when blank', async (presetType, missing) => {
+    render(
+      <ProviderFormModal
+        onClose={() => {}}
+        onSaved={() => {}}
+        presetType={presetType}
+      />
+    );
+
+    expect(publicUrlLabel()).toBeTruthy();
+    fill('My Storage', 'My storage');
+    fireEvent.click(screen.getByText('Add Provider'));
+
+    expect(await screen.findByText(missing)).toBeTruthy();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('saves MediaLocker once Public URL is filled', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onSaved = vi.fn();
+    render(
+      <ProviderFormModal onClose={() => {}} onSaved={onSaved} presetType="MEDIALOCKER" />
+    );
+
+    fill('My Storage', 'My MediaLocker');
+    fill('b3f1c2d4-…', 'bucket-1');
+    fill('••••••••', 'api-key');
+    fill('https://cdn.example.com', 'https://cdn.medialocker.example.com');
+    fireEvent.click(screen.getByText('Add Provider'));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const [, init] = mockFetch.mock.calls[0] as unknown as [string, { body: string }];
+    expect(JSON.parse(init.body).publicUrl).toBe('https://cdn.medialocker.example.com');
+  });
+
+  it('saves Storj once Public URL is filled', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onSaved = vi.fn();
+    render(<ProviderFormModal onClose={() => {}} onSaved={onSaved} presetType="STORJ" />);
+
+    fill('My Storage', 'My Storj');
+    fill('my-bucket', 'media');
+    fill('https://cdn.example.com', 'https://link.storjshare.io/media');
+    fill('AKIA...', 'access-key');
+    fill('••••••••', 'secret');
+    fireEvent.click(screen.getByText('Add Provider'));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, { body: string }];
+    expect(url).toBe('/settings/storage');
+    const body = JSON.parse(init.body);
+    expect(body.type).toBe('STORJ');
+    expect(body.publicUrl).toBe('https://link.storjshare.io/media');
+  });
+
+  it('keeps Public URL optional for other storage types', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onSaved = vi.fn();
+    render(<ProviderFormModal onClose={() => {}} onSaved={onSaved} presetType="S3" />);
+
+    expect(screen.getByText('Public URL')).toBeTruthy();
+    expect(screen.queryByText('Public URL*')).toBeNull();
+    fill('My Storage', 'My S3');
+    fill('my-bucket', 'media');
+    fill('AKIA...', 'access-key');
+    fill('••••••••', 'secret');
+    fireEvent.click(screen.getByText('Add Provider'));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(screen.queryByText(/Missing required fields/)).toBeNull();
   });
 });

@@ -1532,7 +1532,7 @@
   "provider_field_region": "区域",
   "provider_field_bucket": "存储桶",
   "provider_field_endpoint": "自定义端点(可选)",
-  "provider_field_publicUrl": "公开 URL(可选)",
+  "provider_field_publicUrl": "公开 URL",
   "provider_field_placeholder_name": "我的存储",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",

@@ -1532,7 +1532,7 @@
   "provider_field_region": "Bölge",
   "provider_field_bucket": "Bucket",
   "provider_field_endpoint": "Özel Uç Nokta (isteğe bağlı)",
-  "provider_field_publicUrl": "Herkese Açık URL (isteğe bağlı)",
+  "provider_field_publicUrl": "Herkese Açık URL",
   "provider_field_placeholder_name": "Depom",
   "provider_field_placeholder_accessKeyId": "AKIA...",
   "provider_field_placeholder_secretAccessKey": "••••••••",
