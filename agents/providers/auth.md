@@ -33,12 +33,16 @@ export interface AuthCapability {
 ```
 
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
-- `getToken` — exchange the OAuth `code` for an access token.
-- `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `getToken` — exchange the OAuth `code` for an access token. Return `''` when the credential cannot be verified (wallet signature failure, unapproved Farcaster signer); `AuthService.checkExists` turns that into a recoverable `400` before any account lookup.
+- `getUser` — fetch the user's identity; must return at least `id`. May return `false`. **Fail closed:** when the adapter cannot verify the caller, return `false` — never a truthy object with an empty/whitespace `id`. `AuthService` rejects an empty `id` centrally as a backstop, but a shared empty-identity account is exactly the KAN-1332 login bypass.
 - `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration — `postRegistration` is called in `apps/backend/src/services/auth/auth.service.ts`).
 
 **Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.
+
+### Admission: configured providers only
+
+Every auth module is registered in the kernel regardless of its credentials, so kernel resolution alone is **not** authorization to authenticate. `AuthService.loginOrRegisterProvider` and `AuthService.checkExists` call `AuthProviderManager.isConfigured(provider)` first and refuse an unknown/unconfigured provider with a `400` before resolving the adapter or touching the user table. `isConfigured` is true for `LOCAL`, for a provider whose env credential gate is satisfied, or for a provider with an enabled `AuthProviderConfig` row — the same set `getProviders()` advertises, because both read `_envProviders()`. A new provider's env gate therefore must be added there; otherwise the login page never offers it **and** its `/auth/register` and `/auth/oauth/:provider/exists` paths are refused.
 
 ### Missing-email providers (`emailRequired`)
 

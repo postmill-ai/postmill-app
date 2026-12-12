@@ -449,11 +449,15 @@ export class AuthService {
     userAgent: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ): Promise<{ user: User; addedOrg: UserOrganization | false }> {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     const providerUser = await providerInstance.getUser(body.providerToken);
 
-    if (!providerUser) {
-      throw new Error('Invalid provider token');
+    // Central backstop: an adapter that cannot verify the caller must never
+    // yield an identity. An empty id used to resolve to one shared provider
+    // account, so anyone repeating the request was logged into it (KAN-1332).
+    if (!providerUser || !providerUser.id || !providerUser.id.trim()) {
+      throw new BadRequestException('Invalid provider token');
     }
 
     // The signed payload is the credential, so burn it before touching the
@@ -753,6 +757,21 @@ export class AuthService {
     return providerInstance.generateLink(query);
   }
 
+  /**
+   * Refuse a provider this deployment cannot authenticate with before any
+   * adapter or user lookup. Every auth module is registered in the kernel
+   * regardless of its credentials, so kernel resolution alone let an
+   * unconfigured provider (e.g. Farcaster with no Neynar key) reach the
+   * account lookup (KAN-1332).
+   */
+  private async assertProviderConfigured(provider: string) {
+    if (!(await this._providerManager.isConfigured(provider))) {
+      throw new BadRequestException(
+        `${provider} sign-in is not configured on this deployment`
+      );
+    }
+  }
+
   async checkExists(
     provider: string,
     code: string,
@@ -762,6 +781,7 @@ export class AuthService {
     ip = '',
     userAgent = ''
   ) {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
@@ -779,16 +799,18 @@ export class AuthService {
       }
       throw error;
     }
-    // A one-time credential that was already consumed or has expired (Wallet)
-    // yields no token; fail with the same recoverable 400, never a 500.
-    if (!token) {
+    // An adapter returns '' when it could not verify the caller (Farcaster's
+    // unapproved signer, wallet's missing/expired/bad signature) — including a
+    // one-time credential that was already consumed. getUser('') must never
+    // reach the account lookup; fail with the recoverable 400, never a 500.
+    if (!token || !token.trim()) {
       throw new BadRequestException(
         'Sign-in could not be completed. Please restart the sign-in and try again.'
       );
     }
     const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    if (!user || !user.id || !user.id.trim()) {
+      throw new BadRequestException('Invalid user');
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,
