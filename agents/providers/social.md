@@ -187,13 +187,14 @@ To let the deployment operator ship a platform OAuth app via env vars, add a row
 Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter class:
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
+- `readWindowDays` (optional, inside `commentsCapabilities`) — set it when the read API only exposes a bounded slice of history, counted back from now (X's Recent Search covers seven days, so the X adapter declares `readWindowDays: 7`). The sync service then never reconciles (soft-deletes) stored comments for a conversation published outside that window, because the response cannot be a complete snapshot. Omit it for APIs that expose the full conversation.
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
-`fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
+`fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. A successful response is also not authoritative for a conversation older than a declared `readWindowDays`. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
 ## 8. Outbound HTTP and error semantics
 

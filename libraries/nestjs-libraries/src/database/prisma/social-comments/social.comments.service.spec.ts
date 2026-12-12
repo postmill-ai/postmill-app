@@ -14,6 +14,7 @@ import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import dayjs from 'dayjs';
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -552,6 +553,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       organizationId: 'org-1',
       integrationId: 'integration-1',
       releaseId: 'release-1',
+      publishDate: new Date(),
       integration: {
         id: 'integration-1',
         organizationId: 'org-1',
@@ -635,6 +637,74 @@ describe('SocialCommentsService — controller-moved logic', () => {
       provider.fetchComments.mockResolvedValue({ comments: [] });
 
       await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+      );
+    });
+
+    it('does not reconcile an empty response from a time-bounded reader once the post is outside its window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
+
+      expect(syncRepository.getActiveCommentIds).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('still upserts comments returned for a post outside a time-bounded reader window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'new-comment',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'still here',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({ platformCommentId: 'new-comment' }),
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('reconciles a time-bounded reader inside its window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const recentPost = { ...post, publishDate: dayjs().subtract(1, 'day').toDate() };
+
+      await syncService.syncComments('org-1', recentPost);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+      );
+    });
+
+    it('does not reconcile a time-bounded reader when the post date is unknown', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const undatedPost = { ...post, publishDate: null };
+
+      await syncService.syncComments('org-1', undatedPost);
+
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('reconciles old posts for readers without a time window', async () => {
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
 
       expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
         ['stored-comment'],

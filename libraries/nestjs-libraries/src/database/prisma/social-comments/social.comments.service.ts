@@ -566,9 +566,28 @@ export class SocialCommentsService {
     let attempts = 0;
     const MAX_PAGES = 5;
     const syncedIds = new Set<string>();
-    // Whether we fetched the post's full comment set. A truncated (MAX_PAGES) or
-    // errored sweep leaves syncedIds partial and must NOT drive deletions.
-    let fullySynced = true;
+
+    // Some providers read comments through a time-bounded API (X's Recent
+    // Search only covers the last seven days). A conversation older than that
+    // window can never be fully enumerated, so a successful — even empty —
+    // response is not proof that stored comments were deleted. Keep the newest
+    // hour of the window out of the destructive path as a safety margin for
+    // clock skew: history is only reconciled when the whole conversation is
+    // verifiably inside the provider's coverage.
+    const readWindowDays = provider.commentsCapabilities?.readWindowDays;
+    const readWindowBoundary =
+      typeof readWindowDays === 'number' && readWindowDays > 0
+        ? dayjs().subtract(readWindowDays, 'day').add(1, 'hour')
+        : undefined;
+    const publishDate = post.publishDate ? dayjs(post.publishDate) : undefined;
+    const outsideReadWindow =
+      !!readWindowBoundary &&
+      (!publishDate || !publishDate.isValid() || publishDate.isBefore(readWindowBoundary));
+
+    // Whether we fetched the post's full comment set. A truncated (MAX_PAGES),
+    // errored, or time-window-limited sweep leaves syncedIds partial and must
+    // NOT drive deletions.
+    let fullySynced = !outsideReadWindow;
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,

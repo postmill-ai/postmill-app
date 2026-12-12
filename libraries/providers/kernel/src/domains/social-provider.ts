@@ -191,6 +191,15 @@ export interface ISocialMediaComments {
     read: boolean;
     reply: boolean;
     like: boolean;
+    /**
+     * How many days of comment history the read API can return, counted back
+     * from now (X's Recent Search, for example, only covers the last seven
+     * days). When set, a conversation older than the window can never be
+     * fully enumerated, so a successful response — including an empty or
+     * short one — is not a complete snapshot and must not drive deletion
+     * reconciliation. Omit for APIs that expose the full conversation.
+     */
+    readWindowDays?: number;
   };
 
   // An empty list is authoritative only after a successful response. Fetch,
