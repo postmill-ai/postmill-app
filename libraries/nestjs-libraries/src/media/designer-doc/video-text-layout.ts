@@ -1,3 +1,5 @@
+import { textForOrientation, textOrientationSource, type TextOrientation } from './text-orientation';
+
 export type VideoTextAlign = 'left' | 'center' | 'right' | 'justify';
 
 export interface VideoTextLine {
@@ -8,6 +10,7 @@ export interface VideoTextLine {
 
 export interface VideoTextDrawOptions {
   text: string;
+  textOrientation?: TextOrientation;
   width: number;
   height: number;
   fontSize: number;
@@ -135,7 +138,8 @@ export const drawVideoText = (
   },
   options: VideoTextDrawOptions
 ): VideoTextLine[] => {
-  if (!options.text) return [];
+  const text = textForOrientation(options.text, options.textOrientation);
+  if (!text) return [];
   const fontSize = options.fontSize;
   const align = options.align || 'left';
   ctx.font = `${options.fontStyle === 'italic' ? 'italic ' : ''}${options.fontWeight || 400} ${fontSize}px "${options.fontFamily || 'Arial'}"`;
@@ -151,7 +155,7 @@ export const drawVideoText = (
     ctx.fillText(text, x, y);
   };
   const lines = layoutVideoText(
-    options.text,
+    text,
     options.width,
     options.height,
     fontSize,
@@ -182,6 +186,7 @@ export const drawVideoText = (
 };
 
 export const videoTextLayoutSource = (): string =>
+  `${textOrientationSource()}\n` +
   `const videoTextCharacters = ${String(videoTextCharacters)};\n` +
   `const layoutVideoText = ${String(layoutVideoText)};\n` +
   `const drawVideoText = ${String(drawVideoText)};`;

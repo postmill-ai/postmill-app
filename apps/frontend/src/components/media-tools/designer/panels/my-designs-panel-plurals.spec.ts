@@ -8,17 +8,17 @@ const cases = [
   {
     locale: 'ru',
     translation: ru,
-    expected: ['0 вариантов', '1 вариант', '2 варианта', '5 вариантов', '21 вариант'],
+    expected: ['0 вариантов', '1 вариант', '2 варианта', '5 вариантов', '21 вариант', '100 вариантов'],
   },
   {
     locale: 'pl',
     translation: pl,
-    expected: ['0 wariantów', '1 wariant', '2 warianty', '5 wariantów', '21 wariantów'],
+    expected: ['0 wariantów', '1 wariant', '2 warianty', '5 wariantów', '21 wariantów', '100 wariantów'],
   },
   {
     locale: 'ar',
     translation: ar,
-    expected: ['0 تصميمات', '1 تصميم', '2 تصميمان', '5 تصميمات', '21 تصميمًا'],
+    expected: ['0 تصميم', '1 تصميم', '2 تصميمان', '5 تصميمات', '21 تصميمًا', '100 تصميم'],
   },
 ];
 
@@ -36,7 +36,7 @@ describe('My Designs variation-count plurals', () => {
       resources: { [locale]: { translation } },
     });
 
-    [0, 1, 2, 5, 21].forEach((count, index) => {
+    [0, 1, 2, 5, 21, 100].forEach((count, index) => {
       expect(instance.t('my_designs_panel_variation_count', { count })).toBe(expected[index]);
     });
   });

@@ -9,10 +9,14 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 interface DashboardHeaderProps {
   campaign: Campaign & {
@@ -21,6 +25,8 @@ interface DashboardHeaderProps {
     shareEnabled?: boolean;
   };
   onMutate: () => void;
+  onNewPost: () => void;
+  newPostLoading?: boolean;
 }
 
 const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
@@ -39,7 +45,12 @@ const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
   );
 };
 
-export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }) => {
+export const DashboardHeader: FC<DashboardHeaderProps> = ({
+  campaign,
+  onMutate,
+  onNewPost,
+  newPostLoading,
+}) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
@@ -57,6 +68,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
     modal.openModal({
       title: t('edit_campaign', 'Edit Campaign'),
       withCloseButton: true,
+      size: 1080,
+      height: 'calc(100dvh - 48px)',
+      top: 24,
       children: (
         <CreateEditCampaignModal
           editing={campaign}
@@ -145,23 +159,33 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
 
   return (
     <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-      {/* Pinned to the card's top-right so it never stacks below the content on mobile. */}
-      <div className="absolute top-[16px] right-[16px] z-10">
+      <div className="flex flex-wrap items-center justify-end gap-[8px]">
+        <Button
+          secondary
+          onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
+          className="h-[36px]! px-[12px]! text-[13px]"
+        >
+          {t('share_report', 'Share report')}
+        </Button>
+        <Button
+          onClick={onNewPost}
+          loading={newPostLoading}
+          className="h-[36px]! px-[12px]! text-[13px]"
+        >
+          <span aria-hidden="true">+&nbsp;</span>
+          {t('campaign_new_post', 'New post')}
+        </Button>
         <KebabMenu
           ariaLabel={t('campaign_actions', 'Campaign actions')}
           width={190}
           items={[
             { label: t('edit', 'Edit'), onClick: openEditModal },
             { label: t('copy', 'Copy'), onClick: openCopyModal },
-            {
-              label: campaign.archived
-                ? t('unarchive', 'Unarchive')
-                : t('archive', 'Archive'),
-              onClick: archiveCampaign,
-            },
-            shareEnabled && publicUrl
-              ? { label: t('delete_share', 'Delete Share'), onClick: deleteShare }
-              : { label: t('share', 'Share'), onClick: shareCampaign },
+            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            { label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign },
+            ...(shareEnabled && publicUrl
+              ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
+              : []),
             { divider: true },
             { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
             { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
@@ -172,7 +196,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
       </div>
       <div className="flex flex-col gap-[12px]">
         <div className="flex flex-col gap-[8px]">
-          <div className="flex items-center gap-[12px] pe-[40px]">
+          <div className="flex items-center gap-[12px]">
             <div
               className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
               style={{ backgroundColor: campaign.color || '#2b5cd3' }}
@@ -186,9 +210,14 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
           <div className="flex flex-wrap items-center gap-[12px] text-[12px] text-newTableText">
             {(campaign.startDate || campaign.endDate) && (
               <span>
-                {campaign.startDate ? dayjs(campaign.startDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('no_start_date', 'No start date')}
+                {campaign.startDate ? formatDisplayDate(dayjs.utc(campaign.startDate)) : t('no_start_date', 'No start date')}
                 {' — '}
-                {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}
+                {campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : t('ongoing', 'Ongoing')}
+              </span>
+            )}
+            {campaign.brand && (
+              <span>
+                {t('brand', 'Brand')}: <Link href={`/brands/${campaign.brand.id}`} className="text-btnPrimaryAccent hover:underline">{campaign.brand.name}</Link>
               </span>
             )}
             {campaign.client && (
@@ -198,7 +227,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
               <span>{t('project', 'Project')}: {campaign.project}</span>
             )}
             <span>{t('created_by', 'Created by')} {createdByElement}</span>
-            <span>{t('created_on', 'Created on')} {dayjs(campaign.createdAt).format(t('campaign_date_format', 'MMM D, YYYY'))}</span>
+            <span>{t('created_on', 'Created on')} {formatDisplayDate(dayjs(campaign.createdAt))}</span>
           </div>
           {!!campaign.tags?.length && (
             <div className="flex flex-wrap items-center gap-[6px]">

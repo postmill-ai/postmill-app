@@ -284,6 +284,90 @@ describe('PinterestProvider.post — video status polling (POLL-05)', () => {
   });
 });
 
+describe('PinterestProvider.post — video source selection (KAN-1225)', () => {
+  let provider: PinterestProvider;
+  const COVER = 'https://cdn.example.com/cover.jpg';
+  const VIDEO = 'https://cdn.example.com/movie.mp4';
+
+  const makeFetch = async (url: string) => {
+    if (url === 'https://api.pinterest.com/v5/media') {
+      return {
+        json: async () => ({
+          upload_url: UPLOAD_URL,
+          media_id: 'media-1',
+          upload_parameters: { key: 'k' },
+        }),
+      };
+    }
+    if (url.startsWith('https://api.pinterest.com/v5/media/')) {
+      return { json: async () => ({ status: 'succeeded' }) };
+    }
+    if (url === 'https://api.pinterest.com/v5/pins') {
+      return { json: async () => ({ id: 'pin-1' }) };
+    }
+    return { json: async () => ({}) };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: (() => ({ metadata: async () => ({ width: 100, height: 100 }) })) as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response()) as any,
+    } as any);
+
+    provider = new PinterestProvider();
+    vi.spyOn(provider as any, 'fetch').mockImplementation(makeFetch as any);
+  });
+
+  it.each([
+    ['cover attached first', [{ path: COVER }, { path: VIDEO }]],
+    ['video attached first', [{ path: VIDEO }, { path: COVER }]],
+  ])(
+    'downloads the MP4 and uses the image only as the cover (%s)',
+    async (_label, media) => {
+      const downloads: string[] = [];
+      (safeFetch as any).mockImplementation(async (url: string) => {
+        if (url === UPLOAD_URL) {
+          return { ok: true, status: 200 };
+        }
+        downloads.push(url);
+        return {
+          ok: true,
+          status: 200,
+          body: null,
+          headers: { get: () => 'video/mp4' },
+          blob: async () => new Blob([new Uint8Array([1, 2, 3])]),
+        };
+      });
+
+      await provider.post('id', 'token', [
+        { id: 'p1', message: 'hi', settings: {}, media },
+      ] as any);
+
+      // The registered video bytes must come from the MP4 attachment, never the cover.
+      expect(downloads).toEqual([VIDEO]);
+
+      const pinCall = (provider as any).fetch.mock.calls.find(
+        (call: any[]) => call[0] === 'https://api.pinterest.com/v5/pins',
+      );
+      const pinBody = JSON.parse(pinCall[1].body);
+      expect(pinBody.media_source).toEqual({
+        source_type: 'video_id',
+        media_id: 'media-1',
+        cover_image_url: COVER,
+      });
+    },
+  );
+});
+
 describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
   let provider: PinterestProvider;
 
@@ -337,4 +421,76 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
     expect(urls[0]).toBe('https://api.pinterest.com/v5/oauth/token');
     expect(urls[1]).toBe('https://api.pinterest.com/v5/user_account');
   });
+});
+
+describe('PinterestProvider — account display name', () => {
+  let provider: PinterestProvider;
+
+  beforeEach(() => {
+    provider = new PinterestProvider();
+  });
+
+  for (const flow of ['authenticate', 'refreshToken'] as const) {
+    describe(flow, () => {
+      it.each([
+        {
+          label: 'prefers the business name',
+          account: { business_name: '  Solstice Supply Co.  ', username: 'solsticesupply' },
+          expected: 'Solstice Supply Co.',
+        },
+        {
+          label: 'falls back to the username when the business name is absent',
+          account: { username: 'solsticesupply' },
+          expected: 'solsticesupply',
+        },
+        {
+          label: 'falls back to the username when the business name is blank',
+          account: { business_name: '   ', username: 'solsticesupply' },
+          expected: 'solsticesupply',
+        },
+        {
+          label: 'does not use a generated-looking username when a business name exists',
+          account: { business_name: 'Solstice Supply Co.', username: '123456789012345' },
+          expected: 'Solstice Supply Co.',
+        },
+      ])('$label', async ({ account, expected }) => {
+        const fetchMock = vi.spyOn(provider as any, 'fetch').mockImplementation(
+          async (url: string) => ({
+            json: async () =>
+              url === 'https://api.pinterest.com/v5/oauth/token'
+                ? {
+                    access_token: 'access',
+                    refresh_token: 'refresh',
+                    expires_in: 3600,
+                    scope: provider.scopes.join(','),
+                  }
+                : {
+                    id: 'pinterest-id',
+                    profile_image: 'https://example.com/pinterest.png',
+                    ...account,
+                  },
+          }),
+        );
+
+        const result =
+          flow === 'authenticate'
+            ? await provider.authenticate(
+                { code: 'code', codeVerifier: 'verifier', refresh: '' },
+                { client_id: 'id', client_secret: 'secret' } as any,
+              )
+            : await provider.refreshToken(
+                'old-refresh',
+                { client_id: 'id', client_secret: 'secret' } as any,
+              );
+
+        expect(result.name).toBe(expected);
+        expect(result.username).toBe(account.username);
+        expect(result.picture).toBe('https://example.com/pinterest.png');
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+          'https://api.pinterest.com/v5/oauth/token',
+          'https://api.pinterest.com/v5/user_account',
+        ]);
+      });
+    });
+  }
 });

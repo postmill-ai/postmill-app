@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   aggregatePostSnapshotTotal,
   buildPostSnapshotSeries,
+  computeStockGrowth,
   PostSnapshotLike,
 } from './analytics-aggregation';
+import type { SnapshotLike } from './analytics.types';
 
 // Helper: build ascending daily post-snapshot rows for one post/metric from a
 // start date, one level per day.
@@ -76,6 +78,51 @@ describe('aggregatePostSnapshotTotal (level semantics)', () => {
     const rows = rowsFor('p1', 'likes', '2026-01-01', [100, 80]);
     const baselines = new Map([['p1', 200]]);
     expect(aggregatePostSnapshotTotal(rows, baselines, 'likes')).toBe(0);
+  });
+});
+
+describe('computeStockGrowth', () => {
+  const followerRow = (
+    integrationId: string,
+    date: string,
+    value: number,
+  ): SnapshotLike => ({
+    integrationId,
+    metric: 'followers',
+    value,
+    date: new Date(`${date}T00:00:00.000Z`),
+  });
+
+  it('subtracts pre-window baselines and sums multiple channels', () => {
+    const rows = [
+      followerRow('i1', '2026-01-02', 110),
+      followerRow('i1', '2026-01-05', 150),
+      followerRow('i2', '2026-01-03', 45),
+      followerRow('i2', '2026-01-06', 65),
+    ];
+    const baselines = new Map([
+      ['i1', 100],
+      ['i2', 40],
+    ]);
+    expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(75);
+  });
+
+  it('uses the first observed in-window level when no baseline exists', () => {
+    const rows = [
+      followerRow('i1', '2026-01-02', 110),
+      followerRow('i1', '2026-01-05', 150),
+    ];
+    expect(computeStockGrowth(rows, new Map(), ['i1'])).toBe(40);
+  });
+
+  it('clamps aggregate losses and ignores channels without observations', () => {
+    const rows = [followerRow('i1', '2026-01-02', 90)];
+    const baselines = new Map([
+      ['i1', 100],
+      ['i2', 50],
+    ]);
+    expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(0);
+    expect(computeStockGrowth([], new Map(), ['i1'])).toBe(0);
   });
 });
 

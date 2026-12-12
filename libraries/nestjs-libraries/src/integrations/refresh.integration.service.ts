@@ -77,7 +77,9 @@ export class RefreshIntegrationService {
       undefined,
       !!socialProvider.oneTimeToken,
       integration.organizationId,
-      integration.name,
+      integration.providerIdentifier === 'pinterest'
+        ? refresh.name || integration.name
+        : integration.name,
       integration.picture!,
       'social',
       integration.internalId,

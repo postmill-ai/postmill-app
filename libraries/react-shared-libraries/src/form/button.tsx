@@ -33,8 +33,9 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
       danger?: boolean;
       loading?: boolean;
       innerClassName?: string;
+      size?: 'default' | 'compact' | 'compact-icon';
     }
-  > = ({ children, loading, innerClassName, secondary, danger, ...props }) => {
+  > = ({ children, loading, innerClassName, secondary, danger, size = 'default', ...props }) => {
   const [height, setHeight] = useState<number | null>(null);
   const buttonRef = useCallback((node: HTMLButtonElement | null) => {
     if (node) {
@@ -52,7 +53,13 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
           danger ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20 active:scale-[0.98]'
           : secondary ? 'bg-btnSimple text-btnText border border-newTableBorder hover:bg-boxHover'
           : 'bg-btnPrimary text-white hover:bg-btnPrimary/90 active:scale-[0.98]'
-        } px-[20px] h-[40px] text-[14px] font-[500] rounded-[8px] cursor-pointer items-center justify-center flex relative transition-all duration-150 focus-visible:ring-2 ring-btnPrimary/40 outline-hidden`,
+        } ${
+          size === 'compact'
+            ? 'h-[30px] px-[12px] text-[11px]'
+            : size === 'compact-icon'
+              ? 'h-[30px] px-0 text-[11px]'
+              : 'px-[20px] h-[40px] text-[14px]'
+        } font-[500] rounded-[8px] cursor-pointer items-center justify-center flex relative transition-all duration-150 focus-visible:ring-2 ring-btnPrimary/40 outline-hidden`,
         props?.className
       )}
       aria-busy={loading || undefined}
