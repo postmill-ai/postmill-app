@@ -7,6 +7,7 @@ const EVENT: CommsInboundEvent = {
   identifier: 'telegram',
   externalUserId: '777',
   externalChannelId: '777',
+  isDirectMessage: true,
   text: 'hello agent',
   messageId: '777:1',
 };
@@ -101,6 +102,28 @@ describe('CommsInboundService', () => {
       );
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
+
+    it('does not store a shared channel id when a claim arrives from a channel mention', async () => {
+      linkService.claimCode.mockResolvedValue({ id: 'link-1', userId: 'user-1' });
+      const result = await service.process({
+        ...EVENT,
+        identifier: 'slack',
+        externalChannelId: 'C0CHANNEL',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+        text: 'link abcd2345',
+      });
+
+      expect(result.handled).toBe('claimed');
+      expect(linkService.claimCode).toHaveBeenCalledWith(
+        'cfg-1',
+        'abcd2345',
+        expect.objectContaining({ externalChannelId: undefined }),
+      );
+      expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ replyToMessageId: '111.222' }),
+      );
+    });
   });
 
   describe('agent turns', () => {
@@ -185,6 +208,32 @@ describe('CommsInboundService', () => {
       });
       await service.process(EVENT);
       expect(links.setExternalChannelId).toHaveBeenCalledWith('link-1', '777');
+    });
+
+    it('does not re-point the link from a channel @mention, and replies in-thread', async () => {
+      links.getByExternalUser.mockResolvedValue({
+        id: 'link-1',
+        userId: 'user-1',
+        agentChatEnabled: true,
+        externalChannelId: 'D0DM',
+      });
+      const result = await service.process({
+        ...EVENT,
+        identifier: 'slack',
+        externalChannelId: 'C0CHANNEL',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+        text: '<@UBOT> schedule a post',
+      });
+
+      expect(result.handled).toBe('agent_reply');
+      expect(links.setExternalChannelId).not.toHaveBeenCalled();
+      expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          externalChannelId: 'C0CHANNEL',
+          replyToMessageId: '111.222',
+        }),
+      );
     });
   });
 

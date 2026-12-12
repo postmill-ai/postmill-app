@@ -119,6 +119,7 @@ describe('CommsPlatformWebhookService', () => {
         kind: 'message',
         externalUserId: 'U1',
         externalChannelId: 'D1',
+        isDirectMessage: true,
         text: 'hello',
         messageId: 'Ev1',
       },
@@ -139,8 +140,37 @@ describe('CommsPlatformWebhookService', () => {
         identifier: 'slack',
         externalUserId: 'U1',
         externalChannelId: 'D1',
+        isDirectMessage: true,
         text: 'hello',
       },
+    });
+  });
+
+  it('keeps channel-mention threading and DM identity distinct in the event', async () => {
+    process.env.SLACK_ID = 'sid';
+    process.env.SLACK_SECRET = 'ssec';
+    process.env.SLACK_SIGNING_SECRET = 'ssign';
+    configs.findByExtraConfigTeamId.mockResolvedValue(config);
+    adapter.parseInbound.mockReturnValue([
+      {
+        kind: 'message',
+        externalUserId: 'U1',
+        externalChannelId: 'C1',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+        text: '<@UBOT> hi',
+        messageId: 'Ev2',
+      },
+    ]);
+    const result = await service.handle(
+      'slack',
+      body({ type: 'event_callback', team_id: 'T1', event_id: 'Ev2' }),
+      {},
+    );
+    expect(result.events[0].data).toMatchObject({
+      externalChannelId: 'C1',
+      isDirectMessage: false,
+      replyToMessageId: '111.222',
     });
   });
 

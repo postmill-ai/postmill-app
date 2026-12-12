@@ -92,6 +92,9 @@ export class TelegramCommsAdapter implements CommsCapability {
         externalChannelId: chatId,
         text: message.text,
         messageId: `${chatId}:${message.message_id}`,
+        // Telegram comms only receives private chats today; the chat id is
+        // both the user and the DM channel.
+        isDirectMessage: true,
       },
     ];
   }

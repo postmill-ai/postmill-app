@@ -24,6 +24,8 @@ export interface PlatformWebhookEvent {
     identifier: string;
     externalUserId: string;
     externalChannelId?: string;
+    isDirectMessage?: boolean;
+    replyToMessageId?: string;
     text: string;
     messageId?: string;
   };
@@ -155,6 +157,8 @@ export class CommsPlatformWebhookService {
           identifier,
           externalUserId: m.externalUserId,
           externalChannelId: m.externalChannelId,
+          isDirectMessage: m.isDirectMessage,
+          replyToMessageId: m.replyToMessageId,
           text: m.text,
           messageId: m.messageId,
         },

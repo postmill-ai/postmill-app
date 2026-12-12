@@ -73,6 +73,8 @@ export const createCommsMatrixSyncOne = (commsInboundService: CommsInboundServic
               identifier: 'matrix',
               externalUserId: message.externalUserId!,
               externalChannelId: message.externalChannelId,
+              isDirectMessage: message.isDirectMessage,
+              replyToMessageId: message.replyToMessageId,
               text: message.text!,
               messageId: message.messageId,
             },

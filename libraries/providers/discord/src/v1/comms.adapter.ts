@@ -125,6 +125,8 @@ export class DiscordCommsAdapter implements CommsCapability {
         externalUserId: user.id,
         text: String(text),
         messageId: interaction.id,
+        // Slash commands arrive from the user's interaction; the reply is a DM.
+        isDirectMessage: true,
         // Slash commands demand an interaction response within 3s; the actual
         // agent reply arrives as a DM. flags 64 = ephemeral.
         ackResponse: {

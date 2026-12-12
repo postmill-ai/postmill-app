@@ -133,6 +133,8 @@ export class MatrixCommsAdapter implements CommsCapability {
           externalChannelId: roomId,
           text: event.content.body,
           messageId: event.event_id,
+          // Room-based adapter: the room is the conversation channel it stores.
+          isDirectMessage: true,
         });
       }
     }
