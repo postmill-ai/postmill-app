@@ -44,6 +44,20 @@ export class RolesRepository {
     });
   }
 
+  // Legacy creation/invite paths carry a USER/ADMIN string rather than a role
+  // id. Resolve it to the seeded system template so the same assignment
+  // ceiling can be applied before the role is persisted.
+  getSystemRoleByKey(key: string) {
+    return this._appRole.model.appRole.findFirst({
+      where: { organizationId: null, key, isSystem: true },
+      include: {
+        permissions: {
+          include: { permission: true },
+        },
+      },
+    });
+  }
+
   async createRole(
     orgId: string,
     data: { key: string; name: string; description?: string; permissionIds: string[] },

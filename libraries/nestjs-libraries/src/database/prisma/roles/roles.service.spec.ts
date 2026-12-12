@@ -5,6 +5,7 @@ import { RolesService } from './roles.service';
 interface MockRolesRepository {
   getRoles: ReturnType<typeof vi.fn>;
   getRole: ReturnType<typeof vi.fn>;
+  getSystemRoleByKey: ReturnType<typeof vi.fn>;
   createRole: ReturnType<typeof vi.fn>;
   updateRole: ReturnType<typeof vi.fn>;
   deleteRole: ReturnType<typeof vi.fn>;
@@ -85,6 +86,7 @@ describe('RolesService', () => {
     repository = {
       getRoles: vi.fn(),
       getRole: vi.fn(),
+      getSystemRoleByKey: vi.fn(),
       createRole: vi.fn(),
       updateRole: vi.fn(),
       deleteRole: vi.fn(),
@@ -424,6 +426,62 @@ describe('RolesService', () => {
       );
       await expect(
         service.assertCanAssignRole('o1', ownerActor, 'role-editor')
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('assertCanAssignRoleKey', () => {
+    it('returns immediately for a superadmin without resolving the system role', async () => {
+      await expect(
+        service.assertCanAssignRoleKey('o1', superAdminActor, 'admin')
+      ).resolves.toBeUndefined();
+      expect(repository.getSystemRoleByKey).not.toHaveBeenCalled();
+    });
+
+    it('400s when the system role key does not resolve', async () => {
+      repository.getSystemRoleByKey.mockResolvedValue(null);
+
+      await expect(
+        service.assertCanAssignRoleKey('o1', adminActor, 'admin')
+      ).rejects.toThrow('Role not found in organization');
+    });
+
+    it('403s when a members:manage-only actor tries to assign the system Admin role', async () => {
+      repository.getSystemRoleByKey.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff({
+          role: 'members-manager',
+          permissions: ['members:manage'],
+        })
+      );
+
+      await expect(
+        service.assertCanAssignRoleKey('o1', adminActor, 'admin')
+      ).rejects.toThrow(
+        'Cannot assign a role with permissions beyond your own'
+      );
+      expect(repository.getSystemRoleByKey).toHaveBeenCalledWith('admin');
+    });
+
+    it('lets an owner assign the system Admin role through the legacy path', async () => {
+      repository.getSystemRoleByKey.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+
+      await expect(
+        service.assertCanAssignRoleKey('o1', ownerActor, 'admin')
+      ).resolves.toBeUndefined();
+    });
+
+    it('lets an admin assign the system Member role through the legacy path', async () => {
+      repository.getSystemRoleByKey.mockResolvedValue(memberRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+
+      await expect(
+        service.assertCanAssignRoleKey('o1', adminActor, 'member')
       ).resolves.toBeUndefined();
     });
   });
