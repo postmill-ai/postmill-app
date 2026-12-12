@@ -639,16 +639,96 @@ describe('SocialCommentsRepository', () => {
       );
     });
 
-    it('pages with skip+ cursor when a cursor is given', async () => {
+    it('pages with an id keyset when a cursor is given', async () => {
       await repository.getPublishedPostsForSync('org1', new Date('2024-01-01'), 'p50');
 
       expect(mockPost.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          skip: 1,
-          cursor: { id: 'p50' },
+          where: expect.objectContaining({ id: { gt: 'p50' } }),
           take: 50,
           orderBy: { id: 'asc' },
         })
+      );
+      const query = mockPost.findMany.mock.calls[0][0];
+      expect(query).not.toHaveProperty('cursor');
+      expect(query).not.toHaveProperty('skip');
+    });
+
+    it('does not skip the next post when the cursor row leaves the filter mid-sweep', async () => {
+      const channels: Record<
+        string,
+        {
+          disabled: boolean;
+          deletedAt: Date | null;
+          refreshNeeded: boolean;
+          inBetweenSteps: boolean;
+        }
+      > = {};
+      const posts = Array.from({ length: 60 }, (_, index) => {
+        const id = `p${String(index + 1).padStart(3, '0')}`;
+        const integrationId = id === 'p050' ? 'channel-failing' : 'channel-healthy';
+        channels[integrationId] ??= {
+          disabled: false,
+          deletedAt: null,
+          refreshNeeded: false,
+          inBetweenSteps: false,
+        };
+        return {
+          id,
+          organizationId: 'org1',
+          releaseId: 'rel-1',
+          publishDate: new Date('2024-02-01'),
+          integrationId,
+          integration: channels[integrationId],
+        };
+      });
+
+      // Faithful enough to Prisma's cursor semantics for this query: filter,
+      // then apply the id lower bound, then `skip`. When the cursor row itself
+      // is filtered out, `skip: 1` drops the next matching row.
+      mockPost.findMany.mockImplementation(
+        ({ where, take, skip, cursor }: any) => {
+          let rows = posts.filter((post) => {
+            if (post.organizationId !== where.organizationId) return false;
+            if (where.id?.gt && post.id <= where.id.gt) return false;
+            if (where.releaseId?.not === null && post.releaseId === null) return false;
+            if (where.publishDate?.gte && post.publishDate < where.publishDate.gte) {
+              return false;
+            }
+            const integrationFilter = where.integration?.is;
+            if (integrationFilter) {
+              for (const [key, expected] of Object.entries(integrationFilter)) {
+                if ((post.integration as any)[key] !== expected) return false;
+              }
+            }
+            return true;
+          });
+          if (cursor) {
+            rows = rows.filter((post) => post.id >= cursor.id);
+          }
+          if (skip) {
+            rows = rows.slice(skip);
+          }
+          return Promise.resolve(rows.slice(0, take));
+        }
+      );
+
+      const since = new Date('2024-01-01');
+      const firstPage = await repository.getPublishedPostsForSync('org1', since);
+      expect(firstPage).toHaveLength(50);
+      expect(firstPage[firstPage.length - 1].id).toBe('p050');
+
+      // The sweep's token refresh fails on the last post's channel, so that
+      // channel (and its posts) leave the filter before the next page loads.
+      channels['channel-failing'].refreshNeeded = true;
+
+      const secondPage = await repository.getPublishedPostsForSync(
+        'org1',
+        since,
+        firstPage[firstPage.length - 1].id
+      );
+      expect(secondPage.map((post) => post.id)).toEqual(
+        Array.from({ length: 10 }, (_, index) => `p${String(index + 51).padStart(3, '0')}`)
       );
     });
   });

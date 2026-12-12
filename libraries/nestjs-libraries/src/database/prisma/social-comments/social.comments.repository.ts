@@ -253,10 +253,14 @@ export class SocialCommentsRepository {
             inBetweenSteps: false,
           },
         },
+        // Page by id, not cursor+skip: a failed token refresh during the sweep
+        // sets refreshNeeded/inBetweenSteps on a channel, so that channel's
+        // posts leave the filter. A cursor anchor that is gone would make
+        // skip: 1 drop the next matching post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       take: 50,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       orderBy: { id: 'asc' },
     });
   }
