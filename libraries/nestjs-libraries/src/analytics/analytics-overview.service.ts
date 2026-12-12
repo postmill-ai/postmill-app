@@ -49,6 +49,7 @@ import {
   buildMetricGroups,
   PublishedPostActivity,
 } from './analytics-groups';
+import { campaignChannelFilter } from './analytics-scope';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -812,7 +813,15 @@ export class AnalyticsOverviewService {
     // campaign-scoped repo reads (Post.campaignId); an explicit integration
     // filter, if any, narrows the metric snapshots. No live fallback here (the
     // posts path never had one).
-    const filterIds = ids.length ? ids : undefined;
+    // KAN-1143: a supplied filter that resolves to no active org channel is []
+    // (match nothing), not undefined (match the whole campaign).
+    const filterIds = campaignChannelFilter(integrationIds, ids);
+
+    // A stale/foreign/mistyped channel id must yield an empty campaign post
+    // list, not the unfiltered campaign (KAN-1143).
+    if (scoped && filterIds !== undefined && filterIds.length === 0) {
+      return { posts: [], total: 0 };
+    }
 
     const postSnapshots = scoped
       ? await this.analyticsRepository.getPostSnapshotsByCampaigns(
