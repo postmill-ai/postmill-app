@@ -48,6 +48,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     archivePath: 'archive.pdesign',
     archiveSha256: sha256(archive),
     archiveBytes: archive.length,
+    reservedBytes: 0,
     renders: [],
     attempts: 0,
     nextAttemptAt: null,
@@ -129,6 +130,81 @@ function fixture(overrides: Record<string, unknown> = {}) {
     brands as any
   );
   return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady };
+}
+
+const activeSubmissionStatuses = [
+  'queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits',
+];
+
+function createFlowFixture() {
+  const f = fixture();
+  const rows: any[] = [];
+  f.designs.getDesign.mockImplementation(async (_org: string, designId: string) => ({
+    id: designId,
+    name: designId,
+    doc: {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: `${designId}-output`, durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+    },
+  }));
+  f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+  f.repository.activeSubmissionForDesign.mockImplementation(async (_org: string, designId: string) =>
+    rows.find((row) => row.designId === designId && activeSubmissionStatuses.includes(row.status)) || null
+  );
+  f.repository.createSubmission.mockImplementation(async (data: any) => {
+    const row = {
+      ...f.submission,
+      archiveBytes: 0,
+      status: 'queued',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...data,
+      id: `sub-${rows.length + 1}`,
+    };
+    rows.push(row);
+    return row;
+  });
+  f.repository.findSubmission.mockImplementation(async (_org: string, id: string) =>
+    rows.find((row) => row.id === id) || f.submission
+  );
+  f.repository.findSubmissionById.mockImplementation(async (id: string) =>
+    rows.find((row) => row.id === id) || f.submission
+  );
+  f.repository.transitionSubmission.mockImplementation(async (_org: string, id: string, expected: string[], data: any) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    if (!row || !expected.includes(row.status)) return { count: 0 };
+    Object.assign(row, data);
+    return { count: 1 };
+  });
+  f.repository.updateSubmission.mockImplementation(async (_org: string, id: string, data: any) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    if (!row) return f.submission;
+    Object.assign(row, data);
+    return row;
+  });
+  f.repository.activeArtifactSubmissions.mockImplementation(async () => rows
+    .filter((row) => !['failed', 'cancelled', 'needs_reconciliation'].includes(row.status) && !row.storeTemplateId)
+    .map((row) => ({
+      archiveBytes: row.archiveBytes || 0,
+      renders: row.renders || [],
+      reservedBytes: row.reservedBytes || 0,
+      sourceDoc: row.sourceDoc,
+      mode: row.mode,
+    }))
+  );
+  f.video.enqueueRender.mockImplementation(async (_org: string, args: any) => ({ id: `job-${args.outputIndex}` }));
+  return { f, rows };
+}
+
+function videoSubmissionBody(designId: string) {
+  return {
+    designId,
+    name: designId,
+    categories: ['coffee'],
+    offers: [{ licenseType: 'non_exclusive', priceCents: 100 }],
+    sellerAgreementVersion: 'agreement-1',
+  } as any;
 }
 
 beforeEach(() => {
@@ -257,6 +333,153 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
   });
 });
 
+
+describe('TemplateStoreSubmissionService organization artifact reservations', () => {
+  it('records source and projected render bytes on the active intent', async () => {
+    const { f, rows } = createFlowFixture();
+
+    await f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-1'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reservedBytes).toBeGreaterThan(540);
+    expect(f.repository.createSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ reservedBytes: rows[0].reservedBytes })
+    );
+  });
+
+  it('rejects a second pending submission when reservations exceed the organization allowance', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const { f, rows } = createFlowFixture();
+
+    await f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-1'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    );
+
+    await expect(f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-2'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    )).rejects.toThrow('temporary artifact allowance');
+    expect(rows).toHaveLength(1);
+    expect(f.repository.createSubmission).toHaveBeenCalledTimes(1);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes concurrent cross-design submissions against the same allowance', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const { f, rows } = createFlowFixture();
+
+    const outcomes = await Promise.allSettled([
+      f.service.create(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        videoSubmissionBody('design-1'),
+        'video',
+        vi.fn(async () => undefined),
+        f.jobsReady
+      ),
+      f.service.create(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        videoSubmissionBody('design-2'),
+        'video',
+        vi.fn(async () => undefined),
+        f.jobsReady
+      ),
+    ]);
+
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    const rejected = outcomes.find((outcome) => outcome.status === 'rejected');
+    expect(rejected).toBeDefined();
+    expect(String((rejected as PromiseRejectedResult).reason?.message)).toContain('temporary artifact allowance');
+    expect(rows).toHaveLength(1);
+    expect(f.repository.createSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts projected renders for legacy active rows without a recorded reservation', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const f = fixture();
+    f.repository.activeArtifactSubmissions.mockResolvedValue([{
+      archiveBytes: 0,
+      renders: [{ outputId: 'legacy-output', status: 'pending' }],
+      reservedBytes: 0,
+      mode: 'video',
+      sourceDoc: {
+        version: 17,
+        mode: 'video',
+        outputs: [{ id: 'legacy-output', durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+      },
+    }]);
+    f.designs.getDesign.mockResolvedValue({
+      id: 'design-2',
+      name: 'Second',
+      doc: {
+        version: 17,
+        mode: 'video',
+        outputs: [{ id: 'second-output', durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+      },
+    });
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await expect(f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-2'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    )).rejects.toThrow('temporary artifact allowance');
+    expect(f.repository.createSubmission).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reservation through stalled cleanup and rechecks it when resumed', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      archiveBytes: 0,
+      reservedBytes: 600,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.reservedBytes).toBe(600);
+
+    f.repository.activeArtifactSubmissions.mockResolvedValue([{
+      archiveBytes: 0,
+      renders: [],
+      reservedBytes: 600,
+      sourceDoc: { version: 17, mode: 'image', outputs: [] },
+      mode: 'image',
+    }]);
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id))
+      .rejects.toThrow('temporary artifact allowance');
+    expect(f.submission.status).toBe('failed');
+
+    f.repository.activeArtifactSubmissions.mockResolvedValue([]);
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+    expect(f.submission.status).toBe('queued');
+  });
+});
 
 describe('TemplateStoreSubmissionService reviewed recovery', () => {
   it.each([429, 502, 503])('keeps artifacts and replays after HTTP %s without extending expiry', async (status) => {

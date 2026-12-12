@@ -61,4 +61,23 @@ describe('TemplateStoreRepository active submission dedupe', () => {
       take: 50,
     });
   });
+
+  it('reads reservations and the stored document for active artifact accounting', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+
+    await repository.activeArtifactSubmissions('org-1');
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        storeTemplateId: null,
+        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
+      },
+      select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
+    });
+  });
 });
