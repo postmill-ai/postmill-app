@@ -247,11 +247,17 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 ## NOT_SECURED — dev-only toggle
 
-- `NOT_SECURED` relaxes transport hardening **only when
-  `NODE_ENV === 'development'`**: `notSecuredDev = NOT_SECURED && NODE_ENV ===
-  'development'` skips helmet (CSP/HSTS/frameguard/noSniff) (`main.ts:127-161`) and
-  drops `Secure`/`sameSite` on auth/CSRF cookies (`csrf.middleware.ts:56-63`). Why the
-  re-guard: a stray prod `NOT_SECURED` must not strip hardening wholesale.
+- `NOT_SECURED` relaxes hardening **only when
+  `NODE_ENV === 'development'`**: `notSecuredDev` skips helmet (CSP/HSTS/frameguard/noSniff)
+  (`main.ts`) and drops `Secure`/`sameSite` on auth/CSRF cookies
+  (`csrf.middleware.ts`). The frontend applies the same gate: it omits
+  `credentials: 'include'` only for the development relaxation (`(app)/layout.tsx`)
+  and drops `Secure`/`HttpOnly` only there on the logout/invite/showorg proxy cookies
+  (`proxy.ts`). Fatal configuration issues stop a production boot even when
+  `NOT_SECURED` is set. Why the re-guard: a stray prod `NOT_SECURED` must not strip
+  hardening or let a misconfigured deployment listen. Shared predicates:
+  `libraries/helpers/src/utils/not.secured.ts` (`isNotSecuredDev`,
+  `shouldFailFastOnFatalConfiguration`).
 - Accuracy note: `CsrfMiddleware`'s token check itself has no `NOT_SECURED` branch, and
   `copilot.controller.ts` contains no `NOT_SECURED` reference — the toggle relaxes
   cookie/helmet transport flags (and selected dev shortcuts elsewhere); it is not a

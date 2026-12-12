@@ -319,7 +319,7 @@ Invariants:
 8. `helmet(...)` — skipped under `NOT_SECURED` (+ dev); CSP/HSTS/frameguard/noSniff otherwise.
 9. Global filters (see §6).
 10. `ConfigurationChecker` fail-fast — fatal-missing secrets exit non-zero before `listen` in
-    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses).
+    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses it).
 
 ---
 
