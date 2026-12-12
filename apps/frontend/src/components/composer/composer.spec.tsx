@@ -35,6 +35,14 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const linkedinChannel = {
+  id: 'channel-2',
+  identifier: 'linkedin',
+  name: 'LinkedIn channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
 const existingData = {
   integration: channel.id,
   settings: {},
@@ -126,5 +134,74 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it('restores shared content and per-channel overrides from a v2 template', async () => {
+    const template = {
+      version: 2,
+      posts: [
+        {
+          integration: { id: channel.id },
+          settings: {},
+          value: [{ content: '<p>X only</p>', delay: 0, image: [] }],
+        },
+        {
+          integration: { id: linkedinChannel.id },
+          settings: {},
+          value: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+        },
+      ],
+      global: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+      internal: [
+        {
+          integration: { id: channel.id },
+          value: [
+            {
+              content: '<p>X only</p>',
+              delay: 10,
+              image: [{ id: 'media-1', path: 'x.jpg' }],
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel, linkedinChannel]}
+          integrations={[channel, linkedinChannel]}
+          set={template}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        useLaunchStore.getState().selectedIntegrations.map(
+          (item) => item.integration.id
+        )
+      ).toEqual([channel.id, linkedinChannel.id]);
+      expect(
+        useLaunchStore.getState().internal.map((item) => item.integration.id)
+      ).toEqual([channel.id]);
+    });
+
+    const state = useLaunchStore.getState();
+    expect(state.global.map((value) => value.content)).toEqual([
+      '<p>Shared</p>',
+    ]);
+    const override = state.internal[0];
+    expect(override.integrationValue).toHaveLength(1);
+    expect(override.integrationValue[0]).toMatchObject({
+      content: '<p>X only</p>',
+      delay: 10,
+      media: [expect.objectContaining({ id: 'media-1', path: 'x.jpg' })],
+    });
+    expect(
+      state.internal.some(
+        (item) => item.integration.id === linkedinChannel.id
+      )
+    ).toBe(false);
   });
 });
