@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { ApiKeysRepository } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.repository';
 import * as crypto from 'crypto';
 
@@ -41,20 +45,31 @@ export class ApiKeysService {
    * callers have to pass an explicit `expiresAt` to change the boundary. An
    * expired key must be given a future expiry: reusing its past one would
    * produce a replacement that never authenticates.
+   *
+   * A key can only be rotated while it is active. If the conditional revoke in
+   * the transaction matched no row — because the key was already revoked, or a
+   * concurrent rotation revoked it first — no replacement is created and the
+   * caller gets a 404.
    */
   async rotateKey(id: string, userId: string, orgId: string, name: string, expiresAt?: string) {
     const current = await this.repo.findOwnedExpiry(id, userId, orgId);
     const replacementExpiry = expiresAt ? new Date(expiresAt) : current?.expiresAt ?? null;
-    if (replacementExpiry && replacementExpiry.getTime() <= Date.now()) {
+    // Only validate the expiry when the key is actually active. A missing row
+    // (revoked, foreign, or nonexistent) falls through to the conditional
+    // revoke, which answers 404 without minting a replacement.
+    if (current && replacementExpiry && replacementExpiry.getTime() <= Date.now()) {
       throw new BadRequestException('Choose a future expiry for the replacement key');
     }
     const { plaintext, hashedKey, prefix } = this.generateKey();
-    await this.repo.rotate(id, userId, orgId, {
+    const rotated = await this.repo.rotate(id, userId, orgId, {
       name,
       hashedKey,
       prefix,
       expiresAt: replacementExpiry,
     });
+    if (!rotated) {
+      throw new NotFoundException('API key not found or already revoked');
+    }
     return { plaintext, prefix, name };
   }
 

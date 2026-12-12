@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NotFoundException } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeysRepository } from './api-keys.repository';
@@ -123,6 +124,39 @@ describe('ApiKeysService', () => {
       ).rejects.toThrow('insert failed');
 
       expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 and no replacement when the key is already revoked', async () => {
+      // The conditional revoke found no active row, so the repository returns
+      // null instead of creating a replacement.
+      repo.findOwnedExpiry.mockResolvedValue(null);
+      repo.rotate.mockResolvedValue(null);
+
+      await expect(
+        service.rotateKey('revoked-key-id', 'user-1', 'org-1', 'rotated'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+    });
+
+    it('still answers 404 for a revoked key when the request carries a past expiry', async () => {
+      repo.findOwnedExpiry.mockResolvedValue(null);
+      repo.rotate.mockResolvedValue(null);
+
+      await expect(
+        service.rotateKey(
+          'revoked-key-id',
+          'user-1',
+          'org-1',
+          'rotated',
+          '2020-01-01T00:00:00.000Z',
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
       expect(repo.create).not.toHaveBeenCalled();
     });
 

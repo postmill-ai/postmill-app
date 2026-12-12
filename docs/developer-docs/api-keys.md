@@ -83,7 +83,7 @@ Content-Type: application/json
 }
 ```
 
-Rotation revokes the old key and returns a new plaintext key with the same ownership.
+Rotation revokes the old key and returns a new plaintext key with the same ownership. Only an active key can be rotated: a key that is already revoked (or a second concurrent rotation of the same key) returns `404` and no replacement is created.
 
 An omitted `expiresAt` preserves the expiry of the key being rotated. A key that expires
 stays expiring; a key without an expiry stays non-expiring. To change the boundary, send an

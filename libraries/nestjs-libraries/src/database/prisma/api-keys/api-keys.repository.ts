@@ -51,19 +51,20 @@ export class ApiKeysRepository {
   }
 
   async revoke(id: string, userId: string, orgId: string) {
-    return this.prisma.apiKey.update({
-      where: { id, userId, organizationId: orgId },
+    return this.prisma.apiKey.updateMany({
+      where: { id, userId, organizationId: orgId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }
 
   /**
-   * Read the expiry of a key owned by the caller, scoped exactly like
+   * Read the expiry of an active key owned by the caller, scoped exactly like
    * {@link revoke}. Rotation uses it to preserve the boundary before any write.
+   * A revoked key has no row here, so rotation of one cannot mint a replacement.
    */
   async findOwnedExpiry(id: string, userId: string, orgId: string) {
     return this.prisma.apiKey.findFirst({
-      where: { id, userId, organizationId: orgId },
+      where: { id, userId, organizationId: orgId, revokedAt: null },
       select: { expiresAt: true },
     });
   }
@@ -74,6 +75,11 @@ export class ApiKeysRepository {
    * A rotation must never leave the caller with a revoked old key and no new
    * key. Running both writes in a single transaction means a failed insert
    * rolls back the revocation, so the old key keeps its prior validity.
+   *
+   * The revoke is a conditional `updateMany` (`revokedAt: null`) rather than an
+   * `update`: a key can be revoked once. If it is already revoked, or another
+   * concurrent rotation won the row lock first, `count` is 0 and this returns
+   * `null` without creating a replacement.
    */
   async rotate(
     id: string,
@@ -82,10 +88,13 @@ export class ApiKeysRepository {
     data: { name: string; hashedKey: string; prefix: string; expiresAt?: Date | null },
   ) {
     return this.prisma.$transaction(async (tx) => {
-      await tx.apiKey.update({
-        where: { id, userId, organizationId: orgId },
+      const revoked = await tx.apiKey.updateMany({
+        where: { id, userId, organizationId: orgId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      if (revoked.count !== 1) {
+        return null;
+      }
       return tx.apiKey.create({
         data: { ...data, userId, organizationId: orgId },
       });
