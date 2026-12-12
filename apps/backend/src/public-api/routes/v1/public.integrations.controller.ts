@@ -701,6 +701,17 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: 'Tool not found' }, 400);
     }
 
+    // Resolve credentials from the channel's bound OrgProviderConfiguration —
+    // the same funnel posting uses — so tools such as Discord's channel list
+    // authenticate as the bot bound to this channel, not the org's primary app.
+    const clientInformation = await this._integrationManager
+      .requireClientInformation(
+        getIntegration.providerIdentifier,
+        org.id,
+        getIntegration.providerConfigId
+      )
+      .catch(() => undefined);
+
     // 4.2c — cap the token-refresh retries. A provider that keeps throwing
     // RefreshToken (or a refresh that keeps returning a token that still fails)
     // must not spin forever; give up and 502 after a bounded number of attempts.
@@ -712,7 +723,8 @@ export class PublicIntegrationsController {
           getIntegration.token,
           body.data || {},
           getIntegration.internalId,
-          getIntegration
+          getIntegration,
+          clientInformation
         );
 
         return { output: result };

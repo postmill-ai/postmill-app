@@ -70,6 +70,7 @@ describe('agent tool characterization', () => {
 
   it('IntegrationValidationTool returns a validation schema', async () => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x', 'linkedin']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
         identifier: 'x',
@@ -110,6 +111,7 @@ describe('agent tool characterization', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi.fn().mockReturnValue({
         x: [{ methodName: 'search', description: 'Search', dataSchema: [] }],
