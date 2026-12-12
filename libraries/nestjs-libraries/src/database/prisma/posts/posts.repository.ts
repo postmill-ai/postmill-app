@@ -1850,19 +1850,22 @@ export class PostsRepository {
   }
 
   getCampaignDrafts(campaignId: string, orgId: string) {
+    // Return every row in each draft thread, not just the roots: campaign copy
+    // rebuilds a thread from the parentPostId chain, and omitting the children
+    // here silently cloned only the first message. PostsService groups these
+    // rows back into root drafts for the read endpoint.
     return this._post.model.post.findMany({
       where: {
         campaignId,
         organizationId: orgId,
         state: State.DRAFT,
         deletedAt: null,
-        parentPostId: null,
         OR: [
           { integrationId: null },
           { integration: { deletedAt: null, organizationId: orgId } },
         ],
       },
-      orderBy: { publishDate: 'asc' },
+      orderBy: [{ publishDate: 'asc' }, { createdAt: 'asc' }],
       include: {
         integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
       },

@@ -566,6 +566,18 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     );
   });
 
+  it('getCampaignDrafts loads child rows too so thread follow-ups can be copied', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    await repository.getCampaignDrafts('campaign-1', 'org-1');
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where).not.toHaveProperty('parentPostId');
+    expect(args.orderBy).toEqual([{ publishDate: 'asc' }, { createdAt: 'asc' }]);
+  });
+
   it('getPostsList keeps drafts visible after their publish date', async () => {
     const pastDraft = {
       id: 'past-draft',
