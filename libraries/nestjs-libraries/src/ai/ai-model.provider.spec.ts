@@ -1633,6 +1633,24 @@ describe('AIModelProvider', () => {
   });
 
   describe('governedLanguageModel', () => {
+    const partsStream = (parts: any[]) =>
+      new ReadableStream({
+        start(controller) {
+          for (const p of parts) controller.enqueue(p);
+          controller.close();
+        },
+      });
+    const drain = async (stream: ReadableStream) => {
+      const out: any[] = [];
+      const reader = stream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out.push(value);
+      }
+      return out;
+    };
+
     it('returns a proxy whose doGenerate runs governance and records usage', async () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
@@ -1666,6 +1684,92 @@ describe('AIModelProvider', () => {
           prompt: [{ role: 'user', content: [{ type: 'text', text: 'bad' }] }],
         }),
       ).rejects.toThrow(GuardrailViolation);
+    });
+
+    it('applies output guardrails to streamed text before releasing it', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: '1' },
+          { type: 'text-delta', id: '1', delta: 'PO' },
+          { type: 'text-delta', id: '1', delta: 'NG' },
+          { type: 'text-end', id: '1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 4, outputTokens: 2 } },
+        ]),
+      });
+      (guardrails.checkOutput as any).mockResolvedValueOnce('[REDACTED]');
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+      const parts = await drain(response.stream);
+
+      expect(guardrails.checkInput).toHaveBeenCalledWith('Hello', { orgId: 'org-123' });
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai');
+      // The guardrail sees the whole response, including matches split across
+      // provider chunks, not one delta at a time.
+      expect(guardrails.checkOutput).toHaveBeenCalledTimes(1);
+      expect(guardrails.checkOutput).toHaveBeenCalledWith('PONG', { orgId: 'org-123' });
+      expect(parts.map((p) => p.type)).toEqual([
+        'stream-start',
+        'text-start',
+        'text-delta',
+        'text-delta',
+        'text-end',
+        'finish',
+      ]);
+      expect(
+        parts
+          .filter((p) => p.type === 'text-delta')
+          .map((p) => p.delta)
+          .join(''),
+      ).toBe('[REDACTED]');
+      expect(health.recordSuccess).toHaveBeenCalledTimes(1);
+      // Usage is still recorded exactly once by the budget wrapper.
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not deliver streamed text when an output guardrail blocks it', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([
+          { type: 'text-start', id: '1' },
+          { type: 'text-delta', id: '1', delta: 'PON' },
+          { type: 'text-delta', id: '1', delta: 'G' },
+          { type: 'text-end', id: '1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 4, outputTokens: 2 } },
+        ]),
+      });
+      (guardrails.checkOutput as any).mockRejectedValueOnce(
+        new GuardrailViolation('blocked output', 'content-policy', 'block'),
+      );
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+
+      const received: any[] = [];
+      const reader = response.stream.getReader();
+      await expect(
+        (async () => {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received.push(value);
+          }
+        })(),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(guardrails.checkOutput).toHaveBeenCalledWith('PONG', { orgId: 'org-123' });
+      expect(received).toEqual([]);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
     });
   });
 

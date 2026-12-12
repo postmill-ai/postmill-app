@@ -234,8 +234,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   (reads user messages out of the `{ method, params, body }` single-route envelope), and the
   model itself — the route builds `new CopilotRuntime({ agents: { default: new BuiltInAgent({
   model }) } })` on `AIModelProvider.governedLanguageModel('agent', orgId)`, which carries the
-  budget check + usage recording and prompt guardrails + telemetry
-  (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`). **No CopilotKit service
+  budget check + usage recording and prompt/output guardrails + telemetry for both
+  `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
+  **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
   POSTMILL-APP-D) — never reintroduce one.

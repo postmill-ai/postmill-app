@@ -1633,6 +1633,64 @@ export class AIModelProvider {
     });
   }
 
+  private _extractStreamText(parts: any[]): string {
+    return parts
+      .filter((part) => part?.type === 'text-delta' && typeof part.delta === 'string')
+      .map((part) => part.delta)
+      .join('');
+  }
+
+  private _applyOutputGuardrailsToStreamParts(parts: any[], checkedOutput: string): any[] {
+    let applied = false;
+    return parts.map((part) => {
+      if (part?.type !== 'text-delta' || typeof part.delta !== 'string') return part;
+      if (!applied) {
+        applied = true;
+        return { ...part, delta: checkedOutput };
+      }
+      return { ...part, delta: '' };
+    });
+  }
+
+  /**
+   * Release a model stream only after output guardrails have inspected the whole
+   * response. Guardrail patterns can span provider chunks ("kill" + " all"), so
+   * forwarding deltas as they arrive would leak content that a later match
+   * blocks or redacts. Buffering keeps the blocked text entirely off the wire;
+   * redacted text is substituted before the parts are enqueued.
+   */
+  private _guardStreamOutput(
+    response: any,
+    orgId: string | undefined,
+    onAllowed: () => void,
+  ): void {
+    const stream = response?.stream;
+    if (!stream || typeof stream.pipeThrough !== 'function') return;
+
+    const buffered: any[] = [];
+    response.stream = stream.pipeThrough(
+      new TransformStream({
+        transform(part: any) {
+          // Nothing reaches the consumer until the stream finishes and the
+          // output chain has run, so a blocked match cannot be delivered.
+          buffered.push(part);
+        },
+        flush: async (controller) => {
+          const outputText = this._extractStreamText(buffered);
+          const checkedOutput = outputText
+            ? await this._guardrails.checkOutput(outputText, { orgId })
+            : outputText;
+          const parts =
+            checkedOutput === outputText
+              ? buffered
+              : this._applyOutputGuardrailsToStreamParts(buffered, checkedOutput);
+          for (const part of parts) controller.enqueue(part);
+          onAllowed();
+        },
+      }),
+    );
+  }
+
   private _wrapModelWithGovernance(
     raw: LanguageModel,
     config: ResolvedConfig,
@@ -1684,11 +1742,18 @@ export class AIModelProvider {
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
           const response = await (raw as any).doStream({ ...opts, prompt: guardedPrompt });
+          let healthRecorded = false;
+          const recordSuccessOnce = () => {
+            if (healthRecorded) return;
+            healthRecorded = true;
+            this._health.recordSuccess(config.providerId);
+          };
+          this._guardStreamOutput(response, orgId, recordSuccessOnce);
           const originalConsume = response?.consumeStream?.bind(response);
           if (originalConsume) {
             response.consumeStream = async () => {
               const consumed = await originalConsume();
-              this._health.recordSuccess(config.providerId);
+              recordSuccessOnce();
               return consumed;
             };
           }

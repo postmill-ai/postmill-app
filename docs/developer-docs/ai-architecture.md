@@ -135,7 +135,7 @@ All governance services live in `libraries/nestjs-libraries/src/ai/governance/`.
 
 ### GuardrailService
 
-Input and output guardrails via `@reaatech/guardrail-chain` and `GuardrailSettingsConfig` from `AISystemSettings`. Each guardrail has a `sensitivity` level, optional custom patterns, and categories. Actions: `block`, `redact`, `warn`.
+Input and output guardrails via `@reaatech/guardrail-chain` and `GuardrailSettingsConfig` from `AISystemSettings`. Each guardrail has a `sensitivity` level, optional custom patterns, and categories. Actions: `block`, `redact`, `warn`. Output guardrails run for both `doGenerate` and governed `doStream` responses; streamed parts are buffered until the provider finishes so patterns spanning chunks are checked before any text is released (blocked content is never delivered, redactions are substituted first).
 
 ### BudgetService
 
