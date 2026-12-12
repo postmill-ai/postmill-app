@@ -3822,6 +3822,7 @@
   "designer_couldnt_load_files": "Не удалось загрузить файлы",
   "designer_failed_save_brand_kit": "Не удалось сохранить бренд-кит",
   "designer_brand_kit_saved": "Бренд-кит сохранён",
+  "designer_import_stale": "Импорт завершён, но редактор продолжил работу. Импортированный дизайн не был открыт.",
   "designer_invalid_font_file_type": "Недопустимый тип файла. Разрешены: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Файл шрифта должен быть меньше 5 МБ",
   "designer_upload_failed": "Ошибка загрузки",

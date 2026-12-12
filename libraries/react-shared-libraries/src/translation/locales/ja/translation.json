@@ -3812,6 +3812,7 @@
   "designer_couldnt_load_files": "ファイルを読み込めませんでした",
   "designer_failed_save_brand_kit": "ブランドキットの保存に失敗しました",
   "designer_brand_kit_saved": "ブランドキットを保存しました",
+  "designer_import_stale": "インポートは完了しましたが、エディターは別の操作に進みました。インポートしたデザインは開かれていません。",
   "designer_invalid_font_file_type": "無効なファイル形式です。対応形式：.ttf、.otf、.woff2",
   "designer_font_file_too_large": "フォントファイルは5MB未満である必要があります",
   "designer_upload_failed": "アップロードに失敗しました",

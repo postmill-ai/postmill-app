@@ -195,7 +195,10 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
           () => intentSequenceRef.current
         );
         if (outcome !== 'adopt') {
-          if (outcome === 'session-changed' || outcome === 'document-changed') {
+          // A newer file selection owns this response and stays silent; any
+          // other action that overtook the import still warns, because the
+          // server already created the design.
+          if (outcome !== 'superseded' || importSequenceRef.current === importSequence) {
             toaster.show(
               translate(
                 'designer_import_stale',

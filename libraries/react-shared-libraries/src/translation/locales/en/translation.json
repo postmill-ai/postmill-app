@@ -3849,6 +3849,7 @@
   "designer_couldnt_load_files": "Couldn't load files",
   "designer_failed_save_brand_kit": "Failed to save brand kit",
   "designer_brand_kit_saved": "Brand kit saved",
+  "designer_import_stale": "Import finished, but the editor moved on. The imported design was not opened.",
   "designer_invalid_font_file_type": "Invalid file type. Accepted: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Font file must be under 5MB",
   "designer_upload_failed": "Upload failed",

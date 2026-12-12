@@ -1,4 +1,5 @@
 import React from 'react';
+import { beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StartDialog } from './start-dialog';
 import { createDesignerStore } from './designer.store';
@@ -7,10 +8,12 @@ const brandKit = vi.hoisted(() => ({
   activeBrand: { preferredFormats: [] as string[] },
 }));
 
+const toast = vi.hoisted(() => vi.fn());
+
 vi.mock('./brand-kit-context', () => ({ useBrandKit: () => brandKit }));
 vi.mock('./panels/my-designs-panel', () => ({ MyDesignsPanel: () => null }));
 vi.mock('./panels/templates-panel', () => ({ TemplatesPanel: () => null }));
-vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toast }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
     Object.entries(params || {}).reduce(
@@ -18,6 +21,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       fallback,
     ),
 }));
+
+beforeEach(() => {
+  toast.mockClear();
+});
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -154,6 +161,7 @@ describe('StartDialog design-file import ownership', () => {
     expect(loadDesign).not.toHaveBeenCalled();
     expect(store.getState().designId).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('the editor moved on'), 'warning');
   });
 
   it('does not replace a design opened while the import was pending', async () => {
@@ -192,6 +200,7 @@ describe('StartDialog design-file import ownership', () => {
       first.resolve(importResponse(store.getState().doc, 'first', 'First'));
     });
     expect(loadDesign).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
 
     await act(async () => {
       second.resolve(importResponse(store.getState().doc, 'second', 'Second'));

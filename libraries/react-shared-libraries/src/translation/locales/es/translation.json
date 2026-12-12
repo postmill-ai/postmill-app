@@ -3815,6 +3815,7 @@
   "designer_couldnt_load_files": "No se pudieron cargar los archivos",
   "designer_failed_save_brand_kit": "No se pudo guardar el kit de marca",
   "designer_brand_kit_saved": "Kit de marca guardado",
+  "designer_import_stale": "La importación terminó, pero el editor siguió adelante. El diseño importado no se abrió.",
   "designer_invalid_font_file_type": "Tipo de archivo no válido. Aceptados: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "El archivo de fuente debe pesar menos de 5 MB",
   "designer_upload_failed": "La subida falló",

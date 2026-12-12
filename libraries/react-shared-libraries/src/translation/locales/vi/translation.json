@@ -3812,6 +3812,7 @@
   "designer_couldnt_load_files": "Không thể tải tệp",
   "designer_failed_save_brand_kit": "Không thể lưu bộ thương hiệu",
   "designer_brand_kit_saved": "Đã lưu bộ thương hiệu",
+  "designer_import_stale": "Quá trình nhập đã hoàn tất, nhưng trình chỉnh sửa đã chuyển sang việc khác. Thiết kế đã nhập không được mở.",
   "designer_invalid_font_file_type": "Loại tệp không hợp lệ. Chấp nhận: .ttf, .otf, .woff2",
   "designer_font_file_too_large": "Tệp phông chữ phải dưới 5MB",
   "designer_upload_failed": "Tải lên thất bại",

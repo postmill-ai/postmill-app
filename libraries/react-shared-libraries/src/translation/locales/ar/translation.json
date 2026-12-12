@@ -3832,6 +3832,7 @@
   "designer_couldnt_load_files": "تعذر تحميل الملفات",
   "designer_failed_save_brand_kit": "فشل حفظ مجموعة العلامة التجارية",
   "designer_brand_kit_saved": "تم حفظ مجموعة العلامة التجارية",
+  "designer_import_stale": "اكتمل الاستيراد، لكن المحرر انتقل إلى عمل آخر. لم يتم فتح التصميم المستورد.",
   "designer_invalid_font_file_type": "نوع ملف غير صالح. الأنواع المقبولة: .ttf، .otf، .woff2",
   "designer_font_file_too_large": "يجب أن يكون حجم ملف الخط أقل من 5 ميغابايت",
   "designer_upload_failed": "فشل التحميل",
