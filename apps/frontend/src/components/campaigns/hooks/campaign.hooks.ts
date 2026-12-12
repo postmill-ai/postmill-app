@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
 
 export interface OrgEntityOption {
@@ -295,6 +296,49 @@ export const useCampaignReport = (id?: string, format: 'json' | 'csv' | 'pdf' = 
   return useSWR<any>(id && format === 'json' ? `campaign-report-${id}` : null, loader, {
     revalidateOnFocus: false,
   });
+};
+
+export type CampaignReportFormat = 'csv' | 'pdf';
+
+/**
+ * Download a campaign report through the app fetch wrapper. The wrapper targets
+ * the backend base URL and carries the session, so the request still reaches the
+ * authenticated report endpoint when the frontend and API are on different
+ * origins. A plain <a href> would resolve against the frontend origin and 404.
+ */
+export const useCampaignReportDownload = (campaign: { id: string; name: string }) => {
+  const fetch = useFetch();
+  const t = useT();
+  const toast = useToaster();
+  const [exporting, setExporting] = useState<CampaignReportFormat | null>(null);
+
+  const download = useCallback(
+    async (format: CampaignReportFormat) => {
+      setExporting(format);
+      try {
+        const res = await fetch(`/campaigns/${campaign.id}/report?format=${format}`);
+        if (!res.ok) throw new Error(`Failed to download ${format.toUpperCase()}`);
+        const blob = await res.blob();
+        const filename = `${campaign.name.replace(/\s+/g, '_')}-report.${format}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast.show(t('report_downloaded', 'Report downloaded'), 'success');
+      } catch {
+        toast.show(t('report_download_failed', 'Download failed'), 'warning');
+      } finally {
+        setExporting(null);
+      }
+    },
+    [campaign.id, campaign.name, fetch, toast, t]
+  );
+
+  return { download, exporting };
 };
 
 export const useCampaignChangelog = (id?: string) => {
