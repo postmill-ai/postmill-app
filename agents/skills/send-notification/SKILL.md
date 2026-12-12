@@ -18,8 +18,8 @@ Route every user-facing notification through `NotificationService.notify` — ne
 2. Call `notify(options: NotifyOptions)` (notification.service.ts:105). Key fields: `orgId`, `category`, `title`, `message` (required); `link`, `metadata`, `channels` (caller cap merged over `{email,push,inApp}: true`), `digest`, `override`, `targetUserIds`, `html`. Detail: `agents/notifications.md` § `notify()` API.
    - Fan-out mechanics: members of `orgId` with disabled membership or `user.activated === false` are skipped; preferences are batch-loaded via `NotificationPreferenceService.ensureDefaultsForUsers`; a channel is enabled per member iff `channels[ch] && masters[ch] && categories[category][ch]` (`override: true` short-circuits; an unknown/legacy category gates on the master only); ONE shared in-app `Notification` row is created only if ≥1 in-app recipient; email goes immediate or digest-routed; push is a per-user FCM send.
 3. `category` MUST be one of the 10: `post_published`, `post_failed`, `channels`, `comments`, `budget`, `media`, `announcements`, `streak`, `agent`, `analytics` (`NOTIFICATION_CATEGORIES`, `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts:26-37`).
-4. Prefer an existing convenience sender when it fits instead of raw `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest), `notifyChannelError`, `notifyBudgetThreshold`, `notifyAnalyticsAnomaly` (digest), `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest), `notifyStreakReminder`, `broadcast` (announcements + `override: true`).
-5. Set `channels` deliberately (e.g. push off for high-frequency categories); `digest: true` only for non-urgent, digest-eligible email; leave `override: false` except broadcasts.
+4. Prefer an existing convenience sender when it fits instead of raw `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest), `notifyChannelError`, `notifyBudgetThreshold`, `notifyAnalyticsAnomaly` (digest), `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest), `notifyStreakReminder`, `notifySubscriptionCancellation`, `broadcast` (announcements + `override: true`).
+5. Set `channels` deliberately (e.g. push off for high-frequency categories); `digest: true` only for non-urgent, digest-eligible email; leave `override: false` except broadcasts and the dedicated transactional cancellation sender.
 6. Escape any user-controlled string before embedding it in `html` (the `_escapeHtml` pattern, notification.service.ts:577-584). Never interpolate raw user content into email HTML.
 
 ### Add a new category (3 LOCKSTEP edits, code-only, no migration)
@@ -27,6 +27,10 @@ Preferences are JSON (`notificationPreference.masters/.categories/.digestFrequen
 1. `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts` — add to the `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` (:26-37), AND a matching `@IsOptional @ValidateNested` field on `NotificationPreferenceCategoriesDto` (:62-112). Without the field, the global whitelist pipe rejects the key.
 2. `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts` — add default toggles to `DEFAULT_CATEGORY_TOGGLES` (:19-30).
 3. `apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx` — add to the `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:40-51), and `CATEGORY_LABEL_KEYS` (:53-64).
+
+### Transactional cancellation exception
+
+Use `notifySubscriptionCancellation` for scheduled subscription cancellation. It sends each active owner a separate localized email with `override: true`, no digest, and only the email channel enabled. It uses the existing `budget` envelope type and does not add a preference category. Do not reproduce this override pattern for ordinary product notifications.
 
 ### Delivery path (context, not steps)
 Email: `NotificationService.sendEmail` → `EmailService.sendEmail` → Inngest `email/send` (deterministic sha256+minute-bucket id) → `createSendEmail` (`apps/backend/src/inngest/functions/send-email.ts`, global `rateLimit: 1/1s`) → provider adapter → `EmailLog` row before send. Push: FCM via `PushNotificationService` (firebase-admin, `pushToken` Prisma model, gated on `FCM_PROJECT_ID`/`FCM_CLIENT_EMAIL`/`FCM_PRIVATE_KEY`). Digest: `digest: true` routes per-user `digestFrequency`; daily/weekly queue rows drain on fixed server crons (`digest-email-daily.ts`: `TZ=America/New_York 0 9 * * *`).
@@ -39,7 +43,7 @@ Email: `NotificationService.sendEmail` → `EmailService.sendEmail` → Inngest 
 ## Checklist before finishing
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category is one of the 10 in `NOTIFICATION_CATEGORIES` (or was added in all three lockstep places).
-- [ ] `channels` cap set deliberately; `digest` only for non-urgent items; `override` false except broadcasts.
+- [ ] `channels` cap set deliberately; `digest` only for non-urgent items; `override` false except broadcasts and the dedicated transactional cancellation sender.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] No quiet-hours/per-user-timezone behavior assumed; no web-push references introduced.
 

@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -9,7 +10,7 @@ const mockDeleteDialog = vi.fn();
 // with synthetic responses instead of standing up a real fetch.
 let capturedAfterRequest: (
   url: string,
-  options: RequestInit,
+  options: FetchRequestInit,
   response: any
 ) => Promise<boolean>;
 
@@ -143,6 +144,37 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
   });
 });
 
+describe('LayoutContext afterRequest — payment required', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('leaves the original response body readable after dismissing the payment prompt', async () => {
+    const body = { message: 'Your plan has reached its brand kit limit.' };
+    const response = new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      body.message,
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(response.json()).resolves.toEqual(body);
+  });
+});
+
 describe('LayoutContext afterRequest — no workspace', () => {
   beforeEach(() => {
     render(
@@ -248,5 +280,66 @@ describe('LayoutContext afterRequest — auth headers vs the sign-in popup', () 
     await capturedAfterRequest('/auth/register', {}, makeResponse(200, { onboarding: 'true' }));
 
     expect(ssoMock.completeSsoPopup).toHaveBeenCalledWith({ action: 'onboarding' });
+  });
+});
+
+
+describe('LayoutContext afterRequest — background preflight feedback', () => {
+  beforeEach(() => {
+    mockShow.mockReset();
+    mockDeleteDialog.mockReset();
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  it('keeps an opted-in background 402 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressPaymentDialog: true },
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it('preserves the payment dialog for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an opted-in background 429 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressRateLimitToast: true },
+      makeResponse(429, { 'retry-after': '3540' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
+  it('preserves the rate-limit toast for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(429, { 'retry-after': '42' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).toHaveBeenCalledWith(
+      'Too many requests. Please try again in 42 seconds.',
+      'warning'
+    );
   });
 });

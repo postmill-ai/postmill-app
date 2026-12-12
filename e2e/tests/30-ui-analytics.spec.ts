@@ -1,14 +1,19 @@
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 
 /**
  * Comprehensive analytics page testing:
  * - Page loads and renders
- * - All tabs work (overview, posts, best-time, recommendations)
- * - Date range pickers work
+ * - All tabs work (Overview, Channels, Posts, Insights, Links, Watchlist, Usage)
+ * - The Filters drawer range control works (Day/Week/Month)
  * - Charts/data render or show errors
  * - API calls are made with correct params
+ *
+ * UI facts (release/v1.7.0): tabs are role="tab" buttons rendered by OverflowTabs;
+ * the range control lives in the Filters drawer (KAN-103 reworked the bar); the
+ * client calls the backend origin directly, so analytics responses are
+ * /public/v1/analytics/* without an /api prefix.
  */
 test('analytics page full coverage', async ({ page }) => {
   const findings: any = {
@@ -21,19 +26,29 @@ test('analytics page full coverage', async ({ page }) => {
   };
 
   const apiErrors: string[] = [];
+  const analyticsPath = (url: string) => {
+    try {
+      const u = new URL(url);
+      return u.pathname.startsWith('/public/v1/analytics/') ||
+        u.pathname.startsWith('/analytics/')
+        ? u
+        : null;
+    } catch {
+      return null;
+    }
+  };
   page.on('response', (r) => {
-    const u = r.url();
-    if (u.includes('/api/public/v1/analytics/')) {
-      const endpoint = u.replace('https://app.postmill.ai/api/public/v1/analytics/', '').split('?')[0];
-      findings.apiCalls.push({
-        endpoint,
-        status: r.status(),
-        method: r.request().method(),
-        query: new URL(u).searchParams.toString().slice(0, 200),
-      });
-      if (r.status() >= 400) {
-        apiErrors.push(`${r.status()} ${endpoint}`);
-      }
+    const u = analyticsPath(r.url());
+    if (!u) return;
+    const endpoint = u.pathname.replace(/^.*\/analytics\//, '');
+    findings.apiCalls.push({
+      endpoint,
+      status: r.status(),
+      method: r.request().method(),
+      query: u.search.slice(1, 200),
+    });
+    if (r.status() >= 400) {
+      apiErrors.push(`${r.status()} ${endpoint}`);
     }
   });
 
@@ -75,9 +90,8 @@ test('analytics page full coverage', async ({ page }) => {
     return;
   }
 
-  // 2. Test each tab. Real labels from analytics.dashboard.tsx tabLabels:
-  //    Overview | Channels | Posts | Best time | Recommendations | Watchlist
-  const tabs = ['Overview', 'Channels', 'Posts', 'Best time', 'Recommendations', 'Watchlist'];
+  // 2. Test each tab. Labels from analytics.dashboard.tsx tabLabels + OverflowTabs.
+  const tabs = ['Overview', 'Channels', 'Posts', 'Insights', 'Links', 'Watchlist', 'Usage'];
   for (const tabName of tabs) {
     findings.tabs[tabName] = {
       clicked: false,
@@ -88,7 +102,7 @@ test('analytics page full coverage', async ({ page }) => {
     };
 
     try {
-      const tabBtn = page.getByRole('button', { name: new RegExp(tabName, 'i') });
+      const tabBtn = page.getByRole('tab', { name: tabName, exact: true }).first();
       if (await tabBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
         findings.tabs[tabName].visible = true;
         await tabBtn.click();
@@ -113,26 +127,28 @@ test('analytics page full coverage', async ({ page }) => {
     findings.tabs[tabName].apiErrors = apiErrors.filter((e) => !findings.tabs[tabName].apiErrors.includes(e));
   }
 
-  // 3. Test date range picker if available
+  // 3. Exercise the range control in the Filters drawer (Day/Week/Month).
   try {
-    const dateInputs = await page.locator('input[type="date"], [placeholder*="date" i]').count();
-    findings.dateRange.dateInputsFound = dateInputs;
+    const filterBtn = page.getByRole('button', { name: /^filter/i }).first();
+    findings.dateRange.filterButton = await filterBtn.isVisible({ timeout: 3000 }).catch(() => false);
+    if (findings.dateRange.filterButton) {
+      await filterBtn.click();
+      await page.waitForTimeout(500);
+      findings.dateRange.windowsFound = await page
+        .getByRole('button', { name: /^(day|week|month)$/i })
+        .count();
 
-    if (dateInputs > 0) {
-      const firstDateInput = page.locator('input[type="date"], [placeholder*="date" i]').first();
-      if (await firstDateInput.isVisible({ timeout: 5000 }).catch(() => false)) {
-        // Try to set a date
-        await firstDateInput.click();
-        await page.waitForTimeout(500);
-
-        // If a date picker modal appears, close it
-        const closeBtn = page.locator('[aria-label*="close"], button:text("Done"), button:text("OK")').first();
-        if (await closeBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-          await closeBtn.click();
-        }
-
-        await page.waitForTimeout(800);
+      const week = page.getByRole('button', { name: /^week$/i }).first();
+      if (await week.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await week.click();
         findings.dateRange.interacted = true;
+        await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+      }
+
+      const done = page.getByRole('button', { name: /^done$/i }).first();
+      if (await done.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await done.click();
       }
     }
   } catch (e: any) {
@@ -142,12 +158,14 @@ test('analytics page full coverage', async ({ page }) => {
   // 4. Final screenshot and summary
   await page.screenshot({ path: 'ui-analytics-final.png' });
 
+  const apiErrorCount = apiErrors.length;
   findings.summary = {
     pageLoaded: findings.pageLoad.status === 200,
     hasContent: findings.pageLoad.hasContent,
     allTabsAccessible: tabs.every((t) => findings.tabs[t].visible),
     someChartsRendered: Object.values(findings.tabs).some((t: any) => t.chartCount > 0),
-    apiErrorsFound: apiErrors.length > 0,
+    apiCallCount: findings.apiCalls.length,
+    apiErrorsFound: apiErrorCount > 0,
     consoleErrorsFound: findings.consoleErrors.length > 0,
   };
 
@@ -162,6 +180,6 @@ test('analytics page full coverage', async ({ page }) => {
   console.log(
     `Charts rendered: ${tabs.map((t) => `${findings.tabs[t].chartCount}x ${t}`).join(' | ')}`
   );
-  console.log(`API errors: ${apiErrors.length > 0 ? apiErrors.join(', ') : 'none'}`);
+  console.log(`API calls: ${findings.apiCalls.length} | errors: ${apiErrorCount > 0 ? apiErrors.join(', ') : 'none'}`);
   console.log(`Console errors: ${findings.consoleErrors.length}`);
 });

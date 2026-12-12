@@ -55,9 +55,11 @@ export interface ProviderListShellProps {
   /** When set, the provider name becomes a button that opens an info modal. */
   onProviderNameClick?: (provider: ProviderConfigItem) => void;
   renderBadges?: (provider: ProviderConfigItem) => ReactNode;
+  /** Optional technical content placed with the version pill under More details. */
+  renderDetails?: (provider: ProviderConfigItem) => ReactNode;
   renderActions?: (provider: ProviderConfigItem) => ReactNode;
-  /** Opt-in whole-row click (e.g. open the config modal). Clicks on nested
-   *  buttons/links are ignored so row actions keep working. */
+  /** Opt-in whole-row click (e.g. open the config modal). Nested controls and
+   *  disclosures keep their own behavior. */
   onRowClick?: (provider: ProviderConfigItem) => void;
   addProviderButton?: ReactNode;
   toolbar?: ReactNode;
@@ -85,6 +87,32 @@ const VERSION_LABEL: Record<string, string> = {
   retired: 'Retired',
 };
 
+function ProviderVersionBadge({ provider }: { provider: ProviderConfigItem }) {
+  const t = useT();
+  if (!provider.version) return null;
+  return (
+    <span
+      className={`text-[11px] rounded-[4px] px-[8px] py-[2px] ${
+        VERSION_STYLES[provider.versionStatus || 'active'] ||
+        'bg-newTableHeader text-newTableText'
+      }`}
+      title={t('pinned_to_version', 'Pinned to version {{version}}', {
+        version: provider.version,
+      })}
+    >
+      {provider.version}
+      {provider.versionStatus && provider.versionStatus !== 'active'
+        ? t('version_status_separator', '— {{status}}', {
+            status: t(
+              'version_status_' + provider.versionStatus,
+              VERSION_LABEL[provider.versionStatus],
+            ),
+          })
+        : ''}
+    </span>
+  );
+}
+
 const ProviderListShell: React.FC<ProviderListShellProps> = ({
   providers,
   onConfigure,
@@ -98,6 +126,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
   getProviderHref,
   onProviderNameClick,
   renderBadges,
+  renderDetails,
   renderActions,
   onRowClick,
   addProviderButton,
@@ -141,13 +170,13 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
               <div
                 className={`bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[16px] flex items-center gap-[12px]${
                   onRowClick ? ' cursor-pointer hover:bg-boxHover transition-colors' : ''
-                }`}
+                }${renderDetails ? ' mobile:flex-col mobile:items-start' : ''}`}
                 {...(onRowClick
                   ? {
                       onClick: (e: React.MouseEvent) => {
                         // Nested buttons/links (row actions, banners) keep their
                         // own behavior — only "empty" row clicks open the row.
-                        if ((e.target as HTMLElement).closest('button, a')) return;
+                        if ((e.target as HTMLElement).closest('button, a, details')) return;
                         onRowClick(provider);
                       },
                     }
@@ -236,27 +265,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                       {t('mounted', 'Mounted')}
                     </span>
                   )}
-                  {provider.version && (
-                    <span
-                      className={`text-[11px] rounded-[4px] px-[8px] py-[2px] ${
-                        VERSION_STYLES[provider.versionStatus || 'active'] ||
-                        'bg-newTableHeader text-newTableText'
-                      }`}
-                      title={t('pinned_to_version', 'Pinned to version {{version}}', {
-                        version: provider.version,
-                      })}
-                    >
-                      {provider.version}
-                      {provider.versionStatus && provider.versionStatus !== 'active'
-                        ? t('version_status_separator', '— {{status}}', {
-                            status: t(
-                              'version_status_' + provider.versionStatus,
-                              VERSION_LABEL[provider.versionStatus],
-                            ),
-                          })
-                        : ''}
-                    </span>
-                  )}
+                  {!renderDetails && <ProviderVersionBadge provider={provider} />}
                 </div>
 
                 {provider.versionStatus === 'deprecated' && (
@@ -322,6 +331,17 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                       ))}
                     </div>
                   )
+                )}
+                {renderDetails && (
+                  <details className="mt-[6px] text-[12px] text-newTableText">
+                    <summary className="cursor-pointer rounded-[4px] text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40">
+                      {t('more_details', 'More details')}
+                    </summary>
+                    <div className="mt-[8px] flex flex-col items-start gap-[6px]">
+                      <ProviderVersionBadge provider={provider} />
+                      {renderDetails(provider)}
+                    </div>
+                  </details>
                 )}
               </div>
 

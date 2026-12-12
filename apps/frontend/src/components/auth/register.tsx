@@ -30,6 +30,19 @@ import {
   SsoStatus,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+// Provider-side OAuth denial codes that mean the user backed out of consent —
+// not an application failure, so they get a cancellation message instead of
+// the raw provider code.
+const CANCELLED_OAUTH_ERRORS = new Set([
+  'access_denied',
+  'user_cancelled_authorize',
+  'user_cancelled_login',
+  'user_cancelled',
+]);
+// A provider error code is the only query-string text safe to echo on our own
+// sign-in page; anything else (free-form error_description, crafted text) is
+// replaced with a generic incomplete-response message.
+const OAUTH_ERROR_CODE = /^[a-z0-9_]{1,64}$/i;
 // Nest wraps thrown errors as {statusCode, message} (uncaught ones as
 // "Internal server error") — show the message, not the JSON, since it ends
 // up verbatim on the opener's status line.
@@ -64,13 +77,47 @@ export function Register() {
   const [code, setCode] = useState(getQuery?.get('code') || '');
   // OAuth state echoed by the provider (X binds its PKCE verifier to it).
   const [state] = useState(getQuery?.get('state') || '');
+  // A provider that denied/cancelled consent returns error (+ optional
+  // error_description) and no code. Read it here so the callback never falls
+  // through to the spinner or the local signup form.
+  const [callbackError] = useState(getQuery?.get('error') || '');
+  // A denial has no code to exchange, and a provider callback with neither a
+  // code nor an error is broken — both must finish on an outcome instead of
+  // spinning forever. Compute the message once, without touching browser-only
+  // state, so the server and client render the same thing.
+  const [callbackFailure] = useState<{ message: string } | null>(() => {
+    if (!callbackError && !(provider && !code)) {
+      return null;
+    }
+    const message = callbackError
+      ? CANCELLED_OAUTH_ERRORS.has(callbackError)
+        ? t('sso_sign_in_cancelled', 'Sign-in was cancelled. Please try again.')
+        : callbackError === 'missing_code'
+          ? t(
+              'sso_sign_in_incomplete',
+              'The sign-in response was incomplete. Please try again.'
+            )
+          : OAUTH_ERROR_CODE.test(callbackError)
+            ? callbackError
+            : t(
+                'sso_sign_in_incomplete',
+                'The sign-in response was incomplete. Please try again.'
+              )
+      : t(
+          'sso_sign_in_incomplete',
+          'The sign-in response was incomplete. Please try again.'
+        );
+    return { message };
+  });
   const [show, setShow] = useState(false);
   // Set when the provider returned no email (e.g. Apple with a hidden relay
   // address) — RegisterAfter then re-prompts for one alongside Company.
   const [emailRequired, setEmailRequired] = useState(false);
   // Exchange failure (expired code, provider rejected, PKCE slot gone…).
   // Without this the page sat on the spinner forever.
-  const [error, setError] = useState<{ message: string; popup: boolean } | null>(null);
+  const [error, setError] = useState<{ message: string; popup: boolean } | null>(
+    callbackFailure ? { ...callbackFailure, popup: false } : null
+  );
   const load = useCallback(() => {
     // Decide once whether this callback runs inside the sign-in popup — the
     // `reload` / `onboarding` response headers are then handed to the opener
@@ -120,11 +167,22 @@ export function Register() {
       return;
     }
     exchangedRef.current = true;
+    // Provider denial/cancellation: notify the opener promptly when this is
+    // the popup; in the user's own tab the inline outcome renders directly.
+    if (callbackFailure) {
+      if (beginSsoCallback() === 'popup') {
+        completeSsoPopup({
+          action: 'error',
+          message: callbackFailure.message,
+        });
+      }
+      return;
+    }
     if (provider && code) {
       load();
     }
-  }, [provider, code, load]);
-  if (!code && !provider) {
+  }, [provider, code, callbackFailure, load]);
+  if (!code && !provider && !callbackError) {
     return <RegisterAfter token="" provider="LOCAL" />;
   }
   if (error) {
@@ -262,7 +320,11 @@ export function RegisterAfter({
   };
   return (
     <FormProvider {...form}>
-      <form className="flex-1 flex" onSubmit={form.handleSubmit(onSubmit)}>
+      <form
+        className="flex-1 flex"
+        method="post"
+        onSubmit={form.handleSubmit(onSubmit)}
+      >
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">
