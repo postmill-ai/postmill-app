@@ -74,12 +74,59 @@ test('does not split clauses on commas inside string defaults', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('ALTER COLUMN SET NOT NULL does not count as ADD COLUMN NOT NULL', () => {
+test('blocks ALTER COLUMN SET NOT NULL independently of ADD COLUMN', () => {
+  // Regression for KAN-1324: a nullable-to-required change fails at apply time
+  // when existing rows contain NULL, even when the same ALTER TABLE also contains
+  // a safe nullable ADD COLUMN.
   const sql = 'ALTER TABLE "X" ADD COLUMN "a" TEXT, ALTER COLUMN "b" SET NOT NULL;';
 
   const result = runGuard(sql);
 
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"b" SET NOT NULL/);
+  assert.doesNotMatch(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('blocks a standalone ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "Post" ALTER COLUMN "integrationId" SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"integrationId" SET NOT NULL/);
+});
+
+test('reports every ALTER COLUMN SET NOT NULL clause', () => {
+  const sql = `ALTER TABLE "X" ALTER COLUMN "a" SET NOT NULL,
+ALTER COLUMN "b" SET NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
+test('allows ALTER COLUMN DROP NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
+
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not flag NOT NULL in CREATE TABLE', () => {
+  const result = runGuard('CREATE TABLE "X" ("id" TEXT NOT NULL);');
+
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" SET NOT NULL;', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
 });
 
 test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {

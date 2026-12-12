@@ -40,6 +40,7 @@ against the production DB at boot, so every schema change must be backward-compa
 ## Safety rules (migrations run against the live production DB)
 
 - New columns: **nullable or with a `DEFAULT`**. `ADD COLUMN ... NOT NULL` without a default breaks the apply on existing rows and is flagged by the guard.
+- Existing columns: **do not make a nullable column required in place**. `ALTER COLUMN ... SET NOT NULL` fails when any existing row contains `NULL`; backfill every row first, then make the column required in a later migration. The guard flags it.
 - Renames/drops are destructive. Use expand-contract:
   1. **Expand**: add the new column/table alongside the old; dual-write/backfill.
   2. Deploy code that reads the new shape.
@@ -50,12 +51,14 @@ against the production DB at boot, so every schema change must be backward-compa
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. The ADD COLUMN rule is
-evaluated per clause, not per statement: Prisma folds many changes into one `ALTER TABLE`, so
-a nullable `ADD COLUMN` is safe even when the same statement has an `ALTER COLUMN ... DROP NOT
-NULL` / `SET NOT NULL`, and commas inside type parentheses (`DECIMAL(10,2)`) or string
-defaults do not split a clause. Exit codes: `1` = findings and no override; `0` = clean or
-`ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input (upstream diff failed).
+`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT
+NULL` (a nullable-to-required change that fails on existing `NULL` rows). The ADD COLUMN and
+SET NOT NULL rules are evaluated per clause, not per statement: Prisma folds many changes into
+one `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
+`SET NOT NULL` in the same statement, while each `SET NOT NULL` is still reported on its own.
+Commas inside type parentheses (`DECIMAL(10,2)`) or string defaults do not split a clause.
+Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`;
+`2` = empty input (upstream diff failed).
 
 ## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
 

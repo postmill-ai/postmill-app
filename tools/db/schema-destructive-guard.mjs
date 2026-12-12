@@ -10,6 +10,7 @@
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
+ *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
@@ -295,24 +296,34 @@ function findDestructive(sql) {
     }
   }
 
-  // ADD COLUMN ... NOT NULL without DEFAULT — evaluate per ADD COLUMN clause, not
-  // per statement: Prisma folds many clauses into one ALTER TABLE, and a
-  // `DROP NOT NULL` / `SET NOT NULL` on an ALTER COLUMN clause must not make an
-  // unrelated nullable ADD COLUMN look unsafe (and vice versa).
+  // ADD COLUMN ... NOT NULL without DEFAULT and ALTER COLUMN ... SET NOT NULL —
+  // evaluate per clause, not per statement: Prisma folds many clauses into one
+  // ALTER TABLE, so a nullable ADD COLUMN, a DROP NOT NULL, and a SET NOT NULL can
+  // share a statement. Each unsafe clause is reported on its own.
   for (const stmt of splitTopLevel(sql, ';')) {
-    if (!/\bADD\s+COLUMN\b/i.test(stmt)) continue;
-
     for (const clause of splitTopLevel(stmt, ',')) {
       const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
-      if (!addColumn) continue;
+      if (addColumn) {
+        const definition = clause.slice(addColumn.index);
+        if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
+            text: definition.trim().replace(/\s+/g, ' '),
+          });
+        }
+      }
 
-      const definition = clause.slice(addColumn.index);
-      if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
-        findings.push({
-          line: null,
-          kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
-          text: definition.trim().replace(/\s+/g, ' '),
-        });
+      const alterColumn = /\bALTER\s+COLUMN\b/i.exec(clause);
+      if (alterColumn) {
+        const definition = clause.slice(alterColumn.index);
+        if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {
+          findings.push({
+            line: null,
+            kind: 'ALTER COLUMN SET NOT NULL',
+            text: definition.trim().replace(/\s+/g, ' '),
+          });
+        }
       }
     }
   }
