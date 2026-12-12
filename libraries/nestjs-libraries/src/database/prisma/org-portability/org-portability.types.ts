@@ -42,6 +42,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'MigrationLedger',
   'AIMediaJob',
   'AiDesignerSession',
+  'TemplateStoreSubmission',
   'AuditLog',
   'EmailLog',
   'Errors',
