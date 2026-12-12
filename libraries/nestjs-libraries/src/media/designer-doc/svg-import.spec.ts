@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseSvgDocument, svgToPathElements } from './svg-import';
+import { pathBounds } from './path-geometry';
 
 /**
  * Dropping an SVG on the Designer used to produce a RASTER — uploaded, loaded
@@ -69,6 +70,17 @@ describe('parseSvgDocument', () => {
       '<svg><rect width="9" height="9" fill="url(#grad)"/></svg>'
     ).shapes;
     expect(shape.fill).toBeUndefined();
+  });
+
+  it('reads width only from its own attribute, not stroke-width', () => {
+    // `-` is a regex word boundary, so an unanchored attribute read lets a
+    // longer hyphenated name answer for the shorter one (`stroke-width` for
+    // `width`; once inline styles are read, `font-style` for `style`).
+    const [sized] = parseSvgDocument(
+      '<svg><rect stroke="#000" stroke-width="3" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(pathBounds(sized.nodes)?.maxX).toBe(10);
+    expect(sized.strokeWidth).toBe(3);
   });
 });
 
