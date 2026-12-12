@@ -43,7 +43,7 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request, so RBAC and billing gates still apply. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public mutations — `POST /public/v1/posts` requires the plan's API entitlement and remaining monthly post allowance — while the analytics read surface keeps its documented ungated header-credential parity. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
 When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
 
@@ -94,7 +94,7 @@ Base: `/public/v1`
 
 Creating or scheduling a post validates that every referenced channel is connected and does not need reauthentication. Drafts are allowed on disabled channels so they can be reconnected before promotion.
 
-`POST /public/v1/posts` is gated on `api:create` and `posts_per_month:create` billing policies.
+`POST /public/v1/posts` and `PUT /public/v1/posts/:id/status` are gated on `api:create` and `posts_per_month:create` billing policies, and `GET /public/v1/social/:integration` on `api:create` and `channel:create` (a `?refresh=` of an existing channel is not counted), for every credential type, including API keys and OAuth tokens. A denied policy returns `402`.
 
 ## Media
 
@@ -138,7 +138,7 @@ Base: `/public/v1`
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC gate, entitlements waived on reads but enforced on mutations such as `POST /public/v1/analytics/watchlist`) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
