@@ -176,6 +176,7 @@ export class IntegrationsController {
   }
 
   @Post('/social/:integration/credentials')
+  @RequirePermission('channels', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
   async prepareChannelCredentials(
     @Param('integration') integration: string,
