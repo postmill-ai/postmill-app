@@ -42,6 +42,13 @@ const LANDING_STALE_MS = 10 * 60 * 1000;
 // Defensive cap when downloading provider artifacts.
 const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
+// The two local-compute render kinds (Designer timeline render + clip merge). They have
+// no provider poll path: a crashed completion must be re-driven through the render
+// worker, never handed to the provider sweep as a pollable job.
+export function isLocalRenderJob(job: { provider: string; model?: string | null }): boolean {
+  return job.provider === 'chromium-ffmpeg' || job.model === 'local/ffmpeg-merge';
+}
+
 // §6.2: bound the sibling fan-out for a single provider job (e.g. a music provider
 // returning many takes) so a runaway/malicious `extraArtifactUrls` can't spawn an
 // unbounded set of sibling downloads + File rows.
@@ -430,7 +437,8 @@ export class MediaJobLifecycleService {
     // slide, caption, transcript). These jobs have no provider poll path, so we must
     // guard the terminal transition ourselves. Claim the job into the transient
     // `landing` state before any storage writes; a crash after storage leaves the job
-    // in `landing`, and reclaimStaleLandingJobs resets it to `processing` for retry.
+    // in `landing`, where reclaimStaleLandingJobs reuses the stored artifact (or resets
+    // a local render to `pending` for re-render) instead of failing it.
     const current = await this.getJob(job.id, job.organizationId);
     if (!current) return false;
     if (current.status === 'completed') return true;
@@ -473,6 +481,7 @@ export class MediaJobLifecycleService {
             provider: current.provider,
             mime: 'image/jpeg',
             source: 'ai-media-thumbnail',
+            mediaJobId: current.id,
           },
         });
         thumbnailPath = thumbStored.path;
@@ -738,6 +747,9 @@ export class MediaJobLifecycleService {
       provider: params.metadata?.provider || params.provider,
       mime: storedMime,
       source: 'ai-media',
+      // Crash-recovery marker: lets a stale `landing` row be finalized from the
+      // File its interrupted completion already wrote.
+      mediaJobId: params.jobId,
     };
     return this._writeToTenantStorage({
       organizationId: params.organizationId,
@@ -784,9 +796,21 @@ export class MediaJobLifecycleService {
   // the normal fast path is never reclaimed.
   async reclaimStaleLandingJobs(): Promise<number> {
     try {
-      const reclaimed = await this._aiSettings.reclaimStaleLandingJobs(
+      const stale = await this._aiSettings.getStaleLandingJobs(
         new Date(Date.now() - LANDING_STALE_MS),
       );
+      let reclaimed = 0;
+      for (const job of stale) {
+        try {
+          if (await this._resumeStaleLandingJob(job)) reclaimed++;
+        } catch (err) {
+          // Best-effort: one unrecoverable row must never block the sweep, and the next
+          // pass retries it (it is still `landing`).
+          this._logger.warn(
+            `Stale-landing recovery failed for job ${job.id}: ${(err as Error).message}`,
+          );
+        }
+      }
       if (reclaimed > 0) {
         this._logger.warn(`Reclaimed ${reclaimed} media job(s) stranded in 'landing'`);
       }
@@ -794,6 +818,97 @@ export class MediaJobLifecycleService {
     } catch (err) {
       this._logger.warn(`Stale-landing reclaim failed: ${(err as Error).message}`);
       return 0;
+    }
+  }
+
+  /**
+   * §3.1 crash-recovery: resume one job the previous worker claimed into `landing`.
+   * Whatever its completion already persisted is authoritative:
+   *  - a stored artifact → finalize the job from it (reuse, never re-render/re-download);
+   *  - no artifact + a local render → reset to `pending` so the render sweep re-enqueues
+   *    it from its Redis payload (a provider poller cannot drive local compute);
+   *  - no artifact + a provider job → `processing` for the normal poll path.
+   */
+  private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+    const artifact = await this._fileService
+      .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+      .catch((err) => {
+        this._logger.warn(
+          `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
+        );
+        return null;
+      });
+
+    if (artifact) {
+      const claimed = await this._aiSettings.completeMediaJobFromArtifact(
+        job.organizationId,
+        job.id,
+        ['landing'],
+        artifact.path,
+      );
+      if (claimed !== 1) return false;
+      await this._reconcileRecoveredArtifact(job, artifact);
+      return true;
+    }
+
+    const target = isLocalRenderJob(job) ? 'pending' : 'processing';
+    return (
+      (await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['landing'],
+        target,
+      )) === 1
+    );
+  }
+
+  /**
+   * Finish a recovered artifact's ancillary state: link an already-stored thumbnail (or
+   * generate one for video) and send the success notification the crashed completion
+   * never got to send. Internal previews/submissions stay silent, matching their
+   * `notify: false` completion.
+   */
+  private async _reconcileRecoveredArtifact(
+    job: AIMediaJob,
+    artifact: { id: string; path: string; type: string; metadata: unknown },
+  ): Promise<void> {
+    const metadata =
+      artifact.metadata && typeof artifact.metadata === 'object' && !Array.isArray(artifact.metadata)
+        ? (artifact.metadata as Record<string, unknown>)
+        : {};
+    const internal = typeof metadata.internal === 'string' && metadata.internal.length > 0;
+
+    if (artifact.type === 'video' && !internal) {
+      try {
+        const thumbnail = await this._fileService.findGeneratedMediaByJobId(
+          job.organizationId,
+          job.id,
+          'ai-media-thumbnail',
+        );
+        if (thumbnail) {
+          await this._fileService.saveMediaInformation(job.organizationId, {
+            id: artifact.id,
+            thumbnail: thumbnail.path,
+            alt: '',
+            thumbnailTimestamp: 0,
+          });
+        } else {
+          this._videoThumbnailService.enqueueGenerate(job.organizationId, artifact.id);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Thumbnail reconciliation failed for recovered job ${job.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    if (!internal) {
+      await this._notify(
+        job,
+        'success',
+        `AI ${job.operation} ready`,
+        `Your generated ${job.operation} is ready in the media library.`,
+      );
     }
   }
 

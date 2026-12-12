@@ -399,14 +399,30 @@ export class AiSettingsRepository {
   // §3.1 crash-recovery: `_claimForCompletion` flips a job to the transient `landing`
   // state before downloading/storing; a process crash in that window strands the row in
   // `landing`, which the pending/processing-only sweep never re-selects (so it can't even
-  // reach the 24h timeout). Reset rows stuck in `landing` since before `cutoff` back to
-  // `processing` so the next sweep re-drives them. The `updatedAt < cutoff` guard means a
-  // job legitimately mid-completion (fast path) is never reclaimed — `cutoff` is set well
-  // beyond the worst-case completeJob duration. Returns the number reclaimed.
-  async reclaimStaleLandingJobs(cutoff: Date): Promise<number> {
-    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+  // reach the 24h timeout). List rows stuck in `landing` since before `cutoff`; the
+  // lifecycle service resumes each one according to what it had already persisted. The
+  // `updatedAt < cutoff` guard means a job legitimately mid-completion (fast path) is
+  // never reclaimed — `cutoff` is set well beyond the worst-case completeJob duration.
+  async getStaleLandingJobs(cutoff: Date, limit = 100) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
       where: { status: 'landing', updatedAt: { lt: cutoff } },
-      data: { status: 'processing' },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // §3.1 crash-recovery: atomically finalize a stale `landing` row from an artifact its
+  // interrupted completion already wrote. Returns 1 only for the single caller that
+  // flipped it out of `from`; concurrent sweepers see 0 and leave it alone.
+  async completeMediaJobFromArtifact(
+    organizationId: string,
+    id: string,
+    from: string[],
+    artifactUrl: string,
+  ): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, status: { in: from } },
+      data: { status: 'completed', artifactUrl, error: null },
     });
     return res.count;
   }

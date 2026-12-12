@@ -649,10 +649,21 @@ export class AiSettingsService {
     return this._repository.getPendingMediaJobs(limit);
   }
 
-  // §3.1 crash-recovery: reset jobs stranded in the transient `landing` state (a crash
-  // between the completion claim and the terminal write) back to `processing`.
-  reclaimStaleLandingJobs(cutoff: Date) {
-    return this._repository.reclaimStaleLandingJobs(cutoff);
+  // §3.1 crash-recovery: list rows stranded in the transient `landing` state the
+  // lifecycle service resumes (reuse a stored artifact / re-drive a local render / poll).
+  getStaleLandingJobs(cutoff: Date, limit = 100) {
+    return this._repository.getStaleLandingJobs(cutoff, limit);
+  }
+
+  // §3.1 crash-recovery: atomically finalize a stale landing row from an artifact its
+  // interrupted completion already wrote.
+  completeMediaJobFromArtifact(
+    organizationId: string,
+    id: string,
+    from: string[],
+    artifactUrl: string,
+  ) {
+    return this._repository.completeMediaJobFromArtifact(organizationId, id, from, artifactUrl);
   }
 
   // ── AIPromptLibraryItem ──

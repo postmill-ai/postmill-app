@@ -99,7 +99,9 @@ function makeService() {
       return 1;
     }),
     // §3.1 crash-recovery: default no-op (no stranded rows) for the sweep pre-pass.
-    reclaimStaleLandingJobs: vi.fn().mockResolvedValue(0),
+    getStaleLandingJobs: vi.fn().mockResolvedValue([]),
+    // Atomic completion from a persisted artifact (stale-landing recovery).
+    completeMediaJobFromArtifact: vi.fn().mockResolvedValue(1),
   };
 
   const pollJob = vi.fn();
@@ -127,6 +129,9 @@ function makeService() {
     getFileById: vi.fn().mockResolvedValue({ metadata: {} }),
     saveMediaInformation: vi.fn().mockResolvedValue(undefined),
     saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
+    // Crash-recovery lookup for a File an interrupted completion already wrote.
+    // null = nothing stored yet.
+    findGeneratedMediaByJobId: vi.fn().mockResolvedValue(null),
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
     // null = not owned → fall through to standard folder resolution (default behaviour).
     resolveOwnedFolderId: vi.fn().mockResolvedValue(null),
@@ -1151,10 +1156,107 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       await service.processPendingJobs();
 
-      expect(aiSettings.reclaimStaleLandingJobs).toHaveBeenCalledTimes(1);
-      // Reclaim cutoff is in the past (only rows stuck since before it are reset).
-      const cutoff = aiSettings.reclaimStaleLandingJobs.mock.calls[0][0] as Date;
+      expect(aiSettings.getStaleLandingJobs).toHaveBeenCalledTimes(1);
+      // Reclaim cutoff is in the past (only rows stuck since before it are inspected).
+      const cutoff = aiSettings.getStaleLandingJobs.mock.calls[0][0] as Date;
       expect(cutoff.getTime()).toBeLessThan(Date.now());
+    });
+
+    it('finalizes a stale local landing job from the artifact its completion already stored', async () => {
+      const { service, aiSettings, mediaRepository, videoThumbnailService, notificationService } =
+        makeService();
+      const job = makeJob({
+        id: 'render-1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) =>
+          source === 'ai-media'
+            ? { id: 'media-1', path: '/uploads/org-1/render.mp4', type: 'video', metadata: { source: 'ai-media' } }
+            : null,
+      );
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      expect(aiSettings.completeMediaJobFromArtifact).toHaveBeenCalledWith(
+        'org-1',
+        'render-1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+      );
+      // No re-render, no duplicate File row: the stored artifact is reused.
+      expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+      // Video without a stored thumbnail → generate one; the user still gets told.
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+      expect(notificationService.notify).toHaveBeenCalled();
+      // The job never enters the provider-poll/pending path.
+      expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+    });
+
+    it('resumes a stale local landing job with no stored artifact as pending, not processing', async () => {
+      const { service, aiSettings, mediaRepository, jobs } = makeService();
+      const job = makeJob({
+        id: 'render-2',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      jobs.set(job.id, job);
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue(null);
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      // pending lets processRenderJob re-render from the surviving Redis payload.
+      expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'render-2',
+        ['landing'],
+        'pending',
+      );
+      expect(aiSettings.completeMediaJobFromArtifact).not.toHaveBeenCalled();
+    });
+
+    it('returns a stale provider landing job to processing for the poller', async () => {
+      const { service, aiSettings, mediaRepository, jobs } = makeService();
+      const job = makeJob({ id: 'poll-1', provider: 'luma', status: 'landing' });
+      jobs.set(job.id, job);
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue(null);
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'poll-1',
+        ['landing'],
+        'processing',
+      );
+    });
+
+    it('leaves a row another sweeper already resumed untouched', async () => {
+      const { service, aiSettings, mediaRepository, jobs } = makeService();
+      const job = makeJob({ id: 'render-3', provider: 'chromium-ffmpeg', status: 'landing' });
+      jobs.set(job.id, job);
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue(null);
+      aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(0);
     });
   });
 

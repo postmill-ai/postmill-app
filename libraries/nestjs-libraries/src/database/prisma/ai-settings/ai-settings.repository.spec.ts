@@ -513,18 +513,45 @@ describe('AiSettingsRepository', () => {
     });
   });
 
-  describe('reclaimStaleLandingJobs (§3.1 crash-recovery)', () => {
-    it('resets only `landing` rows older than the cutoff back to `processing`', async () => {
-      mockMediaJob.updateMany.mockResolvedValue({ count: 2 });
+  describe('getStaleLandingJobs (§3.1 crash-recovery)', () => {
+    it('lists only `landing` rows older than the cutoff, oldest first', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'mj1' }]);
       const cutoff = new Date('2026-07-05T00:00:00.000Z');
 
-      const count = await repository.reclaimStaleLandingJobs(cutoff);
+      const rows = await repository.getStaleLandingJobs(cutoff, 25);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { status: 'landing', updatedAt: { lt: cutoff } },
+        orderBy: { updatedAt: 'asc' },
+        take: 25,
+      });
+      expect(rows).toHaveLength(1);
+    });
+  });
+
+  describe('completeMediaJobFromArtifact (§3.1 crash-recovery)', () => {
+    it('atomically completes a stale landing row with the reused artifact path', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+      );
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
-        where: { status: 'landing', updatedAt: { lt: cutoff } },
-        data: { status: 'processing' },
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: { status: 'completed', artifactUrl: '/uploads/org-1/render.mp4', error: null },
       });
-      expect(count).toBe(2);
+      expect(count).toBe(1);
+    });
+
+    it('returns 0 when another sweeper already resumed the row', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+      expect(
+        await repository.completeMediaJobFromArtifact('org-1', 'mj1', ['landing'], '/x.mp4'),
+      ).toBe(0);
     });
   });
 

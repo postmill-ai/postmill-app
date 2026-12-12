@@ -189,6 +189,25 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
+  it('finds a generated artifact by its owning media job and source', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    await repo.findGeneratedMediaByJobId('org-1', 'job-1', 'ai-media');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          { metadata: { path: ['source'], equals: 'ai-media' } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

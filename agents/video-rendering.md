@@ -396,7 +396,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    renders (past `STALE_RENDER_MS`, so jobs merely queued behind the concurrency cap are
    left alone), fans out `media/poll-job` events for external-provider jobs, and — when
    Inngest is disabled — renders inline under a host semaphore holding the same 3-cap
-   with a per-job timeout. Local renders stuck in `processing` (a crashed runner never
+   with a per-job timeout. Before the sweep it reclaims rows stranded in the transient
+   `landing` completion state: if the interrupted completion already wrote a File (looked
+   up by its `mediaJobId` metadata), the job is finalized from that artifact instead of
+   re-rendering; a local render with no stored artifact is reset to `pending` so it is
+   re-enqueued from its Redis payload; other providers return to `processing` for the
+   poll path. Local renders stuck in `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting
