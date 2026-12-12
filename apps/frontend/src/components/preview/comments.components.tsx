@@ -1,6 +1,10 @@
 'use client';
 
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import {
+  RETURN_URL_PARAM,
+  sameOriginPath,
+} from '@postmill-ai/frontend/lib/return-url';
 import { Button } from '@postmill-ai/react/form/button';
 import { FC, useCallback, useMemo, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -109,6 +113,20 @@ export const RenderComponents: FC<{
     </>
   );
 };
+/**
+ * Sign-in URL for the comments call-to-action. The preview page's path, query
+ * and hash must survive the auth round trip, so the whole same-origin
+ * destination is encoded as one parameter: an unencoded `&` would split into
+ * extra auth params and an unencoded `#` would be dropped as a fragment.
+ */
+export const buildCommentsLoginUrl = (href: string, origin: string): string => {
+  const destination = sameOriginPath(href, origin);
+  if (!destination) {
+    return '/auth';
+  }
+  return `/auth?${RETURN_URL_PARAM}=${encodeURIComponent(destination)}`;
+};
+
 export const CommentsComponents: FC<{
   postId: string;
 }> = (props) => {
@@ -117,7 +135,10 @@ export const CommentsComponents: FC<{
 
   const { postId } = props;
   const goToComments = useCallback(() => {
-    window.location.href = `/auth?returnUrl=${window.location.href}`;
+    window.location.href = buildCommentsLoginUrl(
+      window.location.href,
+      window.location.origin
+    );
   }, []);
   if (!user?.id) {
     return (

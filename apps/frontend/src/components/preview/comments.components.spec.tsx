@@ -17,7 +17,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
 
-import { RenderComponents } from './comments.components';
+import {
+  RETURN_URL_PARAM,
+  sameOriginPath,
+} from '@postmill-ai/frontend/lib/return-url';
+import { RenderComponents, buildCommentsLoginUrl } from './comments.components';
 
 function renderComments() {
   return render(
@@ -63,6 +67,38 @@ describe('internal post comments', () => {
         method: 'POST',
         body: JSON.stringify({ comment: 'A new internal note' }),
       })
+    );
+  });
+});
+
+describe('comments sign-in URL', () => {
+  const origin = 'https://app.example.com';
+  const preview = `${origin}/p/post-1?a=1&b=2#c`;
+
+  it('round-trips a preview URL with multiple query params and a hash', () => {
+    const loginUrl = buildCommentsLoginUrl(preview, origin);
+
+    expect(loginUrl).toBe(
+      `/auth?${RETURN_URL_PARAM}=${encodeURIComponent(
+        '/p/post-1?a=1&b=2#c'
+      )}`
+    );
+
+    const parsed = new URL(loginUrl, origin);
+    expect(parsed.pathname).toBe('/auth');
+    // `b=2` and `#c` belong to the preview URL, not to the auth request.
+    expect(parsed.searchParams.get('b')).toBeNull();
+    expect(parsed.searchParams.get(RETURN_URL_PARAM)).toBe(
+      '/p/post-1?a=1&b=2#c'
+    );
+    expect(
+      sameOriginPath(parsed.searchParams.get(RETURN_URL_PARAM), origin)
+    ).toBe('/p/post-1?a=1&b=2#c');
+  });
+
+  it('does not carry an off-origin destination into the auth flow', () => {
+    expect(buildCommentsLoginUrl('https://evil.example.com/p/1', origin)).toBe(
+      '/auth'
     );
   });
 });
