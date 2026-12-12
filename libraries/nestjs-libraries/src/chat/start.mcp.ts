@@ -541,7 +541,10 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential: the OTel
+        // span processor stamps requestId onto every span (`request.id`), which
+        // would export the bearer token to the telemetry backend.
+        requestId: randomUUID(),
         auth: auth.org,
         userId: auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -654,7 +657,9 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential (see the
+        // /mcp-oauth comment above).
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -761,7 +766,8 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -866,7 +872,8 @@ export const startMcp = async (app: INestApplication) => {
 
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
