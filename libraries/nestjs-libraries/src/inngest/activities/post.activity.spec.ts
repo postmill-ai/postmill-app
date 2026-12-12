@@ -17,6 +17,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 
 // Minimal constructor stub — the methods under test only touch a handful of deps.
@@ -497,6 +498,48 @@ describe('PostActivity.importPublishedPosts', () => {
     expect(notificationService.notifyPostPublished).not.toHaveBeenCalled();
     expect(webhookService.dispatchEvent).not.toHaveBeenCalled();
     expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the channel VPN dispatcher for token refresh and post listing', async () => {
+    const dispatcher = { name: 'channel-vpn' };
+    const observedDispatchers: unknown[] = [];
+    const expiredIntegration = {
+      ...integration,
+      tokenExpiration: new Date(Date.now() - 1000),
+    };
+    const refresh = vi.fn().mockImplementation(async () => {
+      observedDispatchers.push(getVpnDispatcher());
+      return { accessToken: 'refreshed-token' };
+    });
+    const listPublishedPosts = vi.fn().mockImplementation(async () => {
+      observedDispatchers.push(getVpnDispatcher());
+      return imported;
+    });
+    const resolve = vi.fn().mockResolvedValue(dispatcher);
+    const { activity } = build({
+      _integrationService: {
+        getIntegrationById: vi.fn().mockResolvedValue(expiredIntegration),
+      },
+      _integrationManager: {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ listPublishedPosts }),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        mergeExternalInstanceDetails: vi.fn().mockReturnValue(undefined),
+      },
+      _refreshIntegrationService: { refresh },
+      _channelEgressService: { resolve },
+      _postsRepository: {
+        importPublishedPosts: vi.fn().mockResolvedValue({ inserted: 1, skipped: 0 }),
+      },
+    });
+
+    await expect(activity.importPublishedPosts({
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+    })).resolves.toEqual({ fetched: 1, inserted: 1, skipped: 0 });
+
+    expect(resolve).toHaveBeenCalledWith(expiredIntegration);
+    expect(observedDispatchers).toEqual([dispatcher, dispatcher]);
+    expect(listPublishedPosts.mock.calls[0][1]).toBe('refreshed-token');
   });
 
   it('contains provider failures and does not write partial input', async () => {
