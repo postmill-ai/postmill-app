@@ -30,14 +30,64 @@ describe('proxy federation discovery', () => {
   it.each([
     '/.well-known/postmill-identity/other',
     '/dashboard',
-  ])('keeps the generic unauthenticated redirect for %s', async (pathname) => {
+  ])('turns the cold request for %s into a login redirect that remembers it', async (pathname) => {
     const response = await proxy(
       new NextRequest(`https://app.example.com${pathname}`)
     );
+    const location = new URL(response.headers.get('location')!);
 
     expect(response.status).toBe(307);
-    expect(response.headers.get('location')).toBe('https://app.example.com/auth');
+    expect(location.origin).toBe('https://app.example.com');
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('returnUrl')).toBe(pathname);
     expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+
+  it('keeps the complete deep-link pathname and query through login', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/posts/post/post-123?from=calendar'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('from')).toBe('calendar');
+    expect(location.searchParams.get('returnUrl')).toBe(
+      '/posts/post/post-123?from=calendar'
+    );
+  });
+
+  it('does not invent a destination for the app root', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/')
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.has('returnUrl')).toBe(false);
+  });
+
+  it('leaves invite links on their join flow', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/?org=invite-token')
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('org')).toBe('invite-token');
+    expect(location.searchParams.has('returnUrl')).toBe(false);
+  });
+
+  it('lets the auth page render so it can park the destination', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/auth?returnUrl=%2Fposts%2Fpost%2Fpost-123'
+      )
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
   });
 
   it('preserves the cold OAuth consent destination through login', async () => {
@@ -102,5 +152,88 @@ describe('proxy template-store callback', () => {
 
     expect(location.pathname).toBe('/auth');
     expect(location.searchParams.get('provider')).toBe('GITHUB');
+    // The one-shot code was never exchanged: replaying this URL after login
+    // would fail, so it must not be parked as the destination.
+    expect(location.searchParams.has('returnUrl')).toBe(false);
+  });
+
+  it('remembers a signed-out visit to the settings page itself', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/settings')
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GITHUB');
+    expect(location.searchParams.get('returnUrl')).toBe('/settings');
+  });
+});
+
+describe('proxy logout redirect', () => {
+  it('carries the expired page into the login redirect and clears the cookie', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/auth/logout?returnUrl=%2Fposts%2Fpost%2Fpost-123%3Ffrom%3Dcalendar'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(response.status).toBe(307);
+    expect(location.pathname).toBe('/auth/login');
+    expect(location.searchParams.get('returnUrl')).toBe(
+      '/posts/post/post-123?from=calendar'
+    );
+    expect(response.headers.get('set-cookie')).toContain('auth=');
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=-1');
+  });
+
+  it('logs out plainly when no destination is supplied or safe', async () => {
+    for (const target of [
+      'https://app.example.com/auth/logout',
+      'https://app.example.com/auth/logout?returnUrl=https%3A%2F%2Fevil.example.com%2F',
+      'https://app.example.com/auth/logout?returnUrl=%2F%2Fevil.example.com%2F',
+    ]) {
+      const response = await proxy(new NextRequest(target));
+      const location = new URL(response.headers.get('location')!);
+
+      expect(location.pathname).toBe('/auth/login');
+      expect(location.search).toBe('');
+    }
+  });
+});
+
+describe('proxy authenticated auth pages', () => {
+  beforeEach(() => {
+    process.env.POSTMILL_GENERIC_OAUTH = 'false';
+  });
+
+  const authenticated = (url: string) => {
+    const request = new NextRequest(url);
+    request.cookies.set('auth', 'session');
+    return request;
+  };
+
+  it('resumes the destination parked on an auth link instead of the dashboard', async () => {
+    const response = await proxy(
+      authenticated(
+        'https://app.example.com/auth?returnUrl=%2Fposts%2Fpost%2Fpost-123%3Ffrom%3Dcalendar'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/posts/post/post-123');
+    expect(location.searchParams.get('from')).toBe('calendar');
+  });
+
+  it('ignores an off-origin destination', async () => {
+    const response = await proxy(
+      authenticated(
+        'https://app.example.com/auth?returnUrl=https%3A%2F%2Fevil.example.com%2F'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.origin).toBe('https://app.example.com');
+    expect(location.pathname).toBe('/');
   });
 });

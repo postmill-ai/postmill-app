@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import { internalFetch } from '@postmill-ai/helpers/utils/internal.fetch';
+import {
+  RETURN_URL_PARAM,
+  sameOriginPath,
+} from '@postmill-ai/frontend/lib/return-url';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -13,6 +17,13 @@ acceptLanguage.languages(languages);
 // This function can be marked `async` if using `await` inside
 export async function proxy(request: NextRequest) {
   const nextUrl = request.nextUrl;
+  // Destinations a browser may be sent to after this proxy. Only same-origin
+  // values are honoured, whether they arrive as `?returnUrl=` or as the page
+  // the visitor asked for.
+  const safeDestination = (value: string | null) =>
+    sameOriginPath(value, nextUrl.origin);
+  const safeReturnUrl = (params: URLSearchParams) =>
+    safeDestination(params.get(RETURN_URL_PARAM));
   if (nextUrl.pathname === '/.well-known/postmill-identity') {
     const backendUrl = process.env.BACKEND_INTERNAL_URL!.replace(/\/+$/, '');
     return NextResponse.rewrite(
@@ -68,11 +79,18 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
-  // If the URL is logout, delete the cookie and redirect to login
+  // If the URL is logout, delete the cookie and redirect to login. A session
+  // that expired on a protected page arrives here with that page as
+  // `returnUrl` (see LayoutContext): carry it into the login redirect so the
+  // visitor resumes where they were after re-authenticating. Only a
+  // same-origin destination is ever forwarded.
   if (nextUrl.href.indexOf('/auth/logout') > -1) {
-    const response = NextResponse.redirect(
-      new URL('/auth/login', nextUrl.href)
-    );
+    const loginUrl = new URL('/auth/login', nextUrl.href);
+    const returnUrl = safeReturnUrl(nextUrl.searchParams);
+    if (returnUrl) {
+      loginUrl.searchParams.set(RETURN_URL_PARAM, returnUrl);
+    }
+    const response = NextResponse.redirect(loginUrl);
     response.cookies.set('auth', '', {
       path: '/',
       ...(!process.env.NOT_SECURED
@@ -92,7 +110,12 @@ export async function proxy(request: NextRequest) {
     nextUrl.pathname.startsWith('/auth/register') &&
     process.env.DISABLE_REGISTRATION === 'true'
   ) {
-    return NextResponse.redirect(new URL('/auth/login', nextUrl.href));
+    const loginUrl = new URL('/auth/login', nextUrl.href);
+    const returnUrl = safeReturnUrl(nextUrl.searchParams);
+    if (returnUrl) {
+      loginUrl.searchParams.set(RETURN_URL_PARAM, returnUrl);
+    }
+    return NextResponse.redirect(loginUrl);
   }
 
   const org = nextUrl.searchParams.get('org');
@@ -139,17 +162,43 @@ export async function proxy(request: NextRequest) {
         ? 'GENERIC'
         : 'GITHUB'
       : callbackProvider[nextUrl.pathname];
-    const additional = !provider
-      ? ''
-      : (url.indexOf('?') > -1 ? '&' : '?') + `provider=${provider}`;
+    // Any other signed-out page is a deep link the visitor asked for: park its
+    // full pathname and query so the auth page can resume it after sign-in.
+    // Callbacks are excluded — their one-shot `code` was not exchanged yet and
+    // replaying the URL afterwards would fail, while the real destination (if
+    // any) is already parked from the page that started the sign-in. Invite
+    // links (`?org=`) keep their own join flow and are not preserved.
+    const isOAuthCallback =
+      (nextUrl.pathname.startsWith('/settings') ||
+        nextUrl.pathname.startsWith('/integrations/social/')) &&
+      (nextUrl.searchParams.has('code') || nextUrl.searchParams.has('error'));
+    const destination = isOAuthCallback || nextUrl.searchParams.has('org')
+      ? null
+      : safeDestination(`${nextUrl.pathname}${nextUrl.search}`);
+    // `/` needs no destination: signing in lands on the dashboard anyway.
+    const returnUrl = destination === '/' ? null : destination;
+
+    const params = new URLSearchParams(nextUrl.search);
+    if (returnUrl) {
+      params.set(RETURN_URL_PARAM, returnUrl);
+    }
+    if (provider) {
+      params.set('provider', provider);
+    }
+    const query = params.toString();
     return NextResponse.redirect(
-      new URL(`/auth${url}${additional}`, nextUrl.href)
+      new URL(`/auth${query ? `?${query}` : ''}`, nextUrl.href)
     );
   }
 
-  // If the url is /auth and the cookie exists, redirect to /
+  // If the url is /auth and the cookie exists, redirect to / — or to the
+  // destination the auth page was opened for, so a signed-in visitor who
+  // follows an auth link still lands on the page they wanted.
   if (nextUrl.pathname.startsWith('/auth') && authCookie) {
-    return NextResponse.redirect(new URL(`/${url}`, nextUrl.href));
+    const returnUrl = safeReturnUrl(nextUrl.searchParams);
+    return NextResponse.redirect(
+      new URL(returnUrl ?? `/${url}`, nextUrl.href)
+    );
   }
   if (nextUrl.pathname.startsWith('/auth') && !authCookie) {
     if (org) {
