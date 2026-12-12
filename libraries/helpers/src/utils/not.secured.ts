@@ -16,12 +16,10 @@ export const isNotSecuredDev = ({
 
 /**
  * Fatal configuration issues stop a production boot. CONFIG_CHECK_STRICT extends
- * that to every environment; NOT_SECURED never bypasses a production exit.
+ * that to every environment. NOT_SECURED plays no part: it never bypasses the exit.
  */
 export const shouldFailFastOnFatalConfiguration = ({
   CONFIG_CHECK_STRICT,
   NODE_ENV,
-  NOT_SECURED,
 }: NotSecuredEnv): boolean =>
-  !!CONFIG_CHECK_STRICT ||
-  (NODE_ENV === 'production' && !isNotSecuredDev({ NODE_ENV, NOT_SECURED }));
+  !!CONFIG_CHECK_STRICT || NODE_ENV === 'production';
