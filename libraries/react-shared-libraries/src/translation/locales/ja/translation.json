@@ -4737,6 +4737,7 @@
   "goal_current_of_target": "{{current}} of {{target}}",
   "goal_progress_label": "{{metric}} goal progress",
   "campaign_analytics_range": "Post metrics · {{range}}",
+  "campaign_analytics_range_capped": "直近 {{days}} 日間に制限",
   "campaign_analytics_rollup": "daily / weekly rollups",
   "no_results": "No results",
   "campaign_posts_empty_hint": "Use New post to start building this campaign.",

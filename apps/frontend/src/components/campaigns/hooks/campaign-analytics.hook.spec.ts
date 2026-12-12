@@ -15,39 +15,63 @@ import {
   useCampaignAnalytics,
   resolveCampaignAnalyticsRange,
   CAMPAIGN_SNAPSHOT_WINDOW_DAYS,
+  CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS,
 } from './campaign.hooks';
 
 describe('resolveCampaignAnalyticsRange', () => {
   const today = dayjs().format('YYYY-MM-DD');
 
-  it('ongoing campaign (no endDate) → start date through today', () => {
-    const { from, to } = resolveCampaignAnalyticsRange('2020-01-01', null);
+  it('bounds an old ongoing campaign to the last 400 days', () => {
+    const { from, to, capped } = resolveCampaignAnalyticsRange('2020-01-01', null);
     expect(to).toBe(today);
-    expect(from).toBe('2020-01-01');
+    expect(from).toBe(
+      dayjs().subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day').format('YYYY-MM-DD')
+    );
+    expect(capped).toBe(true);
+    expect(dayjs(to).diff(dayjs(from), 'day')).toBeLessThanOrEqual(
+      CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS
+    );
   });
 
   it('ongoing campaign with no start date → default 90-day lookback to today', () => {
-    const { from, to } = resolveCampaignAnalyticsRange(null, null);
+    const { from, to, capped } = resolveCampaignAnalyticsRange(null, null);
     expect(to).toBe(today);
     expect(from).toBe(
       dayjs().subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day').format('YYYY-MM-DD')
     );
+    expect(capped).toBe(false);
   });
 
-  it('keeps a start earlier than 90 days (rows survive via weekly rollup)', () => {
-    const { from } = resolveCampaignAnalyticsRange(
-      '2000-01-01',
-      dayjs().add(5, 'day').format('YYYY-MM-DD')
+  it('keeps a start older than 90 days when it is still within the max window', () => {
+    const start = dayjs().subtract(150, 'day').format('YYYY-MM-DD');
+    const end = dayjs().subtract(100, 'day').format('YYYY-MM-DD');
+    const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
+    expect(from).toBe(start);
+    expect(to).toBe(end);
+    expect(capped).toBe(false);
+  });
+
+  it('bounds a campaign that ended more than 400 days ago to its last 400 days', () => {
+    const end = dayjs().subtract(500, 'day').format('YYYY-MM-DD');
+    const expectedFrom = dayjs(end)
+      .subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day')
+      .format('YYYY-MM-DD');
+    const { from, to, capped } = resolveCampaignAnalyticsRange('2000-01-01', end);
+    expect(to).toBe(end);
+    expect(from).toBe(expectedFrom);
+    expect(capped).toBe(true);
+    expect(dayjs(to).diff(dayjs(from), 'day')).toBeLessThanOrEqual(
+      CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS
     );
-    expect(from).toBe('2000-01-01');
   });
 
   it('campaign ended >90 days ago → from ≤ to, not an inverted empty range', () => {
     const start = dayjs().subtract(150, 'day').format('YYYY-MM-DD');
     const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
-    const { from, to } = resolveCampaignAnalyticsRange(start, end);
+    const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(start);
+    expect(capped).toBe(false);
     expect(dayjs(from).isAfter(dayjs(to))).toBe(false);
   });
 
@@ -55,9 +79,10 @@ describe('resolveCampaignAnalyticsRange', () => {
     // Pathological: start after end. from must collapse to to, never invert.
     const start = dayjs().subtract(100, 'day').format('YYYY-MM-DD');
     const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
-    const { from, to } = resolveCampaignAnalyticsRange(start, end);
+    const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(end);
+    expect(capped).toBe(false);
   });
 
   it('clamps an end in the future down to today', () => {
@@ -71,9 +96,10 @@ describe('resolveCampaignAnalyticsRange', () => {
   it('keeps an in-window start/end unchanged', () => {
     const start = dayjs().subtract(20, 'day').format('YYYY-MM-DD');
     const end = dayjs().subtract(2, 'day').format('YYYY-MM-DD');
-    const { from, to } = resolveCampaignAnalyticsRange(start, end);
+    const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(from).toBe(start);
     expect(to).toBe(end);
+    expect(capped).toBe(false);
   });
 });
 
