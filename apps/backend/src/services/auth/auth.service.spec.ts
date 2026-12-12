@@ -130,7 +130,9 @@ describe('AuthService (backend)', () => {
       createInvitedUser: vi.fn(),
       addUserToOrg: vi.fn(),
     };
-    notificationService = { sendEmail: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      sendEmail: vi.fn().mockResolvedValue({ status: 'queued' }),
+    };
     providerInstance = {
       getUser: vi.fn(),
       getToken: vi.fn(),
@@ -1157,6 +1159,22 @@ describe('AuthService (backend)', () => {
         'Activate your account',
         expect.stringContaining('jwt:user-1')
       );
+    });
+
+    it('fails when the activation email was not accepted for processing', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: false,
+      });
+      notificationService.sendEmail.mockResolvedValue({
+        status: 'skipped',
+        reason: 'Inngest is disabled',
+      });
+
+      await expect(
+        service.resendActivationEmail('x@example.com')
+      ).rejects.toThrow('Activation email could not be queued');
     });
   });
 

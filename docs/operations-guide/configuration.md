@@ -44,7 +44,7 @@ Setup import requires `USE_INNGEST=true`; validation and commit return `503` whe
 
 ## Email
 
-Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (users activate automatically).
+Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (users activate automatically). Email is also treated as off unless `EMAIL_FROM_ADDRESS` and `EMAIL_FROM_NAME` are set and `USE_INNGEST=true` — the complete enqueue-and-send path required for activation mail.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

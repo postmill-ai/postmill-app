@@ -127,8 +127,11 @@ rate limit — flood control belongs at the source) → `EmailActivity.sendEmail
 `agents/providers/email.md`), wrapped in the standard template; an `EmailLog` row is
 created BEFORE send and then `markSent`/`markFailed`
 (`EmailLogService`, `email.service.ts:126-171`); provider errors retried 3× in-band so
-Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
-`EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
+Inngest sees a terminal failure. Enqueue is gated on the complete delivery path — a
+configured adapter plus `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` and `USE_INNGEST=true` —
+so `EmailService.hasProvider()` is false (and `sendEmail()` returns `skipped`) when any
+piece is missing. `sendEmailSync` also no-ops if the sender env disappears before the
+worker runs. Recipient addresses are never logged — only a truncated sha256
 (`_redactedId`, :174-176).
 
 ### Transactional cancellation email

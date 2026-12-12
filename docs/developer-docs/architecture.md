@@ -185,7 +185,7 @@ The full inventory with schedules is in [Inngest & Cron](../operations-guide/inn
 The email layer is a pluggable adapter system:
 
 - **Adapters**: Resend, SendGrid, Mailgun, Postmark, Amazon SES, SMTP (nodemailer). Each implements `EmailAdapter` with `send()`, `isConfigured()`, and optional `verifyWebhook()` / `parseWebhook()`.
-- **Selection**: `EMAIL_PROVIDER` picks the adapter. Unset/unknown → `EmptyAdapter` and `hasProvider() === false`.
+- **Selection**: `EMAIL_PROVIDER` picks the adapter. Unset/unknown → `EmptyAdapter`. `hasProvider()` (email is deliverable) is true only when the adapter is configured, `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` are set, and `USE_INNGEST=true`.
 - **Lazy construction**: SDK clients are built inside methods, not at module load.
 - **Delivery lifecycle**: `EmailLog` records `queued` → `sent` → `delivered`/`bounced`/`complained`/`opened`/`clicked`. Status never downgrades; terminal negatives cannot be overwritten.
 - **Webhook ingestion**: `POST /webhooks/email` is signature-verified and CSRF-exempt. SES also handles SNS `SubscriptionConfirmation` via `safeFetch`.

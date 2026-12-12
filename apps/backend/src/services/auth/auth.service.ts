@@ -466,11 +466,15 @@ export class AuthService {
 
     const jwt = await this.jwt(user);
 
-    await this._notificationService.sendEmail(
+    const queued = await this._notificationService.sendEmail(
       user.email,
       'Activate your account',
       `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
     );
+
+    if (queued?.status !== 'queued') {
+      throw new Error('Activation email could not be queued');
+    }
 
     return true;
   }

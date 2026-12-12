@@ -335,7 +335,7 @@ export class NotificationService {
   }
 
   async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
-    await this._emailService.sendEmail(to, subject, html, 'top', replyTo);
+    return this._emailService.sendEmail(to, subject, html, 'top', replyTo);
   }
 
   async sendCampaignEmail(
