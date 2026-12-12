@@ -532,7 +532,7 @@ export const PicksSocialsComponent: FC<{
                       'data-tooltip-content': label,
                     })}
                     className={clsx(
-                      'relative flex cursor-pointer items-center justify-center rounded-full border-2 bg-newTableHeader filter transition-all duration-500',
+                      'relative flex cursor-pointer items-center justify-center rounded-full border-2 bg-newTableHeader filter transition-all duration-500 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60',
                       selected
                         ? 'border-btnPrimary'
                         : 'border-transparent grayscale',
