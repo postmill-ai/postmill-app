@@ -38,6 +38,12 @@ export class PaymentEventRepository {
     });
   }
 
+  /**
+   * Atomically claim an event id before running side effects. The primary-key
+   * insert is the lock: exactly one concurrent caller gets `true`; redeliveries
+   * and other in-flight copies get `false` and must not replay the transition.
+   * Webhooks and reminders release the claim on failure so a retry can run.
+   */
   async claim(id: string, type: string, provider: string): Promise<boolean> {
     const claimed = await this._paymentEvent.model.paymentEvent.createMany({
       data: [{ id, type, provider }],
@@ -46,6 +52,7 @@ export class PaymentEventRepository {
     return claimed.count === 1;
   }
 
+  /** Give up a claim after a failed apply so the event can be retried. */
   async release(id: string): Promise<void> {
     await this._paymentEvent.model.paymentEvent.deleteMany({ where: { id } });
   }
