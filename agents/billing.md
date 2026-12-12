@@ -179,6 +179,15 @@ super-admin branch to the billing path.
   The refund row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or
   sweep re-run a no-op, so a job is reversed at most once. A storage failure *after*
   the provider completed keeps the charge — the provider did the work.
+- **Replicate Studio generations are budget-gated and charged like the other media paths.**
+  `ReplicateRunnerService` admits every sync/async run through
+  `BudgetService.checkBudget('media', org, 'replicate')` before touching the provider, so an
+  exhausted org or Replicate cap refuses the run (429 `org_budget_exceeded` /
+  `provider_budget_exceeded`). It records the estimated spend only once the provider accepts
+  (async) or returns a result (sync), writing the charge under `media-charge-<jobId>` for
+  jobs that can later fail and be reversed. `AIMediaJob.costUsd` is written only after that
+  spend row exists, so a rejected submission stays uncharged and the reversal path leaves
+  the ledger untouched.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

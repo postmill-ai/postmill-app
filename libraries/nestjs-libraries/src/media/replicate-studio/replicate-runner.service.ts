@@ -12,6 +12,8 @@ import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { estimate } from './replicate-cost';
 import { isWarm, MODEL_ALLOWLIST } from './replicate-catalog.allowlist';
 import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
@@ -170,6 +172,7 @@ export class ReplicateRunnerService {
     private readonly _orgMediaProviderSettings: OrgMediaProviderSettingsService,
     private readonly _fileService: FileService,
     private readonly _videoRender: VideoRenderService,
+    private readonly _budget: BudgetService,
   ) {}
 
   private async _getApiKey(orgId: string): Promise<string> {
@@ -391,14 +394,64 @@ export class ReplicateRunnerService {
     return first ? [first] : [];
   }
 
+  // Replicate Studio runs on the org's own key, but the org's AI budget is a
+  // user-set ceiling that still applies (KAN-1581). Admission reserves the
+  // estimated cost so concurrent runs cannot overshoot the cap; the reservation
+  // is settled by recordSpend or released when the provider rejects the run.
+  private async _admitBudget(
+    orgId: string,
+    estimatedUsd: number,
+  ): Promise<string | undefined> {
+    const check = await this._budget.checkBudget('media', orgId, 'replicate', {
+      reservationUsd: estimatedUsd,
+    });
+    if (!check.allowed) {
+      throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
+    }
+    return check.reservationId;
+  }
+
+  // Returns whether the spend row was written. Callers write AIMediaJob.costUsd
+  // only on success: a submission failure must leave the job uncharged, so the
+  // spend-reversal path (KAN-1549) never credits money that was never spent.
+  private async _recordSpend(
+    orgId: string,
+    userId: string,
+    modelId: string,
+    costUsd: number,
+    reservationId?: string,
+    chargeId?: string,
+  ): Promise<boolean> {
+    try {
+      await this._budget.recordSpend({
+        id: chargeId,
+        scope: 'media',
+        organizationId: orgId,
+        userId: userId || undefined,
+        provider: 'replicate',
+        model: modelId,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd,
+        reservationId,
+      });
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Replicate spend recording failed for org ${orgId}: ${(err as Error)?.message}`,
+      );
+      return false;
+    }
+  }
+
   private async _withCredit<T>(
     _orgId: string,
     _creditType: string | undefined,
     fn: () => Promise<T>,
   ): Promise<T> {
-    // Postmill BYOK model: Replicate media generation is unlimited and no longer
-    // consumes platform credits. creditType is preserved in the job row for
-    // observability only.
+    // Postmill BYOK model: Replicate media generation no longer consumes
+    // platform credits. creditType is preserved in the job row for
+    // observability only. Dollar spend is tracked separately via BudgetService.
     return fn();
   }
 
@@ -420,55 +473,77 @@ export class ReplicateRunnerService {
         params.modelId,
         await this._resolveInputUrls(params.input, orgId),
       );
+      const costUsd = estimate(params.modelId, resolvedInput).usd;
+      const reservationId = await this._admitBudget(orgId, costUsd);
 
-      const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
-        wait: true,
-        versionId: undefined,
-      });
+      try {
+        const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
+          wait: true,
+          versionId: undefined,
+        });
 
-      if (params.operation === 'stt') {
+        if (params.operation === 'stt') {
+          if (pred.status === 'succeeded') {
+            const { text, segments } = this._normalizeSttOutput(pred.output);
+            await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            return { status: 'succeeded', kind: 'text', text, segments };
+          }
+          return {
+            status: 'error',
+            kind: 'text',
+            error:
+              'Audio too long for v1 sync transcription — use a shorter clip.',
+          };
+        }
+
         if (pred.status === 'succeeded') {
-          const { text, segments } = this._normalizeSttOutput(pred.output);
-          return { status: 'succeeded', kind: 'text', text, segments };
+          const urls = this._normalizeUrls(pred.output);
+          if (urls.length > 0) {
+            await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            return { status: 'succeeded', kind: 'image', urls };
+          }
         }
-        return {
-          status: 'error',
-          kind: 'text',
-          error:
-            'Audio too long for v1 sync transcription — use a shorter clip.',
-        };
-      }
 
-      if (pred.status === 'succeeded') {
-        const urls = this._normalizeUrls(pred.output);
-        if (urls.length > 0) {
-          return { status: 'succeeded', kind: 'image', urls };
+        if (pred.status === 'failed' || pred.status === 'canceled') {
+          throw new Error(pred.error || 'Generation failed');
         }
+
+        if (!pred.id) {
+          throw new Error('Replicate returned no prediction id');
+        }
+
+        const job = await this._aiSettings.createMediaJob({
+          organizationId: orgId,
+          // userId is an optional FK — an empty string would violate it, so coerce to undefined.
+          userId: userId || undefined,
+          provider: 'replicate',
+          operation: 'image',
+          status: 'pending',
+          creditType: opts?.creditType,
+          model: params.modelId,
+          inputJson: JSON.stringify(resolvedInput),
+          artifactUrl: `pending://${pred.id}`,
+        });
+
+        // The provider accepted the run. Charge now under the job-keyed id the
+        // reversal path looks up, and only then expose the cost on the job row.
+        if (
+          await this._recordSpend(
+            orgId,
+            userId,
+            params.modelId,
+            costUsd,
+            reservationId,
+            `media-charge-${job.id}`,
+          )
+        ) {
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+        }
+
+        return { status: 'pending', kind: 'image', jobId: job.id };
+      } finally {
+        await this._budget.releaseReservation(reservationId);
       }
-
-      if (pred.status === 'failed' || pred.status === 'canceled') {
-        throw new Error(pred.error || 'Generation failed');
-      }
-
-      if (!pred.id) {
-        throw new Error('Replicate returned no prediction id');
-      }
-
-      const job = await this._aiSettings.createMediaJob({
-        organizationId: orgId,
-        // userId is an optional FK — an empty string would violate it, so coerce to undefined.
-        userId: userId || undefined,
-        provider: 'replicate',
-        operation: 'image',
-        status: 'pending',
-        creditType: opts?.creditType,
-        costUsd: estimate(params.modelId, resolvedInput).usd,
-        model: params.modelId,
-        inputJson: JSON.stringify(resolvedInput),
-        artifactUrl: `pending://${pred.id}`,
-      });
-
-      return { status: 'pending', kind: 'image', jobId: job.id };
     });
   }
 
@@ -492,54 +567,79 @@ export class ReplicateRunnerService {
         params.modelId,
         await this._resolveInputUrls(params.input, orgId),
       );
+      const costUsd = estimate(params.modelId, resolvedInput).usd;
+      const reservationId = await this._admitBudget(orgId, costUsd);
 
-      const job = await this._lifecycle.createPendingJob({
-        organizationId: orgId,
-        // userId is an optional FK — an empty string would violate it, so coerce to undefined.
-        userId: userId || undefined,
-        provider: 'replicate',
-        operation: params.operation,
-        model: params.modelId,
-        // NO version here: the job row's version is the PROVIDER version (the
-        // kernel resolves media/replicate@<version> with it when polling).
-        // Storing params.versionId — the community MODEL hash — made such jobs
-        // unresolvable ("Provider not found: media/replicate@8cf61ea…"). The
-        // model hash rides only as a _pickCall dispatch option below.
-        inputJson: JSON.stringify(resolvedInput),
-        folderId: params.folderId,
-        creditType: opts?.creditType,
-        costUsd: estimate(params.modelId, resolvedInput).usd,
-      });
-
-      const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
-
-      let pred: ReplicatePrediction;
       try {
-        pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
-          wait: false,
-          webhookUrl: webhook || undefined,
-          versionId: params.versionId,
+        // Created before submission so a provider call that never returns still
+        // leaves a terminal (not orphaned) job row. It is deliberately uncharged
+        // until the provider accepts it (see below).
+        const job = await this._lifecycle.createPendingJob({
+          organizationId: orgId,
+          // userId is an optional FK — an empty string would violate it, so coerce to undefined.
+          userId: userId || undefined,
+          provider: 'replicate',
+          operation: params.operation,
+          model: params.modelId,
+          // NO version here: the job row's version is the PROVIDER version (the
+          // kernel resolves media/replicate@<version> with it when polling).
+          // Storing params.versionId — the community MODEL hash — made such jobs
+          // unresolvable ("Provider not found: media/replicate@8cf61ea…"). The
+          // model hash rides only as a _pickCall dispatch option below.
+          inputJson: JSON.stringify(resolvedInput),
+          folderId: params.folderId,
+          creditType: opts?.creditType,
         });
-      } catch (err) {
-        // The job row exists by now — a provider call that never returned a
-        // prediction (billing rejection, upstream outage, timeout) must not
-        // orphan it: without a `pending://` ref the poller skips it and it
-        // would sit 'pending' until the 24h timeout while the frontend keeps
-        // polling a job that can never resolve.
-        const message = (err as Error)?.message || 'Replicate run failed';
-        await this._lifecycle.failJob(job, message);
-        throw err;
+
+        const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
+
+        let pred: ReplicatePrediction;
+        try {
+          pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
+            wait: false,
+            webhookUrl: webhook || undefined,
+            versionId: params.versionId,
+          });
+        } catch (err) {
+          // The job row exists by now — a provider call that never returned a
+          // prediction (billing rejection, upstream outage, timeout) must not
+          // orphan it: without a `pending://` ref the poller skips it and it
+          // would sit 'pending' until the 24h timeout while the frontend keeps
+          // polling a job that can never resolve.
+          const message = (err as Error)?.message || 'Replicate run failed';
+          await this._lifecycle.failJob(job, message);
+          throw err;
+        }
+
+        if (pred.status === 'failed' || pred.status === 'canceled' || !pred.id) {
+          const errorMsg = pred.error || 'Replicate prediction failed without error';
+          await this._lifecycle.failJob(job, errorMsg);
+          throw new Error(errorMsg);
+        }
+
+        // The provider has accepted the submission — only now charge. The
+        // job-keyed charge id is what the reversal path looks up; writing
+        // costUsd only after the row exists means a later failure cannot credit
+        // a job that was never charged (KAN-1549).
+        if (
+          await this._recordSpend(
+            orgId,
+            userId,
+            params.modelId,
+            costUsd,
+            reservationId,
+            `media-charge-${job.id}`,
+          )
+        ) {
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+        }
+
+        await this._lifecycle.attachProviderJob(job.id, pred.id, orgId);
+
+        return { jobId: job.id };
+      } finally {
+        await this._budget.releaseReservation(reservationId);
       }
-
-      if (pred.status === 'failed' || pred.status === 'canceled' || !pred.id) {
-        const errorMsg = pred.error || 'Replicate prediction failed without error';
-        await this._lifecycle.failJob(job, errorMsg);
-        throw new Error(errorMsg);
-      }
-
-      await this._lifecycle.attachProviderJob(job.id, pred.id, orgId);
-
-      return { jobId: job.id };
     });
   }
 
