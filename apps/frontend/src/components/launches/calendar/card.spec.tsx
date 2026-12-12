@@ -340,6 +340,52 @@ describe('CalendarItem card layout (C2)', () => {
       fireEvent.click(edit);
       expect(props.editPost).toHaveBeenCalledOnce();
     });
+
+    it('offers a keyboard-operable View Post action that opens the post detail', () => {
+      const openPostDetail = vi.fn();
+      render(<CalendarItem {...baseProps({ openPostDetail })} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      // The menu item is a native button, so Enter and Space activate it.
+      const details = screen.getByRole('menuitem', { name: 'View Post' });
+      expect(details.tagName).toBe('BUTTON');
+      expect((details as HTMLButtonElement).type).toBe('button');
+      // Opening the menu moves keyboard focus straight to the detail action.
+      expect(document.activeElement).toBe(details);
+
+      fireEvent.click(details);
+      expect(openPostDetail).toHaveBeenCalledOnce();
+    });
+
+    it('keeps nested card actions from opening the post detail', async () => {
+      const retryPost = vi.fn().mockResolvedValue(undefined);
+      const openPostDetail = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', retryPost, openPostDetail })}
+          post={basePost({ state: 'ERROR', error: 'Facebook was disconnected' })}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+      await waitFor(() => expect(retryPost).toHaveBeenCalledOnce());
+      expect(openPostDetail).not.toHaveBeenCalled();
+    });
+
+    it('keeps the published-card duplicate action from opening the post detail', () => {
+      const duplicatePost = vi.fn();
+      const openPostDetail = vi.fn();
+      render(
+        <CalendarItem {...baseProps({ duplicatePost, openPostDetail })} />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+
+      expect(duplicatePost).toHaveBeenCalledOnce();
+      expect(openPostDetail).not.toHaveBeenCalled();
+    });
   });
 
   describe('draft post', () => {
