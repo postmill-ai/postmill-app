@@ -31,6 +31,13 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
   validateCredentials?(
     ctx: ProviderRuntimeContext,
   ): Promise<CredentialValidationResult>;
+  /**
+   * Optional lifecycle hook invoked by `ProviderResolutionService.invalidate`
+   * after a provider config/credential change. Modules that cache constructed
+   * clients inside a process-level adapter must drop them here so rotated
+   * credentials are released immediately rather than lingering until eviction.
+   */
+  invalidate?(): void;
   health?: ProviderHealth;
 }
 

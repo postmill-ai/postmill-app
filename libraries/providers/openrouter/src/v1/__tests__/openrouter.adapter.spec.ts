@@ -14,8 +14,9 @@ vi.mock('@langchain/openai', () => ({
   ChatOpenAI: vi.fn(function() { return {}; }),
 }));
 
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { ChatOpenAI } from '@langchain/openai';
-import { OpenRouterAdapter } from '../ai.adapter';
+import { OpenRouterAdapter, openrouterAiModule } from '../ai.adapter';
 
 describe('OpenRouterAdapter', () => {
   let adapter: OpenRouterAdapter;
@@ -108,6 +109,38 @@ describe('OpenRouterAdapter', () => {
         'anthropic/claude-sonnet-4-20250514',
       );
       expect(model).toBeDefined();
+    });
+  });
+
+  describe('provider client cache (KAN-1234)', () => {
+    it('stays bounded across many distinct credential combinations', () => {
+      for (let i = 0; i < 300; i++) {
+        adapter.createLanguageModel({ apiKey: `sk-or-rotated-${i}` }, 'openai/gpt-4o');
+      }
+      expect((adapter as any)._providerCache.size).toBeLessThanOrEqual(256);
+    });
+
+    it('drops cached clients on invalidate so a rotated key is not retained', () => {
+      adapter.createLanguageModel({ apiKey: 'sk-or-old' }, 'openai/gpt-4o');
+      expect((adapter as any)._providerCache.size).toBe(1);
+
+      adapter.invalidate();
+      expect((adapter as any)._providerCache.size).toBe(0);
+
+      adapter.createLanguageModel({ apiKey: 'sk-or-old' }, 'openai/gpt-4o');
+      expect(createOpenRouter).toHaveBeenCalledTimes(2);
+    });
+
+    it('exposes the cache release through the provider module lifecycle hook', () => {
+      const moduleAdapter = openrouterAiModule.create({
+        fetch: vi.fn(),
+      } as any) as any;
+      moduleAdapter.createLanguageModel({ apiKey: 'sk-or-old' }, 'openai/gpt-4o');
+      expect(moduleAdapter._providerCache.size).toBe(1);
+
+      openrouterAiModule.invalidate?.();
+
+      expect(moduleAdapter._providerCache.size).toBe(0);
     });
   });
 

@@ -297,6 +297,11 @@ export class ProviderResolutionService {
       if (orgSegment && !key.includes(orgSegment)) continue;
       this._capabilityCache.delete(key);
     }
+    // Dropping the cached capability is not enough when the module returns a
+    // process-level singleton adapter with its own credential-keyed client
+    // cache (e.g. OpenRouter). Let the module release those clients so a rotated
+    // key is not retained after the config change (KAN-1234).
+    this._releaseProviderClients(domain, providerId);
   }
 
   /** Invalidate every cached capability for an org (e.g. on org-wide changes). */
@@ -305,6 +310,34 @@ export class ProviderResolutionService {
     for (const key of this._capabilityCache.keys()) {
       if (key.includes(orgSegment)) {
         this._capabilityCache.delete(key);
+      }
+    }
+    this._releaseProviderClients();
+  }
+
+  /**
+   * Invoke each registered module's optional `invalidate` hook, scoped to one
+   * provider when given. A failing hook must never break the config write that
+   * triggered it, so failures are logged and swallowed.
+   */
+  private _releaseProviderClients(
+    domain?: ProviderDomain,
+    providerId?: string,
+  ): void {
+    for (const manifest of this._kernel.listManifests(domain)) {
+      if (providerId !== undefined && manifest.providerId !== providerId) {
+        continue;
+      }
+      try {
+        this._kernel
+          .get(manifest.domain, manifest.providerId, manifest.version)
+          ?.invalidate?.();
+      } catch (err) {
+        this._logger.warn(
+          `Provider cache invalidation failed for ${manifest.domain}/${manifest.providerId}@${manifest.version}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
   }

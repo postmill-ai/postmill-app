@@ -54,9 +54,16 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
   metadata?: ProviderMetadata;             // kernel/src/domains/metadata.ts
   create(ctx: ProviderRuntimeContext): Capability;
   validateCredentials?(ctx: ProviderRuntimeContext): Promise<CredentialValidationResult>;
+  invalidate?(): void;  // drop process-level client caches on credential/config change
   health?: ProviderHealth;
 }
 ```
+
+- `invalidate()` is called by `ProviderResolutionService.invalidate` / `invalidateOrg`. Modules whose
+  `create()` returns a process-level singleton adapter with a credential-keyed client cache (e.g.
+  OpenRouter) must clear it here; `createOpenAI`-style clients should use the kernel's bounded
+  `BoundedProviderCache` and forward its `clear()` from this hook. Do not retain rotated credentials
+  past the config write that replaced them.
 
 - `ProviderRuntimeContext` = `{ credentials, encryption, fetch, logger, telemetry, orgId?, extras? }`.
   `create()` must be pure — no network at construction (conformance-tested).
