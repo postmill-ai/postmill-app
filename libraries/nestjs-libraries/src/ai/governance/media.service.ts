@@ -1111,18 +1111,27 @@ export class AiMediaService {
     );
 
     if (params.orgId) {
-      await this._aiSettings.createMediaJob({
-        organizationId: params.orgId,
-        userId: params.userId,
-        provider: params.provider,
-        operation: params.operation,
-        status: params.status ?? 'done',
-        artifactUrl: params.artifactUrl || undefined,
-        provenance,
-        costUsd,
-        creditType: OPERATION_CREDIT_TYPE[params.operation],
-        error: params.error,
-      });
+      // The provider has already produced (and been charged for) this result. A
+      // history-row write failure must not escape to the caller's fallback catch:
+      // that would discard the result, submit a second provider, and charge again.
+      try {
+        await this._aiSettings.createMediaJob({
+          organizationId: params.orgId,
+          userId: params.userId,
+          provider: params.provider,
+          operation: params.operation,
+          status: params.status ?? 'done',
+          artifactUrl: params.artifactUrl || undefined,
+          provenance,
+          costUsd,
+          creditType: OPERATION_CREDIT_TYPE[params.operation],
+          error: params.error,
+        });
+      } catch (err) {
+        this._logger.warn(
+          `Media job history write failed (non-fatal) provider=${params.provider} operation=${params.operation}: ${(err as Error).message}`,
+        );
+      }
     }
 
     return { artifactUrl: params.artifactUrl, provenance, costUsd };
