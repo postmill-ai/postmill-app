@@ -176,20 +176,61 @@ function classifyLiveEntry(entry: LiveModelEntry, providerCapabilities: AiCapabi
 }
 
 /**
+ * Provenance of a model list returned by an adapter's `listModels`:
+ * - `live` — the provider's own catalog was fetched successfully.
+ * - `fallback` — the live fetch failed (or returned nothing) and this is the
+ *   adapter's static catalog. Treat it as partial: it proves nothing about
+ *   which ids the provider currently serves.
+ */
+export type ModelListSource = 'live' | 'fallback';
+
+const MODEL_LIST_SOURCE = Symbol.for('postmill.ai.model-list-source');
+
+/**
+ * Tag an array returned by `listModels` with its provenance. Non-enumerable so
+ * it survives `toEqual`/`JSON.stringify` unchanged and is invisible to callers
+ * that only consume the array; serialization must be explicit (see
+ * `defaults-cache.ts`). Use a registered symbol so multiple copies of the
+ * kernel package still agree on the key.
+ */
+export function markModelListSource<T>(models: T[], source: ModelListSource): T[] {
+  Object.defineProperty(models, MODEL_LIST_SOURCE, {
+    value: source,
+    enumerable: false,
+    configurable: true,
+  });
+  return models;
+}
+
+/** Read the provenance marker set by `mergeLiveModels`/`markModelListSource`. */
+export function getModelListSource(
+  models: readonly unknown[] | null | undefined,
+): ModelListSource | undefined {
+  if (!Array.isArray(models)) return undefined;
+  return (models as unknown as Record<symbol, ModelListSource | undefined>)[
+    MODEL_LIST_SOURCE
+  ];
+}
+
+/**
  * Merge a live model list with the adapter's static catalog. Live is the source
  * of truth for WHICH models exist (static entries absent upstream are dropped —
  * they were retired); static is the source of truth for curated metadata (label,
  * vision/reasoning flags) on ids it knows. Live-only ids get heuristic caps.
  * Ordering: curated entries first (in the live listing's order), then
  * live-only ids alphabetically — keeps huge hub lists (OpenRouter 200+) usable.
- * A null/empty live list returns the static catalog unchanged (fallback path).
+ * A null/empty live list returns a tagged copy of the static catalog, so
+ * callers (the defaults cache and stored-default validation) can tell a failed
+ * live fetch from a real catalog.
  */
 export function mergeLiveModels(
   live: LiveModelEntry[] | null | undefined,
   staticModels: AiModelInfo[],
   providerCapabilities: AiCapabilities,
 ): AiModelInfo[] {
-  if (!live || live.length === 0) return staticModels;
+  if (!live || live.length === 0) {
+    return markModelListSource([...staticModels], 'fallback');
+  }
   const staticById = new Map(staticModels.map((m) => [m.id, m]));
   const curated: AiModelInfo[] = [];
   const extra: AiModelInfo[] = [];
@@ -205,7 +246,7 @@ export function mergeLiveModels(
     }
   }
   extra.sort((a, b) => a.id.localeCompare(b.id));
-  return [...curated, ...extra];
+  return markModelListSource([...curated, ...extra], 'live');
 }
 
 /**
