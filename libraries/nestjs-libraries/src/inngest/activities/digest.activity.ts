@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
+import {
+  formatDigestBody,
+  NotificationDigestService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import {
   NotificationPreferenceData,
   NotificationPreferenceService,
@@ -95,9 +98,7 @@ export class DigestActivity {
     let enqueued = false;
 
     if (!alreadyEnqueued && deliverable.length > 0) {
-      const body = deliverable
-        .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
-        .join('');
+      const body = formatDigestBody(deliverable);
       const subject = `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`;
 
       const result = await this._emailService.sendEmailSync(

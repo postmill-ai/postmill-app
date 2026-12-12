@@ -15,6 +15,14 @@ const mockEnsureDefaultsForUsers = vi.fn().mockImplementation((ids: string[]) =>
 );
 const mockGetDigestFrequencies = vi.fn().mockResolvedValue({});
 const mockEnqueueMany = vi.fn().mockResolvedValue(undefined);
+const mockGetOrganizationIdsForUser = vi.fn().mockResolvedValue([]);
+const mockClaimPendingForUser = vi.fn().mockResolvedValue([]);
+const mockMarkDeliveryEnqueued = vi.fn().mockResolvedValue(undefined);
+const mockDeleteByDeliveryId = vi.fn().mockResolvedValue(undefined);
+const mockDeleteForUserAcrossOrganizations = vi.fn().mockResolvedValue(undefined);
+const mockGetUserEmail = vi.fn().mockResolvedValue('a@b.com');
+const mockGetPreferences = vi.fn();
+const mockUpdatePreferences = vi.fn();
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository',
@@ -32,6 +40,7 @@ vi.mock(
 vi.mock('@postmill-ai/nestjs-libraries/services/email.service', () => ({
   EmailService: class {
     sendEmail = vi.fn().mockResolvedValue(undefined);
+    sendEmailSync = vi.fn().mockResolvedValue({ status: 'sent', logId: 'log-1' });
     hasProvider = vi.fn().mockReturnValue(true);
   },
 }));
@@ -51,8 +60,9 @@ vi.mock(
     NotificationPreferenceService: class {
       ensureDefaults = mockEnsureDefaults;
       ensureDefaultsForUsers = mockEnsureDefaultsForUsers;
-      getPreferences = vi.fn();
-      updatePreferences = vi.fn();
+      getPreferences = mockGetPreferences;
+      updatePreferences = mockUpdatePreferences;
+      getUserEmail = mockGetUserEmail;
       getDigestFrequencies = mockGetDigestFrequencies;
     },
   })
@@ -71,8 +81,17 @@ vi.mock(
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service',
   () => ({
+    formatDigestBody: (items: Array<{ title: string; message: string; html?: string | null }>) =>
+      items
+        .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
+        .join(''),
     NotificationDigestService: class {
       enqueueMany = mockEnqueueMany;
+      getOrganizationIdsForUser = mockGetOrganizationIdsForUser;
+      claimPendingForUser = mockClaimPendingForUser;
+      markDeliveryEnqueued = mockMarkDeliveryEnqueued;
+      deleteByDeliveryId = mockDeleteByDeliveryId;
+      deleteForUserAcrossOrganizations = mockDeleteForUserAcrossOrganizations;
     },
   })
 );
@@ -100,6 +119,18 @@ describe('NotificationService', () => {
     mockEnsureDefaultsForUsers.mockImplementation((ids: string[]) =>
       Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
     );
+    mockGetOrganizationIdsForUser.mockResolvedValue([]);
+    mockClaimPendingForUser.mockReset();
+    mockClaimPendingForUser.mockResolvedValue([]);
+    mockGetUserEmail.mockResolvedValue('a@b.com');
+    mockGetPreferences.mockResolvedValue({
+      ...defaultPreferenceData,
+      digestFrequency: 'daily',
+    });
+    mockUpdatePreferences.mockImplementation(async (_userId: string, body: any) => ({
+      ...defaultPreferenceData,
+      digestFrequency: body.digestFrequency ?? 'daily',
+    }));
 
     emailService = new EmailService();
     service = new NotificationService(
@@ -782,6 +813,236 @@ describe('NotificationService', () => {
         expect.anything(),
         true
       );
+    });
+  });
+
+  describe('updatePreferences digest queue reconciliation', () => {
+    const queuedRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'q-1',
+      title: 'T1',
+      message: 'M1',
+      html: null,
+      category: 'comments',
+      createdAt: new Date(),
+      deliveryId: 'd-1',
+      deliveryEnqueuedAt: null,
+      ...overrides,
+    });
+
+    it('flushes pending queued digests when switching daily -> instant', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([]);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockGetUserEmail).toHaveBeenCalledWith('user-1');
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1');
+      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1');
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('flushes weekly queued items with the weekly subject when switching weekly -> instant', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        digestFrequency: 'weekly',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Weekly digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+    });
+
+    it('reuses a batch an in-flight cron delivery claimed, then flushes the rest', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-cron',
+            title: 'T-cron',
+            message: 'M-cron',
+            deliveryId: 'd-cron',
+            deliveryEnqueuedAt: new Date(),
+          }),
+        ])
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-2',
+            title: 'T2',
+            message: 'M2',
+            deliveryId: 'd-2',
+          }),
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T2</strong><br/>M2</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-2'
+      );
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledTimes(1);
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-2');
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-cron'], ['d-2']]);
+    });
+
+    it('keeps the old frequency and the claimed batch when the flush send fails', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValueOnce(
+        new Error('smtp down')
+      );
+
+      await expect(
+        service.updatePreferences('user-1', { digestFrequency: 'instant' })
+      ).rejects.toThrow('smtp down');
+
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).not.toHaveBeenCalled();
+    });
+
+    it('discards pending rows when switching to never', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'never' });
+
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps pending rows when switching daily <-> weekly', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'weekly' });
+
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('drops stale rows when switching from instant to a batched frequency', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        digestFrequency: 'instant',
+      });
+
+      await service.updatePreferences('user-1', { digestFrequency: 'daily' });
+
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('does not touch the queue when the frequency is unchanged', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'daily' });
+
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps the claimed batch and stops when the flush send is skipped', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce(undefined);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockClaimPendingForUser).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('withholds categories whose email toggle is off and deletes them with the batch', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        categories: {
+          ...defaultPreferenceData.categories,
+          comments: { email: false, push: false, inApp: true },
+          analytics: { email: true, push: false, inApp: true },
+        },
+        digestFrequency: 'daily',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+          queuedRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
+        ])
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-comment-2',
+            title: 'Comment 2',
+            message: 'C2',
+            category: 'comments',
+            deliveryId: 'd-2',
+          }),
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>Analytics</strong><br/>A</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-1']]);
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-1'], ['d-2']]);
+    });
+
+    it('discards the queue instead of flushing when the email master is off', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        masters: { email: false, push: true, inApp: true },
+        digestFrequency: 'daily',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
     });
   });
 });

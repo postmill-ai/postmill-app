@@ -88,4 +88,30 @@ describe('NotificationPreferenceService', () => {
       expect(result).toBe(false);
     });
   });
+
+  describe('getUserEmail', () => {
+    it('returns the email from the preference row user relation', async () => {
+      const findUnique = vi.fn().mockResolvedValue({
+        user: { email: 'a@b.com' },
+      });
+      service = new NotificationPreferenceService({
+        model: { notificationPreference: { findUnique } },
+      } as any);
+
+      await expect(service.getUserEmail('user-1')).resolves.toBe('a@b.com');
+      expect(findUnique).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        select: { user: { select: { email: true } } },
+      });
+    });
+
+    it('returns null when the user has no preference row', async () => {
+      const findUnique = vi.fn().mockResolvedValue(null);
+      service = new NotificationPreferenceService({
+        model: { notificationPreference: { findUnique } },
+      } as any);
+
+      await expect(service.getUserEmail('user-1')).resolves.toBeNull();
+    });
+  });
 });
