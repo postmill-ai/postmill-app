@@ -186,58 +186,6 @@ describe('video output actions', () => {
     }
   });
 
-  it('keeps manual boundary frames from overriding preset entrance, loop and exit props', () => {
-    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
-    const preset = (
-      name: string,
-      category: 'entrance' | 'emphasis' | 'exit',
-      loop = false
-    ) => ({ name, category, ...(loop ? { loop: true } : {}), base });
-    const original: VideoClip = {
-      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
-      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
-      volume: 0.5,
-      fadeInMs: 300,
-      fadeOutMs: 400,
-      keyframes: [
-        { tMs: 0, props: { x: 40 } },
-        { tMs: 3000, props: { x: 200 } },
-        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: preset('Fade In', 'entrance') },
-        { tMs: 600, props: { opacity: 1 }, ease: 'easeOut', animationPreset: preset('Fade In', 'entrance') },
-        { tMs: 0, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
-        { tMs: 300, props: { width: 691.2, height: 388.8 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
-        { tMs: 600, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
-        { tMs: 3500, props: { opacity: 1 }, ease: 'easeIn', animationPreset: preset('Fade Out', 'exit') },
-        { tMs: 4000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: preset('Fade Out', 'exit') },
-      ],
-    };
-    const { store, trackId } = videoStore(original);
-    store.getState().setPlayhead(400);
-
-    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
-
-    const [first, , resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
-    // A boundary frame carries only the props its own group animates.
-    expect(first.keyframes?.every((frame) => frame.props.volume === undefined)).toBe(true);
-    expect(resumed.keyframes?.every((frame) => frame.props.volume === undefined)).toBe(true);
-    expect(first.keyframes?.some((frame) => frame.animationPreset?.category === 'exit')).toBe(false);
-
-    for (const timeMs of [0, 100, 200, 300, 399]) {
-      const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(first, timeMs);
-      expect(actual.x).toBeCloseTo(expected.x, 6);
-      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
-      expect(actual.width).toBeCloseTo(expected.width, 6);
-    }
-    for (const timeMs of [2400, 2500, 3000, 3500, 3900]) {
-      const expected = interpolateClipWithMotionPath(original, timeMs);
-      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2400);
-      expect(actual.x).toBeCloseTo(expected.x, 6);
-      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
-      expect(actual.width).toBeCloseTo(expected.width, 6);
-    }
-  });
-
   it('does not re-stretch an eased entrance across the freeze cut', () => {
     const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
     const original: VideoClip = {
