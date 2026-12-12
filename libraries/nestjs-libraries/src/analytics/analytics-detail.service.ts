@@ -286,12 +286,13 @@ export class AnalyticsDetailService {
 
     let topPosts: any[] = [];
     try {
-      // Secondary, best-effort list. Under campaign scope this is keyed by the
-      // campaign's derived channels, so a channel shared across campaigns can
-      // surface a sibling campaign's post here — the primary aggregates above
-      // stay campaign-exact. (Phase-1 approximation; refined in a later phase.)
+      // Secondary, best-effort list. Under campaign scope it is scoped to the
+      // selected campaigns as well as their derived channels — a channel-only
+      // read would leak sibling campaigns that share the channel.
       const topPostsSnapshots =
-        await this.analyticsRepository.getMetricDetailTopPosts(org.id, ids, metric, fromDate, toDate);
+        await this.analyticsRepository.getMetricDetailTopPosts(
+          org.id, ids, metric, fromDate, toDate, scoped ? campaignIds : undefined
+        );
       // Rows are value-desc LEVELS; dedup to one entry per post (its highest
       // row = latest level) so one daily-snapshotted post can't fill the list.
       const seenPosts = new Set<string>();

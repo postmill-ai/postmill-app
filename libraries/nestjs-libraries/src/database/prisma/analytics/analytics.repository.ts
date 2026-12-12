@@ -436,6 +436,7 @@ export class AnalyticsRepository {
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -443,6 +444,12 @@ export class AnalyticsRepository {
         integrationId: { in: integrationIds },
         metric,
         date: { gte: from, lte: to },
+        // Campaign metric drill-downs share channels across campaigns, so a
+        // channel/window/metric read alone leaks sibling-campaign posts. Scope
+        // the rows through Post.campaignId and never surface deleted posts.
+        ...(campaignIds
+          ? { post: { campaignId: { in: campaignIds }, deletedAt: null } }
+          : {}),
       },
       include: {
         post: { select: { content: true, publishDate: true } },
