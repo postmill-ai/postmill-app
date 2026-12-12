@@ -522,7 +522,8 @@ describe('render deadline cancellation', () => {
       width: 540, height: 540, fps: 30, durationMs: 1000, tracks: [],
     };
 
-    await service.encode(out, { fps: 30, format: 'mp4', signal: controller.signal });
+    const result = await service.encode(out, { fps: 30, format: 'mp4', signal: controller.signal });
+    service.cleanup(path.dirname(result.videoPath));
 
     expect(frameCapture.captureFrames).toHaveBeenCalledWith(
       out,
