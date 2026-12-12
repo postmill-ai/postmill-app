@@ -46,6 +46,7 @@ against the production DB at boot, so every schema change must be backward-compa
   3. **Contract**: drop the old column in a **later** migration (separate release).
 - To land a reviewed destructive change, set `ALLOW_DESTRUCTIVE_SCHEMA=true` (CI: repo variable under Settings → Secrets and variables → Actions → Variables; local: env var) to clear the guard. The guard exits 0 with an override notice.
 - Enum values can be **added** (`ALTER TYPE ... ADD VALUE`) but not removed without recreating the type (destructive, manual SQL).
+- **Partial indexes** (e.g. `... WHERE "isActive" = true`) are not representable in the Prisma schema. Add them in the forward migration and document the invariant with a schema comment; `prisma migrate diff` ignores unsupported partial indexes, so the drift gate stays clean. Precedent: `20261212020000_provider_config_single_active` (at most one active provider config per org).
 
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 

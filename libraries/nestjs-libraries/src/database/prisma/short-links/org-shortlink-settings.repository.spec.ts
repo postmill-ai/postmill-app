@@ -32,10 +32,17 @@ function createMockPrismaRepo() {
   };
 }
 
-function createMockTransaction() {
+function createMockTransaction(config: ReturnType<typeof createMockPrismaRepo>, queryRaw: ReturnType<typeof vi.fn>) {
   return {
     model: {
-      $transaction: vi.fn().mockImplementation((ops: any[]) => Promise.resolve(ops)),
+      $transaction: vi.fn().mockImplementation((arg: any) =>
+        typeof arg === 'function'
+          ? arg({
+              orgShortLinkConfig: config.model.orgShortLinkConfig,
+              $queryRaw: queryRaw,
+            })
+          : Promise.resolve(arg),
+      ),
     },
   };
 }
@@ -46,6 +53,7 @@ describe('OrgShortLinkSettingsRepository', () => {
   let link: ReturnType<typeof createMockPrismaRepo>;
   let snapshot: ReturnType<typeof createMockPrismaRepo>;
   let transaction: ReturnType<typeof createMockTransaction>;
+  let queryRaw: ReturnType<typeof vi.fn>;
 
   const orgId = 'org-1';
   const identifier = 'bitly';
@@ -55,7 +63,8 @@ describe('OrgShortLinkSettingsRepository', () => {
     config = createMockPrismaRepo();
     link = createMockPrismaRepo();
     snapshot = createMockPrismaRepo();
-    transaction = createMockTransaction();
+    queryRaw = vi.fn().mockResolvedValue([]);
+    transaction = createMockTransaction(config, queryRaw);
     repo = new OrgShortLinkSettingsRepository(
       config as any,
       link as any,
@@ -182,7 +191,7 @@ describe('OrgShortLinkSettingsRepository', () => {
   });
 
   describe('setActive', () => {
-    it('deactivates all active configs then activates the target', async () => {
+    it('locks the org, deactivates all active configs, then activates the target', async () => {
       const mockConfig = { id: 'c1', organizationId: orgId, identifier };
       config.model.orgShortLinkConfig.findFirst.mockResolvedValue(mockConfig);
       config.model.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 1 });
@@ -190,6 +199,7 @@ describe('OrgShortLinkSettingsRepository', () => {
 
       await repo.setActive(orgId, identifier);
 
+      expect(queryRaw).toHaveBeenCalledTimes(1);
       expect(config.model.orgShortLinkConfig.findFirst).toHaveBeenCalledWith({
         where: { organizationId: orgId, identifier },
         orderBy: { createdAt: 'desc' },
