@@ -25,9 +25,13 @@ function makeModel() {
 }
 
 function makeRepo(model = makeModel()) {
+  const tx = { ...model, $queryRaw: vi.fn() };
+  const transaction = { model: { $transaction: vi.fn((fn: any) => fn(tx)) } };
   return {
-    repo: new BrandsRepository({ model } as any, { model } as any),
+    repo: new BrandsRepository({ model } as any, { model } as any, transaction as any),
     model,
+    tx,
+    transaction,
   };
 }
 
@@ -237,7 +241,7 @@ describe('BrandsRepository — tenant isolation', () => {
     };
 
     it('appends the font to the org default brand profile', async () => {
-      const { repo, model } = makeRepo();
+      const { repo, model, tx, transaction } = makeRepo();
       model.aIBrandProfile.findFirst.mockResolvedValue({
         id: 'brand-1',
         organizationId: 'org-1',
@@ -248,6 +252,8 @@ describe('BrandsRepository — tenant isolation', () => {
 
       const result = await repo.addCustomFont('org-1', font);
 
+      expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       expect(model.aIBrandProfile.create).not.toHaveBeenCalled();
       expect(model.aIBrandProfile.update).toHaveBeenCalledWith({
         where: { id: 'brand-1', organizationId: 'org-1' },

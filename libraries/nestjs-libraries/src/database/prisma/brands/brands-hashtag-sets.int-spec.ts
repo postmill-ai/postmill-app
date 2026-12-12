@@ -3,6 +3,7 @@ import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
   PrismaService,
+  PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { BrandsRepository } from './brands.repository';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
@@ -13,7 +14,8 @@ describe('BrandsRepository hashtag sets (integration)', () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new BrandsRepository(
       new PrismaRepository<'aIBrandProfile'>(prisma as unknown as PrismaService),
-      new PrismaRepository<'brandHashtagSet'>(prisma as unknown as PrismaService)
+      new PrismaRepository<'brandHashtagSet'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService)
     );
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const organizationId = `hashtag-org-${suffix}`;
