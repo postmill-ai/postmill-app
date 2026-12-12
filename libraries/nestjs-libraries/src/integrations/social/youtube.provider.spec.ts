@@ -25,6 +25,7 @@ vi.mock('axios', () => ({ default: vi.fn() }));
 
 const mockCommentThreadsList = vi.hoisted(() => vi.fn());
 const mockCommentsInsert = vi.hoisted(() => vi.fn());
+const mockCommentsList = vi.hoisted(() => vi.fn());
 
 vi.mock('googleapis', () => ({
   google: {
@@ -35,7 +36,7 @@ vi.mock('googleapis', () => ({
     },
     youtube: vi.fn(() => ({
       commentThreads: { list: mockCommentThreadsList },
-      comments: { insert: mockCommentsInsert },
+      comments: { insert: mockCommentsInsert, list: mockCommentsList },
       channels: { list: vi.fn() },
       videos: { list: vi.fn() },
       thumbnails: { set: vi.fn() },
@@ -80,6 +81,7 @@ describe('YouTube - comment capabilities', () => {
               id: 'comment-1',
               snippet: {
                 topLevelComment: {
+                  id: 'comment-1',
                   snippet: {
                     authorChannelId: { value: 'channel-1' },
                     authorDisplayName: 'John',
@@ -92,18 +94,200 @@ describe('YouTube - comment capabilities', () => {
                 },
                 totalReplyCount: 2,
               },
+              replies: {
+                comments: [
+                  {
+                    id: 'reply-1',
+                    snippet: {
+                      authorDisplayName: 'Jane',
+                      textOriginal: 'First reply',
+                      publishedAt: '2024-01-01T01:00:00.000Z',
+                    },
+                  },
+                  {
+                    id: 'reply-2',
+                    snippet: {
+                      authorDisplayName: 'Jack',
+                      textOriginal: 'Second reply',
+                      publishedAt: '2024-01-01T02:00:00.000Z',
+                    },
+                  },
+                ],
+              },
             },
           ],
           nextPageToken: 'next-token',
         },
       });
       const result = await provider.fetchComments('channel-1', 'tok', 'video-1', undefined, mockIntegration);
-      expect(result.comments).toHaveLength(1);
+      // The top-level comment plus its embedded replies; replies are part of the
+      // authoritative thread and must be retained.
+      expect(result.comments).toHaveLength(3);
       expect(result.comments[0].platformCommentId).toBe('comment-1');
       expect(result.comments[0].author.name).toBe('John');
       expect(result.comments[0].content).toBe('Great video!');
       expect(result.comments[0].likeCount).toBe(10);
+      expect(result.comments[0].replyCount).toBe(2);
+      expect(result.comments[1]).toMatchObject({
+        platformCommentId: 'reply-1',
+        parentPlatformCommentId: 'comment-1',
+        content: 'First reply',
+      });
+      expect(result.complete).toBe(true);
       expect(result.nextCursor).toBe('next-token');
+    });
+
+    it('pages through replies beyond the five embedded by commentThreads', async () => {
+      mockCommentThreadsList.mockResolvedValueOnce({
+        data: {
+          items: [
+            {
+              id: 'comment-1',
+              snippet: {
+                topLevelComment: {
+                  id: 'comment-1',
+                  snippet: { textOriginal: 'Parent', publishedAt: '2024-01-01T00:00:00.000Z' },
+                },
+                totalReplyCount: 7,
+              },
+              replies: {
+                comments: [
+                  { id: 'reply-1', snippet: { textOriginal: 'Embedded 1' } },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      mockCommentsList.mockResolvedValueOnce({
+        data: {
+          items: Array.from({ length: 6 }, (_, i) => ({
+            id: `reply-${i + 2}`,
+            snippet: { textOriginal: `Paged ${i + 2}` },
+          })),
+        },
+      });
+
+      const result = await provider.fetchComments('channel-1', 'tok', 'video-1', undefined, mockIntegration);
+
+      expect(mockCommentsList).toHaveBeenCalledWith(
+        expect.objectContaining({ parentId: 'comment-1', maxResults: 100 })
+      );
+      expect(result.comments).toHaveLength(8);
+      expect(result.comments.map((c) => c.platformCommentId)).toContain('reply-7');
+      expect(result.complete).toBe(true);
+    });
+
+    it('marks the result incomplete when reply pagination hits the safety cap', async () => {
+      mockCommentThreadsList.mockResolvedValueOnce({
+        data: {
+          items: [
+            {
+              id: 'comment-1',
+              snippet: {
+                topLevelComment: {
+                  id: 'comment-1',
+                  snippet: { textOriginal: 'Parent', publishedAt: '2024-01-01T00:00:00.000Z' },
+                },
+                totalReplyCount: 5000,
+              },
+            },
+          ],
+        },
+      });
+      mockCommentsList.mockResolvedValue({
+        data: {
+          items: Array.from({ length: 100 }, (_, i) => ({
+            id: `reply-${i}`,
+            snippet: { textOriginal: 'reply' },
+          })),
+          nextPageToken: 'more',
+        },
+      });
+
+      const result = await provider.fetchComments('channel-1', 'tok', 'video-1', undefined, mockIntegration);
+
+      expect(result.complete).toBe(false);
+    });
+
+    it('pages every reply past the embedded five without dropping the tail', async () => {
+      mockCommentThreadsList.mockResolvedValueOnce({
+        data: {
+          items: [
+            {
+              id: 'comment-1',
+              snippet: {
+                topLevelComment: {
+                  id: 'comment-1',
+                  snippet: { textOriginal: 'Parent', publishedAt: '2024-01-01T00:00:00.000Z' },
+                },
+                totalReplyCount: 103,
+              },
+              replies: {
+                comments: Array.from({ length: 5 }, (_, i) => ({
+                  id: `reply-${i + 1}`,
+                  snippet: { textOriginal: `Embedded ${i + 1}` },
+                })),
+              },
+            },
+          ],
+        },
+      });
+      mockCommentsList
+        .mockResolvedValueOnce({
+          data: {
+            items: Array.from({ length: 100 }, (_, i) => ({
+              id: `reply-${i + 1}`,
+              snippet: { textOriginal: `Paged ${i + 1}` },
+            })),
+            nextPageToken: 'p2',
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            items: Array.from({ length: 3 }, (_, i) => ({
+              id: `reply-${i + 101}`,
+              snippet: { textOriginal: `Paged ${i + 101}` },
+            })),
+          },
+        });
+
+      const result = await provider.fetchComments('channel-1', 'tok', 'video-1', undefined, mockIntegration);
+
+      expect(mockCommentsList).toHaveBeenCalledTimes(2);
+      expect(result.comments).toHaveLength(104);
+      expect(result.comments.map((c) => c.platformCommentId)).toContain('reply-103');
+      expect(result.complete).toBe(true);
+    });
+
+    it('budgets reply requests per sync and marks the page incomplete when exhausted', async () => {
+      mockCommentThreadsList.mockResolvedValueOnce({
+        data: {
+          items: Array.from({ length: 30 }, (_, i) => ({
+            id: `comment-${i + 1}`,
+            snippet: {
+              topLevelComment: {
+                id: `comment-${i + 1}`,
+                snippet: { textOriginal: 'Parent' },
+              },
+              totalReplyCount: 6,
+            },
+          })),
+        },
+      });
+      mockCommentsList.mockResolvedValue({
+        data: {
+          items: Array.from({ length: 6 }, (_, i) => ({
+            id: `reply-${i + 1}`,
+            snippet: { textOriginal: 'reply' },
+          })),
+        },
+      });
+
+      const result = await provider.fetchComments('channel-1', 'tok', 'video-1', undefined, mockIntegration);
+
+      expect(mockCommentsList).toHaveBeenCalledTimes(20);
+      expect(result.complete).toBe(false);
     });
 
     it('returns empty comments when API returns no items', async () => {

@@ -343,7 +343,7 @@ async fetchComments(
   cursor: string | undefined,
   integration: Integration,
   clientInformation?: ClientInformation
-): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
   return { comments: [], nextCursor: undefined };
 }
 
@@ -353,6 +353,8 @@ async likeComment(/* ... */): Promise<{ liked: boolean; likeCount?: number }> { 
 ```
 
 Return an empty `comments` list only after a successful provider response. Fetch, authentication, parsing and malformed-response failures must **throw**: the comment sync reconciles stored `SocialComment` rows against the returned list, so returning `[]` on failure would be treated as "the platform has no comments" (contract comment on `ISocialMediaComments.fetchComments` in `libraries/providers/kernel/src/domains/social-provider.ts`).
+
+If the platform's response is not a complete view of the thread — for example it embeds only the first few replies, caps traversal depth, leaves "more" placeholders, or pages each parent — expand it, or set `complete: false`. The sync service only soft-deletes stored comments that are absent from an authoritative run; `complete: false` skips that reconciliation so an omitted reply is not mistaken for a platform deletion.
 
 ## Step 8: Frontend composer component
 

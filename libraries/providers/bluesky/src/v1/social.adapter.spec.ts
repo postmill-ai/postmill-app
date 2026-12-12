@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   getJobStatusMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
   postArgs: [] as any[],
   loginArgs: [] as any[],
   agentOpts: [] as any[],
@@ -62,8 +63,12 @@ vi.mock('@atproto/api', () => ({
         data: { displayName: 'User', handle: 'me.bsky.social', avatar: '' },
       };
     }
-    async getPostThread() {
-      return { data: { thread: { post: { likeCount: 0 } } } };
+    async getPostThread(args: any) {
+      return (
+        (await h.getPostThreadMock(args)) ?? {
+          data: { thread: { post: { likeCount: 0 } } },
+        }
+      );
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -144,6 +149,7 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
+  h.getPostThreadMock.mockReset();
 
   installPorts();
 });
@@ -612,7 +618,6 @@ describe('BlueskyProvider remediation', () => {
   });
 });
 
-
 describe('BlueskyProvider.deletePost', () => {
   it('deletes the stored AT URI through the authenticated agent', async () => {
     const deletePost = vi.fn().mockResolvedValue(undefined);
@@ -733,5 +738,58 @@ describe('BlueskyProvider plug metadata', () => {
     expect(
       plug.fields.find((field: any) => field.name === 'likesAmount').description
     ).toBe('The amount of likes to trigger the plug');
+  });
+});
+
+describe('BlueskyProvider.fetchComments', () => {
+  it('requests the maximum thread depth and keeps replies deeper than six levels', async () => {
+    const node = (level: number): any => ({
+      post: {
+        uri: `at://did:plc:abc/app.bsky.feed.post/reply-${level}`,
+        cid: `cid-${level}`,
+        author: { did: 'did:plc:abc', handle: 'me.bsky.social', displayName: 'User' },
+        record: {
+          text: `reply ${level}`,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          ...(level > 1
+            ? {
+                reply: {
+                  parent: {
+                    uri: `at://did:plc:abc/app.bsky.feed.post/reply-${level - 1}`,
+                  },
+                },
+              }
+            : {}),
+        },
+        likeCount: 0,
+        replyCount: 0,
+      },
+      replies: level < 8 ? [node(level + 1)] : [],
+    });
+
+    h.getPostThreadMock.mockResolvedValue({
+      data: { thread: { replies: [node(1)] } },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'at://did:plc:abc/app.bsky.feed.post/root',
+      undefined,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getPostThreadMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        uri: 'at://did:plc:abc/app.bsky.feed.post/root',
+        depth: 1000,
+      })
+    );
+    expect(result.comments).toHaveLength(8);
+    expect(result.comments.map((c) => c.platformCommentId)).toContain(
+      'at://did:plc:abc/app.bsky.feed.post/reply-8'
+    );
+    expect(result.complete).toBe(true);
   });
 });

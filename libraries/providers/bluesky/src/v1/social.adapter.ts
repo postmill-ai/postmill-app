@@ -651,16 +651,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   }
 
   // Bluesky returns the thread as a tree (each reply may carry its own
-  // `replies`). Flatten it so nested replies aren't dropped.
-  private flattenBlueskyReplies(
-    replies: any[],
-    out: SocialCommentDTO[] = [],
-    depth = 0,
-    maxDepth = 6
-  ): SocialCommentDTO[] {
-    if (depth >= maxDepth) return out;
+  // `replies`). Flatten it so nested replies aren't dropped. `getPostThread`
+  // depth is the only truncation mechanism, so callers request the API maximum
+  // and we walk every level the response contains.
+  private flattenBlueskyReplies(replies: any[]): SocialCommentDTO[] {
+    const out: SocialCommentDTO[] = [];
+    const stack: any[] = [...(replies || [])];
 
-    for (const r of replies || []) {
+    while (stack.length) {
+      const r = stack.pop();
       const post = r?.post;
       if (!post) continue;
 
@@ -683,7 +682,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth);
+        stack.push(...r.replies);
       }
     }
 
@@ -700,9 +699,12 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     try {
       const agent = await this.getAgent(integration);
 
+      // app.bsky.feed.getPostThread accepts depth up to 1000. Requesting the
+      // maximum (instead of the old hard-coded 6) keeps every supported reply
+      // level in the authoritative set so reconciliation cannot delete it.
       const thread = await agent.getPostThread({
         uri: postId,
-        depth: 6,
+        depth: 1000,
       });
 
       // @ts-ignore
@@ -710,7 +712,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
 
       const comments = this.flattenBlueskyReplies(replies);
 
-      return { comments };
+      return { comments, complete: true };
     } catch (err) {
       throw err;
     }
