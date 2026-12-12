@@ -225,6 +225,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const allContent = chunks.join('\n---CHUNK---\n');
     const contentHash = this._simpleHash(allContent);
 
+    // Capture a submission-ordered version before reading the stored hash and
+    // before queueing. Workers may finish out of order, so the repository uses
+    // this to discard stale replacements. Allocating first also invalidates any
+    // older queued job when the user re-submits the currently stored content:
+    // the job queued with that older content must not apply just because this
+    // submission happened to match what was already committed.
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      params.organizationId,
+      params.sourceType,
+      sourceId,
+    );
+
     const existing = await this._aiRagRepository.findContentHash(
       params.organizationId,
       params.sourceType,
@@ -235,14 +247,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
       return;
     }
-
-    // Capture a submission-ordered version before queueing. Workers may finish
-    // out of order, so the repository uses this to discard stale replacements.
-    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
-      params.organizationId,
-      params.sourceType,
-      sourceId,
-    );
 
     try {
       const queueItem = JSON.stringify({
@@ -852,16 +856,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       const job = JSON.parse(item);
       try {
-        // Jobs queued before this fix have no captured version; assign one now
-        // so they still run. New jobs always carry their submitted-at version.
+        // Jobs queued before this fix have no captured version. Treat them as
+        // the oldest possible submission (version 0) instead of allocating a
+        // fresh version while processing: a pre-deploy job must never outrank a
+        // submission made after the upgrade. With no version row it still
+        // applies (as it did before this fix); once any version row exists, it
+        // came from a post-upgrade submission and wins.
         const indexVersion =
           job.indexVersion !== undefined && job.indexVersion !== null
             ? BigInt(job.indexVersion)
-            : await this._aiRagRepository.allocateSourceVersion(
-                job.organizationId,
-                job.sourceType,
-                job.sourceId,
-              );
+            : BigInt(0);
         await this._doIndex(
           job.organizationId,
           job.sourceType,

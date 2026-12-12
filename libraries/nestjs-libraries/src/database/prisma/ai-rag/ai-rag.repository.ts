@@ -157,6 +157,26 @@ export class AiRagRepository {
     }
 
     return this._raw.$transaction(async (tx: any) => {
+      // Materialize the version row before taking the lock. A job queued before
+      // version capture existed has no row yet; without this insert the SELECT
+      // below would find nothing to lock, and a submission made after the
+      // upgrade could commit while the legacy replacement is still in flight.
+      // The baseline row uses version 0, so a legacy job still applies when it
+      // is the only work, while any post-upgrade allocation waits on (or wins
+      // against) the same row.
+      await tx.aIRagSourceVersion.createMany({
+        data: [
+          {
+            organizationId,
+            sourceType,
+            sourceId,
+            version: BigInt(0),
+            updatedAt: new Date(),
+          },
+        ],
+        skipDuplicates: true,
+      });
+
       // Serializes with allocateSourceVersion (an UPDATE of this same row) and
       // with any other replacement for this source. The lock is held through the
       // delete/insert, so no newer version can be allocated mid-replacement.

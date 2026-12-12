@@ -35,6 +35,7 @@ describe('AiRagRepository', () => {
       },
       aIRagSourceVersion: {
         upsert: vi.fn(),
+        createMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       post: {
         findMany: vi.fn().mockResolvedValue([]),
@@ -165,6 +166,39 @@ describe('AiRagRepository', () => {
       });
       // No embedding writes when pgvector is unavailable.
       expect(model.$executeRawUnsafe).not.toHaveBeenCalled();
+    });
+
+    it('materializes a version-0 row before locking so a legacy job cannot race a new submission', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ version: 1n }]);
+
+      const result = await repository.replaceSourceChunks({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        contentHash: 'legacy-hash',
+        indexVersion: 0n,
+        chunks: ['legacy.'],
+        embeddings: [],
+        pgvectorAvailable: false,
+        formatVector: (arr) => '[' + arr.join(',') + ']',
+      });
+
+      expect(model.aIRagSourceVersion.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            organizationId: 'org-1',
+            sourceType: 'post',
+            sourceId: 'p1',
+            version: 0n,
+            updatedAt: expect.any(Date),
+          },
+        ],
+        skipDuplicates: true,
+      });
+      expect(model.aIRagSourceVersion.createMany.mock.invocationCallOrder[0]).toBeLessThan(
+        model.$queryRawUnsafe.mock.invocationCallOrder[0],
+      );
+      expect(result).toEqual({ applied: false, rows: [] });
     });
 
     it('no-ops an older job version without touching the committed rows', async () => {

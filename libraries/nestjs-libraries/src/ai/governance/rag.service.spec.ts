@@ -276,9 +276,10 @@ describe('RagService', () => {
       expect(JSON.parse(redisList[0]).indexVersion).toBe('42');
     });
 
-    it('does not allocate a version when the content is unchanged', async () => {
+    it('allocates a version before reading the stored hash, even when the content is unchanged', async () => {
       enableRag();
       const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
       await service.indexContent({
         organizationId: 'org-1',
         sourceType: 'post',
@@ -296,7 +297,13 @@ describe('RagService', () => {
         content: 'Stable content here.',
       });
 
-      expect(mockRepo.allocateSourceVersion).not.toHaveBeenCalled();
+      expect(mockRepo.allocateSourceVersion).toHaveBeenCalledWith('org-1', 'post', 'post-1');
+      // The allocation must happen before the hash read: an unchanged
+      // re-submission still has to invalidate an older queued job.
+      expect(mockRepo.allocateSourceVersion.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        mockRepo.findContentHash.mock.invocationCallOrder.at(-1)!,
+      );
+      expect(ioRedis.lpush).not.toHaveBeenCalled();
     });
 
     it('skips re-index when content hash is unchanged', async () => {
@@ -817,6 +824,31 @@ describe('RagService', () => {
 
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalled();
       expect(ioRedis.lrem).toHaveBeenCalled();
+    });
+
+    it('runs a pre-deploy job without indexVersion as version 0 and allocates nothing', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          organizationId: 'org-1',
+          sourceType: 'post',
+          sourceId: 'p1',
+          chunks: ['legacy chunk.'],
+          contentHash: 'legacy-hash',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(mockRepo.allocateSourceVersion).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ indexVersion: BigInt(0) }),
+      );
     });
 
     it('requeues a job when processing throws', async () => {
