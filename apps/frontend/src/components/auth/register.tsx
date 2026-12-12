@@ -56,7 +56,7 @@ type Inputs = {
   providerToken: string;
   provider: string;
 };
-export function Register() {
+export function Register({ initialError }: { initialError?: string } = {}) {
   const getQuery = useSearchParams();
   const fetch = useFetch();
   const t = useT();
@@ -125,7 +125,7 @@ export function Register() {
     }
   }, [provider, code, load]);
   if (!code && !provider) {
-    return <RegisterAfter token="" provider="LOCAL" />;
+    return <RegisterAfter token="" provider="LOCAL" initialError={initialError} />;
   }
   if (error) {
     return (
@@ -155,6 +155,7 @@ export function Register() {
       token={code}
       provider={provider?.toUpperCase() || 'LOCAL'}
       emailRequired={emailRequired}
+      initialError={initialError}
     />
   );
 }
@@ -162,12 +163,14 @@ export function RegisterAfter({
   token,
   provider,
   emailRequired = false,
+  initialError,
 }: {
   token: string;
   provider: string;
   // True when the OAuth provider returned no email (see AuthService.checkExists)
   // — the email input then stays visible in the provider registration form.
   emailRequired?: boolean;
+  initialError?: string;
 }) {
   const t = useT();
   const { data: providersData, error: providersError } = useAuthProviders();
@@ -265,6 +268,7 @@ export function RegisterAfter({
       <form
         className="flex-1 flex"
         method="post"
+        action="/auth/native/register"
         onSubmit={form.handleSubmit(onSubmit)}
       >
         <div className="flex flex-col flex-1">
@@ -273,6 +277,14 @@ export function RegisterAfter({
               {t('sign_up', 'Sign Up')}
             </h1>
           </div>
+          {initialError && (
+            <div
+              role="alert"
+              className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
+            >
+              {initialError}
+            </div>
+          )}
           {!isAfterProvider && visibleProviders.length > 0 && (
             <div className="text-[14px] mt-[32px] mb-[12px]">
               {t('continue_with', 'Continue With')}

@@ -59,6 +59,17 @@ describe('RegisterAfter', () => {
     const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
+    expect(form?.getAttribute('action')).toBe('/auth/native/register');
+  });
+
+  it('renders the error relayed by the native form fallback', () => {
+    const html = renderToString(
+      <RegisterAfter token="" provider="LOCAL" initialError="Email already exists" />
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const alert = document.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain('Email already exists');
   });
 
   it('uses a safe native POST fallback and submits registration through the API', async () => {

@@ -65,10 +65,12 @@ type Inputs = {
   providerToken: '';
   provider: 'LOCAL';
 };
-export function Login() {
+export function Login({ initialError }: { initialError?: string } = {}) {
   const t = useT();
   const [loading, setLoading] = useState(false);
-  const [notActivated, setNotActivated] = useState(false);
+  const [notActivated, setNotActivated] = useState(
+    initialError === 'User is not activated'
+  );
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -145,6 +147,7 @@ export function Login() {
       <form
         className="flex-1 flex"
         method="post"
+        action="/auth/native/login"
         onSubmit={form.handleSubmit(onSubmit)}
       >
         <div className="flex flex-col flex-1">
@@ -153,6 +156,14 @@ export function Login() {
               {t('sign_in', 'Sign In')}
             </h1>
           </div>
+          {initialError && initialError !== 'User is not activated' && (
+            <div
+              role="alert"
+              className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
+            >
+              {initialError}
+            </div>
+          )}
           {visibleProviders.length > 0 && (
             <div className="text-[14px] mt-[32px] mb-[12px]">
               {t('continue_with', 'Continue With')}

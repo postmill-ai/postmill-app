@@ -23,5 +23,14 @@ describe('Login', () => {
     const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
+    expect(form?.getAttribute('action')).toBe('/auth/native/login');
+  });
+
+  it('renders the error relayed by the native form fallback', () => {
+    const html = renderToString(<Login initialError="Invalid credentials" />);
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const alert = document.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain('Invalid credentials');
   });
 });
