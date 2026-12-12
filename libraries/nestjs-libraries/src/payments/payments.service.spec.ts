@@ -39,6 +39,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     setCancelAtPeriodEnd: vi.fn(),
     cancelNow: vi.fn().mockResolvedValue(undefined),
     cancelAddons: vi.fn().mockResolvedValue(undefined),
+    finishTrial: vi.fn().mockResolvedValue(undefined),
     manageUrl: vi.fn().mockResolvedValue('https://portal'),
     listAddonQuantities: vi.fn().mockResolvedValue({}),
     upsertAddon: vi.fn().mockResolvedValue(undefined),
@@ -1100,6 +1101,21 @@ describe('web checkout + plan changes', () => {
     const { service } = build(fakeCapability({ name: 'paypal', manageUrl: undefined, previewProration: undefined }), { paymentProvider: 'paypal', paymentId: 'I-1' });
     await expect(service.portalUrl('org-1')).rejects.toBeInstanceOf(PaymentsUnsupportedOperationError);
     expect(await service.prorate('org-1', { billing: 'PRO', period: 'MONTHLY' } as any)).toEqual({ price: 0 });
+  });
+
+  it('finishTrial drives the provider and lets a provider failure escape', async () => {
+    const { service, capability, org } = build();
+    await service.finishTrial(org as any);
+    expect(capability.finishTrial).toHaveBeenCalledWith('cus_1');
+
+    capability.finishTrial.mockRejectedValueOnce(new Error('stripe unavailable'));
+    await expect(service.finishTrial(org as any)).rejects.toThrow('stripe unavailable');
+  });
+
+  it('finishTrial refuses without a bound customer', async () => {
+    const { service, capability, org } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    await expect(service.finishTrial(org as any)).rejects.toThrow('No payment customer found');
+    expect(capability.finishTrial).not.toHaveBeenCalled();
   });
 
   it('refuses when no provider is configured', async () => {
