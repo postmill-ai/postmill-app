@@ -190,6 +190,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
+  Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 

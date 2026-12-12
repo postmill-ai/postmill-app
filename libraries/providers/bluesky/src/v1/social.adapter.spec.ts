@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
+  deleteLikeMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -62,8 +64,8 @@ vi.mock('@atproto/api', () => ({
         data: { displayName: 'User', handle: 'me.bsky.social', avatar: '' },
       };
     }
-    async getPostThread() {
-      return { data: { thread: { post: { likeCount: 0 } } } };
+    async getPostThread(args: any) {
+      return h.getPostThreadMock(args);
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -74,6 +76,9 @@ vi.mock('@atproto/api', () => ({
     }
     async uploadBlob() {
       return { data: { blob: { $link: 'blob-ref' } } };
+    }
+    async deleteLike(uri: string) {
+      return h.deleteLikeMock(uri);
     }
     app = {
       bsky: {
@@ -144,6 +149,11 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
+  h.getPostThreadMock.mockReset();
+  h.getPostThreadMock.mockResolvedValue({
+    data: { thread: { post: { likeCount: 0 } } },
+  });
+  h.deleteLikeMock.mockReset();
 
   installPorts();
 });
@@ -712,6 +722,76 @@ describe('BlueskyProvider.listPublishedPosts', () => {
         thumbnail: 'https://video.example.com/poster.jpg',
       }],
     }]);
+  });
+});
+
+describe('BlueskyProvider.likeComment unlike viewer state (KAN-1226)', () => {
+  const integration = { customInstanceDetails: 'encrypted' } as any;
+
+  it('deletes the account like reported by the authenticated thread view', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: {
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
+    expect(h.getPostThreadMock).toHaveBeenCalledWith({
+      uri: 'at://comment/1',
+      depth: 0,
+      parentHeight: 0,
+    });
+    expect(h.deleteLikeMock).toHaveBeenCalledWith('at://like/mine');
+  });
+
+  it('reports an unlike when Bluesky confirms the account has no like', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: { thread: { post: { viewer: {} } } },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
+    expect(h.deleteLikeMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects when deleteLike fails instead of reporting a successful unlike', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: {
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
+      },
+    });
+    h.deleteLikeMock.mockRejectedValueOnce(new Error('delete failed'));
+
+    const provider = new BlueskyProvider();
+    await expect(
+      provider.likeComment(
+        'me.bsky.social',
+        'tok',
+        'at://post/1',
+        'at://comment/1',
+        false,
+        integration
+      )
+    ).rejects.toThrow('delete failed');
   });
 });
 
