@@ -1010,7 +1010,8 @@ describe('discounts, add-ons, charges', () => {
 
   it('applyDiscount ignores a foreign subscription on a shared customer', async () => {
     process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
-    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
+    mockStripe.charges.list.mockResolvedValue({ data: [stripeCharge({ payment_intent: 'pi_own' })] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         { id: 'sub_foreign', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'other-app' } },
@@ -1128,6 +1129,7 @@ describe('discounts, add-ons, charges', () => {
         },
       ],
     });
+
     expect(await adapter.listCharges('cus_1')).toEqual([
       { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'https://invoice.stripe.com/in_1.pdf' },
     ]);
@@ -1280,6 +1282,17 @@ describe('discounts, add-ons, charges', () => {
       id,
       metadata: { service: id === 'pi_own' ? 'postmill' : 'other-app' },
     }));
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_1',
+          status: 'active',
+          discounts: [],
+          items: { data: [{ price: { recurring: { interval: 'month' } } }] },
+          metadata: { service: 'postmill' },
+        },
+      ],
+    });
     mockStripe.charges.list.mockResolvedValue({
       data: [
         stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
@@ -1292,17 +1305,6 @@ describe('discounts, add-ons, charges', () => {
       data: [
         stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
         stripeCharge({ id: 'ch_own', payment_intent: 'pi_own' }),
-      ],
-    });
-    mockStripe.subscriptions.list.mockResolvedValue({
-      data: [
-        {
-          id: 'sub_1',
-          status: 'active',
-          discounts: [],
-          items: { data: [{ price: { recurring: { interval: 'month' } } }] },
-          metadata: { service: 'postmill' },
-        },
       ],
     });
     expect(await adapter.checkDiscount('cus_shared')).toBe(true);
