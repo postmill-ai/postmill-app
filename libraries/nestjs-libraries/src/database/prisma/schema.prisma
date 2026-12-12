@@ -1258,7 +1258,7 @@ model AIOrgProviderConfig {
   identifier             String
   version                String   @default("v1")
   enabled                Boolean  @default(false)
-  isActive               Boolean  @default(false) // only one can be active per org
+  isActive               Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials            String?
   defaultModel           String?
   reasoningModel         String?
@@ -1300,7 +1300,7 @@ model OrgShortLinkConfig {
   identifier     String
   version        String   @default("v1")
   enabled        Boolean  @default(false)
-  isActive       Boolean  @default(false)
+  isActive       Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials    String?
   customDomain   String?
   name           String?
@@ -1546,7 +1546,7 @@ model MediaProviderConfig {
   identifier          String
   version             String         @default("v1")
   enabled             Boolean        @default(false)
-  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); only one per org
+  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); at most one per org, DB partial unique index
   credentials         String?        // encrypted
   storageProviderId   String?        // null = LOCAL
   storageRootFolderId String?        // root folder in storage
