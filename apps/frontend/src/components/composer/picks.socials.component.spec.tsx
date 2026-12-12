@@ -316,6 +316,38 @@ describe('PicksSocialsComponent', () => {
     expect(screen.getAllByRole('option')).toHaveLength(6);
   });
 
+  it('exposes icon-row selection through aria-pressed and toggles on activation', () => {
+    const integrations = makeIntegrations(4);
+    useLaunchStore.setState({
+      integrations,
+      selectedIntegrations: [{ integration: integrations[1], settings: {} }],
+    });
+    render(<PicksSocialsComponent toolTip />);
+
+    expect(
+      screen.getByRole('button', { name: 'X · Channel 1' }).getAttribute('aria-pressed')
+    ).toBe('false');
+    expect(
+      screen.getByRole('button', { name: 'X · Channel 2' }).getAttribute('aria-pressed')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'LinkedIn Page · Channel 3' }));
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map((s) => s.integration.id),
+    ).toEqual(['int-1', 'int-2']);
+  });
+
+  it('makes icon-row channels keyboard focusable with a visible focus ring', () => {
+    useLaunchStore.setState({ integrations: makeIntegrations(4) });
+    render(<PicksSocialsComponent toolTip />);
+
+    const button = screen.getByRole('button', { name: 'X · Channel 2' });
+    button.focus();
+
+    expect(document.activeElement).toBe(button);
+    expect(button.className).toContain('focus-visible:ring-2');
+  });
+
   it('hides selected channels that fall outside allowedIdentifiers', () => {
     const integrations = makeIntegrations(6);
     useLaunchStore.setState({
