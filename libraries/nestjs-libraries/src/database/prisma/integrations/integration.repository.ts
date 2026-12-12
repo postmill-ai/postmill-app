@@ -432,6 +432,18 @@ export class IntegrationRepository {
     });
   }
 
+  // Narrow write used after a best-effort picture import so a slow/failing
+  // upload never needs to sit between a token rotation and its DB write.
+  updateIntegrationPicture(org: string, id: string, picture: string) {
+    return this._integration.model.integration.update({
+      where: {
+        id,
+        organizationId: org,
+      },
+      data: { picture },
+    });
+  }
+
   // Lightweight existence probe used to tell a brand-new channel connect apart
   // from a re-auth/token-refresh (the createOrUpdateIntegration upsert can't).
   existsByInternalId(org: string, internalId: string) {

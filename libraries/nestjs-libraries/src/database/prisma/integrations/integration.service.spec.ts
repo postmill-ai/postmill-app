@@ -563,3 +563,113 @@ describe('IntegrationService published-post import enqueue', () => {
     await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
   });
 });
+
+describe('IntegrationService.createOrUpdateIntegration — channel picture', () => {
+  const localPicture =
+    'https://app.example.com/uploads/org-1/2026/12/12/avatar.png';
+  const remotePicture = 'https://cdn.example.com/avatar.png';
+  const uploadedPicture =
+    'https://app.example.com/uploads/org-1/2026/12/12/imported.png';
+  let callOrder: string[];
+
+  const build = (uploadSimple = vi.fn().mockResolvedValue(uploadedPicture)) => {
+    const repository = {
+      existsByInternalId: vi.fn().mockResolvedValue(true),
+      createOrUpdateIntegration: vi.fn().mockImplementation(async () => {
+        callOrder.push('save');
+        return { id: 'int-1' };
+      }),
+      updateIntegrationPicture: vi.fn().mockResolvedValue({ id: 'int-1' }),
+    } as any;
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ uploadSimple }),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      storage,
+      { create: vi.fn().mockResolvedValue(undefined) } as any,
+    );
+    return { service, repository, storage, uploadSimple };
+  };
+
+  const connect = (service: IntegrationService, picture: string) =>
+    service.createOrUpdateIntegration(
+      undefined,
+      false,
+      'org-1',
+      'Channel',
+      picture,
+      'social',
+      'account-1',
+      'x',
+      'token',
+      'refresh',
+      3600,
+    );
+
+  beforeEach(() => {
+    callOrder = [];
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+  });
+
+  it('a refresh with an already-local picture makes no uploadSimple call', async () => {
+    const { service, repository, storage, uploadSimple } = build();
+
+    await connect(service, localPicture);
+
+    expect(storage.getOrgStoragePublicPrefixes).toHaveBeenCalledWith('org-1');
+    expect(storage.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadSimple).not.toHaveBeenCalled();
+    expect(repository.createOrUpdateIntegration).toHaveBeenCalled();
+    expect(repository.createOrUpdateIntegration.mock.calls[0][4]).toBe(
+      localPicture,
+    );
+    expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
+  });
+
+  it('persists the rotated tokens even when the picture upload fails', async () => {
+    const uploadSimple = vi.fn().mockImplementation(async () => {
+      callOrder.push('upload');
+      throw new Error('safeFetch blocked private address');
+    });
+    const { service, repository } = build(uploadSimple);
+
+    await expect(connect(service, remotePicture)).resolves.toEqual({
+      id: 'int-1',
+    });
+
+    // The token write must happen before the picture is touched.
+    expect(callOrder).toEqual(['save', 'upload']);
+    const args = repository.createOrUpdateIntegration.mock.calls[0];
+    expect(args[4]).toBe(remotePicture);
+    expect(args[8]).toBe('token');
+    expect(args[9]).toBe('refresh');
+    expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
+  });
+
+  it('imports a remote picture after the token write and updates only the picture', async () => {
+    const uploadSimple = vi.fn().mockImplementation(async () => {
+      callOrder.push('upload');
+      return uploadedPicture;
+    });
+    const { service, repository, storage } = build(uploadSimple);
+
+    await connect(service, remotePicture);
+
+    expect(callOrder).toEqual(['save', 'upload']);
+    expect(storage.getLocalAdapterForOrg).toHaveBeenCalledWith('org-1', true);
+    expect(repository.updateIntegrationPicture).toHaveBeenCalledWith(
+      'org-1',
+      'int-1',
+      uploadedPicture,
+    );
+  });
+});
