@@ -298,6 +298,30 @@ describe('PermissionsService — subscription matrix', () => {
       postsService.countPostsFromDay.mockResolvedValue(limit);
       expect(await can(service, Sections.POSTS_PER_MONTH)).toBe(false);
     });
+
+    it('keeps reads, edits, and deletions available at the post cap', async () => {
+      const { service, subscriptionService, postsService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('PRO')
+      );
+      postsService.countPostsFromDay.mockResolvedValue(
+        pricing.PRO.posts_per_month
+      );
+
+      expect(
+        await can(service, Sections.POSTS_PER_MONTH, AuthorizationActions.Create)
+      ).toBe(false);
+      for (const action of [
+        AuthorizationActions.Read,
+        AuthorizationActions.Update,
+        AuthorizationActions.Delete,
+      ]) {
+        expect(
+          await can(service, Sections.POSTS_PER_MONTH, action),
+          `${action} should remain available at the post cap`
+        ).toBe(true);
+      }
+    });
   });
 
   describe('TEAM_MEMBERS', () => {
