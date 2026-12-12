@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createCanvas } from 'canvas';
 import { applyTextReveal } from './text-reveal';
-import { drawVideoText, layoutVideoText } from './video-text-layout';
+import { drawVideoText, layoutCaptionWords, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
+import { stripExportsNamespace } from '../design-render/frame-renderer-script';
 
 const tenPx = (text: string) => [...text].length * 10;
 
@@ -29,6 +30,54 @@ describe('layoutVideoText', () => {
   });
 });
 
+describe('layoutCaptionWords', () => {
+  it('keeps an oversized first word unsplit and reports it as overflow', () => {
+    const layout = layoutCaptionWords([{ word: 'abcdefgh' }], 40, 100, 10, tenPx);
+    expect(layout.words).toEqual([
+      { word: 'abcdefgh', x: 0, y: 0, width: 80, fontSize: 10 },
+    ]);
+    expect(layout.contentWidth).toBe(80);
+    expect(layout.contentHeight).toBe(10);
+    expect(layout.overflowX).toBe(true);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('wraps only after the line holds a word, using caption line height', () => {
+    const layout = layoutCaptionWords(
+      [{ word: 'one' }, { word: 'two' }, { word: 'three' }],
+      65,
+      100,
+      10,
+      tenPx
+    );
+    expect(layout.words.map((word) => [word.word, word.x, word.y])).toEqual([
+      ['one', 0, 0],
+      ['two', 0, 13.5],
+      ['three', 0, 27],
+    ]);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('reports a line below the authored box and measures scaled words', () => {
+    const layout = layoutCaptionWords(
+      [
+        { word: 'a' },
+        { word: 'b', scale: 1.18 },
+        { word: 'c' },
+      ],
+      25,
+      20,
+      10,
+      (text, size) => [...text].length * size
+    );
+    expect(layout.words[1]).toMatchObject({ word: 'b' });
+    expect(layout.words[1].fontSize).toBeCloseTo(11.8);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(true);
+  });
+});
+
 describe('drawVideoText', () => {
   it('aligns left, center and right against measured line widths', () => {
     for (const [align, expectedX] of [['left', 0], ['center', 15], ['right', 30]] as const) {
@@ -44,6 +93,44 @@ describe('drawVideoText', () => {
       drawVideoText(ctx, { text: 'ab', width: 50, height: 10, fontSize: 10, align });
       expect(calls).toEqual([{ text: 'ab', x: expectedX, y: 5 }]);
     }
+  });
+
+  it('draws vertical text one grapheme per line without changing the source', () => {
+    const calls: { text: string; x: number; y: number }[] = [];
+    const ctx = {
+      font: '',
+      fillStyle: '',
+      textBaseline: '',
+      textAlign: '',
+      measureText: (text: string) => ({ width: tenPx(text) }),
+      fillText: (text: string, x: number, y: number) => calls.push({ text, x, y }),
+    };
+    const options = {
+      text: 'A🙂B', textOrientation: 'vertical' as const,
+      width: 20, height: 30, fontSize: 10,
+    };
+    drawVideoText(ctx, options);
+    expect(calls).toEqual([
+      { text: 'A', x: 0, y: 5 },
+      { text: '🙂', x: 0, y: 15 },
+      { text: 'B', x: 0, y: 25 },
+    ]);
+    expect(options.text).toBe('A🙂B');
+  });
+
+  it('keeps vertical orientation in the serialized frame-renderer implementation', () => {
+    const injectedDraw = new Function(
+      `${stripExportsNamespace(videoTextLayoutSource())}\nreturn drawVideoText;`
+    )() as typeof drawVideoText;
+    const calls: string[] = [];
+    injectedDraw({
+      font: '', fillStyle: '', textBaseline: '', textAlign: '',
+      measureText: (text: string) => ({ width: tenPx(text) }),
+      fillText: (text: string) => { calls.push(text); },
+    }, {
+      text: 'AB', textOrientation: 'vertical', width: 20, height: 20, fontSize: 10,
+    });
+    expect(calls).toEqual(['A', 'B']);
   });
 
   it('includes italic and weight in the canvas font shorthand', () => {

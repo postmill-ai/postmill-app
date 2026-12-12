@@ -152,6 +152,16 @@ describe('outputToSvg', () => {
     expect((svg.match(/<tspan/g) || []).length).toBe(2);
   });
 
+  it('translates vertical orientation into grapheme lines', () => {
+    const svg = outputToSvg(output([el({
+      type: 'text', text: 'A🙂B', textOrientation: 'vertical',
+    })]));
+    expect((svg.match(/<tspan/g) || []).length).toBe(3);
+    expect(svg).toContain('>A</tspan>');
+    expect(svg).toContain('>🙂</tspan>');
+    expect(svg).toContain('>B</tspan>');
+  });
+
   it('uses the shared width-and-height auto-fit for flat text', () => {
     const text = el({
       type: 'text',

@@ -1455,7 +1455,7 @@ describe('reddit deep', () => {
 
   it('authenticate exchanges code for tokens', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', refresh_token: 'rtok', expires_in: 7200, scope: 'read identity submit flair' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', refresh_token: 'rtok', expires_in: 7200, scope: 'read identity submit flair edit' })))
       .mockImplementationOnce(() => Promise.resolve(resp({ name: 'testuser', id: '123', icon_img: 'https://ex.com/icon.jpg' })));
     const r = await provider.authenticate({ code: 'code', codeVerifier: 'v' });
     expect(r.accessToken).toBe('tok');

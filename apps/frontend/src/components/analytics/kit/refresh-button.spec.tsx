@@ -43,6 +43,13 @@ describe('RefreshButton', () => {
     expect(screen.getByLabelText('Refresh analytics')).toBeTruthy();
   });
 
+  it('renders an opt-in visible label', () => {
+    render(<RefreshButton integrationId="i1" label="Refresh now" />);
+    expect(screen.getByRole('button', { name: 'Refresh now' }).textContent).toContain(
+      'Refresh now'
+    );
+  });
+
   it('applies a passed-through className', () => {
     render(<RefreshButton integrationId="i1" className="extra-class" />);
     expect(screen.getByLabelText('Refresh analytics').className).toContain('extra-class');

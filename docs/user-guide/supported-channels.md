@@ -97,6 +97,16 @@ be cross-checked against the live app.
 
 **refreshToken** — 16 providers support OAuth refresh token rotation.
 
+**Delete from platforms** — 25 providers can delete a published post on the platform (see
+[Calendar & Posts](./calendar.md#deleting-published-posts)): X, LinkedIn, LinkedIn Page, Facebook,
+Threads, Reddit, YouTube, Google My Business, Pinterest, Mastodon, GoToSocial, Akkoma, Friendica,
+Misskey, Sharkey, Bluesky, Lemmy, VK, Discord, Slack, Telegram, Tumblr, WordPress, Pixelfed, and
+PeerTube. Other channels can only remove the post from Postmill.
+
+**Import published posts** — X, Threads, Bluesky, Mastodon, GoToSocial, Akkoma, and Friendica
+import recent posts when the channel is connected (see
+[Calendar & Posts](./calendar.md#imported-posts)).
+
 ## Channels Postmill cannot support
 
 Some platforms are requested often but have **no usable publishing API** — for Postmill or for any
@@ -155,4 +165,4 @@ the adapter classes in `libraries/providers/<id>/src/v1/`.
 - [Adding a Provider](../developer-docs/adding-a-provider.md) — How to register capability flags when adding a new channel provider.
 - [Short-link Providers](#short-link-providers) — Short-link provider capability matrix (above).
 
-> Verified against v1.6.0
+> Verified against v1.7.0

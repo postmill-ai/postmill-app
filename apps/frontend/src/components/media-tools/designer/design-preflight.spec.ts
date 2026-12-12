@@ -258,6 +258,20 @@ describe('analyzeDesignerPreflight', () => {
     ]);
   });
 
+  it('measures vertical text as projected grapheme lines instead of horizontal source', () => {
+    const fitting = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 400, fontSize: 20,
+    })])]));
+    expect(fitting.findings).toEqual([]);
+
+    const tooShort = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 40, fontSize: 20,
+    })])]));
+    expect(tooShort.findings).toEqual([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'v' }),
+    ]);
+  });
+
   it('does not report auto-fit text that the shared layout can fit', () => {
     const result = analyze(doc([output([text('one', {
       text: 'x'.repeat(100), width: 100, height: 20, fontSize: 20,
@@ -355,6 +369,101 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('flags caption words that overflow instead of trusting generic token wrapping', () => {
+    const word = 'supercalifragilistic';
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+          x: 100, y: 100, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('accepts caption words that fit the authored box', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'one two',
+          words: [{ word: 'one', startMs: 0, endMs: 500 }, { word: 'two', startMs: 500, endMs: 1000 }],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('skips an empty caption clip that paints nothing', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '', words: [],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('marks a caption without word timings unassessed instead of generically wrapping it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'a very long caption without word timings',
+          x: 500, y: 400, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(1);
+  });
+
+  it('measures a caption word at the size its active frame paints it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '123456789',
+          words: [{ word: '123456789', startMs: 0, endMs: 1000 }],
+          captionStyle: { preset: 'word-pop' as const },
+          x: 500, y: 400, width: 50, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow' }),
+    ]));
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,
@@ -366,5 +475,95 @@ describe('analyzeDesignerPreflight', () => {
     };
     const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
     expect(result.findings).toEqual([]);
+  });
+
+  it('detects measured static text overlap and ignores disjoint or same-group text', () => {
+    const overlapping = analyze(doc([output([text('one'), text('two', { text: 'Goodbye' })])]));
+    expect(overlapping.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overlap', elementId: 'two' }),
+    ]));
+
+    const disjoint = analyze(doc([output([text('one'), text('two', { y: 300 })])]));
+    expect(disjoint.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+
+    const sameGroup = analyze(doc([output([
+      text('one', { groupId: 'label' }), text('two', { groupId: 'label' }),
+    ])]));
+    expect(sameGroup.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('ignores identical static text used as a layered headline', () => {
+    const layered = analyze(doc([output([
+      text('headline'),
+      text('shadow', { x: 110, y: 110, fill: '#777777' }),
+    ])]));
+
+    expect(layered.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('detects measured video text overlap with its clip target', () => {
+    const clip = (id: string, value = 'Hello') => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one')] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye')] },
+        ],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
+      }),
+    ]));
+
+    const layered = structuredClone(fixture);
+    layered.outputs[0].tracks[1].clips[0].text = 'Hello';
+    const quiet = analyzeDesignerPreflight(layered, [{ outputIndex: 0, pages: [0] }]);
+    expect(quiet.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+});
+
+describe('KAN-111 format consistency preflight', () => {
+  beforeEach(() => {
+    measureForElement.mockReset();
+    measureForElement.mockImplementation(() => (value: string, size: number) => value.length * size * 0.5);
+  });
+
+  it('flags measured text extending beyond the canvas even when it fits its own box', () => {
+    const result = analyze(doc([output([text('edge', { x: 990, width: 200 })])]));
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'edge' }),
+    ]));
+  });
+
+  it('reports missing primary origins only for selected linked outputs', () => {
+    const primary = output([
+      text('headline', { originId: 'headline' }),
+      { ...text('qr', { originId: 'qr' }), type: 'image', text: undefined, src: '/qr.png' },
+    ], { id: 'primary', contentLinkGroup: 'linked' });
+    const linked = output([
+      text('headline-copy', { originId: 'headline' }),
+    ], { id: 'linked', contentLinkGroup: 'linked' });
+    const independent = output([], { id: 'independent', contentLinkGroup: 'independent' });
+    const result = analyzeDesignerPreflight(doc([primary, linked, independent]), [
+      { outputIndex: 0, pages: [0] },
+      { outputIndex: 1, pages: [0] },
+      { outputIndex: 2, pages: [0] },
+    ]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'missing-elements', outputIndex: 1, pageNumber: 0,
+        key: 'designer_preflight_missing_linked_elements', vars: expect.objectContaining({ count: 1 }),
+      }),
+    ]));
+    expect(result.findings.some((finding) => finding.rule === 'missing-elements' && finding.outputIndex === 2)).toBe(false);
   });
 });

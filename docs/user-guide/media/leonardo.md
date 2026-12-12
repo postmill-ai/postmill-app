@@ -35,4 +35,4 @@ Leonardo's API is asynchronous (create → `generationId` → poll), but the ada
 - [Settings](../settings) — configuring the Leonardo.ai media provider.
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0
