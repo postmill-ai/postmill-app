@@ -580,19 +580,37 @@ describe('PublicAnalyticsV1Controller', () => {
     const CID = '11111111-1111-4111-8111-111111111111';
 
     it('returns watched series plus own followers when a range is given', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [{ date: '2024-01-01', value: 10 }] });
+      const watched = {
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: 'Rival Co',
+        metric: 'followers',
+        series: [{ date: '2024-01-01', value: 10 }],
+      };
+      watchlistService.getSeries.mockResolvedValue(watched);
       (service.getFollowerSeries as any).mockResolvedValue([{ date: '2024-01-01', value: 500 }]);
 
       const result = await controller.getWatchlistSeries(mockOrg, CID, undefined, '2024-01-01', '2024-01-07');
 
       expect(watchlistService.getSeries).toHaveBeenCalledWith(CID, 'test-org-id', 'followers');
       expect(service.getFollowerSeries).toHaveBeenCalledWith('test-org-id', '2024-01-01', '2024-01-07');
+      // The controller returns the watched account object (points under .series),
+      // not a bare points array — the frontend contract must match this exactly.
+      expect(result.watched).toEqual(watched);
       expect(result.watched.series).toHaveLength(1);
       expect(result.own).toHaveLength(1);
     });
 
     it('omits own followers (empty) when no range provided', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [] });
+      watchlistService.getSeries.mockResolvedValue({
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: null,
+        metric: 'followers',
+        series: [],
+      });
 
       const result = await controller.getWatchlistSeries(mockOrg, CID);
 

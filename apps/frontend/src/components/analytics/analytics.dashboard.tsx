@@ -506,7 +506,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'watchlist' && (
             <ErrorBoundary>
-              <WatchlistTab />
+              <WatchlistTab from={from} to={to} />
             </ErrorBoundary>
           )}
           {tab === 'usage' && (
