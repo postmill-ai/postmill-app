@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { randomBytes } from 'crypto';
 import { metadata as providerMetadata } from './metadata';
 import {
   ProviderModule,
@@ -6,6 +7,14 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import {
+  buildOAuthState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for Sign in with Apple (SSO only — Apple
 // has no channel/media capabilities in Postmill).
@@ -46,6 +55,14 @@ const APPLE_AUDIENCE = 'https://appleid.apple.com';
 const CLIENT_SECRET_TTL_SECONDS = 60 * 60 * 24 * 180;
 
 const defaultRedirect = () => `${process.env.FRONTEND_URL}/auth/callback/apple`;
+
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('Apple auth provider requires Redis (login state store)');
+  }
+  return redis;
+}
 
 async function resolveConfig(ctx: ProviderRuntimeContext): Promise<{
   clientId: string;
@@ -114,6 +131,8 @@ class AppleAuthCapability implements AuthCapability {
 
   async generateLink(): Promise<string> {
     const { clientId } = await resolveConfig(this.ctx);
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'APPLE', nonce);
     return (
       'https://appleid.apple.com/auth/authorize' +
       `?client_id=${clientId}` +
@@ -121,11 +140,27 @@ class AppleAuthCapability implements AuthCapability {
       `&response_type=code` +
       `&response_mode=form_post` +
       `&scope=email` +
-      `&state=login`
+      `&state=${encodeURIComponent(buildOAuthState('APPLE', nonce))}`
     );
   }
 
-  async getToken(code: string): Promise<string> {
+  async getToken(
+    code: string,
+    _redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Fail closed before resolving credentials or calling the token endpoint.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'APPLE') {
+      throw new OAuthLoginStateError(
+        'Apple login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (!(await claimOAuthState(redisFrom(this.ctx), 'APPLE', parsed.nonce))) {
+      throw new OAuthLoginStateError(
+        'Apple login state was not issued by this server or has expired — restart the login'
+      );
+    }
     const config = await resolveConfig(this.ctx);
     const { id_token } = await (
       await this.ctx.fetch('https://appleid.apple.com/auth/token', {

@@ -62,9 +62,16 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
+  const callbackState = nextUrl.searchParams.get('state');
+  // Login callbacks carry either X's `login.<nonce>` state or the shared
+  // `postmill:<provider>:<nonce>` tag. Channel-connect callbacks have neither
+  // and are passed through to the integrations page.
+  const isLoginCallback =
+    nextUrl.href.indexOf('state=login') > -1 ||
+    !!oauthProviderFromState(callbackState);
   if (
     nextUrl.pathname.startsWith('/integrations/social/') &&
-    nextUrl.href.indexOf('state=login') === -1
+    !isLoginCallback
   ) {
     return topResponse;
   }
@@ -125,10 +132,10 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!nextUrl.pathname.startsWith('/auth') && !authCookie) {
-    // Explicit pathname → login-provider map for OAuth callbacks carrying
-    // state=login (channel-connect callbacks without state=login returned
-    // above and never reach this branch). /integrations/social/* are the
-    // dual-use channel apps.
+    // Explicit pathname → login-provider map for OAuth login callbacks carrying
+    // X's `state=login.<nonce>` or the shared provider tag. Channel-connect
+    // callbacks (neither marker) returned above and never reach this branch.
+    // /integrations/social/* are the dual-use channel apps.
     //
     // /settings is shared by GitHub and generic OIDC, so its pathname alone
     // cannot identify the provider. Both adapters tag the OAuth `state` with

@@ -6,6 +6,7 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for X OAuth login (SSO).
 //
@@ -42,6 +43,7 @@ interface AuthProviderRepoLike {
 interface RedisLike {
   set(key: string, value: string, ...args: any[]): Promise<unknown>;
   get(key: string): Promise<string | null>;
+  getdel(key: string): Promise<string | null>;
   del(key: string): Promise<unknown>;
 }
 
@@ -159,18 +161,18 @@ class XAuthCapability implements AuthCapability {
     const { clientId, clientSecret } = await resolveConfig(this.ctx);
     const nonce = xSsoNonceFromState(state);
     if (!nonce) {
-      throw new Error('X login state missing — restart the login');
+      throw new OAuthLoginStateError('X login state missing — restart the login');
     }
     const redis = redisFrom(this.ctx);
     const key = xSsoPkceKey(nonce);
-    const codeVerifier = await redis.get(key);
+    // One-time use: GETDEL is atomic, so a replayed callback cannot read the
+    // verifier twice even when two requests race.
+    const codeVerifier = await redis.getdel(key);
     if (!codeVerifier) {
-      throw new Error(
+      throw new OAuthLoginStateError(
         'X login PKCE verifier missing or expired — restart the login'
       );
     }
-    // One-time use: a verifier must never be replayed for a second exchange.
-    await redis.del(key);
 
     const response = await this.ctx.fetch(
       'https://api.twitter.com/2/oauth2/token',
