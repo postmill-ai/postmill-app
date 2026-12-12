@@ -276,9 +276,19 @@ export class FileService {
       sourceDesignName?: string;
     }
   ) {
-    await this._storageService.assertWithinQuota(org, fileSize ?? 0);
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._fileRepository.saveFile(org, fileName, filePath, originalName, ownedFolderId, fileSize, options);
+    return this._storageService.withHostedStorageQuota(org, fileSize ?? 0, (tx) =>
+      this._fileRepository.saveFile(
+        org,
+        fileName,
+        filePath,
+        originalName,
+        ownedFolderId,
+        fileSize,
+        options,
+        tx
+      )
+    );
   }
 
   getFiles(
@@ -372,8 +382,9 @@ export class FileService {
       metadata?: Record<string, unknown>;
     },
   ) {
-    await this._storageService.assertWithinQuota(org, data.fileSize ?? 0);
-    return this._fileRepository.saveGeneratedMedia(org, data);
+    return this._storageService.withHostedStorageQuota(org, data.fileSize ?? 0, (tx) =>
+      this._fileRepository.saveGeneratedMedia(org, data, tx)
+    );
   }
 
   // ── Folder Operations ────────────────────────────────────────
@@ -682,20 +693,23 @@ export class FileService {
     org: string,
     items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
   ) {
-    return Promise.all(
-      items.map(async (item) => {
-        await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
-        const ownedFolderId = await this.resolveOwnedFolderId(org, item.folderId);
-        return this._fileRepository.saveFile(
+    // Sequential on purpose: each item's check-and-insert takes the org's quota
+    // lock, so Promise.all would just queue N transactions on that lock while
+    // holding N pool connections. Save in order and fail fast.
+    const saved = [];
+    for (const item of items) {
+      saved.push(
+        await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
-          ownedFolderId,
+          item.folderId,
           item.fileSize
-        );
-      })
-    );
+        )
+      );
+    }
+    return saved;
   }
 
   async softDelete(fileId: string, org: string) {
@@ -859,24 +873,38 @@ export class FileService {
 
     const fileSize = buffer.length;
 
-    return this._fileRepository.saveGeneratedMedia(orgId, {
-      name: nameMatchingMime(data.name, contentType),
-      path,
-      type: mediaCategoryFromMime(contentType),
-      folderId: ownedFolderId,
-      fileSize,
-      metadata: {
-        ...(data.source ? { source: data.source } : {}),
-        ...(data.attribution ? { attribution: data.attribution } : {}),
-        ...(data.aiDesigner
-          ? {
-              aiDesigner: data.aiDesigner,
-              ...(data.aiDesignerSessionId
-                ? { sessionId: data.aiDesignerSessionId }
-                : {}),
-            }
-          : {}),
-      },
-    });
+    // `saveGeneratedMedia` owns the authoritative quota check + insert, so a
+    // concurrent upload can't slip past the pre-write check. If it rejects,
+    // remove the object we already wrote rather than leaking orphan bytes.
+    try {
+      return await this.saveGeneratedMedia(orgId, {
+        name: nameMatchingMime(data.name, contentType),
+        path,
+        type: mediaCategoryFromMime(contentType),
+        folderId: ownedFolderId,
+        fileSize,
+        metadata: {
+          ...(data.source ? { source: data.source } : {}),
+          ...(data.attribution ? { attribution: data.attribution } : {}),
+          ...(data.aiDesigner
+            ? {
+                aiDesigner: data.aiDesigner,
+                ...(data.aiDesignerSessionId
+                  ? { sessionId: data.aiDesignerSessionId }
+                  : {}),
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up imported object ${path} after save failure: ${(cleanupErr as Error)?.message}`
+        );
+      }
+      throw err;
+    }
   }
 }
