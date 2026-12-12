@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -14,7 +17,8 @@ export class IntegrationRepository {
     private _integration: PrismaRepository<'integration'>,
     private _posts: PrismaRepository<'post'>,
     private _plugs: PrismaRepository<'plugs'>,
-    private _mentions: PrismaRepository<'mentions'>
+    private _mentions: PrismaRepository<'mentions'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   getMentions(platform: string, q: string) {
@@ -174,58 +178,65 @@ export class IntegrationRepository {
   }
 
   async updateIntegration(id: string, params: Partial<Integration>) {
-    const existing = await this._integration.model.integration.findUnique({
-      where: {
-        organizationId_internalId: {
-          organizationId: params.organizationId!,
-          internalId: params.internalId,
-        },
-      },
-    });
+    const data: Partial<Integration> = {
+      ...params,
+      // Token-bearing writes must match the create path (v2: via
+      // fixedEncryption) — a plaintext token bricks every reader through
+      // fixedDecryption (observed live: /integrations/list 500'd after a
+      // page save wrote the raw provider token here).
+      ...(params.token
+        ? { token: AuthService.fixedEncryption(params.token) }
+        : {}),
+      ...(params.refreshToken
+        ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
+        : {}),
+      disabled: false,
+      deletedAt: null,
+    };
 
-    if (existing) {
-      await this._posts.model.post.updateMany({
+    // The duplicate lookup and all three writes are one unit of work: a failed
+    // page replacement must not leave posts soft-deleted or the previous
+    // matching channel renamed while the replacement stays uninstalled.
+    return this._transaction.model.$transaction(async (tx) => {
+      const existing = await tx.integration.findUnique({
         where: {
-          integrationId: id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          deletedAt: new Date(),
+          organizationId_internalId: {
+            organizationId: params.organizationId!,
+            internalId: params.internalId,
+          },
         },
       });
 
-      await this._integration.model.integration.update({
+      if (existing) {
+        await tx.post.updateMany({
+          where: {
+            integrationId: id,
+            organizationId: params.organizationId!,
+          },
+          data: {
+            deletedAt: new Date(),
+          },
+        });
+
+        await tx.integration.update({
+          where: {
+            id: existing.id,
+            organizationId: params.organizationId!,
+          },
+          data: {
+            internalId: `deleted_${params.internalId}_${makeId(10)}`,
+            deletedAt: new Date(),
+          },
+        });
+      }
+
+      return tx.integration.update({
         where: {
-          id: existing.id,
+          id,
           organizationId: params.organizationId!,
         },
-        data: {
-          internalId: `deleted_${params.internalId}_${makeId(10)}`,
-          deletedAt: new Date(),
-        },
+        data,
       });
-    }
-
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: params.organizationId!,
-      },
-      data: {
-        ...params,
-        // Token-bearing writes must match the create path (v2: via
-        // fixedEncryption) — a plaintext token bricks every reader through
-        // fixedDecryption (observed live: /integrations/list 500'd after a
-        // page save wrote the raw provider token here).
-        ...(params.token
-          ? { token: AuthService.fixedEncryption(params.token) }
-          : {}),
-        ...(params.refreshToken
-          ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
-          : {}),
-        disabled: false,
-        deletedAt: null,
-      },
     });
   }
 
