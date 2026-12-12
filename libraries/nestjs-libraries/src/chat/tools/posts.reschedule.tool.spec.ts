@@ -92,4 +92,20 @@ describe('PostsRescheduleTool', () => {
     ).rejects.toThrow('already been published');
     expect(service.changeDate).not.toHaveBeenCalled();
   });
+
+  it('refuses to reschedule a post that is currently publishing', async () => {
+    const service = makePostsService();
+    service.getPostById.mockResolvedValue({ id: 'post-1', state: 'PUBLISHING' });
+    const tool = new PostsRescheduleTool(service as any);
+
+    await expect(
+      executeTool(tool, {
+        inputData: { id: 'post-1', date: '2026-01-20T09:00:00.000Z' },
+        organization: makeOrganization(),
+        user: makeUser(),
+        access: { mode: 'mcp', scopes: ['mcp:posts:write'] },
+      })
+    ).rejects.toThrow('currently publishing');
+    expect(service.changeDate).not.toHaveBeenCalled();
+  });
 });

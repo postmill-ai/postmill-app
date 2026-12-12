@@ -26,7 +26,7 @@ export const CharacterReferenceTray: FC<{
           }),
           'warning'
         );
-        return;
+        return false;
       }
       onChange(
         items.map((item) => ({

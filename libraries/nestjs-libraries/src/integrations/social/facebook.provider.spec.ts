@@ -117,17 +117,28 @@ describe('Facebook - comment capabilities', () => {
       expect(result.content).toBe('Thanks!');
     });
 
-    it('sends POST to correct endpoint with message', async () => {
+    it('creates the reply through the comments edge with the message', async () => {
       const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-456' }));
       globalThis.fetch = fetchMock;
       await provider.replyToComment('page-1', 'tok', 'post-1', 'parent-1', 'Nice!', mockIntegration);
       expect(fetchMock).toHaveBeenCalledWith(
-        'https://graph.facebook.com/v20.0/parent-1/replies?access_token=tok',
+        'https://graph.facebook.com/v20.0/parent-1/comments?access_token=tok',
         expect.objectContaining({
           method: 'POST',
           body: expect.stringContaining('Nice!'),
         })
       );
+    });
+
+    it('creates a top-level reply through the post comments edge', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'post-reply-789' }));
+      globalThis.fetch = fetchMock;
+      const result = await provider.replyToComment('page-1', 'tok', 'post-1', 'post-1', 'Nice!', mockIntegration);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://graph.facebook.com/v20.0/post-1/comments?access_token=tok',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(result.platformCommentId).toBe('post-reply-789');
     });
   });
 

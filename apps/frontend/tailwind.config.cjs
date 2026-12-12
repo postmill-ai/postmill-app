@@ -59,6 +59,8 @@ module.exports = {
         newTableHeader: 'var(--new-table-header)',
         newTableText: 'var(--new-table-text)',
         newTableTextFocused: 'var(--new-table-text-focused)',
+        headingTitle: 'var(--heading-h1)',
+        headingAccent: 'var(--heading-accent)',
         newColColor: 'var(--new-col-color)',
         newSettings: 'var(--new-settings)',
         menuDots: 'var(--new-menu-dots)',

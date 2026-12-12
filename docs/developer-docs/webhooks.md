@@ -231,4 +231,4 @@ The secret is deployment-wide, not per-webhook. (The management UI once showed a
 | `OUTBOUND_HTTP_TIMEOUT_MS` | `30000` | Default `safeFetch` timeout |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Opt-in allowlist of private CIDRs for self-hosted internal targets |
 
-> Verified against v1.6.0
+> Verified against v1.7.0
