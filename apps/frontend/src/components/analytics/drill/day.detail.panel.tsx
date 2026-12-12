@@ -17,6 +17,17 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
   const t = useT();
   if (!data) return null;
 
+  const formatValue = (value: number) => {
+    if (data.format === 'percent') return value.toFixed(1) + '%';
+    if (data.format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(value);
+    }
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
   return (
     <Drawer open={open} onClose={onClose} ariaLabel={data.label || data.metric}>
         <div className="sticky top-0 bg-newBgColorInner border-b border-newTableBorder px-[20px] py-[14px] flex items-center justify-between z-10">
@@ -33,7 +44,7 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
 
         <div className="p-[20px] space-y-[20px]">
           <div className="text-[40px] font-semibold leading-tight tabular-nums">
-            {new Intl.NumberFormat().format(Math.round(data.value))}
+            {formatValue(data.value)}
           </div>
 
           {data.byChannel.length > 0 && (
@@ -50,7 +61,7 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
                       className="flex-1"
                     />
                     <span className="text-[14px] font-semibold tabular-nums">
-                      {new Intl.NumberFormat().format(Math.round(ch.value))}
+                      {formatValue(ch.value)}
                     </span>
                   </div>
                 ))}

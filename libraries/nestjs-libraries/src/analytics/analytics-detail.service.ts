@@ -497,6 +497,7 @@ export class AnalyticsDetailService {
     return {
       date,
       metric,
+      format: def.format,
       value: totalValue,
       byChannel,
       posts,

@@ -1452,8 +1452,19 @@ describe('AnalyticsService', () => {
       ]);
       const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1']);
       expect(r.value).toBe(100);
+      expect(r.format).toBe('count');
       expect(r.byChannel).toHaveLength(1);
       expect(r.posts).toHaveLength(1);
+    });
+
+    it('returns the metric format so the drawer can render percent values', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.7, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+      const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'upvote_ratio', ['i1']);
+      expect(r.format).toBe('percent');
     });
 
     it('throws NotFoundException for unknown metric', async () => {
