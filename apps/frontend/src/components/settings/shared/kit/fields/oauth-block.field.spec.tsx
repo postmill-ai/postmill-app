@@ -29,23 +29,42 @@ const location = {
 };
 const originalLocation = window.location;
 
-const renderField = () =>
+const renderField = (
+  over: {
+    extra?: Record<string, any>;
+    meta?: Record<string, any>;
+  } = {},
+) =>
   render(
     <OAuthBlockField
       {...({
-        state: { extra: {} },
+        spec: { type: 'oauth-block', key: 'oauth' },
+        state: {
+          name: '',
+          credentials: {},
+          extra: over.extra ?? { clientId: 'saved-client' },
+        },
+        setName: vi.fn(),
         setExtra: vi.fn(),
+        setCredentials: vi.fn(),
         meta: {
           authType: 'oauth2',
           isConfigured: true,
+          oauthClientId: 'saved-client',
+          oauthClientConfigured: true,
           oauthSessionKey: 'oauth_shortlink_provider',
           oauthTab: 'shortlinks',
+          oauthConnectLabel: 'Connect with Bitly',
+          ...over.meta,
         },
         identifier: 'bitly',
         basePath: '/settings/shortlinks',
       } as any)}
     />,
   );
+
+const connectButton = () =>
+  screen.getByRole('button', { name: /connect with bitly/i });
 
 describe('OAuthBlockField', () => {
   beforeEach(() => {
@@ -103,5 +122,101 @@ describe('OAuthBlockField', () => {
       (screen.getByRole('button', { name: 'Connect with Bitly' }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+  });
+
+  it('keeps Connect disabled for unsaved transient client settings', () => {
+    renderField({
+      extra: { clientId: 'typed-id', clientSecret: 'typed-secret' },
+      meta: { oauthClientConfigured: false },
+    });
+
+    expect((connectButton() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/save your client id/i)).toBeDefined();
+
+    fireEvent.click(connectButton());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an access token (isConfigured) as a usable OAuth client setup', () => {
+    renderField({
+      meta: { isConfigured: true, oauthClientConfigured: false },
+    });
+
+    expect((connectButton() as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(connectButton());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('enables Connect when both client id and secret are saved', async () => {
+    // The request never resolves: we only assert the authorize-URL request is
+    // started (a resolved response would navigate the jsdom window).
+    fetchMock.mockReturnValue(new Promise(() => {}));
+
+    renderField({
+      extra: { clientId: 'saved-id' },
+      meta: {
+        oauthClientId: 'saved-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      },
+    });
+
+    expect((connectButton() as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/click connect to authorize/i)).toBeDefined();
+
+    fireEvent.click(connectButton());
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/settings/shortlinks/config/bitly/oauth/url',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    expect((await screen.findByRole('button', { name: /connecting/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('shows the saved-secret placeholder without exposing the secret', () => {
+    renderField({
+      extra: { clientId: 'saved-id' },
+      meta: {
+        oauthClientId: 'saved-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      },
+    });
+
+    const secret = screen.getByPlaceholderText(/saved/i) as HTMLInputElement;
+    expect(secret.value).toBe('');
+    expect((screen.getByDisplayValue('saved-id') as HTMLInputElement).value).toBe(
+      'saved-id',
+    );
+  });
+
+  it('disables Connect while a saved client id has unsaved edits', () => {
+    renderField({
+      extra: { clientId: 'edited-id' },
+      meta: {
+        oauthClientId: 'saved-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      },
+    });
+
+    expect((connectButton() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/save your client id/i)).toBeDefined();
+  });
+
+  it('disables Connect while a replacement client secret is unsaved', () => {
+    renderField({
+      extra: { clientId: 'saved-id', clientSecret: 'replacement' },
+      meta: {
+        oauthClientId: 'saved-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      },
+    });
+
+    expect((connectButton() as HTMLButtonElement).disabled).toBe(true);
   });
 });

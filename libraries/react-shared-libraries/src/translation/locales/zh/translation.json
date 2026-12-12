@@ -7929,6 +7929,7 @@
   "oauth_failed": "启动 OAuth 流程失败",
   "oauth_failure": "OAuth 连接失败",
   "oauth_lost_context": "无法恢复连接 — 请重试。",
+  "oauth_save_changes_first": "保存客户端 ID 和客户端密钥的更改，然后连接。",
   "oauth_save_first": "请先在上方保存客户端 ID 和客户端密钥，然后连接。",
   "oauth_storage_unavailable": "浏览器存储不可用。请启用网站存储后重试。",
   "oauth_success": "提供商已成功连接",

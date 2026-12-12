@@ -8083,6 +8083,7 @@
   "oauth_failed": "Nie udało się rozpocząć przepływu OAuth",
   "oauth_failure": "Połączenie OAuth nie powiodło się",
   "oauth_lost_context": "Nie udało się wznowić połączenia — spróbuj ponownie.",
+  "oauth_save_changes_first": "Zapisz zmiany Client ID i Client Secret, a następnie połącz.",
   "oauth_save_first": "Najpierw zapisz Client ID i Client Secret powyżej, a następnie połącz.",
   "oauth_storage_unavailable": "Pamięć przeglądarki jest niedostępna. Włącz pamięć witryny i spróbuj ponownie.",
   "oauth_success": "Dostawca połączony pomyślnie",

@@ -195,6 +195,17 @@ export class OrgShortLinkSettingsService {
       const dbConfigs = configs.filter((c) => c.identifier === adapter.identifier);
       const dbConfig = dbConfigs[dbConfigs.length - 1];
       const isConfigured = this._isConfigured(adapter, dbConfig);
+      const extraConfig =
+        dbConfig && adapter.authType === 'oauth2'
+          ? this._parseExtraConfig(dbConfig.extraConfig)
+          : {};
+      const oauthClientId =
+        typeof extraConfig.clientId === 'string'
+          ? extraConfig.clientId.trim()
+          : '';
+      const oauthClientSecretConfigured =
+        typeof extraConfig.clientSecret === 'string' &&
+        extraConfig.clientSecret.trim().length > 0;
       return {
         identifier: adapter.identifier,
         name: adapter.name,
@@ -206,6 +217,15 @@ export class OrgShortLinkSettingsService {
         enabled: dbConfig?.enabled || false,
         isActive: dbConfig?.isActive || false,
         isConfigured,
+        // OAuth client settings are saved in extraConfig, not credentials, so
+        // they are not part of `isConfigured` (which only checks the required
+        // access token). Expose the non-secret client id plus booleans so the
+        // settings form can recognise a saved client setup across reopenings
+        // before an access token exists — without leaking the client secret.
+        oauthClientId,
+        oauthClientSecretConfigured,
+        oauthClientConfigured:
+          oauthClientId.length > 0 && oauthClientSecretConfigured,
         customDomain: dbConfig?.customDomain || '',
         configName: dbConfig?.name || '',
         accountFingerprint: dbConfig?.accountFingerprint || '',

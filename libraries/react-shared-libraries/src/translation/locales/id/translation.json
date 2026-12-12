@@ -7929,6 +7929,7 @@
   "oauth_failed": "Gagal memulai alur OAuth",
   "oauth_failure": "Koneksi OAuth gagal",
   "oauth_lost_context": "Tidak dapat melanjutkan koneksi — silakan coba lagi.",
+  "oauth_save_changes_first": "Simpan perubahan Client ID dan Client Secret Anda, lalu hubungkan.",
   "oauth_save_first": "Simpan Client ID dan Client Secret di atas terlebih dahulu, lalu hubungkan.",
   "oauth_storage_unavailable": "Penyimpanan browser tidak tersedia. Aktifkan penyimpanan situs dan coba lagi.",
   "oauth_success": "Penyedia berhasil terhubung",

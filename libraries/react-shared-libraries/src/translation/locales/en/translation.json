@@ -7929,6 +7929,7 @@
   "oauth_failed": "Failed to start OAuth flow",
   "oauth_failure": "OAuth connection failed",
   "oauth_lost_context": "Could not resume the connection — please retry.",
+  "oauth_save_changes_first": "Save your Client ID and Client Secret changes, then connect.",
   "oauth_save_first": "Save Client ID and Client Secret above first, then connect.",
   "oauth_storage_unavailable": "Browser storage is unavailable. Enable site storage and try again.",
   "oauth_success": "Provider connected successfully",
