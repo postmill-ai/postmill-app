@@ -137,6 +137,7 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/guardrail.service', () => ({
   GuardrailService: class MockGuardrail {
+    hasActiveOutputGuardrails = vi.fn().mockResolvedValue(true);
     checkInput = vi.fn().mockImplementation(async (text: string) => text);
     checkOutput = vi.fn().mockImplementation(async (text: string) => text);
   },
@@ -1770,6 +1771,66 @@ describe('AIModelProvider', () => {
       expect(guardrails.checkOutput).toHaveBeenCalledWith('PONG', { orgId: 'org-123' });
       expect(received).toEqual([]);
       expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('streams parts unbuffered when no output guardrail is enabled', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (guardrails.hasActiveOutputGuardrails as any).mockResolvedValueOnce(false);
+
+      const startPart = { type: 'text-start', id: '1' };
+      const deltaPart = { type: 'text-delta', id: '1', delta: 'PONG' };
+      const endPart = { type: 'text-end', id: '1' };
+      const finishPart = {
+        type: 'finish',
+        finishReason: 'stop',
+        usage: { inputTokens: 4, outputTokens: 2 },
+      };
+      let closeSource!: () => void;
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue(startPart);
+            controller.enqueue(deltaPart);
+            closeSource = () => {
+              controller.enqueue(endPart);
+              controller.enqueue(finishPart);
+              controller.close();
+            };
+          },
+        }),
+      });
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+
+      const reader = response.stream.getReader();
+      // The provider stream is still open, so the first part must be released
+      // immediately instead of being held until the response finishes.
+      const first = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('first part was buffered')), 50),
+        ),
+      ]);
+      expect(first).toEqual({ done: false, value: startPart });
+      expect(guardrails.hasActiveOutputGuardrails).toHaveBeenCalledTimes(1);
+      expect(guardrails.checkOutput).not.toHaveBeenCalled();
+
+      closeSource();
+      const rest: any[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        rest.push(value);
+      }
+
+      expect(rest).toEqual([deltaPart, endPart, finishPart]);
+      expect(guardrails.checkOutput).not.toHaveBeenCalled();
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
     });
   });
 

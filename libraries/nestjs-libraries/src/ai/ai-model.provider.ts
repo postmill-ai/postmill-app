@@ -1748,7 +1748,9 @@ export class AIModelProvider {
             healthRecorded = true;
             this._health.recordSuccess(config.providerId);
           };
-          this._guardStreamOutput(response, orgId, recordSuccessOnce);
+          if (await this._guardrails.hasActiveOutputGuardrails()) {
+            this._guardStreamOutput(response, orgId, recordSuccessOnce);
+          }
           const originalConsume = response?.consumeStream?.bind(response);
           if (originalConsume) {
             response.consumeStream = async () => {
