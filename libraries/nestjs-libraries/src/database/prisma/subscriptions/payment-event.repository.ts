@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
+/** Outcome of claiming a webhook event id for processing. */
+export type PaymentEventClaimOutcome = 'claimed' | 'in_progress' | 'done';
+
 /**
  * Billing-webhook persistence for every payment provider. Keeps Prisma access
  * inside a repository (layering law):
@@ -31,6 +34,7 @@ export class PaymentEventRepository {
   }
 
   // Race-safe insert: a concurrent redelivery that loses the race is skipped, not errored.
+  // The row is terminal (null lease), so it reads as done to webhook claimers.
   async record(id: string, type: string, provider: string): Promise<void> {
     await this._paymentEvent.model.paymentEvent.createMany({
       data: [{ id, type, provider }],
@@ -38,6 +42,11 @@ export class PaymentEventRepository {
     });
   }
 
+  /**
+   * Atomically claim an event id as already done (null lease). Reminders use
+   * this: the row is the dedupe marker for a charge, so it is terminal even
+   * while the send is running. Webhooks use `claimForProcessing` instead.
+   */
   async claim(id: string, type: string, provider: string): Promise<boolean> {
     const claimed = await this._paymentEvent.model.paymentEvent.createMany({
       data: [{ id, type, provider }],
@@ -46,8 +55,73 @@ export class PaymentEventRepository {
     return claimed.count === 1;
   }
 
-  async release(id: string): Promise<void> {
-    await this._paymentEvent.model.paymentEvent.deleteMany({ where: { id } });
+  /**
+   * Claim a webhook event id for processing with a lease before any side
+   * effect. The primary-key insert is the lock: exactly one concurrent caller
+   * gets `claimed`. A row that is already done (`leaseUntil === null`) yields
+   * `done` and is acknowledged. A row whose lease has not expired yields
+   * `in_progress`, so the duplicate can answer a retryable non-2xx without
+   * replaying transitions. An expired lease (crashed or stalled delivery) is
+   * taken over with a conditional update; exactly one concurrent takeover wins.
+   */
+  async claimForProcessing(
+    id: string,
+    type: string,
+    provider: string,
+    leaseUntil: Date
+  ): Promise<PaymentEventClaimOutcome> {
+    const now = new Date();
+    const inserted = await this._paymentEvent.model.paymentEvent.createMany({
+      data: [{ id, type, provider, leaseUntil }],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 1) {
+      return 'claimed';
+    }
+    const existing = await this._paymentEvent.model.paymentEvent.findUnique({
+      where: { id },
+      select: { leaseUntil: true },
+    });
+    if (!existing) {
+      // The row disappeared between the insert conflict and this read (a
+      // concurrent failure released it). Retry the insert once instead of
+      // deferring a delivery that could run now.
+      const retried = await this._paymentEvent.model.paymentEvent.createMany({
+        data: [{ id, type, provider, leaseUntil }],
+        skipDuplicates: true,
+      });
+      return retried.count === 1 ? 'claimed' : 'in_progress';
+    }
+    if (existing.leaseUntil === null) {
+      return 'done';
+    }
+    if (existing.leaseUntil.getTime() > now.getTime()) {
+      return 'in_progress';
+    }
+    const takeover = await this._paymentEvent.model.paymentEvent.updateMany({
+      where: { id, leaseUntil: { lt: now } },
+      data: { leaseUntil },
+    });
+    return takeover.count === 1 ? 'claimed' : 'in_progress';
+  }
+
+  /** Mark a claimed webhook event done so redeliveries are acknowledged. */
+  async completeProcessing(id: string, leaseUntil: Date): Promise<void> {
+    await this._paymentEvent.model.paymentEvent.updateMany({
+      where: { id, leaseUntil },
+      data: { leaseUntil: null },
+    });
+  }
+
+  /**
+   * Give up a claim after a failed apply so the event can be retried.
+   * Webhooks pass their lease so a claim already taken over by another delivery
+   * is left for its new owner; reminders (unconditional claims) pass only id.
+   */
+  async release(id: string, leaseUntil?: Date): Promise<void> {
+    await this._paymentEvent.model.paymentEvent.deleteMany({
+      where: leaseUntil ? { id, leaseUntil } : { id },
+    });
   }
 
   // `until: null` clears the marker (dunning recovery) — the column is nullable.

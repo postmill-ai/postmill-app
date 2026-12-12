@@ -89,19 +89,42 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
   };
   const userService = { getUserById: vi.fn().mockResolvedValue({ id: 'user-1', email: 'u@x.y', ip: '1.1.1.1', agent: 'ua' }) };
   const trackService = { track: vi.fn() };
-  const recorded = new Set<string>();
+  const ledger = new Map<string, Date | null>();
   const paymentEventRepository = {
-    exists: vi.fn().mockImplementation(async (id: string) => recorded.has(id)),
+    ledger,
+    exists: vi.fn().mockImplementation(async (id: string) => ledger.has(id)),
     record: vi.fn().mockImplementation(async (id: string) => {
-      recorded.add(id);
+      ledger.set(id, null);
     }),
     claim: vi.fn().mockImplementation(async (id: string) => {
-      if (recorded.has(id)) return false;
-      recorded.add(id);
+      if (ledger.has(id)) return false;
+      ledger.set(id, null);
       return true;
     }),
-    release: vi.fn().mockImplementation(async (id: string) => {
-      recorded.delete(id);
+    claimForProcessing: vi.fn().mockImplementation(
+      async (id: string, _type: string, _provider: string, leaseUntil: Date) => {
+        if (!ledger.has(id)) {
+          ledger.set(id, leaseUntil);
+          return 'claimed';
+        }
+        const current = ledger.get(id)!;
+        if (current === null) return 'done';
+        if (current.getTime() > Date.now()) return 'in_progress';
+        ledger.set(id, leaseUntil);
+        return 'claimed';
+      }
+    ),
+    completeProcessing: vi.fn().mockImplementation(async (id: string, leaseUntil: Date) => {
+      const current = ledger.get(id);
+      if (current && current.getTime() === leaseUntil.getTime()) ledger.set(id, null);
+    }),
+    release: vi.fn().mockImplementation(async (id: string, leaseUntil?: Date) => {
+      if (!leaseUntil) {
+        ledger.delete(id);
+        return;
+      }
+      const current = ledger.get(id);
+      if (current && current.getTime() === leaseUntil.getTime()) ledger.delete(id);
     }),
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
@@ -132,7 +155,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     audit as any,
     config as any,
   );
-  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, recorded };
+  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, ledger };
 }
 
 const state = (overrides: Record<string, any> = {}) => ({
@@ -190,7 +213,7 @@ describe('handleWebhook pipeline', () => {
     capability.receiveWebhook.mockRejectedValue(new PaymentsWebhookVerificationError('bad'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 401 });
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
   });
 
   it('404s an unconfigured provider', async () => {
@@ -204,38 +227,195 @@ describe('handleWebhook pipeline', () => {
     await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     const second = await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_1', expect.any(Date));
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
     expect(second).toEqual({ ok: true });
   });
 
-  it('records an unhandled event type without applying anything', async () => {
+  it('acknowledges an already-completed event without applying it', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    ledger.set('evt_done', null);
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_done',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 409 to a duplicate during an in-flight apply and runs no transition', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    let releaseApply!: () => void;
+    let applyStarted = false;
+    const blocked = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementation(async () => {
+      applyStarted = true;
+      await blocked;
+      return { ok: true };
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_race',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    const first = service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    await vi.waitFor(() => expect(applyStarted).toBe(true));
+
+    // The first delivery owns an unexpired lease and is mid-transition; the
+    // concurrent duplicate must answer a retryable non-2xx without running it.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 409 });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    releaseApply();
+    await expect(first).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_race', expect.any(Date));
+  });
+
+  it('lets a redelivery apply the event once after the in-flight owner fails', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    let failApply!: (err: Error) => void;
+    let applyStarted = false;
+    const blocked = new Promise<{ ok: boolean }>((_resolve, reject) => {
+      failApply = reject;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementationOnce(() => {
+      applyStarted = true;
+      return blocked;
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_race_fail',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    const first = service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    await vi.waitFor(() => expect(applyStarted).toBe(true));
+
+    // A duplicate while the first delivery is still running is retryable but
+    // runs nothing.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 409 });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    failApply(new Error('db down'));
+    await expect(first).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_race_fail', expect.any(Date));
+
+    // The failed claim was released, so the vendor's redelivery applies it once.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes over a claim left in progress by an expired lease and applies it once', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    // Simulate a delivery that crashed after claiming: the row still exists with
+    // a lease that has since expired.
+    ledger.set('evt_crash', new Date(Date.now() - 60_000));
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_crash',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_crash', expect.any(Date));
+
+    // The takeover completed the event, so the next redelivery is acknowledged.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a failed claim so a later delivery can retry the transition', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_retry',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_retry', expect.any(Date));
+
+    // The claim was released, so the vendor's redelivery runs the transition.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a retryable 500 when the claim itself fails, without releasing', async () => {
+    const { service, capability, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_claim_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    paymentEventRepository.claimForProcessing.mockRejectedValue(new Error('ledger down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+  });
+
+  it('lets a delivery take over after a failed release once the lease expires', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_release_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValueOnce(new Error('db down'));
+    paymentEventRepository.release.mockRejectedValueOnce(new Error('release down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_release_err', expect.any(Date));
+
+    // The release failed, so the row keeps its lease. Simulate the lease
+    // expiring (a later redelivery) and verify the event is applied then.
+    ledger.set('evt_release_err', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_release_err', expect.any(Date));
+  });
+
+  it('claims an unhandled event type without applying anything', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_x', eventType: 'charge.refunded', events: [] });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_x', expect.any(Date));
   });
 
   it('acknowledges foreign traffic without a ledger row', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_f', eventType: 'x', events: [], skipRecord: true });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.exists).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
   });
 
-  it('wraps a processing error in a 500 and does NOT record the event (keeps it retryable)', async () => {
+  it('wraps a processing error in a 500 and releases the claim (keeps it retryable)', async () => {
     const { service, capability, subscriptionService, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_err', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
     subscriptionService.createOrUpdateSubscription.mockRejectedValue(new Error('db down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_err', 'customer.subscription.updated', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_err', expect.any(Date));
   });
 
-  it('a non-signature adapter failure answers 500 so the vendor redelivers, and records nothing', async () => {
+  it('a non-signature adapter failure answers 500 so the vendor redelivers, and claims nothing', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockRejectedValue(new Error('vendor API down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
   });
 
   it('returns the adapter ackBody verbatim when one is given', async () => {
@@ -333,7 +513,7 @@ describe('applyEvent — subscription transitions', () => {
     notificationService.notifySubscriptionCancellation.mockRejectedValue(new Error('mail down'));
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe', expect.any(Date));
   });
 
   it('addons.changed recomputes every extra* column from packs × pack size', async () => {
