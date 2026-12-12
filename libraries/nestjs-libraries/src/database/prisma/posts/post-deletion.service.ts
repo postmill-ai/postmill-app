@@ -25,6 +25,7 @@ export type RemoteDeletionErrorCode =
   | 'rate_limited'
   | 'provider_unavailable'
   | 'provider_rejected'
+  | 'manual_cleanup_required'
   | 'unknown';
 
 export type RemoteDeletionReasonCode =
@@ -89,6 +90,8 @@ const ERROR_MESSAGES: Record<RemoteDeletionErrorCode, string> = {
   rate_limited: 'The platform rate limit was reached; retry later',
   provider_unavailable: 'The platform is temporarily unavailable; retry later',
   provider_rejected: 'The platform rejected the deletion request',
+  manual_cleanup_required:
+    'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
   unknown: 'The platform deletion could not be completed',
 };
 
@@ -147,7 +150,8 @@ export class PostDeletionService {
           candidate.integrationId === channel.integrationId &&
           !candidate.deletedAt
       )) {
-        for (const release of this._releasesForPost(post)) {
+        const postReleases = this._releasesForPost(post);
+        for (const release of postReleases) {
           releases.push(
             await this._deleteRelease(
               post,
@@ -157,6 +161,10 @@ export class PostDeletionService {
               release
             )
           );
+        }
+        if (postReleases.length > 0) {
+          const manualCleanup = this._manualCleanupResult(post);
+          if (manualCleanup) releases.push(manualCleanup);
         }
       }
 
@@ -320,6 +328,52 @@ export class PostDeletionService {
       });
     }
     return releases;
+  }
+
+  /**
+   * A multi-object publish from before release retention only stored the final
+   * platform id. The missing ids cannot be recovered, so report the post as
+   * partially deleted instead of claiming the whole group was removed.
+   *
+   * Keep the media-count check provider-independent so later fixes (for example
+   * Telegram albums) only need to add their provider/format condition here.
+   */
+  private _manualCleanupResult(post: PostWithIntegration): ReleaseResult | null {
+    if (
+      post.state !== 'PUBLISHED' ||
+      !this._hasReleaseId(post) ||
+      this._parseAdditionalReleases(post.additionalReleases).length > 0 ||
+      this._mediaCount(post.image) <= 1
+    ) {
+      return null;
+    }
+
+    const settings = this._parseSettings(post.settings);
+    if (
+      post.integration.providerIdentifier !== 'facebook' ||
+      settings.post_type !== 'story'
+    ) {
+      return null;
+    }
+
+    return {
+      postId: post.id,
+      releaseId: post.releaseId!,
+      releaseURL: post.releaseURL,
+      status: 'failed',
+      code: 'manual_cleanup_required',
+      message: ERROR_MESSAGES.manual_cleanup_required,
+    };
+  }
+
+  private _mediaCount(image: string | null): number {
+    if (!image) return 0;
+    try {
+      const media = JSON.parse(image);
+      return Array.isArray(media) ? media.length : 0;
+    } catch {
+      return 0;
+    }
   }
 
   private async _deleteRelease(
