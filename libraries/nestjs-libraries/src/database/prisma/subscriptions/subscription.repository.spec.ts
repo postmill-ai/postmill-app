@@ -13,13 +13,14 @@ describe('SubscriptionRepository.createOrUpdateSubscription grace marker', () =>
   const makeRepo = () => {
     const upsert = vi.fn().mockResolvedValue({});
     const update = vi.fn().mockResolvedValue({});
+    const tx = { subscription: { upsert }, organization: { update } };
     const repo = new SubscriptionRepository(
       { model: { subscription: { upsert } } } as any,
       { model: { organization: { update } } } as any,
       {} as any,
       {} as any,
       {} as any,
-      {} as any
+      { $transaction: vi.fn(async (cb: any) => cb(tx)) } as any
     );
     return { repo, upsert };
   };
