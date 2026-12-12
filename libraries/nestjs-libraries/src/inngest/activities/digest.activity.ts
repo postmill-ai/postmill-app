@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import {
   NotificationPreferenceData,
@@ -19,6 +19,8 @@ export type DigestTarget = {
 
 @Injectable()
 export class DigestActivity {
+  private readonly _logger = new Logger(DigestActivity.name);
+
   constructor(
     private _digestService: NotificationDigestService,
     private _preferenceService: NotificationPreferenceService,
@@ -85,9 +87,10 @@ export class DigestActivity {
       this._categoryEmailEnabled(preferences, item.category)
     );
 
-    // A retry after enqueueing only needs to finish finding/deleting the
-    // batch. Re-enqueueing would duplicate the email once the minute-bucketed
-    // default event id no longer matches, so only the first attempt sends.
+    // Delivery is synchronous inside this Inngest step. A provider error or a
+    // skipped send leaves the batch claimed for the retry or the next sweep;
+    // a retry after a successful send only finishes cleanup. The delivery key
+    // is also the provider idempotency key.
     const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
     let enqueued = false;
 
@@ -95,15 +98,22 @@ export class DigestActivity {
       const body = deliverable
         .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
         .join('');
+      const subject = `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`;
 
-      await this._emailService.sendEmail(
+      const result = await this._emailService.sendEmailSync(
         email,
-        `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`,
+        subject,
         body,
-        'top',
+        undefined,
         undefined,
         `digest_delivery_${deliveryId}`
       );
+      if (result?.status !== 'sent') {
+        this._logger.warn(
+          `Digest delivery was skipped for a ${frequency} digest; ${deliverable.length} queued item(s) left pending`
+        );
+        return { sent: false };
+      }
 
       await this._digestService.markDeliveryEnqueued(deliveryId);
       enqueued = true;

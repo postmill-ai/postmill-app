@@ -40,6 +40,7 @@ describe('createSendEmail', () => {
   it('calls step.run to dispatch the email via EmailActivity', async () => {
     const step = createMockStep();
     const event = {
+      id: 'email_deadbeef_42',
       data: {
         to: 'a@b.com',
         subject: 'Subject',
@@ -55,7 +56,8 @@ describe('createSendEmail', () => {
       'a@b.com',
       'Subject',
       '<p>Hello</p>',
-      'reply@b.com'
+      'reply@b.com',
+      'email_deadbeef_42'
     );
   });
 });
