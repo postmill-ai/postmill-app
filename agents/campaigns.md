@@ -111,8 +111,10 @@ Two unrelated "utm" codepaths — do not conflate:
 - **Campaign analytics window:** `resolveCampaignAnalyticsRange` in
   `apps/frontend/src/components/campaigns/hooks/campaign.hooks.ts` clamps the start to
   `CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS` (400, mirroring the backend `MAX_RANGE_DAYS`) so an old
-  campaign never sends the route a window it will reject with 400. `CampaignAnalyticsSection`
-  labels the exact bounded range and notes when it is capped.
+  campaign never sends the route a window it will reject with 400. Campaign `startDate`/`endDate`
+  are stored as UTC midnight, so the resolver parses and compares them with `dayjs.utc`; parsing
+  them in local time shifts the window a day back west of UTC. `CampaignAnalyticsSection` labels
+  the exact bounded range and notes when it is capped.
 - **Dashboard widget:** `apps/frontend/src/components/dashboard/widgets/campaigns.widget.tsx`
   + `hooks/useDashboardCampaigns.ts` ← `CampaignsService.getSummaries(orgId, 6)`.
 - **Agent tools:** `libraries/nestjs-libraries/src/chat/tools/campaign.create.tool.ts`,
