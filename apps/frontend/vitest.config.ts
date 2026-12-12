@@ -82,6 +82,7 @@ export default defineConfig({
       'src/components/settings/storage/**/*.spec.{ts,tsx}',
       'src/components/settings/*.spec.{ts,tsx}',
       'src/components/settings/channels/*.spec.{ts,tsx}',
+      'src/components/settings/notifications/**/*.spec.{ts,tsx}',
       'src/components/launches/continue.integration.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',
