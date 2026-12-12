@@ -578,6 +578,49 @@ describe('ExportDialog source design provenance', () => {
   });
 });
 
+describe('ExportDialog video render billing', () => {
+  it('leaves the in-progress state after a 402 response', async () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [{
+          id: 'video-output', formatId: 'custom', name: 'Square', width: 400, height: 400,
+          fps: 30, durationMs: 2000, tracks: [],
+        }],
+      } as any,
+    });
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return {
+          ok: false,
+          status: 402,
+          json: async () => ({ message: 'Your plan has reached its video export limit.' }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Your plan has reached its video export limit.',
+      'warning',
+    ));
+    expect(screen.queryByRole('button', { name: 'Enqueuing...' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start Render' })).toHaveProperty('disabled', false);
+  });
+});
+
 describe('ExportDialog duplicate output names', () => {
   it('keeps unique basenames unchanged and disambiguates sanitized collisions', () => {
     expect(outputExportFileBases([
