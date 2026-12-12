@@ -532,9 +532,17 @@ export class OrganizationRepository {
           where: { organizationId: null, key: roleKey, isSystem: true },
         });
 
-    // A duplicate email used to surface as a bare Prisma P2002 → 500
-    // (POSTMILL-APP-X). Answer with an actionable 409 instead.
-    const existing = await this._user.model.user.findFirst({ where: { email } });
+    // Store the canonical form (trimmed + lowercase) so a typed case variant
+    // cannot create a second LOCAL account for the same mailbox. The lookup is
+    // case-insensitive too, because rows created before this normalization may
+    // still carry mixed-case addresses. A duplicate used to surface as a bare
+    // Prisma P2002 → 500 (POSTMILL-APP-X); answer with an actionable 409.
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = await this._user.model.user.findFirst({
+      where: {
+        email: { equals: normalizedEmail, mode: 'insensitive' },
+      },
+    });
     if (existing) {
       throw new HttpException(
         'A user with this email already exists — use "Invite member" to add them to this team',
@@ -546,7 +554,7 @@ export class OrganizationRepository {
     try {
       const user = await this._user.model.user.create({
         data: {
-          email,
+          email: normalizedEmail,
           password: AuthService.hashPassword(password),
           providerName: Provider.LOCAL,
           activated: true,
