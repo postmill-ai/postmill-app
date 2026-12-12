@@ -347,7 +347,7 @@ export class AnalyticsService {
     date: string,
     metric: string,
     integrationIds: string[],
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; from?: string; to?: string } = {}
   ) {
     if (isMetricGroup(metric)) {
       const from = dayjs(date).format('YYYY-MM-DD');

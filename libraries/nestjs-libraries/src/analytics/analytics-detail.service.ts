@@ -18,6 +18,7 @@ import {
   aggregatePostSnapshotTotal,
   aggregateSnapshots,
   buildFilledDayMap,
+  buildPostPercentDayLevels,
   buildPostSnapshotSeries,
   computePercentageChange,
   getMetricDef,
@@ -374,7 +375,7 @@ export class AnalyticsDetailService {
     date: string,
     metric: string,
     integrationIds: string[],
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; from?: string; to?: string } = {}
   ) {
     if (!isKnownMetric(metric)) {
       throw new NotFoundException(`Unknown metric: ${metric}`);
@@ -389,26 +390,57 @@ export class AnalyticsDetailService {
 
     const explicitFilter = ids.length ? [...ids] : undefined;
     const def = getMetricDef(metric);
+    // Percent day values are carried levels, so their post set is the SERIES
+    // window's, not the clicked day's. The dashboard passes the chart's
+    // from/to; without them we keep the old day-only behaviour for API
+    // back-compat. Count metrics ignore the window (their day delta needs only
+    // the clicked day and its baseline).
+    const seriesFrom = opts.from
+      ? dayjs(opts.from).startOf('day').toDate()
+      : dateStart;
+    const seriesTo = opts.to ? dayjs(opts.to).endOf('day').toDate() : dateEnd;
+    const percentSeriesWindow =
+      scoped && def.format === 'percent' && !!opts.from && !!opts.to;
 
     // `valueRows` feeds day total + byChannel. Unscoped = channel
     // AnalyticsSnapshot (true dailies — summed as-is); campaign scope = post
     // snapshots via Post.campaignId (LEVELS — R1.5-differenced against the level
     // just before this day so the drilled day-value is a delta, not the running
     // total). Channel metrics are not campaign-attributable, so they're excluded.
-    let valueRows: { integrationId: string; postId?: string; value: number }[];
+    let valueRows: {
+      integrationId: string;
+      postId?: string;
+      value: number;
+      date?: Date;
+      metric?: string;
+    }[];
     let postSnapshots: Awaited<
       ReturnType<AnalyticsRepository['getDayPostSnapshots']>
     >;
     let dayBaselines = new Map<string, number>();
+    let windowRows: PostSnapshotLike[] | undefined;
+    let windowBaselines = new Map<string, number>();
     if (scoped) {
       const campaignRows = (
         await this.analyticsRepository.getPostSnapshotsByCampaigns(
-          org.id, campaignIds, dateStart, dateEnd, explicitFilter
+          org.id,
+          campaignIds,
+          percentSeriesWindow ? seriesFrom : dateStart,
+          percentSeriesWindow ? seriesTo : dateEnd,
+          explicitFilter
         )
       ).filter((s) => s.metric === metric);
-      dayBaselines = await this.postBaselines(
-        org.id, campaignIds, dateStart, explicitFilter, metric
-      );
+      if (percentSeriesWindow) {
+        // Seeding from before the chart window mirrors buildPostSnapshotSeries.
+        windowRows = campaignRows;
+        windowBaselines = await this.postBaselines(
+          org.id, campaignIds, seriesFrom, explicitFilter, metric
+        );
+      } else {
+        dayBaselines = await this.postBaselines(
+          org.id, campaignIds, dateStart, explicitFilter, metric
+        );
+      }
       if (!ids.length) {
         const derived = [...new Set(campaignRows.map((s) => s.integrationId))];
         dbIntegrations = derived.length ? await this.getIntegrations(org.id, derived) : [];
@@ -442,13 +474,28 @@ export class AnalyticsDetailService {
           (channelTotals[row.integrationId] || 0) + c;
       }
     } else if (scoped) {
-      // Percent metric: average the day's levels, never sum/difference.
-      totalValue = valueRows.length
-        ? valueRows.reduce((a, b) => a + b.value, 0) / valueRows.length
+      // Percent metric: average carried levels, never sum/difference. With the
+      // chart window available, reconstruct the chart's post set and each
+      // post's last known level on or before this day; otherwise average the
+      // day's rows (legacy day-only drill).
+      const levels = windowRows
+        ? buildPostPercentDayLevels(
+            windowRows,
+            windowBaselines,
+            metric,
+            dateEnd
+          )
+        : valueRows.map((row) => ({
+            postId: row.postId!,
+            integrationId: row.integrationId,
+            value: row.value,
+          }));
+      totalValue = levels.length
+        ? levels.reduce((a, b) => a + b.value, 0) / levels.length
         : 0;
       const perInt: Record<string, number[]> = {};
-      for (const row of valueRows) {
-        (perInt[row.integrationId] ||= []).push(row.value);
+      for (const level of levels) {
+        (perInt[level.integrationId] ||= []).push(level.value);
       }
       for (const [intId, vals] of Object.entries(perInt)) {
         channelTotals[intId] = vals.reduce((a, b) => a + b, 0) / vals.length;

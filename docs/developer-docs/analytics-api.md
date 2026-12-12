@@ -72,9 +72,9 @@ Params (`post`): `date?`
 | GET | `/public/v1/analytics/day` | Day-level detail |
 
 Params (`metric`): `from`, `to`, `integrations?`, `compare?`, `campaigns?`  
-Params (`day`): `date`, `metric`, `integrations`, `campaigns?`
+Params (`day`): `date`, `metric`, `integrations`, `campaigns?`, `from?`, `to?`
 
-The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date. Both also accept a metric-group id from the overview `groups` (`libraries/nestjs-libraries/src/analytics/analytics-groups.ts`) in place of a metric.
+The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date. Pass `from`/`to` (both together) with `campaigns` so percent metrics use the chart window's post set and carried levels; without them the day falls back to that day's own rows. Both also accept a metric-group id from the overview `groups` (`libraries/nestjs-libraries/src/analytics/analytics-groups.ts`) in place of a metric.
 
 ## Insights
 
