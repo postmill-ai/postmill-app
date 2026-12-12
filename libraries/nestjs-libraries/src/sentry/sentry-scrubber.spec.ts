@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scrubEvent } from './sentry-scrubber';
+import { scrubBreadcrumb, scrubEvent, scrubLog } from './sentry-scrubber';
 
 const eventWithHeaders = (headers: Record<string, string>, type = 'event') => ({
   type,
@@ -81,5 +81,245 @@ describe('scrubEvent', () => {
     });
 
     expect(event.request.data).toBeUndefined();
+  });
+});
+
+describe('credential headers and extra keys', () => {
+  it.each([
+    ['x-csrf-token', 'csrf-secret'],
+    ['X-CSRF-Token', 'csrf-secret'],
+    ['x-api-key', 'api-key-secret'],
+    ['Proxy-Authorization', 'proxy-secret'],
+    ['set-cookie', 'session=secret'],
+    ['Set-Cookie', 'session=secret'],
+  ])('redacts the %s header regardless of casing', (header, credential) => {
+    const event = scrubEvent(eventWithHeaders({ [header]: credential }));
+
+    expect(event.request.headers[header]).toBe('[REDACTED]');
+    expect(JSON.stringify(event)).not.toContain(credential);
+  });
+
+  it('redacts OAuth secrets from the referer header', () => {
+    const event = scrubEvent(
+      eventWithHeaders({
+        referer:
+          'https://app.example.test/integrations/social/facebook?code=oauth-code&state=oauth-state&keep=visible',
+      })
+    );
+
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+  });
+
+  it('redacts sensitive extra keys case-insensitively, including nested values', () => {
+    const event = scrubEvent({
+      extra: {
+        client_secret: 'client-secret-value',
+        'X-Api-Key': 'api-key-value',
+        nested: {
+          'X-CSRF-Token': 'csrf-value',
+          'Set-Cookie': 'session=secret',
+          visible: 'kept',
+        },
+      },
+    });
+
+    expect(event.extra.client_secret).toBe('[REDACTED]');
+    expect(event.extra['X-Api-Key']).toBe('[REDACTED]');
+    expect(event.extra.nested['X-CSRF-Token']).toBe('[REDACTED]');
+    expect(event.extra.nested['Set-Cookie']).toBe('[REDACTED]');
+    expect(event.extra.nested.visible).toBe('kept');
+  });
+
+  it('redacts credential values embedded in extra strings', () => {
+    const event = scrubEvent({
+      extra: {
+        message: 'callback failed: Authorization: Bearer pm_live_extra_secret',
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('pm_live_extra_secret');
+    expect(event.extra.message).toContain('[REDACTED]');
+  });
+});
+
+describe('request URL and query strings', () => {
+  it('redacts OAuth secrets from request.url', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/auth/callback?code=oauth-code&state=oauth-state&signature=oauth-signature&keep=visible',
+      },
+    });
+
+    expect(event.request.url).not.toContain('oauth-code');
+    expect(event.request.url).not.toContain('oauth-state');
+    expect(event.request.url).not.toContain('oauth-signature');
+    expect(event.request.url).toContain('keep=visible');
+    expect(event.request.url).toContain('[REDACTED]');
+  });
+
+  it('redacts sensitive keys in a string query_string', () => {
+    const event = scrubEvent({
+      request: {
+        query_string: 'code=oauth-code&state=oauth-state&signature=oauth-signature&keep=visible',
+      },
+    });
+
+    expect(event.request.query_string).not.toContain('oauth-code');
+    expect(event.request.query_string).not.toContain('oauth-state');
+    expect(event.request.query_string).not.toContain('oauth-signature');
+    expect(event.request.query_string).toContain('keep=visible');
+  });
+
+  it('redacts a leading question mark in query_string', () => {
+    const event = scrubEvent({
+      request: { query_string: '?code=oauth-code&state=oauth-state&keep=visible' },
+    });
+
+    expect(event.request.query_string).toBe('?code=[REDACTED]&state=[REDACTED]&keep=visible');
+  });
+
+  it('redacts sensitive keys in object and tuple query_string forms', () => {
+    const objectQuery = scrubEvent({
+      request: {
+        query_string: {
+          code: 'oauth-code',
+          state: 'oauth-state',
+          signature: 'oauth-signature',
+          keep: 'visible',
+        },
+      },
+    });
+    const tupleQuery = scrubEvent({
+      request: {
+        query_string: [
+          ['code', 'oauth-code'],
+          ['state', 'oauth-state'],
+          ['keep', 'visible'],
+        ],
+      },
+    });
+
+    expect(objectQuery.request.query_string).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      signature: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(tupleQuery.request.query_string).toEqual([
+      ['code', '[REDACTED]'],
+      ['state', '[REDACTED]'],
+      ['keep', 'visible'],
+    ]);
+  });
+
+  it('redacts signed URL secrets with encoded query keys', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/callback?client%5Fsecret=encoded-secret&keep=visible',
+      },
+    });
+
+    expect(event.request.url).not.toContain('encoded-secret');
+    expect(event.request.url).toContain('keep=visible');
+  });
+});
+
+describe('scrubBreadcrumb', () => {
+  it('redacts URL secrets from breadcrumb data and messages', () => {
+    const breadcrumb = scrubBreadcrumb({
+      category: 'fetch',
+      data: {
+        url: 'https://app.example.test/auth/callback?code=oauth-code&state=oauth-state',
+        from: '/login?state=from-state',
+        to: '/auth/callback?signature=to-signature',
+        method: 'GET',
+      },
+      message: 'GET https://app.example.test/auth/callback?code=message-code&state=message-state',
+    });
+
+    expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
+    expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
+    expect(breadcrumb.data.url).toContain('[REDACTED]');
+    expect(breadcrumb.data.from).toContain('[REDACTED]');
+    expect(breadcrumb.data.to).toContain('[REDACTED]');
+    expect(breadcrumb.message).not.toContain('message-code');
+    expect(breadcrumb.message).not.toContain('message-state');
+  });
+
+  it.each(['http', 'fetch'])(
+    'redacts OAuth secrets from the http.query of Sentry %s breadcrumbs',
+    (category) => {
+      const breadcrumb = scrubBreadcrumb({
+        category,
+        data: {
+          url: 'https://graph.facebook.com/v20.0/oauth/access_token',
+          'http.method': 'GET',
+          'http.query': '?client_id=123&code=oauth-code&state=oauth-state&keep=visible',
+          status_code: 200,
+        },
+      });
+
+      expect(breadcrumb.data['http.query']).toBe(
+        '?client_id=123&code=[REDACTED]&state=[REDACTED]&keep=visible'
+      );
+    }
+  );
+
+  it('redacts bare token prefixes and caps message length', () => {
+    const breadcrumb = scrubBreadcrumb({
+      message: `request failed with token pm_live_breadcrumb_secret ${'x'.repeat(600)}`,
+    });
+
+    expect(breadcrumb.message).not.toContain('pm_live_breadcrumb_secret');
+    expect(breadcrumb.message.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('scrubLog', () => {
+  it('redacts secrets from log messages and attributes', () => {
+    const log = scrubLog({
+      level: 'error',
+      message:
+        'OAuth failed Authorization: Bearer pm_live_log_secret at https://app.example.test/callback?code=log-code&state=log-state',
+      attributes: {
+        token: 'pm_live_attribute_secret',
+        'http.url': 'https://app.example.test/callback?code=attribute-code&keep=visible',
+        'user.email': 'person@example.test',
+        nested: { 'X-Api-Key': 'nested-api-key', visible: 'kept' },
+        templateValue: { value: 'Bare pm_live_typed_secret', type: 'string' },
+      },
+    });
+
+    expect(log.message).not.toContain('pm_live_log_secret');
+    expect(log.message).not.toContain('log-code');
+    expect(log.message).not.toContain('log-state');
+    expect(log.message).toContain('[REDACTED]');
+    expect(log.attributes.token).toBe('[REDACTED]');
+    expect(log.attributes['http.url']).not.toContain('attribute-code');
+    expect(log.attributes['http.url']).toContain('keep=visible');
+    expect(log.attributes['user.email']).toBe('[REDACTED]');
+    expect(log.attributes.nested['X-Api-Key']).toBe('[REDACTED]');
+    expect(log.attributes.nested.visible).toBe('kept');
+    expect(log.attributes.templateValue).toEqual({
+      value: 'Bare [REDACTED]',
+      type: 'string',
+    });
+  });
+
+  it('scrubs parameterized log messages without dropping their template metadata', () => {
+    const message = Object('failed for pm_live_template_secret') as string & {
+      __sentry_template_string__?: string;
+      __sentry_template_values__?: unknown[];
+    };
+    message.__sentry_template_string__ = 'failed for %s';
+    message.__sentry_template_values__ = ['pm_live_template_secret'];
+
+    const log = scrubLog({ level: 'error', message });
+
+    expect(String(log.message)).toBe('failed for [REDACTED]');
+    expect(log.message.__sentry_template_string__).toBe('failed for %s');
+    expect(log.message.__sentry_template_values__).toEqual(['[REDACTED]']);
   });
 });

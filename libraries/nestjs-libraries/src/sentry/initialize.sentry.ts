@@ -4,7 +4,7 @@ import { capitalize } from 'lodash';
 import { Logger } from '@nestjs/common';
 import { isAbortedRequestEvent } from './aborted-request';
 import { makeEpureTransport } from './epure-transport';
-import { scrubEvent, scrubRequestBody } from './sentry-scrubber';
+import { scrubBreadcrumb, scrubEvent, scrubLog } from './sentry-scrubber';
 
 const logger = new Logger('Sentry');
 
@@ -87,16 +87,12 @@ export const initializeSentry = (appName: string, allowLogs = false) => {
         return scrubEvent(event);
       },
 
+      beforeSendLog(log) {
+        return scrubLog(log);
+      },
+
       beforeBreadcrumb(breadcrumb, _hint) {
-        if (breadcrumb.data) {
-          breadcrumb.data = scrubRequestBody(breadcrumb.data);
-        }
-        if (breadcrumb.message) {
-          breadcrumb.message = breadcrumb.message.length > 500
-            ? breadcrumb.message.slice(0, 500)
-            : breadcrumb.message;
-        }
-        return breadcrumb;
+        return scrubBreadcrumb(breadcrumb);
       },
     });
   } catch (err) {
