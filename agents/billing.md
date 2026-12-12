@@ -298,9 +298,11 @@ super-admin branch to the billing path.
   through `PaymentsService.grantSubscription`, not a bare DB rewrite. When the org is bound to
   a vendor with a live (or still-dunning) subscription, the orchestrator reads the vendor state
   and calls the adapter's `cancelNow` before rebinding the org to `manual`; if the provider
-  cannot cancel (or the call fails), the grant is refused with a clear 400 so an operator cancels
-  first. An unbound org makes no vendor call. This is what stops a post-grant Stripe/PayPal
-  subscription from continuing to charge a customer whose ref Postmill no longer tracks.
+  cannot cancel (or the call fails), the grant is refused with a clear 400. For an App Store or
+  Google Play subscription the customer cancels it in their store settings, and the grant
+  succeeds once it has expired — auto-renew off still counts as live until then. An unbound org
+  makes no vendor call. This is what stops a post-grant Stripe/PayPal subscription from
+  continuing to charge a customer whose ref Postmill no longer tracks.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

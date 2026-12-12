@@ -75,7 +75,7 @@ describe('BillingController — plan changes and cancellations', () => {
     it('drives the operator grant through PaymentsService', async () => {
       const { controller, paymentsService } = buildController();
 
-      await controller.addSubscription({ subscription: 'TEAM' } as any, user, org);
+      await controller.addSubscription({ subscription: 'TEAM' } as any, { ...user, isSuperAdmin: true }, org);
 
       expect(paymentsService.grantSubscription).toHaveBeenCalledWith(
         org.id,

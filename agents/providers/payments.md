@@ -44,9 +44,11 @@ a different provider; the adapter's signature verification is what makes a hint 
 Operator plan grants (`POST /billing/add-subscription`) go through
 `PaymentsService.grantSubscription`: it reads the bound provider's live state and calls the
 adapter's `cancelNow` **before** `SubscriptionService.addSubscription` rebinds the org to
-`manual`. The domain refuses the grant with a 400 when the provider cannot cancel (native stores,
-a disabled provider, or a failed vendor call) instead of orphaning a subscription that can keep
-charging. Unbound orgs make no vendor call.
+`manual`. The domain refuses the grant with a 400 when the provider cannot cancel (a disabled
+provider, or a failed vendor call) instead of orphaning a subscription that can keep charging.
+For an App Store or Google Play subscription only the customer can cancel, in their store
+settings; the grant succeeds once it has expired, and auto-renew off still counts as live until
+then. Unbound orgs make no vendor call.
 
 ## Capability flags → methods
 
