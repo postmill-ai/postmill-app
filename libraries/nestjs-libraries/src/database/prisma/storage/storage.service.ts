@@ -10,6 +10,7 @@ import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/p
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
@@ -496,8 +497,15 @@ export class StorageService {
       return;
     }
 
-    const subscription =
+    const rawSubscription =
       await this._subscriptionRepository.getSubscriptionByOrganizationId(orgId);
+    // Entitlement liveness: a lapsed dunning grace window or a scheduled end
+    // more than a day past `cancelAt` no longer entitles the org. Mirror the
+    // billing gates' live-subscription rule: fall back to the STARTER base and
+    // drop the paid tier's add-ons, overrides, and BYO-storage entitlement.
+    const subscription = isSubscriptionLive(rawSubscription)
+      ? rawSubscription
+      : null;
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
 
