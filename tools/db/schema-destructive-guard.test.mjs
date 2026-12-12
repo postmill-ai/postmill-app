@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -373,6 +374,85 @@ test('a DROP keyword in a comment does not span lines into a finding', () => {
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags column operations without the optional COLUMN keyword', () => {
+  // PostgreSQL allows ALTER TABLE operations to omit COLUMN, so hand-written
+  // migrations using these spellings must still be guarded.
+  const sql =
+    'ALTER TABLE "X" DROP "gone";\n' +
+    'ALTER TABLE "X" DROP IF EXISTS "gone";\n' +
+    'ALTER TABLE "X" ADD "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"required" TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"existing" SET NOT NULL/);
+});
+
+test('still flags the explicit COLUMN forms', () => {
+  const sql =
+    'ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "X" ADD COLUMN "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER COLUMN "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('does not treat other DROP/ADD/ALTER operations as column changes', () => {
+  // Only a missing COLUMN keyword should widen the patterns; non-column
+  // operations must keep behaving exactly as before.
+  const sql =
+    'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "b" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK ("a" > 0);\n' +
+    'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
+    'ALTER INDEX "x_idx" RENAME TO "y_idx";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('optional COLUMN support does not change results for committed migrations', () => {
+  const migrationsRoot = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../libraries/nestjs-libraries/src/database/prisma/migrations'
+  );
+  const migrationFiles = readdirSync(migrationsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(migrationsRoot, entry.name, 'migration.sql'))
+    .filter((file) => existsSync(file));
+
+  const flagged = [];
+  for (const file of migrationFiles) {
+    const result = spawnSync(process.execPath, [guard, '--file', file], {
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_DESTRUCTIVE_SCHEMA: '' },
+    });
+    if (result.status !== 0) flagged.push(basename(dirname(file)));
+  }
+
+  // These historical migrations are intentionally destructive and were applied
+  // with the override. Every other committed migration must stay clean.
+  assert.deepEqual(flagged.sort(), [
+    '20260701000000_drop_exising_plug_data',
+    '20260830180000_no_legacy_v1',
+    '20260915000000_drop_customer',
+    '20261021000000_design_version_creator_setnull',
+  ]);
 });
 
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {

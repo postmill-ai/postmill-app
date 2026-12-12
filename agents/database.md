@@ -57,6 +57,9 @@ SET NOT NULL rules are evaluated per clause, not per statement: Prisma folds man
 one `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
 `SET NOT NULL` in the same statement, while each `SET NOT NULL` is still reported on its own.
 Commas inside type parentheses (`DECIMAL(10,2)`) or string defaults do not split a clause.
+PostgreSQL also lets `ALTER TABLE` column operations omit the `COLUMN` keyword (`DROP "y"`,
+`ADD "y" ...`, `ALTER "y" ...`); the guard recognises those spellings too, without mistaking
+`DROP NOT NULL`, `ADD CONSTRAINT`, or `ALTER TABLE` for a column change.
 Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`;
 `2` = empty input (upstream diff failed).
 

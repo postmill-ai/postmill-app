@@ -286,6 +286,24 @@ function lineNumberAt(text, index) {
   return line;
 }
 
+// PostgreSQL makes the `COLUMN` keyword optional for column operations on an
+// ALTER TABLE: `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`. When the keyword is
+// omitted, the next token must not be another object/action keyword (`DROP
+// TABLE`, `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, …) or the pattern
+// would mislabel an unrelated operation as a column change.
+const NON_COLUMN_OBJECT =
+  '(?:TABLE|CONSTRAINT|INDEX|VIEW|SCHEMA|TYPE|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER|RULE|POLICY|EXTENSION|DOMAIN|DATABASE|ROLE|USER|TABLESPACE|OWNED|SERVER|PUBLICATION|SUBSCRIPTION|COLLATION|CONVERSION|STATISTICS|AGGREGATE|OPERATOR|CAST|LANGUAGE|ACCESS|EVENT|TRANSFORM|MATERIALIZED|FOREIGN|PRIMARY|UNIQUE|CHECK|EXCLUDE|GENERATED|ATTRIBUTE|VALUE|NOT|DEFAULT|EXPRESSION|IDENTITY)';
+
+// Masked quoted identifiers are whitespace, so a `DROP "y"` with `COLUMN`
+// omitted may have no visible object token before the clause ends. The trailing
+// lookahead accepts that form (and CASCADE/RESTRICT) while the quoted/unquoted
+// alternatives keep the same detection working inside dollar-quoted code
+// bodies, where the masking leaves the original text visible.
+const DROP_COLUMN_PATTERN = new RegExp(
+  String.raw`\bDROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?!${NON_COLUMN_OBJECT}\b)(?:"[^"]*"|[A-Z_][A-Z0-9_$]*|(?=\s*(?:[;,]|CASCADE\b|RESTRICT\b)))`,
+  'g'
+);
+
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
@@ -303,7 +321,7 @@ function findDestructive(sql) {
   const seen = new Set();
   const dropPatterns = [
     [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
-    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    [DROP_COLUMN_PATTERN, 'DROP COLUMN'],
     [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
   ];
   for (const [pattern, kind] of dropPatterns) {
@@ -348,7 +366,10 @@ function findClauseFindings(sql, findings) {
           .trim()
           .replace(/\s+/g, ' ');
 
-      const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
+      const addColumn = new RegExp(
+        String.raw`\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!${NON_COLUMN_OBJECT}\b)`,
+        'i'
+      ).exec(clause);
       if (addColumn) {
         const definition = clause.slice(addColumn.index);
         if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
@@ -360,7 +381,10 @@ function findClauseFindings(sql, findings) {
         }
       }
 
-      const alterColumn = /\bALTER\s+COLUMN\b/i.exec(clause);
+      const alterColumn = new RegExp(
+        String.raw`\bALTER\s+(?:COLUMN\s+)?(?!${NON_COLUMN_OBJECT}\b)`,
+        'i'
+      ).exec(clause);
       if (alterColumn) {
         const definition = clause.slice(alterColumn.index);
         if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {

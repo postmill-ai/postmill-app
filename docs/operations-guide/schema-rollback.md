@@ -65,10 +65,12 @@ The contract step is the only destructive one, and it is gated: the diff must pa
 `tools/db/schema-destructive-guard.mjs` (run via `pnpm run prisma-schema-check`), which **rejects**
 `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, `ADD COLUMN … NOT NULL` without a `DEFAULT`, and
 `ALTER COLUMN … SET NOT NULL` (making an existing column required fails on existing `NULL` rows)
-unless explicitly acknowledged with `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `NOT NULL` checks read
-each clause on its own, so an `ALTER COLUMN … DROP NOT NULL`/`SET NOT NULL` in the same `ALTER TABLE`
-neither makes a nullable added column fail nor escapes its own finding. CI runs the same guard against
-`origin/main` on every PR. See the
+unless explicitly acknowledged with `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `COLUMN` keyword is
+optional in PostgreSQL, so `DROP "y"`, `ADD "y" …`, and `ALTER "y" …` are rejected too (while
+`DROP NOT NULL`, `ADD CONSTRAINT`, and `ALTER TABLE` are not mistaken for column changes). The
+`NOT NULL` checks read each clause on its own, so an `ALTER COLUMN … DROP NOT NULL`/`SET NOT NULL`
+in the same `ALTER TABLE` neither makes a nullable added column fail nor escapes its own finding.
+CI runs the same guard against `origin/main` on every PR. See the
 [Schema-Change Workflow](../developer-docs/database.md#schema-change-workflow) for the full sequence.
 
 > Take a database snapshot immediately before any contract (destructive) deploy. That snapshot is
