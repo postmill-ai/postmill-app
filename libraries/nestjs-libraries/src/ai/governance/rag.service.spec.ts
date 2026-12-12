@@ -1036,6 +1036,29 @@ describe('RagService', () => {
       expect(redisList).toEqual([job]);
     });
 
+    it('runs the periodic sweep off the worker connection that is blocked in BRPOPLPUSH', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'dead-worker',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      const deadKey = `${PROCESSING_PREFIX}dead`;
+      (redisListFor(deadKey, true) ?? []).push(job);
+
+      // The worker connection is parked in BRPOPLPUSH, so any command sent on it
+      // waits for the pop. The sweep must use the shared client instead.
+      const never = () => new Promise<never>(() => undefined);
+      (service as any)._workerRedis = { scan: never, exists: never, rpoplpush: never };
+
+      await (service as any)._recoverOrphanedJobs(false);
+
+      expect(redisListFor(deadKey)).toEqual([]);
+      expect(redisList).toEqual([job]);
+    });
+
     it('drains the legacy processing list only when includeLegacy is set', async () => {
       const service = createService();
       const job = JSON.stringify({

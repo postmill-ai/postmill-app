@@ -1032,7 +1032,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const orphaned: string[] = [];
     let cursor = '0';
     do {
-      const [next, keys] = await this._workerRedis.scan(
+      const [next, keys] = await ioRedis.scan(
         cursor,
         'MATCH',
         `${this._PROCESSING_PREFIX}*`,
@@ -1044,13 +1044,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         if (key === this._PROCESSING_KEY) continue;
         const workerId = key.slice(this._PROCESSING_PREFIX.length);
         if (!workerId) continue;
-        if (await this._workerRedis.exists(`${this._WORKER_KEY_PREFIX}${workerId}`)) continue;
+        if (await ioRedis.exists(`${this._WORKER_KEY_PREFIX}${workerId}`)) continue;
         orphaned.push(key);
       }
     } while (cursor !== '0');
     return orphaned;
   }
 
+  // Recovery runs on the shared client: the periodic sweep overlaps the worker's
+  // BRPOPLPUSH, and a command sent on the blocked worker connection waits for
+  // the pop to time out. SCAN, EXISTS and RPOPLPUSH never block, so the shared
+  // client is safe.
+  //
   // Move orphaned processing items back to the queue. The short distributed
   // lock keeps the sweep single-flight, so concurrent recoverers do not drain
   // the same processing list. Requeued jobs are idempotent: versioned index
@@ -1077,7 +1082,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       let requeued = 0;
       for (const key of keys) {
         for (;;) {
-          const item = await this._workerRedis.rpoplpush(key, this._QUEUE_KEY);
+          const item = await ioRedis.rpoplpush(key, this._QUEUE_KEY);
           if (!item) break;
           requeued += 1;
         }
