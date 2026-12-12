@@ -32,7 +32,10 @@ import {
   cookieName,
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
-import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import {
+  getLanguageDirection,
+  normalizeSupportedLanguage,
+} from '@postmill-ai/helpers/translation/languages';
 import { HtmlComponent } from '@postmill-ai/frontend/components/layout/html.component';
 import SetTimezone from '@postmill-ai/frontend/components/layout/set.timezone';
 import Script from 'next/script';
@@ -66,7 +69,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     (paymentsVars.billingEnabled ? 'postmill.ai' : '');
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
   return (
-    <html lang={language}>
+    <html lang={language} dir={getLanguageDirection(language)}>
       <head>
         <link rel="icon" href="/favicon.ico" sizes="any" />
         {!!process.env.DATAFAST_WEBSITE_ID && (
