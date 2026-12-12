@@ -264,6 +264,7 @@
   "user_1": "usuário:",
   "drag_n_drop_some_files_here": "Arraste e solte alguns arquivos aqui",
   "add_time_slot": "Adicionar Horário",
+  "delete_time_slot": "Excluir o horário {{time}}",
   "add_slot": "Adicionar horário",
   "cancel_publication": "Cancelar publicação",
   "statistics": "Estatísticas",

@@ -264,6 +264,7 @@
   "user_1": "utente:",
   "drag_n_drop_some_files_here": "Trascina qui alcuni file",
   "add_time_slot": "Aggiungi fascia oraria",
+  "delete_time_slot": "Elimina la fascia oraria {{time}}",
   "add_slot": "Aggiungi fascia oraria",
   "cancel_publication": "Annulla pubblicazione",
   "statistics": "Statistiche",

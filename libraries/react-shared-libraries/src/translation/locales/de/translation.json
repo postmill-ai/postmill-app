@@ -261,6 +261,7 @@
   "user_1": "Benutzer:",
   "drag_n_drop_some_files_here": "Dateien hierher ziehen und ablegen",
   "add_time_slot": "Zeitfenster hinzufügen",
+  "delete_time_slot": "Zeitfenster {{time}} löschen",
   "add_slot": "Slot hinzufügen",
   "cancel_publication": "Veröffentlichung abbrechen",
   "statistics": "Statistiken",

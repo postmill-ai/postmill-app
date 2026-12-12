@@ -261,6 +261,7 @@
   "user_1": "用户：",
   "drag_n_drop_some_files_here": "将文件拖放到此处",
   "add_time_slot": "添加时间段",
+  "delete_time_slot": "删除时间段 {{time}}",
   "add_slot": "添加时段",
   "cancel_publication": "取消发布",
   "statistics": "统计",

@@ -262,6 +262,7 @@
   "user_1": "pengguna:",
   "drag_n_drop_some_files_here": "Seret & lepas beberapa file di sini",
   "add_time_slot": "Tambahkan slot waktu",
+  "delete_time_slot": "Hapus slot waktu {{time}}",
   "add_slot": "Tambahkan slot",
   "cancel_publication": "Batalkan penerbitan",
   "statistics": "Statistik",

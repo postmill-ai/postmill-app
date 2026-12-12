@@ -261,6 +261,7 @@
   "user_1": "ユーザー：",
   "drag_n_drop_some_files_here": "ここにファイルをドラッグ＆ドロップしてください",
   "add_time_slot": "時間枠を追加",
+  "delete_time_slot": "時間枠 {{time}} を削除",
   "add_slot": "スロットを追加",
   "cancel_publication": "公開をキャンセル",
   "statistics": "統計",
