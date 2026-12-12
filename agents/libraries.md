@@ -67,7 +67,7 @@ here. Tour of `libraries/nestjs-libraries/src/`:
 | `redis/` | `redis.service.ts` (shared `ioRedis` client), `redis-lock.ts` | Redis access. **Never run blocking commands (BRPOP/BLPOP/…) on the shared client** — use `ioRedis.duplicate()`. |
 | `short-linking/` | `short.link.service.ts`, `short-link-oauth.service.ts`, interface + error/filter | Short-link domain logic. |
 | `throttler/` | `throttler.provider.ts` — exports `ThrottlerBehindProxyGuard` (throttles by default, keyed behind proxy) | Rate-limit changes. |
-| `sentry/` + `otel/` | `initialize.sentry.ts` (init + **PII scrubber** — the no-secrets-in-Sentry backstop), `sentry.exception.ts`; `initialize.otel.ts` | Telemetry init changes. No secrets/PII in Sentry or logs. |
+| `sentry/` + `otel/` | `initialize.sentry.ts` (init, wiring the **PII scrubber** — the no-secrets-in-Sentry backstop — from `sentry-scrubber.ts`), `sentry.exception.ts`; `initialize.otel.ts` | Telemetry init changes. No secrets/PII in Sentry or logs. |
 | `upload/` | `upload.module.ts`, `custom.upload.validation.ts`, `upload-limits.ts`, `data.url.ts` | File-upload handling/limits. |
 | `user/` | Request decorators: `user.from.request.ts` (`@UserFromRequest`), `org.from.request.ts` (`@OrgFromRequest`), `user.agent.ts`, `track.enum.ts` | Reading authenticated user/org in a controller — use these, don't re-parse. |
 | `vpn/` | `vpn-dispatcher.factory.ts` / `vpn-dispatcher.service.ts` (SOCKS5/HTTP-CONNECT egress), `org-vpn-config.service.ts`, `vpn.context.ts` | VPN/proxy egress for channel posting. |
