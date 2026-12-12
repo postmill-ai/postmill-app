@@ -252,7 +252,9 @@ export class PublicAnalyticsV1Controller {
     @Query('date') date: string,
     @Query('metric') metric: string,
     @Query('integrations') integrations: string,
-    @Query('campaigns') campaigns?: string
+    @Query('campaigns') campaigns?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string
   ) {
     if (!date || !dayjs(date).isValid()) {
       throw new BadRequestException('date must be a valid date');
@@ -260,12 +262,25 @@ export class PublicAnalyticsV1Controller {
     if (!isKnownMetric(metric) && !isMetricGroup(metric)) {
       throw new BadRequestException('metric must be a known metric or metric group');
     }
+    // Percent campaign drills need the chart window to reconstruct the same
+    // carried-level post set; both bounds must be supplied together.
+    if (from || to) {
+      if (!from || !to) {
+        throw new BadRequestException('from and to must be provided together');
+      }
+      validateDateRange(from, to);
+      validateToGteFrom(from, to);
+      validateWindowCap(from, to);
+    }
     return this._analyticsService.getDayDetail(
       org,
       date,
       metric,
       parseIntegrations(integrations),
-      { campaignIds: parseCampaigns(campaigns) }
+      {
+        campaignIds: parseCampaigns(campaigns),
+        ...(from && to ? { from, to } : {}),
+      }
     );
   }
 

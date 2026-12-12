@@ -56,6 +56,22 @@ describe('useDayDrill', () => {
     expect(key).toContain('integrations=i1%2Ci2');
   });
 
+  it('appends the chart window when present, and omits it when absent', () => {
+    stubSwr({ isLoading: true });
+
+    renderHook(() =>
+      useDayDrill({ ...params, from: '2024-01-01', to: '2024-01-31' })
+    );
+    const withWindow = mockUseSWR.mock.calls[0][0] as string;
+    expect(withWindow).toContain('from=2024-01-01');
+    expect(withWindow).toContain('to=2024-01-31');
+
+    renderHook(() => useDayDrill(params));
+    const withoutWindow = mockUseSWR.mock.calls[1][0] as string;
+    expect(withoutWindow).not.toContain('from=');
+    expect(withoutWindow).not.toContain('to=');
+  });
+
   it('appends campaigns to the key when present, and omits it when absent (1.6)', () => {
     stubSwr({ isLoading: true });
 

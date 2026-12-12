@@ -549,6 +549,51 @@ export function buildPostSnapshotSeries(
   return result;
 }
 
+// Day drill-down for a percent metric under the same level semantics as the
+// series. `rows` must be the metric's rows over the SERIES window (they define
+// which posts the chart is averaging); the clicked `day` only limits which rows
+// establish each post's level. Every post in the window contributes its last
+// known level on or before `day`, seeded from its pre-window baseline exactly
+// like `buildPostSnapshotSeries`'s percent branch. A post with neither an
+// on-or-before-day row nor a baseline is absent (the chart omits it too).
+export interface PostPercentDayLevel {
+  postId: string;
+  integrationId: string;
+  value: number;
+}
+
+export function buildPostPercentDayLevels(
+  rows: PostSnapshotLike[],
+  baselines: Map<string, number>,
+  metric: string,
+  day: Date
+): PostPercentDayLevel[] {
+  const dayKey = dayjs(day).format('YYYY-MM-DD');
+  const posts = new Map<
+    string,
+    { integrationId: string; lastLevel?: number }
+  >();
+
+  for (const row of rows) {
+    if (row.metric !== metric) continue;
+    const post = posts.get(row.postId);
+    const entry = post ?? { integrationId: row.integrationId };
+    // Rows arrive ascending, so the last row at or before the day wins.
+    if (dayjs(row.date).format('YYYY-MM-DD') <= dayKey && row.value !== undefined) {
+      entry.lastLevel = row.value;
+    }
+    if (!post) posts.set(row.postId, entry);
+  }
+
+  const levels: PostPercentDayLevel[] = [];
+  for (const [postId, post] of posts) {
+    const value = post.lastLevel ?? baselines.get(postId);
+    if (value === undefined) continue;
+    levels.push({ postId, integrationId: post.integrationId, value });
+  }
+  return levels;
+}
+
 export function buildPrevMap(
   snapshots: {
     date: Date;

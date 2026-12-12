@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   aggregatePostSnapshotTotal,
+  buildPostPercentDayLevels,
   buildPostSnapshotSeries,
   computeStockGrowth,
   PostSnapshotLike,
@@ -78,6 +79,82 @@ describe('aggregatePostSnapshotTotal (level semantics)', () => {
     const rows = rowsFor('p1', 'likes', '2026-01-01', [100, 80]);
     const baselines = new Map([['p1', 200]]);
     expect(aggregatePostSnapshotTotal(rows, baselines, 'likes')).toBe(0);
+  });
+});
+
+describe('buildPostPercentDayLevels (percent day drill)', () => {
+  const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+
+  it('(a) two-post example: day 2 drills into the chart point 0.7', () => {
+    // Post A has 0.9 on day 1 only; post B has 0.5 on day 2 only. The chart
+    // carries A at 0.9 on day 2, so the drill must average 0.9 and 0.5.
+    const rows: PostSnapshotLike[] = [
+      ...rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9]),
+      ...rowsFor('p2', 'upvote_ratio', '2026-01-02', [0.5]),
+    ];
+    const levels = buildPostPercentDayLevels(
+      rows,
+      new Map(),
+      'upvote_ratio',
+      day('2026-01-02')
+    );
+    const avg = levels.reduce((a, b) => a + b.value, 0) / levels.length;
+    expect(avg).toBeCloseTo(0.7, 10);
+  });
+
+  it('(b) a day with no rows equals the carried mean', () => {
+    const rows = [
+      ...rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9]),
+      ...rowsFor('p2', 'upvote_ratio', '2026-01-01', [0.5]),
+    ];
+    const levels = buildPostPercentDayLevels(
+      rows,
+      new Map(),
+      'upvote_ratio',
+      day('2026-01-02')
+    );
+    expect(levels).toHaveLength(2);
+    expect(levels.reduce((a, b) => a + b.value, 0) / levels.length).toBeCloseTo(
+      0.7,
+      10
+    );
+  });
+
+  it('(c) first-window day after the baseline fix equals the carried pre-window value', () => {
+    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-02', [0.95]);
+    const levels = buildPostPercentDayLevels(
+      rows,
+      new Map([['p1', 0.9]]),
+      'upvote_ratio',
+      day('2026-01-01')
+    );
+    expect(levels).toEqual([
+      { postId: 'p1', integrationId: 'int1', value: 0.9 },
+    ]);
+  });
+
+  it('(d) omits a post with neither an on-or-before-day row nor a baseline', () => {
+    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-02', [0.95]);
+    expect(
+      buildPostPercentDayLevels(rows, new Map(), 'upvote_ratio', day('2026-01-01'))
+    ).toEqual([]);
+  });
+
+  it('(e) preserves each post’s integration for the per-channel drill', () => {
+    const rows = [
+      ...rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9], 'int1'),
+      ...rowsFor('p2', 'upvote_ratio', '2026-01-01', [0.5], 'int2'),
+    ];
+    const levels = buildPostPercentDayLevels(
+      rows,
+      new Map(),
+      'upvote_ratio',
+      day('2026-01-01')
+    );
+    expect(levels).toEqual([
+      { postId: 'p1', integrationId: 'int1', value: 0.9 },
+      { postId: 'p2', integrationId: 'int2', value: 0.5 },
+    ]);
   });
 });
 

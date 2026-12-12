@@ -195,6 +195,55 @@ describe('PublicAnalyticsV1Controller', () => {
     expect(service.getDayDetail).toHaveBeenCalledWith(mockOrg, '2024-01-01', 'impressions', ['i1'], { campaignIds: [] });
   });
 
+  it('getDay forwards the chart window for percent drill-downs', async () => {
+    (service.getDayDetail as any).mockResolvedValue({ metric: 'upvote_ratio' });
+    const CID = '11111111-1111-4111-8111-111111111111';
+
+    await controller.getDay(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      'i1',
+      CID,
+      '2024-01-01',
+      '2024-01-31'
+    );
+
+    expect(service.getDayDetail).toHaveBeenCalledWith(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      ['i1'],
+      {
+        campaignIds: [CID],
+        from: '2024-01-01',
+        to: '2024-01-31',
+      }
+    );
+  });
+
+  it('getDay rejects a one-sided chart window', async () => {
+    await expect(
+      controller.getDay(mockOrg, '2024-01-02', 'upvote_ratio', 'i1', undefined, '2024-01-01')
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
+  });
+
+  it('getDay rejects an inverted chart window', async () => {
+    await expect(
+      controller.getDay(
+        mockOrg,
+        '2024-01-02',
+        'upvote_ratio',
+        'i1',
+        undefined,
+        '2024-02-01',
+        '2024-01-01'
+      )
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
+  });
+
   it('getDay throws 400 on invalid date', async () => {
     await expect(
       controller.getDay(mockOrg, 'not-a-date', 'impressions', 'i1')
