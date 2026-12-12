@@ -164,6 +164,40 @@ describe('mergeClips', () => {
     expect(args[mapIdx + 3]).toBe('a2');
   });
 
+  it('reads the duration from the promisified execFile result object', async () => {
+    // Real Node resolves util.promisify(execFile) with { stdout, stderr };
+    // the plain mock above resolves with the callback stdout string instead.
+    mockExecFile.mockImplementation((...args: any[]) => {
+      const callback = args[args.length - 1] as (
+        err: Error | null,
+        stdout: unknown,
+        stderr: string,
+      ) => void;
+      const cmd = args[0] as string;
+      if (cmd === 'ffprobe') {
+        callback(null, { stdout: '10\n', stderr: '' }, '');
+        return undefined as any;
+      }
+      callback(null, { stdout: '', stderr: '' }, '');
+      return undefined as any;
+    });
+    mockUrlResponse(Buffer.alloc(1024));
+
+    await mergeClips(
+      [{ url: 'https://example.com/a.mp4' }, { url: 'https://example.com/b.mp4' }],
+      [{ type: 'fade' }],
+      'org1',
+      mockStorageWithBuffer(Buffer.alloc(1024)),
+      async (fileId) => `/storage/${fileId}`,
+    );
+
+    const args = getFfmpegArgs();
+    const filterComplex = args[args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain(
+      'xfade=transition=fade:duration=0.5:offset=9.5[v1]',
+    );
+  });
+
   it('applies custom transition type and duration', async () => {
     setExecFileMock({
       [clipPath(0)]: 10,
