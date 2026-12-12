@@ -551,9 +551,10 @@ describe('OrgShortLinkSettingsService', () => {
       );
     });
 
-    it('uses non-empty supplied credentials without reading the stored configuration', async () => {
+    it('uses supplied credentials as-is when nothing is stored yet', async () => {
       const adapter = createMockAdapter('bitly', { name: 'Bitly' });
       register(adapter);
+      (repository.getByIdentifier as any).mockResolvedValue(null);
 
       const result = await service.testConnection(
         orgId,
@@ -563,11 +564,35 @@ describe('OrgShortLinkSettingsService', () => {
       );
 
       expect(result).toEqual({ ok: true });
-      expect(repository.getByIdentifier).not.toHaveBeenCalled();
       expect(adapter.validateCredentials).toHaveBeenCalledWith({
         orgId,
         credentials: { accessToken: 'new-token' },
         customDomain: 'typed.link',
+      });
+    });
+
+    it('merges edited fields over the stored credentials', async () => {
+      const adapter = createMockAdapter('bitly', { name: 'Bitly' });
+      register(adapter);
+      (repository.getByIdentifier as any).mockResolvedValue(
+        dbConfig('bitly', {
+          credentials: `encrypted:${JSON.stringify({ apiKey: 'stored-key', workspace: 'w1' })}`,
+          customDomain: 'my.link',
+          extraConfig: `encrypted:${JSON.stringify({ clientId: 'cid' })}`,
+        }),
+      );
+
+      const result = await service.testConnection(orgId, 'bitly', {
+        apiKey: '',
+        workspace: 'w2',
+      });
+
+      expect(result).toEqual({ ok: true });
+      expect(adapter.validateCredentials).toHaveBeenCalledWith({
+        orgId,
+        credentials: { apiKey: 'stored-key', workspace: 'w2' },
+        customDomain: 'my.link',
+        extraConfig: { clientId: 'cid' },
       });
     });
   });
