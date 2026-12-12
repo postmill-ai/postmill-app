@@ -18,6 +18,12 @@ import {
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
+// A compare-and-set repoint can lose to a concurrent save or to another
+// worker converting a second inline asset in the same document. Re-read and
+// re-apply a bounded number of times before giving the row back for a later boot.
+const DESIGN_REPOINT_ATTEMPTS = 5;
+const DESIGN_INLINE_SOURCE = 'designer-inline';
+const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 
 type TiffBackfillRow = {
   id: string;
@@ -58,6 +64,45 @@ function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown>
 // (`scan.tif` -> `scan.png`), as the store-time conversion names new uploads.
 function pngName<T extends string | null>(name: T): T {
   return (name === null ? name : name.replace(/\.tiff?$/i, '.png')) as T;
+}
+
+function isDesignerInlineTiff(row: TiffBackfillRow): boolean {
+  const metadata = metadataRecord(row.metadata);
+  if (metadata.source !== DESIGN_INLINE_SOURCE) return false;
+  const mime = typeof metadata.mime === 'string' ? metadata.mime.toLowerCase() : '';
+  return mime.startsWith('image/tiff') || isTiffPath(row.path);
+}
+
+/**
+ * Repoint the inline-asset sources inside a Designer document from the old
+ * stored path to the converted PNG. `fileId` stays the same because the File
+ * row is converted in place; only the path changes.
+ */
+function repointDesignerAssetSources(
+  node: unknown,
+  oldPath: string,
+  newPath: string,
+): boolean {
+  if (Array.isArray(node)) {
+    let changed = false;
+    for (const item of node) {
+      if (repointDesignerAssetSources(item, oldPath, newPath)) changed = true;
+    }
+    return changed;
+  }
+  if (!node || typeof node !== 'object') return false;
+  const object = node as Record<string, unknown>;
+  let changed = false;
+  for (const key of DESIGN_ASSET_SRC_KEYS) {
+    if (object[key] === oldPath) {
+      object[key] = newPath;
+      changed = true;
+    }
+  }
+  for (const value of Object.values(object)) {
+    if (repointDesignerAssetSources(value, oldPath, newPath)) changed = true;
+  }
+  return changed;
 }
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
@@ -115,6 +160,21 @@ export class BackfillService {
     } catch (e) {
       this._logger.warn(
         `Backfill step "TIFF media rows" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+    }
+
+    // KAN-1574: inline Designer assets saved before #1839 are `type: 'image'`
+    // rows whose bytes are still TIFF, so browsers cannot draw them. Convert
+    // them in place and repoint the design documents that reference them.
+    // Like the document-row backfill above, each row commits on its own and a
+    // converted row no longer matches the scan, so a re-run is a no-op.
+    try {
+      await this.backfillInlineTiffAssets();
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "inline TIFF design assets" skipped: ${
           (e as Error).message.split('\n')[0]
         }`,
       );
@@ -760,6 +820,363 @@ export class BackfillService {
         })`,
       );
     }
+  }
+
+  /**
+   * KAN-1574: inline Designer assets saved before #1839 were materialized as
+   * `type: 'image'` File rows containing raw TIFF bytes. The document row
+   * points at the stored TIFF (`src` + `fileId`), which browsers cannot draw.
+   * Convert each inline TIFF row to PNG with the same capped decoder used by
+   * the store path, update the row in place (so `fileId` stays valid), and
+   * repoint every design document that references the old path.
+   *
+   * Idempotent: the row becomes a `.png` image row and no longer matches the
+   * scan, so a re-run is a no-op. Rows are read in id-ordered pages and writes
+   * commit per row, outside the boot transaction, so a large backlog cannot hit
+   * Prisma's interactive-transaction timeout. The old TIFF object is kept so a
+   * Designer tab open across the deploy can still re-save its old path.
+   */
+  private async backfillInlineTiffAssets(db: PrismaService = this.prisma) {
+    if (!this._storage) {
+      this._logger.warn(
+        'Inline TIFF design assets skipped: StorageService is unavailable',
+      );
+      return;
+    }
+    const storage = this._storage;
+    let cursor: string | undefined;
+    let converted = 0;
+    let failed = 0;
+
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'image',
+          path: { contains: '.tif', mode: 'insensitive' },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          path: true,
+          name: true,
+          originalName: true,
+          metadata: true,
+          organizationId: true,
+          folderId: true,
+          fileSize: true,
+        },
+        orderBy: { id: 'asc' },
+        take: TIFF_MEDIA_BATCH_SIZE,
+      });
+
+      if (!rows.length) break;
+
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(TIFF_CONVERSION_CONCURRENCY, rows.length) },
+        async () => {
+          while (next < rows.length) {
+            const row = rows[next++];
+            // The scan is intentionally path-based so it also finds rows whose
+            // metadata was rewritten; only materialized Designer assets are in
+            // scope here (regular TIFF images are handled by the upload path).
+            if (!isDesignerInlineTiff(row)) continue;
+            const outcome = await this.convertInlineTiffRow(db, storage, row);
+            if (outcome === 'converted') converted += 1;
+            else failed += 1;
+          }
+        },
+      );
+      await Promise.all(workers);
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
+    }
+
+    if (converted || failed) {
+      this._logger.log(
+        `Inline TIFF design assets: ${converted} converted to PNG, ` +
+          `${failed} left unchanged`,
+      );
+    }
+  }
+
+  private async convertInlineTiffRow(
+    db: PrismaService,
+    storage: StorageService,
+    row: TiffBackfillRow,
+  ): Promise<'converted' | 'failed'> {
+    let adapter: IStorageAdapter;
+    try {
+      adapter = await storage.resolveAdapterForFolder(
+        row.folderId,
+        row.organizationId,
+      );
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: could not resolve ` +
+          `its storage adapter (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
+      const tiff = await adapter.readFile(row.path);
+      png = await convertTiffToPng(tiff);
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    let pngPath: string;
+    try {
+      pngPath = await adapter.writeBuffer(png.data, 'image/png');
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: could not store ` +
+          `the PNG (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    // Repoint the design documents BEFORE flipping the File row. The row's
+    // `.tif` path is what keeps it in the scan, so a crash or failed repoint
+    // after the row update would strand a converted row whose documents still
+    // point at the old path, and no later boot would retry it.
+    let repointed = { updated: 0, failed: 0 };
+    try {
+      repointed = await this.repointInlineTiffDesignDocs(
+        db,
+        row.path,
+        pngPath,
+      );
+    } catch (e) {
+      // No document was updated (the candidate query itself failed), so the
+      // PNG we just stored is unreferenced.
+      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: its design ` +
+          `references could not be updated (${
+            (e as Error).message.split('\n')[0]
+          })`,
+      );
+      return 'failed';
+    }
+
+    if (repointed.failed > 0) {
+      // Leave the row on its `.tif` path so the next boot retries it. A PNG
+      // that no document points at yet would only leak, so drop that one.
+      if (repointed.updated === 0) {
+        await this._removeTiffObject(
+          adapter,
+          pngPath,
+          row.id,
+          'unreferenced PNG',
+        );
+      }
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${repointed.failed} ` +
+          `design document(s) could not be repointed to ${pngPath}`,
+      );
+      return 'failed';
+    }
+
+    // The converted row dedupes by its PNG hash from now on, matching #1839's
+    // store-time path, rather than carrying the hash of the old TIFF bytes.
+    const pngHash = createHash('sha256').update(png.data).digest('hex');
+    let count = 0;
+    try {
+      const result = await db.file.updateMany({
+        where: {
+          id: row.id,
+          type: 'image',
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          path: pngPath,
+          name: pngName(row.name),
+          originalName: pngName(row.originalName),
+          fileSize: png.data.length,
+          metadata: {
+            ...metadataRecord(row.metadata),
+            mime: 'image/png',
+            designerInlineSha256: pngHash,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      count = result.count;
+    } catch (e) {
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    if (count === 0) {
+      // Another writer changed the row between our read and write. The
+      // documents now point at the PNG, so keep it; the still-TIFF row makes
+      // the next boot retry against the new row state.
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
+      return 'failed';
+    }
+
+    // The old TIFF object is deliberately kept: an open Designer tab autosaves
+    // the whole document and can write the old `.tif` path back after the
+    // repoint. Deleting it would make that path 404 in the editor.
+    return 'converted';
+  }
+
+  /**
+   * Remove a PNG written by the inline-asset backfill only when no Designer
+   * document references it; documents that already point at it must keep it.
+   */
+  private async _discardInlinePngIfUnreferenced(
+    db: PrismaService,
+    adapter: IStorageAdapter,
+    pngPath: string,
+    rowId: string,
+  ) {
+    if (await this.designerDocsReferencePath(db, pngPath)) return;
+    await this._removeTiffObject(adapter, pngPath, rowId, 'orphaned PNG');
+  }
+
+  /**
+   * Whether any live design, version snapshot or org template references the
+   * given stored path. A failed check conservatively reports a reference so
+   * callers keep the object rather than break a document.
+   */
+  private async designerDocsReferencePath(
+    db: Pick<PrismaService, '$queryRaw'>,
+    path: string,
+  ): Promise<boolean> {
+    try {
+      const rows = await db.$queryRaw<Array<{ found: number }>>(
+        Prisma.sql`
+          SELECT 1 AS "found" FROM "Design"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignVersion"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignTemplate"
+            WHERE strpos("doc"::text, ${path}) > 0
+          LIMIT 1
+        `,
+      );
+      return rows.length > 0;
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design assets: could not check references to ${path} (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+      return true;
+    }
+  }
+
+  /**
+   * Replace the old inline-asset path with the converted PNG path everywhere a
+   * Designer document references it. Covers live designs, version snapshots
+   * and org templates; each document is compare-and-set on its `doc` JSON so a
+   * concurrent save is never overwritten.
+   *
+   * A compare-and-set miss is retried: with `TIFF_CONVERSION_CONCURRENCY > 1`
+   * two inline assets in the same document are repointed by two workers, so
+   * the first write invalidates the second worker's snapshot. Re-reading and
+   * re-applying (up to {@link DESIGN_REPOINT_ATTEMPTS}) converges instead of
+   * leaving one asset's old path in the document forever. "Row gone" and
+   * "nothing left to change" count as done, not as a failure.
+   */
+  private async repointInlineTiffDesignDocs(
+    db: PrismaService,
+    oldPath: string,
+    newPath: string,
+  ): Promise<{ updated: number; failed: number }> {
+    const candidates = await db.$queryRaw<
+      Array<{ kind: 'design' | 'designVersion' | 'designTemplate'; id: string }>
+    >(
+      Prisma.sql`
+        SELECT 'design' AS "kind", "id" FROM "Design"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+        UNION ALL
+        SELECT 'designVersion' AS "kind", "id" FROM "DesignVersion"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+        UNION ALL
+        SELECT 'designTemplate' AS "kind", "id" FROM "DesignTemplate"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+      `,
+    );
+
+    let updated = 0;
+    let failed = 0;
+    for (const candidate of candidates) {
+      const delegate: any =
+        candidate.kind === 'design'
+          ? db.design
+          : candidate.kind === 'designVersion'
+            ? db.designVersion
+            : db.designTemplate;
+      try {
+        let done = false;
+        for (
+          let attempt = 0;
+          attempt < DESIGN_REPOINT_ATTEMPTS && !done;
+          attempt += 1
+        ) {
+          const row = await delegate.findUnique({
+            where: { id: candidate.id },
+            select: { id: true, doc: true },
+          });
+          // The document was deleted between the scan and this write.
+          if (!row) {
+            done = true;
+            break;
+          }
+          const next = structuredClone(row.doc);
+          // Already repointed by a concurrent worker (or never matched): done.
+          if (!repointDesignerAssetSources(next, oldPath, newPath)) {
+            done = true;
+            break;
+          }
+          const result = await delegate.updateMany({
+            where: {
+              id: row.id,
+              doc: { equals: row.doc as Prisma.InputJsonValue },
+            },
+            data: { doc: next as Prisma.InputJsonValue },
+          });
+          if (result.count > 0) {
+            updated += 1;
+            done = true;
+          }
+          // count === 0: a concurrent save/worker won; re-read and try again.
+        }
+        if (!done) failed += 1;
+      } catch (e) {
+        failed += 1;
+        this._logger.warn(
+          `Inline TIFF design ${candidate.kind} ${candidate.id} could not be ` +
+            `repointed (${(e as Error).message.split('\n')[0]})`,
+        );
+      }
+    }
+
+    return { updated, failed };
   }
 
   /**
