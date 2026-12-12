@@ -1121,6 +1121,17 @@ describe('discounts, add-ons, charges', () => {
       id,
       metadata: { service: id === 'pi_own' ? 'postmill' : 'other-app' },
     }));
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_1',
+          status: 'active',
+          discounts: [],
+          items: { data: [{ price: { recurring: { interval: 'month' } } }] },
+          metadata: { service: 'postmill' },
+        },
+      ],
+    });
     mockStripe.charges.list.mockResolvedValue({
       data: [
         stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
@@ -1133,17 +1144,6 @@ describe('discounts, add-ons, charges', () => {
       data: [
         stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
         stripeCharge({ id: 'ch_own', payment_intent: 'pi_own' }),
-      ],
-    });
-    mockStripe.subscriptions.list.mockResolvedValue({
-      data: [
-        {
-          id: 'sub_1',
-          status: 'active',
-          discounts: [],
-          items: { data: [{ price: { recurring: { interval: 'month' } } }] },
-          metadata: { service: 'postmill' },
-        },
       ],
     });
     expect(await adapter.checkDiscount('cus_shared')).toBe(true);
