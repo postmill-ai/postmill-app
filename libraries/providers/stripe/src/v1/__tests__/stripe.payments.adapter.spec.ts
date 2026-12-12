@@ -472,6 +472,22 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
   });
 
+  it('upsertAddon refuses while the base subscription is scheduled to cancel', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_base', status: 'active', cancel_at_period_end: true, cancel_at: 1_900_000_000, metadata: {}, items: { data: [{ id: 'si_base', price: { recurring: { interval: 'month' } } }] } },
+        { id: 'a1', status: 'active', metadata: { addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
+      ],
+    });
+    const storage = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    const channels = { type: 'channels', productName: 'Postmill Extra Channels', unitAmountCents: 1900, currency: 'usd' };
+
+    await expect(adapter.upsertAddon('cus_1', storage, 3)).rejects.toThrow('scheduled to cancel');
+    await expect(adapter.upsertAddon('cus_1', channels, 1)).rejects.toThrow('scheduled to cancel');
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+  });
+
   it('listCharges decorates succeeded charges with invoice PDFs', async () => {
     mockStripe.charges.list.mockResolvedValue({
       data: [

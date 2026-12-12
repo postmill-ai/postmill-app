@@ -711,6 +711,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
     const quantity = Math.max(1, Math.floor(packs));
+    // KAN-1530: never resume or start an add-on while the base is scheduled to
+    // cancel. Postmill's `cancelAt` can lag Stripe (a portal cancel whose webhook
+    // has not been applied yet), so check the vendor state too.
+    const base = await this._getBaseSubscription(customerRef);
+    if (base?.cancel_at_period_end || base?.cancel_at) {
+      throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
+    }
     const existing = (await this._getAddonSubscriptions(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
