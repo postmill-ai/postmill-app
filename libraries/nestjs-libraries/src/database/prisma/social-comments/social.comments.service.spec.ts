@@ -727,3 +727,175 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 });
+
+// These cases deliberately run the real reply methods (no replyToPost /
+// replyToComment stub) so they fail if the service stops signalling the
+// outward-write boundary to the idempotency wrapper.
+describe('reply idempotency across a post-dispatch persistence failure (KAN-1155)', () => {
+  const org = { id: 'org-1', name: 'Test Org' } as any;
+  const user = { id: 'user-1', name: 'Test User' } as any;
+
+  const reply = {
+    platformCommentId: 'reply-1',
+    content: 'hi',
+    author: { id: 'a', name: 'A', username: 'a', picture: '' },
+  };
+
+  let replyService: SocialCommentsService;
+  let replyRepository: any;
+  let replyProvider: { replyToComment: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRedisSet.mockResolvedValue('OK');
+    mockRedisDel.mockResolvedValue(1);
+    mockRedisGet.mockResolvedValue(null);
+
+    replyRepository = {
+      getCommentById: vi.fn().mockResolvedValue({
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'parent-1',
+      }),
+      upsertComment: vi.fn().mockRejectedValue(new Error('db down')),
+    };
+    replyProvider = {
+      replyToComment: vi.fn().mockResolvedValue(reply),
+    };
+    const postsService = {
+      getPostById: vi.fn().mockResolvedValue({
+        id: 'post-1',
+        releaseId: 'release-1',
+        integrationId: 'integration-1',
+        integration: {
+          id: 'integration-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'x',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'internal-1',
+          token: 'token',
+          tokenExpiration: null,
+        },
+      }),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(replyProvider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const guardrails = {
+      checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
+    };
+
+    replyService = new SocialCommentsService(
+      replyRepository,
+      postsService,
+      integrationManager,
+      { refresh: vi.fn() } as any,
+      { disconnectChannel: vi.fn() } as any,
+      { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
+      {} as any,
+      guardrails as any,
+      { getBrand: vi.fn() } as any,
+      undefined,
+      undefined,
+    );
+  });
+
+  it('keeps the claim and records the receipt when replyToPost persistence fails', async () => {
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('db down');
+
+    // The public reply exists — releasing the key would let the retry re-post it.
+    expect(mockRedisDel).not.toHaveBeenCalled();
+    expect(mockRedisSet).toHaveBeenCalledWith(
+      'idem:org-1:k',
+      JSON.stringify({ result: reply }),
+      'EX',
+      86400,
+    );
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the claim and replays the receipt after a refresh-token retry in replyToCommentGuarded', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+    );
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('db down');
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+    expect(mockRedisDel).not.toHaveBeenCalled();
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases the claim when the provider fails before writing', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(new Error('provider 500'));
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('provider 500');
+
+    expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:k');
+    expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+  });
+});
