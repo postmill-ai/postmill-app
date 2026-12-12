@@ -33,6 +33,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'OAuthApp',
   'OAuthAuthorization',
   'FederationGrant',
+  'TemplateStorePairing',
   'ApiKey',
   'Session',
   'PushToken',
@@ -45,6 +46,14 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'AuditLog',
   'EmailLog',
   'Errors',
+]);
+
+// Template Store pairings are OAuth grants encrypted with the source deployment's key.
+// Exports no longer include them, but archives written before that exclusion still carry
+// the domain: accept those archives and leave the pairing out so the destination asks the
+// owner to reconnect instead of copying undecryptable source ciphertext.
+export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set([
+  'TemplateStorePairing',
 ]);
 
 export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {

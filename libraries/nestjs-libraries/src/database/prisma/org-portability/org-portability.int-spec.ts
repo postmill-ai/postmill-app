@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { createReadStream } from 'fs';
+import { unzipSync } from 'fflate';
 import { PrismaService } from '../prisma.service';
 import { createTestDatabase, getTestPrisma } from '../../../testing/test-db';
 import { EncryptionService } from '../../../encryption/encryption.service';
@@ -160,6 +161,18 @@ describe('organization portability across two deployments', () => {
           integrations: { connect: { id: integration.id } },
         },
       });
+      await source.templateStorePairing.create({
+        data: {
+          organizationId: sourceOrg.id,
+          storeOrigin: 'https://templates.example.test',
+          storeAccountId: 'store-account-1',
+          storeAccountName: 'Source Store Account',
+          scopes: 'profile:read templates:publish',
+          accessTokenEnc: encryption.encrypt('source-store-access-token'),
+          refreshTokenEnc: encryption.encrypt('source-store-refresh-token'),
+          accessTokenExpiresAt: new Date('2027-01-01T00:00:00.000Z'),
+        },
+      });
       const folder = await source.fileFolder.create({
         data: { organizationId: sourceOrg.id, name: 'Assets' },
       });
@@ -294,6 +307,7 @@ describe('organization portability across two deployments', () => {
       const archive = readFileSync(completedExport.spoolPath);
       expect(archive.toString('utf8')).not.toContain('access-token');
       expect(archive.toString('utf8')).not.toContain('client-secret');
+      expect(Object.keys(unzipSync(archive))).not.toContain('domains/TemplateStorePairing.ndjson');
 
       process.env.ENCRYPTION_KEY = 'destination-encryption-key-with-32-bytes';
       process.env.JWT_SECRET = 'destination-jwt-secret';
@@ -366,6 +380,7 @@ describe('organization portability across two deployments', () => {
       expect(encryption.decrypt(importedIntegration.token)).toBe('access-token');
       expect(encryption.decrypt(importedIntegration.refreshToken)).toBe('refresh-token');
       expect(encryption.decrypt(importedIntegration.customInstanceDetails)).toBe('{"instance":"private"}');
+      expect(await destination.templateStorePairing.count({ where: { organizationId: destinationOrg.id } })).toBe(0);
       const importedProvider = await destination.orgProviderConfiguration.findFirst({ where: { organizationId: destinationOrg.id } });
       expect(importedProvider.enabled).toBe(false);
       expect(encryption.decrypt(importedProvider.clientId)).toBe('client-id');

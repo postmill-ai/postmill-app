@@ -11,6 +11,7 @@ import { ensureOrgSpoolDir } from './org-portability.archive';
 import {
   ORG_EXPORT_SCHEMA,
   ORG_EXPORT_SCHEMAS,
+  ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   orgPortabilityMaxArchiveBytes,
   orgPortabilityMaxAssetBytes,
@@ -21,6 +22,8 @@ import { unwrapOrgArchiveKey, verifyOrgManifestMac } from './org-portability.cry
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 65_000;
+const supportedDomain = (domain: string): boolean =>
+  orgPortabilityDomainNames().includes(domain) || ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS.has(domain);
 const invalid = (message: string): never => {
   throw new BadRequestException(message);
 };
@@ -83,7 +86,7 @@ export async function validateOrgArchiveWithKey(
     const manifestChunks: Uint8Array[] = [];
     const decoder = kind === 'domain' ? new TextDecoder() : undefined;
     const domain = kind === 'domain' ? domainName(file.name) : '';
-    if (domain && !orgPortabilityDomainNames().includes(domain)) {
+    if (domain && !supportedDomain(domain)) {
       invalid(`Archive domain ${domain} is not supported.`);
     }
     let pending = '';
@@ -147,7 +150,7 @@ export async function validateOrgArchiveWithKey(
       invalid('Archive domain inventory does not match its manifest.');
     }
     for (const domain of expectedDomains) {
-      if (!orgPortabilityDomainNames().includes(domain)) invalid(`Archive domain ${domain} is not supported.`);
+      if (!supportedDomain(domain)) invalid(`Archive domain ${domain} is not supported.`);
       if (manifest.domains[domain] !== domainHashes[domain]) {
         invalid(`Archive domain ${domain} hash does not match its manifest.`);
       }
