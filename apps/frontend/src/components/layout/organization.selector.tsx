@@ -5,6 +5,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useLeaveOrganization } from '@postmill-ai/frontend/components/layout/use-leave-organization';
 import clsx from 'clsx';
 export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   asOpenSelect,
@@ -12,6 +13,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   const fetch = useFetch();
   const user = useUser();
   const t = useT();
+  const { leave, leaving } = useLeaveOrganization();
   const load = useCallback(async () => {
     return await (await fetch('/user/organizations')).json();
   }, []);
@@ -40,14 +42,16 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
     },
     []
   );
-  if (isLoading || orgs.length <= 1) {
+  // Keep the switcher visible for single-org members too: it now hosts the
+  // self-service "Leave organization" action (KAN-1566).
+  if (isLoading || orgs.length === 0) {
     return null;
   }
   return (
     <>
       <div className="hover:text-newTextColor">
         <div className="group text-[12px] relative">
-          {asOpenSelect && (
+          {asOpenSelect && orgs.length > 1 && (
             <div className="bg-btnPrimary text-white flex! relative! max-w-[500px] mx-auto py-[12px] px-[12px]">{t('select_organization', 'Select organization')}</div>
           )}
           {!asOpenSelect && (
@@ -67,20 +71,38 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
               </svg>
             </div>
           )}
-          {orgs.length > 1 && (
+          <div
+            className={clsx(
+              'hidden py-[12px] px-[12px] group-hover:flex absolute top-full end-0 bg-third border-newTableBorder border gap-[12px] flex-col',
+              asOpenSelect ? 'flex! relative! max-w-[500px] mx-auto mb-[10px]' : '',
+            )}
+          >
+            {orgs.length > 1 && (
+              <div className="flex flex-col gap-[12px]">
+                {orgs.map((org: { name: string; id: string }) => (
+                  <div key={org.id} onClick={changeOrg(org)} className="cursor-pointer">
+                    {org.name}
+                  </div>
+                ))}
+              </div>
+            )}
             <div
               className={clsx(
-                'hidden py-[12px] px-[12px] group-hover:flex absolute top-full end-0 bg-third border-newTableBorder border gap-[12px] cursor-pointer flex-col',
-                asOpenSelect ? 'flex! relative! max-w-[500px] mx-auto mb-[10px]' : '',
+                orgs.length > 1 && 'border-t border-newTableBorder pt-[10px]'
               )}
             >
-              {orgs.map((org: { name: string; id: string }) => (
-                <div key={org.id} onClick={changeOrg(org)}>
-                  {org.name}
-                </div>
-              ))}
+              <button
+                type="button"
+                onClick={leave}
+                disabled={leaving}
+                className="w-full text-start text-[12px] text-dangerText hover:underline disabled:opacity-60 disabled:no-underline"
+              >
+                {leaving
+                  ? t('leaving_organization', 'Leaving organization…')
+                  : t('leave_organization', 'Leave organization')}
+              </button>
             </div>
-          )}
+          </div>
         </div>
       </div>
       {!asOpenSelect && <div className="w-px h-[20px] bg-blockSeparator" />}

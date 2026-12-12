@@ -1728,6 +1728,15 @@ paths:
           description: ""
       tags:
         - Settings
+  /settings/team/leave:
+    post:
+      operationId: LeaveOrganizationController_leaveOrganization
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Settings
   /settings/setup/complete:
     post:
       operationId: SetupController_completeSetup
