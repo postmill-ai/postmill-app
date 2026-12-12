@@ -568,7 +568,7 @@ export class IntegrationManager {
     );
 
     if (integrationProvider.externalUrl && !options.externalUrl) {
-      throw new Error('Missing external url');
+      throw new BadRequestException('Missing external url');
     }
 
     // Dynamic per-instance client registration (the `externalUrl` hook —

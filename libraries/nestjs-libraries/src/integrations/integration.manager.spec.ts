@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import 'reflect-metadata';
 
 // ---------------------------------------------------------------------------
@@ -1550,6 +1550,9 @@ describe('IntegrationManager', () => {
     it('throws when the provider requires an external url but none is given', async () => {
       const m = enabledOrgManager();
 
+      await expect(
+        m.generateAuthUrl('discord', 'org-1', undefined, {})
+      ).rejects.toBeInstanceOf(BadRequestException);
       await expect(
         m.generateAuthUrl('discord', 'org-1', undefined, {})
       ).rejects.toThrow('Missing external url');
