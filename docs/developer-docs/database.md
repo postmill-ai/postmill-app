@@ -83,8 +83,9 @@ pnpm run prisma-migrate-dev
 pnpm run prisma-schema-diff > dev/schema-changes/[short-description].sql
 
 # 4. Guard the diff — blocks DROP TABLE / DROP COLUMN / DROP CONSTRAINT,
+#    RENAME COLUMN / RENAME CONSTRAINT / RENAME TO (table),
 #    ADD COLUMN ... NOT NULL without DEFAULT, and ALTER COLUMN ... SET NOT NULL
-#    (the COLUMN keyword is optional, so DROP "y"/ADD "y"/ALTER "y" are covered too).
+#    (the COLUMN keyword is optional, so DROP "y"/ADD "y"/ALTER "y"/RENAME "y" are covered too).
 node tools/db/schema-destructive-guard.mjs --file dev/schema-changes/[short-description].sql
 
 # 5. Apply on shared/production DBs via the committed migrations.
@@ -93,7 +94,7 @@ pnpm run prisma-migrate-deploy
 
 - **`prisma-migrate-dev`** authors and applies the migration locally; the committed migration is the source of truth for what every other environment applies via `prisma-migrate-deploy`.
 - **`prisma-schema-diff`** = `prisma migrate diff --from-url $DATABASE_URL --to-schema-datamodel [schema] --script` — the forward SQL only (no rollback); used to feed the destructive guard.
-- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without a `DEFAULT`, or `ALTER COLUMN ... SET NOT NULL` (a nullable-to-required change that fails on existing `NULL` rows). PostgreSQL makes the `COLUMN` keyword optional, so `DROP "y"`, `ADD "y" ...`, and `ALTER "y" ...` are covered as well without misreading `DROP NOT NULL`, `ADD CONSTRAINT`, or `ALTER TABLE`. The `NOT NULL` checks run per clause, so an unrelated `DROP NOT NULL`/`SET NOT NULL` in the same combined Prisma `ALTER TABLE` neither trips a nullable `ADD COLUMN` nor masks its own finding.
+- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, an in-place rename (`RENAME COLUMN`/`RENAME CONSTRAINT`/`RENAME TO`), `ADD COLUMN ... NOT NULL` without a `DEFAULT`, or `ALTER COLUMN ... SET NOT NULL` (a nullable-to-required change that fails on existing `NULL` rows). PostgreSQL makes the `COLUMN` keyword optional, so `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`, and `RENAME "y" TO "z"` are covered as well without misreading `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX ... RENAME TO`, or `ALTER TYPE ... RENAME VALUE`. The `NOT NULL` checks run per clause, so an unrelated `DROP NOT NULL`/`SET NOT NULL` in the same combined Prisma `ALTER TABLE` neither trips a nullable `ADD COLUMN` nor masks its own finding. Prisma's diff spells a rename as `DROP` + `ADD`, so the rename checks only matter for hand-written migration SQL.
 - **Destructive changes** (drops, in-place renames, a new required column, or making an existing column required) must follow an **expand/contract** plan — add the new shape, backfill, switch reads/writes, then drop the old shape in a follow-up migration — and the guard must be explicitly overridden with `ALLOW_DESTRUCTIVE_SCHEMA=true` to acknowledge the data-loss risk:
 
   ```bash

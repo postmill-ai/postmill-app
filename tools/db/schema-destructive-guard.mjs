@@ -9,6 +9,9 @@
  *   - DROP TABLE
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
+ *   - RENAME COLUMN
+ *   - RENAME CONSTRAINT
+ *   - RENAME TABLE (ALTER TABLE ... RENAME TO)
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
  *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
@@ -314,9 +317,10 @@ const NON_COLUMN_OBJECT = new Set(
 );
 
 // The next token at or after `index` in the original SQL, skipping whitespace
-// and comments: `"` for a quoted identifier, an upper-cased word, or the next
-// character. Reads the original text because masking blanks quoted identifiers,
-// which would make `ADD "y" "Enum" NOT NULL` look like `ADD NOT NULL`.
+// and comments: `"` for a quoted identifier (consumed whole), an upper-cased
+// word, or the next character. Reads the original text because masking blanks
+// quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
+// `ADD NOT NULL`.
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -336,6 +340,23 @@ function tokenAt(sql, index) {
         }
       }
     } else break;
+  }
+  if (sql[i] === '"') {
+    // A quoted identifier is one token; return its end so a caller can read the
+    // token that follows it (`RENAME "a" TO "b"`).
+    let j = i + 1;
+    while (j < sql.length) {
+      if (sql[j] === '"') {
+        if (sql[j + 1] === '"') j += 2;
+        else {
+          j++;
+          break;
+        }
+      } else {
+        j++;
+      }
+    }
+    return { token: '"', end: j };
   }
   const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 64));
   return word ? { token: word[0].toUpperCase(), end: i + word[0].length } : { token: sql[i] ?? '', end: i + 1 };
@@ -368,6 +389,29 @@ function startsAlterTableAction(masked, index) {
   return /,\s*$/.test(rest) || /^[\w$\s."*]*$/.test(rest);
 }
 
+// The kind of in-place rename at `index` of the masked (upper-cased) text, or
+// null. PostgreSQL renames columns (`RENAME [COLUMN] a TO b`), constraints
+// (`RENAME CONSTRAINT c TO d`) and tables (`RENAME TO z`) in place; a hand-written
+// migration using any of them loses the old object to `migrate deploy`. Renames
+// of other objects (`ALTER INDEX ... RENAME TO`, `ALTER TYPE ... RENAME VALUE`)
+// keep the table data and stay unflagged. Requiring the ALTER TABLE head keeps a
+// `RENAME` word in a DO body or comment from matching on its own.
+function renameKind(sql, masked, index) {
+  if (!startsAlterTableAction(masked, index)) return null;
+  const after = index + 'RENAME'.length;
+  let { token, end } = tokenAt(sql, after);
+  if (token === 'COLUMN') return 'RENAME COLUMN';
+  if (token === 'CONSTRAINT') return 'RENAME CONSTRAINT';
+  if (token === 'TO') return 'RENAME TABLE';
+  if (token === 'ATTRIBUTE' || token === 'VALUE') return null;
+  // `COLUMN` is optional: `ALTER TABLE "X" RENAME "a" TO "b"`. Require a name
+  // followed by `TO`, so `ADD COLUMN rename TEXT` is not read as a rename.
+  const isName = token === '"' || (/^[A-Z_]/.test(token) && !NON_COLUMN_OBJECT.has(token));
+  if (!isName) return null;
+  ({ token } = tokenAt(sql, end));
+  return token === 'TO' ? 'RENAME COLUMN' : null;
+}
+
 // The first match of `pattern` in a clause whose keyword acts on a column.
 function columnOperation(clause, pattern, keywordLength, base, sql) {
   for (const match of clause.matchAll(pattern)) {
@@ -386,10 +430,10 @@ function findDestructive(sql) {
   const maskedUpper = masked.toUpperCase();
 
   // Scan the whole masked text rather than each line: a valid statement may put
-  // the DROP keyword and the object keyword on separate lines (`DROP\nTABLE`),
-  // which a per-line test never matches. Masking preserves newlines, so the
-  // reported line is still the line where the DROP starts. Deduplicate per line
-  // and kind to keep one finding per statement line.
+  // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
+  // `RENAME\nCOLUMN`), which a per-line test never matches. Masking preserves
+  // newlines, so the reported line is still the line where the keyword starts.
+  // Deduplicate per line and kind to keep one finding per statement line.
   const seen = new Set();
   const dropPatterns = [
     [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
@@ -413,6 +457,21 @@ function findDestructive(sql) {
       seen.add(key);
       findings.push({ line, kind, text: lines[line - 1].trim() });
     }
+  }
+
+  // Hand-written in-place renames (Prisma's diff spells a rename as DROP + ADD,
+  // so this only applies to raw SQL): RENAME COLUMN, RENAME CONSTRAINT and
+  // RENAME TO (table).
+  const renamePattern = /\bRENAME\b/g;
+  let renameMatch;
+  while ((renameMatch = renamePattern.exec(maskedUpper))) {
+    const kind = renameKind(sql, maskedUpper, renameMatch.index);
+    if (!kind) continue;
+    const line = lineNumberAt(maskedUpper, renameMatch.index);
+    const key = `${line}:${kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push({ line, kind, text: lines[line - 1].trim() });
   }
 
   findClauseFindings(sql, findings);

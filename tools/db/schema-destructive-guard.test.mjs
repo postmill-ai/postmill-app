@@ -482,6 +482,105 @@ test('flags an enum-typed bare ADD and a bare DROP at the end of the input', () 
   assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
 });
 
+test('flags hand-written column, table and constraint renames', () => {
+  // Regression for KAN-1607: Prisma spells a rename as DROP + ADD, but raw SQL
+  // can rename in place; migrate deploy then loses the old object.
+  const sql =
+    'ALTER TABLE "X" RENAME COLUMN "a" TO "b";\n' +
+    'ALTER TABLE "Y" RENAME TO "Z";\n' +
+    'ALTER TABLE "T" RENAME CONSTRAINT "old" TO "new";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+});
+
+test('flags a column rename without the optional COLUMN keyword', () => {
+  const result = runGuard('ALTER TABLE "X" RENAME "a" TO "b";');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /RENAME "a" TO "b"/);
+});
+
+test('detects rename keywords split across lines', () => {
+  const sql =
+    'ALTER TABLE "X" RENAME\nCOLUMN "a" TO "b";\n' +
+    'ALTER TABLE "Y"\n  RENAME\n  TO "Z";\n' +
+    'ALTER TABLE "T" RENAME\nCONSTRAINT "old" TO "new";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 6\)/);
+});
+
+test('ignores RENAME keywords in comments and string literals', () => {
+  const sql =
+    '-- ALTER TABLE "X" RENAME COLUMN "a" TO "b"\n' +
+    '/* ALTER TABLE "Y" RENAME TO "Z" */\n' +
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'RENAME TO\';\n' +
+    'COMMENT ON TABLE "X" IS $$RENAME COLUMN "a" TO "b"$$;\n' +
+    'ALTER TABLE "X" ADD COLUMN "note" TEXT DEFAULT \'RENAME CONSTRAINT\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not flag renames of objects that keep table data', () => {
+  // ALTER INDEX / ALTER TYPE RENAME VALUE are not table/column/constraint
+  // renames; only ALTER TABLE in-place renames are destructive.
+  const sql =
+    'ALTER INDEX "x_idx" RENAME TO "y_idx";\n' +
+    `ALTER TYPE "SubscriptionTier" RENAME VALUE 'STANDARD' TO 'STARTER';\n` +
+    'ALTER TABLE "X" RENAME ATTRIBUTE "a" TO "b";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not treat a column named rename as a rename action', () => {
+  const result = runGuard(
+    'ALTER TABLE "X" ADD COLUMN rename TEXT;\n' + 'ALTER TABLE "X" ADD COLUMN "rename" TEXT;'
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks renames run from a DO block or string code body', () => {
+  const sql =
+    'DO $$ BEGIN ALTER TABLE "X" RENAME COLUMN "a" TO "b"; END $$;\n' +
+    'DO \'BEGIN ALTER TABLE "Y" RENAME TO "Z"; END\';\n' +
+    'DO $$ BEGIN EXECUTE \'ALTER TABLE "T" RENAME CONSTRAINT "old" TO "new"\'; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides rename findings', () => {
+  const result = runGuard('ALTER TABLE "X" RENAME COLUMN "a" TO "b";', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
+});
+
 test('optional COLUMN support does not change results for committed migrations', () => {
   const migrationsRoot = join(
     dirname(fileURLToPath(import.meta.url)),
