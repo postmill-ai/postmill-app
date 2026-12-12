@@ -164,7 +164,6 @@ const mockRepo = {
   textSearchTerms: vi.fn().mockResolvedValue([]),
   findPostsForBackfill: vi.fn().mockResolvedValue([]),
   findMediaForBackfill: vi.fn().mockResolvedValue([]),
-  findTopPerformingPosts: vi.fn().mockResolvedValue([]),
   getOrgRagEnabled: vi.fn().mockResolvedValue(null),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
@@ -290,7 +289,6 @@ describe('RagService', () => {
     mockRepo.textSearchTerms.mockResolvedValue([]);
     mockRepo.findPostsForBackfill.mockResolvedValue([]);
     mockRepo.findMediaForBackfill.mockResolvedValue([]);
-    mockRepo.findTopPerformingPosts.mockResolvedValue([]);
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
@@ -2099,26 +2097,29 @@ describe('RagService', () => {
       expect(redisDeadLetters.size).toBe(0);
     });
 
-    it('re-indexes a dead-lettered top-performing post with an unchanged hash and clears the letter', async () => {
+    it('keeps backfilling when a dead-lettered source fails again', async () => {
       enableRag();
       const service = createService();
-      const post = { id: 'p2', content: 'Best performing content.', title: '', description: '' };
-      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
-      const contentHash = createHash('sha256').update(post.content).digest('hex');
-      mockRepo.findContentHash.mockResolvedValue({ contentHash });
-
-      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 0 });
-      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
-
-      const job = { organizationId: 'org-1', sourceType: 'brand_memory', sourceId: 'p2' };
-      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
-      expect(redisDeadLetters.size).toBe(1);
-
-      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 1 });
-      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
-        expect.objectContaining({ sourceType: 'brand_memory', sourceId: 'p2' }),
+      const stuck = { id: 'p1', content: 'Stuck content.', title: '', description: '' };
+      const fresh = { id: 'p3', content: 'Fresh content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([stuck, fresh]);
+      const stuckHash = createHash('sha256').update(stuck.content).digest('hex');
+      mockRepo.findContentHash.mockImplementation(async (_org: string, _type: string, id: string) =>
+        id === 'p1' ? { contentHash: stuckHash } : null,
       );
-      expect(redisDeadLetters.size).toBe(0);
+      const job = { organizationId: 'org-1', sourceType: 'post', sourceId: 'p1' };
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      const replace = mockRepo.replaceSourceChunks.getMockImplementation()!;
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        if (params.sourceId === 'p1') throw new Error('store still offline');
+        return replace(params);
+      });
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.replaceSourceChunks).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sourceType: 'post', sourceId: 'p3' }),
+      );
+      expect(redisDeadLetters.size).toBe(1);
     });
 
     it('clears a dead letter when the failed item is deleted', async () => {
