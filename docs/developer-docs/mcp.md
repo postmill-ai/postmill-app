@@ -4,6 +4,8 @@ Postmill exposes an MCP (Model Context Protocol) server with multiple entrypoint
 
 MCP startup is gated by feature flags: `DEV_DISABLE_MCP` skips mounting the surface entirely. `DEV_DISABLE_AGENT` keeps every MCP endpoint mounted and only skips advertising the Mastra agents on the MCP server.
 
+Runtime governance is separate from the boot-time mount: `mcpsettings.enabled` and `mcpsettings.allowedScopes` are read from `AiSettingsManager` on every request, so a governance save takes effect without restarting the backend (the manager refreshes locally and invalidates other replicas). Disabling MCP makes every mounted entrypoint return `403 mcp_disabled`; removing a scope from `allowedScopes` strips it from the next authentication.
+
 ## Entrypoints
 
 ### Primary MCP entrypoints
@@ -79,7 +81,7 @@ The MCP server is linked to the AI provider system via the `mcp` scope (`AIScope
 
 ## Media MCP server
 
-When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at `/media-mcp`. This uses `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
+When `mediaEnabled` is `true` in MCP settings at boot, a second MCP server is mounted at `/media-mcp`. The mount is boot-time, but each request re-reads `mediaEnabled`: disabling media after boot makes an already-mounted `/media-mcp` return `403 media_mcp_disabled` immediately. Enabling media when it was off at boot still requires a restart because the route was not mounted. The surface uses `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
 
 - RBAC middleware (`pipeline:run`, `pipeline:define`, `artifact:read`, `cost:read`)
 - Rate limiting (60s window, 30 requests max)

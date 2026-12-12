@@ -181,11 +181,20 @@ function setCorsHeaders(res: Response, req?: Request) {
   res.setHeader('Access-Control-Expose-Headers', '*');
 }
 
-interface McpSettings {
+export interface McpSettings {
   enabled?: boolean;
   allowedScopes?: string[];
   mediaEnabled?: boolean;
 }
+
+// MCP settings are governance-controlled at runtime: `startMcp` mounts the
+// routes once, but enablement and the allowedScopes ceiling must be read on
+// every request (via AiSettingsManager, which is invalidated on save). Accept a
+// static snapshot for pure unit tests and a resolver for the live surface.
+type McpSettingsSource =
+  | McpSettings
+  | null
+  | (() => McpSettings | null | Promise<McpSettings | null>);
 
 interface ResolvedMcpAuth {
   auth: any;
@@ -223,10 +232,16 @@ function allowedMcpScopes(mcpSettings: McpSettings | null): string[] | null {
   return Array.from(new Set([...DEFAULT_MCP_SCOPES, ...configured]));
 }
 
+async function resolveMcpSettings(
+  source: McpSettingsSource,
+): Promise<McpSettings | null> {
+  return typeof source === 'function' ? source() : source;
+}
+
 // ── Typed scope enforcement via AuthStrategy ──
 export function createMcpScopeStrategy(
   resolveAuthFn: (token: string) => Promise<ResolvedMcpAuth | null>,
-  mcpSettings: McpSettings | null,
+  mcpSettings: McpSettingsSource,
 ): AuthStrategy {
   return {
     async authenticate(context: AuthContext): Promise<AuthResult> {
@@ -240,7 +255,7 @@ export function createMcpScopeStrategy(
       if (!resolved) {
         return { authenticated: false, reason: 'Invalid API Key or OAuth token' };
       }
-      const ceiling = allowedMcpScopes(mcpSettings);
+      const ceiling = allowedMcpScopes(await resolveMcpSettings(mcpSettings));
       const scopes = resolved.scopes.filter(
         (scope) =>
           typeof scope === 'string' && scope.trim() && (!ceiling || ceiling.includes(scope)),
@@ -297,19 +312,26 @@ export const startMcp = async (app: INestApplication) => {
   const idempotencyMiddleware = idempotencyFactory?.getMiddleware() ?? null;
   const subscriptionService = app.get(SubscriptionService, { strict: false });
 
-  let mcpSettings: McpSettings | null = null;
-  try {
-    const settings = await aiSettingsManager.getSettings();
-    if (settings?.mcpSettings) {
-      mcpSettings = settings.mcpSettings;
+  // Read governance settings through the manager on every request. The manager's
+  // cache is refreshed by the governance save path (and invalidated across
+  // replicas), so a save takes effect without a process restart. This keeps the
+  // route mount itself boot-time (as before) while enablement and the scope
+  // ceiling stay live.
+  const getMcpSettings = async (): Promise<McpSettings | null> => {
+    try {
+      const settings = await aiSettingsManager.getSettings();
+      return (settings?.mcpSettings as McpSettings | null | undefined) ?? null;
+    } catch {
+      // MCP settings unavailable — fall back to defaults (enabled, no allowedScopes
+      // ceiling, so tokens keep the scopes they were granted; mcp:read still required)
+      return { enabled: true, mediaEnabled: false };
     }
-  } catch {
-    // MCP settings unavailable — fall back to defaults (enabled, no allowedScopes
-    // ceiling, so tokens keep the scopes they were granted; mcp:read still required)
-    mcpSettings = { enabled: true, mediaEnabled: false };
-  }
+  };
 
-  const mcpEnabled = mcpSettings?.enabled !== false;
+  const isMcpEnabled = async (): Promise<boolean> =>
+    (await getMcpSettings())?.enabled !== false;
+
+  const initialMcpSettings = await getMcpSettings();
 
   // Server-side backend URL. NEXT_PUBLIC_BACKEND_URL is a frontend (build-time)
   // var; prefer a dedicated server var and fail loudly at boot if neither is set
@@ -395,7 +417,7 @@ export const startMcp = async (app: INestApplication) => {
   const server = new MCPServer(serverConfig);
 
   // ── Scope strategy (typed via @reaatech/a2a-reference-auth) ──
-  const scopeStrategy = createMcpScopeStrategy(resolveAuthContext, mcpSettings);
+  const scopeStrategy = createMcpScopeStrategy(resolveAuthContext, getMcpSettings);
 
   const oauthMiddleware = createOAuthMiddleware({
     oauth: {
@@ -472,7 +494,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
@@ -579,7 +601,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
@@ -685,7 +707,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
@@ -792,7 +814,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
@@ -884,7 +906,11 @@ export const startMcp = async (app: INestApplication) => {
   });
 
   // ── Media MCP server (§2.4/§8) — second MCP surface for media operations ──
-  const mediaEnabled = mcpSettings?.mediaEnabled === true;
+  // Mounting is boot-time (the package is loaded once), but the mediaEnabled
+  // toggle is re-read per request below: disabling media stops an already-
+  // mounted /media-mcp immediately; enabling it when it was off at boot still
+  // needs a restart because the route was never mounted.
+  const mediaEnabled = initialMcpSettings?.mediaEnabled === true;
 
   if (mediaEnabled) {
     try {
@@ -959,6 +985,17 @@ export const startMcp = async (app: INestApplication) => {
             setCorsHeaders(res, req);
             if (req.method === 'OPTIONS') {
               res.sendStatus(200);
+              return;
+            }
+
+            // mediaEnabled is live: a governance save disables or re-enables
+            // this surface without waiting for a restart (once it was mounted).
+            const currentMediaSettings = await getMcpSettings();
+            if (currentMediaSettings?.mediaEnabled !== true) {
+              res.status(403).json({
+                error: 'media_mcp_disabled',
+                error_description: 'Media MCP server is disabled',
+              });
               return;
             }
 
