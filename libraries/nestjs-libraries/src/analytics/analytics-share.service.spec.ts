@@ -63,6 +63,7 @@ describe('AnalyticsShareService (7.6)', () => {
   it('buildPublicReport returns null for a disabled (rotated) token', async () => {
     repo.getShareByToken.mockResolvedValue({
       organizationId: 'org-1',
+      organization: { id: 'org-1' },
       token: 'stale',
       enabled: false,
       config: {},
@@ -71,10 +72,24 @@ describe('AnalyticsShareService (7.6)', () => {
     expect(overview.getOverview).not.toHaveBeenCalled();
   });
 
+  it('buildPublicReport returns null when the share belongs to a deleted organization', async () => {
+    repo.getShareByToken.mockResolvedValue({
+      id: 'share-id',
+      organizationId: 'gone-org',
+      organization: null,
+      token: 'orphan',
+      enabled: true,
+      config: {},
+    });
+    expect(await service.buildPublicReport('orphan')).toBeNull();
+    expect(overview.getOverview).not.toHaveBeenCalled();
+  });
+
   it('buildPublicReport returns ONLY the whitelist — no ids/org/integrationId leak', async () => {
     repo.getShareByToken.mockResolvedValue({
       id: 'share-id',
       organizationId: 'secret-org',
+      organization: { id: 'secret-org' },
       token: 'live',
       enabled: true,
       config: { integrations: ['i1'], rangePreset: '30d' },

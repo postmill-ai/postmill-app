@@ -1082,7 +1082,12 @@ export class AnalyticsRepository {
   }
 
   getShareByToken(token: string) {
-    return this._prisma.analyticsShare.findUnique({ where: { token } });
+    // Load the owning organization in the same read: a token whose organization
+    // no longer exists must resolve as unknown rather than generate a report.
+    return this._prisma.analyticsShare.findUnique({
+      where: { token },
+      include: { organization: { select: { id: true } } },
+    });
   }
 
   upsertShare(

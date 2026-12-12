@@ -61,7 +61,9 @@ export class AnalyticsShareService {
   // sharing is disabled (rotated tokens no longer match → null → controller 404).
   async buildPublicReport(token: string) {
     const share = await this._analyticsRepository.getShareByToken(token);
-    if (!share || !share.enabled) {
+    // A deleted organization takes its share with it (FK cascade); the explicit
+    // relation check also makes an already-orphaned row behave as unknown.
+    if (!share || !share.enabled || !share.organization) {
       return null;
     }
 
