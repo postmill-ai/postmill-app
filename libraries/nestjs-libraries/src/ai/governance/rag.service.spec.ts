@@ -156,6 +156,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
 const mockRepo = {
   ensurePgvectorTable: vi.fn().mockResolvedValue(undefined),
   findContentHash: vi.fn().mockResolvedValue(null),
+  sourceHasVectors: vi.fn().mockResolvedValue(true),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
@@ -234,6 +235,10 @@ const mockBrands = {
   getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'brand-1', enabled: true }),
 };
 
+const mockPgVectorAdapter = {
+  hasSourceVectors: vi.fn().mockResolvedValue(true),
+};
+
 // Default replaceSourceChunks behaviour: mirror the real transaction's return —
 // one chunk row per input chunk, with a deterministic id. Also exercises the
 // pgvectorAvailable branch by invoking the supplied formatVector callback so the
@@ -262,9 +267,8 @@ function createService() {
     mockRepo as any,
     mockAiModelProvider as any,
     mockAiSettingsManager as any,
-    {} as any,
-    mockBudgetService as any,
-    mockOrgDefaultModels as any,
+    mockPgVectorAdapter as any,
+    mockBudgetService as any,    mockOrgDefaultModels as any,
     mockBrands as any,
   );
 }
@@ -282,6 +286,7 @@ describe('RagService', () => {
     lockState.held.clear();
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
+    mockRepo.sourceHasVectors.mockResolvedValue(true);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
     mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
@@ -294,6 +299,7 @@ describe('RagService', () => {
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
     mockBrands.getBrandOwnedStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
+    mockPgVectorAdapter.hasSourceVectors.mockResolvedValue(true);
     defaultReplace();
     mockAiSettings.getDecryptedSystemSettings.mockResolvedValue(null);
     mockCreateSpendLog.mockResolvedValue(undefined);
@@ -989,6 +995,35 @@ describe('RagService', () => {
       const service = createService();
       const result = await service.backfill('org-1');
       expect(result.indexed).toBeGreaterThanOrEqual(0);
+    });
+
+    it('re-indexes a legacy source with a matching hash but no vectors', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Legacy content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'post', 'p1');
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'post', sourceId: 'p1' }),
+      );
+    });
+
+    it('still skips a source that has vectors and a matching hash', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Vectorized content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
     });
 
     it('re-indexes the source after a failed embedding once the provider recovers', async () => {

@@ -32,6 +32,18 @@ export class PgVectorStoreAdapter implements VectorStoreAdapter {
     return this._aiRagRepository.vectorSearch(organizationId, queryVector, limit);
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const { pgvectorAvailable } = await this._ensureTable();
+    // Without the side table there is nowhere to store vectors, so an absent
+    // vector is not a reason to re-index on every backfill.
+    if (!pgvectorAvailable) return true;
+    return this._aiRagRepository.sourceHasVectors(organizationId, sourceType, sourceId);
+  }
+
   async upsertBatch(
     organizationId: string,
     points: Array<{ id: string; vector: number[]; text: string; sourceType: string; sourceId: string }>,

@@ -1017,7 +1017,8 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Indexes one source for backfill: skips empties, skips unchanged content (contentHash),
-  // and tags embedding spend with scope='backfill' + the initiating admin (userId).
+  // unless the source has no stored vectors, and tags embedding spend with
+  // scope='backfill' + the initiating admin (userId).
   private async _backfillOne(
     organizationId: string,
     sourceType: string,
@@ -1047,7 +1048,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
-    if (existing && existing.contentHash === contentHash) return 0;
+    if (existing && existing.contentHash === contentHash) {
+      // Legacy rows were hashed while embedding resolution was broken, so a
+      // matching hash can still have no vectors. Re-embed those once; a source
+      // that already has vectors (or whose store cannot be checked) keeps the
+      // hash skip.
+      if (await this._hasStoredVectors(organizationId, sourceType, storedSourceId)) return 0;
+      this._logger.log(
+        `Backfill: re-indexing ${sourceType}:${storedSourceId} because its chunks have no vectors`,
+      );
+    }
 
     const indexVersion = await this._aiRagRepository.allocateSourceVersion(
       organizationId,
@@ -1057,6 +1067,39 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
     await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
     return 1;
+  }
+
+  // A matching content hash normally means the source is fully indexed. Ask the
+  // active store whether it actually has vectors so legacy sources written while
+  // embeddings always failed are re-embedded instead of skipped forever.
+  private async _hasStoredVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    try {
+      const store = await this._resolveStore();
+      if (store.kind === 'local') {
+        // Ensure the side table exists at the configured dimension before the
+        // presence query, and treat "pgvector unavailable" as already skipped:
+        // re-indexing cannot add vectors there.
+        const { pgvectorAvailable } = await this._ensureSideTable();
+        if (!pgvectorAvailable) return true;
+        return await this._aiRagRepository.sourceHasVectors(
+          organizationId,
+          sourceType,
+          sourceId,
+        );
+      }
+      return await store.adapter.hasSourceVectors(organizationId, sourceType, sourceId);
+    } catch (err) {
+      // Fail open: a transient presence-check failure must not force every
+      // backfill to re-embed the whole organization.
+      this._logger.warn(
+        `RAG vector presence check failed for ${sourceType}:${sourceId}: ${(err as Error).message}`,
+      );
+      return true;
+    }
   }
 
   async testConnection(settings: RagSettings): Promise<{ ok: boolean; error?: string }> {

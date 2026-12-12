@@ -207,6 +207,22 @@ export class RemotePgVectorStoreAdapter implements VectorStoreAdapter {
     );
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    await this._ensureTable();
+    const pool = await this._getPool();
+    const res = await pool.query(
+      `SELECT 1 FROM ${this._ident(this._table)}
+       WHERE "organizationId" = $1 AND "sourceType" = $2 AND "sourceId" = $3
+       LIMIT 1`,
+      [organizationId, sourceType, sourceId]
+    );
+    return (res.rowCount ?? res.rows?.length ?? 0) > 0;
+  }
+
   async close(): Promise<void> {
     if (this._pool) {
       try {

@@ -269,6 +269,9 @@ Invariants:
   source once the provider is fixed. A provider with no embedding capability (or an org with AI off)
   indexes text-only instead: chunks are committed with a hash suffix no later run reproduces, so the
   source stays lexically searchable and a backfill re-indexes it with vectors once a model exists.
+  A source whose stored hash matches but whose store reports no vectors (legacy rows written while
+  embedding resolution was broken) is likewise re-embedded by the backfill; a source that already
+  has vectors still takes the hash skip.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
