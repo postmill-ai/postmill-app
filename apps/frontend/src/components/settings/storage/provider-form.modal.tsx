@@ -205,12 +205,10 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       if (type !== 'LOCAL' && credentials) {
         testBody.credentials = credentials;
       }
-      // The connection test exercises the storage API, not the CDN, so the
-      // public URL never rides along (same as the S3 flow).
+      // Test exactly what Save would persist — including a field the user
+      // cleared — so Test and Save cannot disagree about the config.
       for (const spec of configSpecs) {
-        if (spec.key === 'publicUrl') continue;
-        const value = state.extra[spec.key];
-        if (value) testBody[spec.key] = value;
+        testBody[spec.key] = state.extra[spec.key];
       }
 
       const res = await fetch('/settings/storage/' + (editProvider?.id || 'temp') + '/test', {

@@ -30,6 +30,15 @@ type StorageConfigRow = {
   updatedAt: Date;
 };
 
+/** Unsaved form values used to preflight a connection test (never persisted). */
+export type StorageConnectionOverrides = {
+  credentials?: Record<string, string>;
+  region?: string;
+  bucket?: string;
+  endpoint?: string;
+  publicUrl?: string;
+};
+
 @Injectable()
 export class StorageService {
   private readonly _logger = new Logger(StorageService.name);
@@ -107,21 +116,60 @@ export class StorageService {
       : {};
   }
 
-  #buildAdapter(config: StorageConfigRow): IStorageAdapter {
-    const decrypted = this.#decryptCredentials(config);
+  #buildAdapter(
+    config: StorageConfigRow,
+    overrides?: StorageConnectionOverrides
+  ): IStorageAdapter {
     return this._resolution.resolveStorage(
       this.#storageTypeToKernelId(config.type),
       {
         version: config.version ?? 'v1',
-        credentials: decrypted,
+        // The edit form never receives stored secrets, so it only posts the
+        // fields the user typed. Merge those over the saved credentials —
+        // blank/absent fields keep validating the stored value.
+        credentials: {
+          ...this.#decryptCredentials(config),
+          ...this.#nonBlankCredentials(overrides?.credentials),
+        },
         orgId: config.organizationId,
         extras: {
-          bucket: config.bucket,
-          region: config.region,
-          endpoint: config.endpoint,
-          publicUrl: config.publicUrl,
+          bucket: this.#overrideValue(overrides?.bucket, config.bucket),
+          region: this.#overrideValue(overrides?.region, config.region),
+          endpoint: this.#overrideValue(overrides?.endpoint, config.endpoint),
+          publicUrl: this.#overrideValue(overrides?.publicUrl, config.publicUrl),
         },
       }
+    );
+  }
+
+  /** Drop blank values so they fall back to the stored configuration. */
+  #nonBlankCredentials(
+    credentials?: Record<string, string>
+  ): Record<string, string> {
+    if (!credentials) return {};
+    return Object.fromEntries(
+      Object.entries(credentials).filter(
+        ([, value]) => typeof value === 'string' && value.trim().length > 0
+      )
+    );
+  }
+
+  // Config fields keep their empty value: a cleared field is an intentional
+  // edit and Save persists it, so Test must exercise the same value.
+  #overrideValue(
+    override: string | undefined,
+    stored: string | null
+  ): string | null {
+    return override !== undefined ? override : stored;
+  }
+
+  #hasTestOverrides(overrides?: StorageConnectionOverrides): boolean {
+    if (!overrides) return false;
+    return (
+      Object.keys(this.#nonBlankCredentials(overrides.credentials)).length > 0 ||
+      [overrides.region, overrides.bucket, overrides.endpoint, overrides.publicUrl].some(
+        (value) => value !== undefined
+      )
     );
   }
 
@@ -369,11 +417,10 @@ export class StorageService {
     let mergedCredentials: Record<string, string> | undefined;
     if (data.credentials !== undefined) {
       const storedCredentials = this.#decryptCredentials(config);
-      const submittedCredentials = Object.fromEntries(
-        Object.entries(data.credentials).filter(
-          ([, value]) => value !== undefined && value !== null && value !== ''
-        )
-      );
+      // Test and Save must agree on blank values: both treat a blank (empty or
+      // whitespace-only) credential as "keep stored", so Test can never pass on
+      // a value Save would reject or persist as whitespace.
+      const submittedCredentials = this.#nonBlankCredentials(data.credentials);
       // A changed non-secret field (e.g. MediaLocker's baseUrl) may redirect
       // the stored secret to a new host, so refuse to reuse it unless it was
       // resubmitted (KAN-1432).
@@ -507,7 +554,8 @@ export class StorageService {
 
   async testConnection(
     id: string,
-    orgId: string
+    orgId: string,
+    overrides?: StorageConnectionOverrides
   ): Promise<{ ok: boolean; error?: string }> {
     const config = await this.#getOrgScopedConfig(id, orgId);
     // Adapter construction can throw synchronously on incomplete config
@@ -515,12 +563,22 @@ export class StorageService {
     // health check records it and callers get ok:false, not a 500.
     let result: { ok: boolean; error?: string };
     try {
-      result = await this.#buildAdapter(config).testConnection();
+      if (overrides?.credentials) {
+        this.#assertSecretsResubmittedOnReroute(
+          config.type,
+          this.#decryptCredentials(config),
+          this.#nonBlankCredentials(overrides.credentials)
+        );
+      }
+      result = await this.#buildAdapter(config, overrides).testConnection();
     } catch (err) {
       result = { ok: false, error: (err as Error)?.message || String(err) };
     }
-    // Track health (#62)
-    await this._storageRepository.updateHealthCheck(orgId, id, result.ok, result.error);
+    // Track health (#62) — but only for a test of the saved row. A preflight
+    // with unsaved form values must not mark the stored config unhealthy.
+    if (!this.#hasTestOverrides(overrides)) {
+      await this._storageRepository.updateHealthCheck(orgId, id, result.ok, result.error);
+    }
     return result;
   }
 
