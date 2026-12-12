@@ -3158,6 +3158,7 @@
   "studio_generic_error": "Si è verificato un errore durante il caricamento dello studio.",
   "studio_hit_a_snag": "Questo studio ha riscontrato un problema",
   "try_different_keyword": "Prova una parola chiave diversa o una di queste ricerche popolari.",
+  "upload_target_removed": "Il post a cui apparteneva questo caricamento è stato rimosso, quindi l'allegato non è stato aggiunto a un altro post.",
   "upload_failed": "Caricamento non riuscito",
   "uploaded_n_files": "Caricati {{count}} file",
   "uploading_ellipsis": "Caricamento in corso…",

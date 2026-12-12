@@ -3192,6 +3192,7 @@
   "studio_generic_error": "Something went wrong while loading the studio.",
   "studio_hit_a_snag": "This studio hit a snag",
   "try_different_keyword": "Try a different keyword or one of these popular searches.",
+  "upload_target_removed": "The post this upload belonged to was removed, so the attachment was not added to another post.",
   "upload_failed": "Upload failed",
   "uploaded_n_files": "Uploaded {{count}} file",
   "uploading_ellipsis": "Uploading…",

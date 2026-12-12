@@ -107,7 +107,7 @@ describe('EditorWrapper inherited channel content', () => {
     useLaunchStore.getState().setAllIntegrations([dribbble]);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
     useLaunchStore.getState().setGlobalValue([
-      { id: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
+      { id: 'post-1', key: 'post-1-key', content: '<p>Shared text</p>', delay: 0, media: [] },
     ]);
     useLaunchStore.getState().setCurrent(dribbble.id);
     useLaunchStore.getState().setEditor('normal');

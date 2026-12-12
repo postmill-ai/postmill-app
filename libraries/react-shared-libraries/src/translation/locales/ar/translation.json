@@ -3171,6 +3171,7 @@
   "studio_generic_error": "حدث خطأ ما أثناء تحميل الاستوديو.",
   "studio_hit_a_snag": "واجه هذا الاستوديو مشكلة",
   "try_different_keyword": "جرّب كلمة مفتاحية مختلفة أو أحد عمليات البحث الشائعة التالية.",
+  "upload_target_removed": "تمت إزالة المنشور الذي كان هذا التحميل يخصه، لذلك لم تتم إضافة المرفق إلى منشور آخر.",
   "upload_failed": "فشل الرفع",
   "uploaded_n_files": "تم رفع {{count}} ملف",
   "uploading_ellipsis": "جارٍ الرفع…",

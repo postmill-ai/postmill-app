@@ -3155,6 +3155,7 @@
   "studio_generic_error": "스튜디오를 불러오는 중 문제가 발생했습니다.",
   "studio_hit_a_snag": "스튜디오에 문제가 발생했습니다",
   "try_different_keyword": "다른 키워드를 시도하거나 아래 인기 검색어 중 하나를 선택해 보세요.",
+  "upload_target_removed": "이 업로드가 속했던 게시물이 삭제되어 첨부 파일이 다른 게시물에 추가되지 않았습니다.",
   "upload_failed": "업로드 실패",
   "uploaded_n_files": "{{count}}개 파일 업로드됨",
   "uploading_ellipsis": "업로드 중…",

@@ -3158,6 +3158,7 @@
   "studio_generic_error": "Une erreur s'est produite lors du chargement du studio.",
   "studio_hit_a_snag": "Ce studio a rencontré un problème",
   "try_different_keyword": "Essayez un autre mot-clé ou l'une de ces recherches populaires.",
+  "upload_target_removed": "La publication à laquelle appartenait ce téléversement a été supprimée ; la pièce jointe n'a donc pas été ajoutée à une autre publication.",
   "upload_failed": "Échec du téléversement",
   "uploaded_n_files": "Téléversé : {{count}} fichier",
   "uploading_ellipsis": "Téléversement…",

@@ -3155,6 +3155,7 @@
   "studio_generic_error": "スタジオの読み込み中に問題が発生しました。",
   "studio_hit_a_snag": "このスタジオで問題が発生しました",
   "try_different_keyword": "別のキーワードを試すか、以下の人気の検索から選んでください。",
+  "upload_target_removed": "このアップロードの対象だった投稿が削除されたため、添付ファイルは他の投稿に追加されませんでした。",
   "upload_failed": "アップロードに失敗しました",
   "uploaded_n_files": "{{count}}件のファイルをアップロードしました",
   "uploading_ellipsis": "アップロード中…",

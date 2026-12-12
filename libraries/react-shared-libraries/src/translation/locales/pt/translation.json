@@ -3158,6 +3158,7 @@
   "studio_generic_error": "Algo deu errado ao carregar o estúdio.",
   "studio_hit_a_snag": "Este estúdio encontrou um problema",
   "try_different_keyword": "Tente outra palavra-chave ou uma destas buscas populares.",
+  "upload_target_removed": "A publicação à qual este envio pertencia foi removida, por isso o anexo não foi adicionado a outra publicação.",
   "upload_failed": "Falha no envio",
   "uploaded_n_files": "{{count}} arquivo enviado(s)",
   "uploading_ellipsis": "Enviando…",

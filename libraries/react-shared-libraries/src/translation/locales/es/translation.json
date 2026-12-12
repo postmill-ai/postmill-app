@@ -3158,6 +3158,7 @@
   "studio_generic_error": "Algo salió mal al cargar el estudio.",
   "studio_hit_a_snag": "Este estudio encontró un problema",
   "try_different_keyword": "Prueba con otra palabra clave o con una de estas búsquedas populares.",
+  "upload_target_removed": "La publicación a la que pertenecía esta carga se eliminó, por lo que el archivo adjunto no se añadió a otra publicación.",
   "upload_failed": "Error al subir",
   "uploaded_n_files": "Se subieron {{count}} archivo",
   "uploading_ellipsis": "Subiendo…",

@@ -3155,6 +3155,7 @@
   "studio_generic_error": "Stüdyo yüklenirken bir şeyler ters gitti.",
   "studio_hit_a_snag": "Bu stüdyoda bir sorun oluştu",
   "try_different_keyword": "Farklı bir anahtar kelime veya bu popüler aramalardan birini deneyin.",
+  "upload_target_removed": "Bu yüklemenin ait olduğu gönderi kaldırıldığı için ek başka bir gönderiye eklenmedi.",
   "upload_failed": "Yükleme başarısız oldu",
   "uploaded_n_files": "{{count}} dosya yüklendi",
   "uploading_ellipsis": "Yükleniyor…",

@@ -3192,6 +3192,7 @@
   "studio_generic_error": "Coś poszło nie tak podczas ładowania studia.",
   "studio_hit_a_snag": "W tym studiu wystąpił problem",
   "try_different_keyword": "Spróbuj innego słowa kluczowego lub jednego z popularnych wyszukiwań.",
+  "upload_target_removed": "Post, do którego należał ten plik, został usunięty, więc załącznika nie dodano do innego posta.",
   "upload_failed": "Przesyłanie nie powiodło się",
   "uploaded_n_files": "Przesłano plików: {{count}}",
   "uploading_ellipsis": "Przesyłanie…",

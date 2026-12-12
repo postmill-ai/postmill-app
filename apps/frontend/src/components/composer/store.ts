@@ -16,6 +16,10 @@ import {
 
 interface Values {
   id: string;
+  // Client-only identity that travels with the content (not the slot). Upload
+  // completion resolves by this key so a reorder/delete can never redirect an
+  // attachment to whichever thread item happens to inherit the numeric slot.
+  key: string;
   content: string;
   delay: number;
   media: DesignMedia[];
@@ -136,13 +140,13 @@ interface StoreState {
   setTotalChars?: (totalChars: number) => void;
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) => void;
+  ) => boolean;
   appendGlobalValueMedia: (
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) => void;
+  ) => boolean;
   setPostComment: (postComment: PostComment) => void;
   setActivateExitButton?: (activateExitButton: boolean) => void;
   setDummy: (dummy: boolean) => void;
@@ -216,7 +220,7 @@ const pruneDesignState = (
   return { designAttachments, designManualSelections };
 };
 
-export const useLaunchStore = create<StoreState>()((set) => ({
+export const useLaunchStore = create<StoreState>()((set, get) => ({
   ...initialState,
   bumpSettingsRevision: () =>
     set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
@@ -484,6 +488,9 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           if (i === index) {
             return {
               id: item.id,
+              // The key is the upload's identity, so it must follow the content
+              // into the target slot instead of staying with this position.
+              key: targetItem.key,
               content: targetItem.content,
               delay: targetItem.delay,
               media: targetItem.media,
@@ -492,6 +499,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           if (i === targetIndex) {
             return {
               id: item.id,
+              key: currentItem.key,
               content: currentItem.content,
               delay: currentItem.delay,
               media: currentItem.media,
@@ -525,6 +533,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === index) {
                   return {
                     id: v.id,
+                    key: targetValue.key,
                     content: targetValue.content,
                     delay: targetValue.delay,
                     media: targetValue.media,
@@ -533,6 +542,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === targetIndex) {
                   return {
                     id: v.id,
+                    key: currentValue.key,
                     content: currentValue.content,
                     delay: currentValue.delay,
                     media: currentValue.media,
@@ -729,34 +739,52 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     })),
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) =>
+  ) => {
+    const target = get().internal.find(
+      (item) => item.integration.id === integrationId
+    );
+    if (!target?.integrationValue.some((value) => value.key === valueKey)) {
+      // The item was deleted (or the channel was switched) while the upload was
+      // in flight. Report it as unattached instead of appending to whichever
+      // item inherited the numeric slot.
+      return false;
+    }
+
     set((state) => ({
       internal: state.internal.map((item) =>
         item.integration.id === integrationId
           ? {
               ...item,
-              integrationValue: item.integrationValue.map((v, i) =>
-                i === index
-                  ? { ...v, media: [...(v?.media || []), ...media] }
-                  : v
+              integrationValue: item.integrationValue.map((value) =>
+                value.key === valueKey
+                  ? { ...value, media: [...(value?.media || []), ...media] }
+                  : value
               ),
             }
           : item
       ),
-    })),
+    }));
+    return true;
+  },
   appendGlobalValueMedia: (
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) =>
+  ) => {
+    if (!get().global.some((value) => value.key === valueKey)) {
+      return false;
+    }
+
     set((state) => ({
-      global: state.global.map((item, i) =>
-        i === index
-          ? { ...item, media: [...(item?.media || []), ...media] }
-          : item
+      global: state.global.map((value) =>
+        value.key === valueKey
+          ? { ...value, media: [...(value?.media || []), ...media] }
+          : value
       ),
-    })),
+    }));
+    return true;
+  },
   setPostComment: (postComment: PostComment) =>
     set((state) => ({
       postComment,
