@@ -73,6 +73,7 @@ import {
   createMcpScopeStrategy,
   requireScopes,
   mapPersistedScopes,
+  checkMcpAccess,
 } from './start.mcp';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
@@ -224,6 +225,63 @@ describe('startMcp feature-flag scoping', () => {
 
     expect(mounts).toEqual([]);
     expect(mcpServerConfigs.captured).toEqual([]);
+  });
+});
+
+describe('checkMcpAccess (subscription liveness)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const at = (ms: number) => new Date(Date.now() + ms);
+  const serviceWith = (subscription: unknown) =>
+    ({
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(subscription),
+    }) as any;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('allows MCP on a live paid subscription', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO' }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  it('still allows MCP inside the cancelAt slack window', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO', cancelAt: at(-HOUR) }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  const lapsedSubscriptions: Array<[string, Record<string, unknown>]> = [
+    ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+    ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+    ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+  ];
+
+  it.each(lapsedSubscriptions)(
+    'refuses MCP when the subscription is %s',
+    async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+      const result = await checkMcpAccess(serviceWith(subscription), 'org-1');
+
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe(
+        'AI-assistant access is not included in this plan. Please upgrade.'
+      );
+    }
+  );
+
+  it('self-host (billing disabled) stays allowed without a subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
+
+    await expect(checkMcpAccess(serviceWith(null), 'org-1')).resolves.toEqual({
+      allowed: true,
+    });
   });
 });
 

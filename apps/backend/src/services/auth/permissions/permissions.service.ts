@@ -6,6 +6,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import dayjs from 'dayjs';
@@ -61,13 +62,14 @@ export class PermissionsService {
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
 
-    // Dunning grace (F5): a grace window that has lapsed downgrades the org to
-    // baseline. Recovery clears the marker first (PaymentsService.applyEvent), so a stale
-    // timestamp from a since-recovered subscription can never wrongly downgrade.
-    const graceLapsed =
-      !!subscription?.gracePeriodEnd &&
-      dayjs(subscription.gracePeriodEnd).isBefore(dayjs());
-    const effectiveSubscription = graceLapsed ? null : subscription;
+    // Entitlement liveness: a lapsed dunning grace window or a scheduled end
+    // more than a day past (the expiry-cron slack) downgrades the org to
+    // baseline. Recovery clears the grace marker first (PaymentsService.applyEvent),
+    // so a stale timestamp from a since-recovered subscription can never wrongly
+    // downgrade. Keep this in lockstep with public auth and channel enablement.
+    const effectiveSubscription = isSubscriptionLive(subscription)
+      ? subscription
+      : null;
 
     const tier =
       effectiveSubscription?.subscriptionTier ||
