@@ -112,16 +112,163 @@ function splitTopLevel(sql, delimiter) {
   return parts;
 }
 
+/**
+ * Replace the contents of SQL comments and quoted string literals/identifiers
+ * with spaces, preserving newlines so findings still report the original line.
+ * The DROP keyword checks must not match text that PostgreSQL treats as data
+ * (`SET DEFAULT 'DROP TABLE'`) or as a comment (`-- DROP TABLE`).
+ */
+function maskCommentsAndQuotes(sql) {
+  const chars = sql.split('');
+  let quote = null;
+  let backslashEscapes = false;
+  let inLineComment = false;
+  let blockCommentDepth = 0;
+
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (char === '\n') inLineComment = false;
+      else chars[i] = ' ';
+      continue;
+    }
+    if (blockCommentDepth > 0) {
+      // PostgreSQL block comments nest, so track the depth instead of closing
+      // on the first `*/`.
+      if (char === '/' && next === '*') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth++;
+      } else if (char === '*' && next === '/') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth--;
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (quote) {
+      if (backslashEscapes && char === '\\') {
+        // E'...' strings: a backslash escapes the next character (incl. a quote).
+        chars[i] = ' ';
+        if (next !== undefined && next !== '\n') chars[i + 1] = ' ';
+        i++;
+        continue;
+      }
+      if (char === quote) {
+        // Doubled quote = escaped quote inside the literal/identifier.
+        chars[i] = ' ';
+        if (next === quote) {
+          chars[i + 1] = ' ';
+          i++;
+        } else {
+          quote = null;
+        }
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+
+    if (char === '-' && next === '-') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      inLineComment = true;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      blockCommentDepth = 1;
+      continue;
+    }
+    if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+      // Dollar-quoted body ($$...$$ / $tag$...$tag$). Skip it WITHOUT masking:
+      // a DO block or function body can run a real DROP, so its text stays
+      // visible to the DROP checks, but quotes and comment markers inside it
+      // must not open a masked region that hides SQL after the body.
+      const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+      dollarTag.lastIndex = i;
+      const tag = dollarTag.exec(sql);
+      if (tag) {
+        const end = sql.indexOf(tag[0], i + tag[0].length);
+        i = end === -1 ? sql.length : end + tag[0].length - 1;
+        continue;
+      }
+    }
+    if (char === "'" || char === '"') {
+      const escapes =
+        char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
+      // `U&'...'` is a Unicode escape string literal; account for its prefix so
+      // the literal can still be recognized as a code body after `DO`/`AS`.
+      const unicodeEscape =
+        char === "'" &&
+        sql[i - 1] === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
+      const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
+      if (char === "'" && opensCodeBody(chars, prefixStart)) {
+        // `DO '...'` or a function body `AS '...'`: the literal is code that runs
+        // at migration time. Skip it WITHOUT masking, like a dollar-quoted body.
+        let j = i + 1;
+        while (j < sql.length) {
+          if (escapes && sql[j] === '\\') j += 2;
+          else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+          else if (sql[j] === "'") break;
+          else j++;
+        }
+        i = j;
+        continue;
+      }
+      chars[i] = ' ';
+      quote = char;
+      backslashEscapes = escapes;
+    }
+  }
+
+  return chars.join('');
+}
+
+// The word that ends just before `index` in the masked text, skipping whitespace
+// (masked comments and quoted identifiers are whitespace by then).
+function wordBefore(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  let start = end;
+  while (start > 0 && /[A-Za-z0-9_]/.test(chars[start - 1])) start--;
+  return { word: chars.slice(start, end).join('').toUpperCase(), start };
+}
+
+// True when a string literal starting at `index` is a code body:
+// `DO '...'`, `DO LANGUAGE plpgsql '...'`, or `CREATE FUNCTION ... AS '...'`.
+function opensCodeBody(chars, index) {
+  let { word, start } = wordBefore(chars, index);
+  if (word === 'DO' || word === 'AS') return true;
+  if (word !== 'LANGUAGE') ({ word, start } = wordBefore(chars, start));
+  return word === 'LANGUAGE' && wordBefore(chars, start).word === 'DO';
+}
+
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
+  // Mask comments and quoted content so a DROP keyword inside them is not a
+  // finding, while real DROP statements (including Prisma's generated
+  // formatting) still match.
+  const maskedLines = maskCommentsAndQuotes(sql).split(/\r?\n/);
 
   // ADD COLUMN ... NOT NULL without DEFAULT may span lines; normalise statements
   // by splitting on ';' for the ADD COLUMN check while keeping per-line detection
   // for the DROP checks (which are line-scoped in Prisma's generated SQL).
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const upper = line.toUpperCase();
+    const upper = maskedLines[i].toUpperCase();
 
     if (/\bDROP\s+TABLE\b/.test(upper)) {
       findings.push({ line: i + 1, kind: 'DROP TABLE', text: line.trim() });

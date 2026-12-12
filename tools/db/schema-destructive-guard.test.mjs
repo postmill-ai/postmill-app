@@ -95,6 +95,128 @@ test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
   assert.match(result.stderr, /DROP CONSTRAINT/);
 });
 
+test('ignores DROP keywords in SQL comments', () => {
+  const sql =
+    '-- DROP TABLE is only a comment\n' +
+    '/* DROP COLUMN "gone"; DROP TABLE "gone" */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in nested block comments', () => {
+  const sql =
+    '/* outer /* inner */ DROP TABLE "Gone"; */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "DROP COLUMN" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in escaped string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'it\'\'s a DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "weird""DROP CONSTRAINT" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks real DROP statements next to comments and quoted content', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'keep\'; -- DROP TABLE "not-real"\n' +
+    '/* note */ DROP TABLE "Gone";\n' +
+    'ALTER TABLE "X" DROP COLUMN "gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('reports the real DROP line after a comment line', () => {
+  const sql = '-- DROP TABLE "fake";\nDROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('quotes and comment markers inside a dollar-quoted body do not hide a later DROP', () => {
+  const sql =
+    'COMMENT ON TABLE "X" IS $$it\'s -- /* $$;\n' +
+    'DROP TABLE "Gone";\n' +
+    'COMMENT ON TABLE "Y" IS $tag$it\'s$tag$; ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "Z" ALTER COLUMN "a" SET DEFAULT \'b\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('still blocks a DROP inside a DO block body', () => {
+  const result = runGuard('DO $$ BEGIN DROP TABLE "Gone"; END $$;');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('a backslash-escaped quote in an E string does not hide a later DROP', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "l" SET DEFAULT E\'it\\\'s DROP TABLE\';\n' +
+    'DROP TABLE "Gone";\n' +
+    'ALTER TABLE "Y" ALTER COLUMN "m" SET DEFAULT \'q\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 1\)/);
+});
+
+test('still blocks a DROP in a single-quoted DO or function body', () => {
+  const sql =
+    `DO 'BEGIN DROP TABLE "A"; END';\n` +
+    `DO LANGUAGE plpgsql E'BEGIN EXECUTE \\'DROP TABLE "B"\\'; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS 'BEGIN ALTER TABLE "C" DROP COLUMN "c"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "D" ALTER COLUMN "d" SET DEFAULT 'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\(line 4\)/);
+});
+
+test('still blocks a DROP in a U& Unicode string code body', () => {
+  const sql =
+    `DO U&'BEGIN DROP TABLE "A"; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS U&'BEGIN ALTER TABLE "B" DROP COLUMN "b"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "C" ALTER COLUMN "c" SET DEFAULT U&'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 3\)/);
+});
+
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
   const result = runGuard('ALTER TABLE "User" ADD COLUMN "required" TEXT NOT NULL;', {
     ALLOW_DESTRUCTIVE_SCHEMA: 'true',
