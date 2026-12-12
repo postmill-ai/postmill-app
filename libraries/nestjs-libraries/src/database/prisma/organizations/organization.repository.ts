@@ -405,7 +405,7 @@ export class OrganizationRepository {
           email: body.email,
           password: body.password ? AuthService.hashPassword(body.password) : '',
           providerName: body.provider,
-          providerId: body.providerId || '',
+          providerId: body.providerId || null,
           inviteId: invite.id,
           ip,
           agent: userAgent,
@@ -457,7 +457,7 @@ export class OrganizationRepository {
                   ? AuthService.hashPassword(body.password)
                   : '',
                 providerName: body.provider,
-                providerId: body.providerId || '',
+                providerId: body.providerId || null,
                 ip,
                 agent: userAgent,
                 tosAcceptedAt: new Date(),
