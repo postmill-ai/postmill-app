@@ -25,7 +25,6 @@ const mockCloseCurrentFn = vi.fn();
 const mockToastShowFn = vi.fn();
 const mockRetryPost = vi.fn();
 const mockReconnectChannel = vi.fn();
-const mockClearDateOverrideFn = vi.fn();
 
 vi.hoisted(() => {
   const values = new Map<string, string>();
@@ -92,14 +91,6 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.post.recovery', (
     reconnectChannel: mockReconnectChannel,
     retryingPostId: null,
     reconnectingChannelId: null,
-  }),
-}));
-
-vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
-  useCalendar: () => ({
-    timezone: 'UTC',
-    userTimezone: 'UTC',
-    clearDateOverride: mockClearDateOverrideFn,
   }),
 }));
 
@@ -1233,9 +1224,6 @@ describe('PostDetailModal', () => {
           method: 'PUT',
           body: expect.stringContaining('"action":"update"'),
         }),
-      );
-      await waitFor(() =>
-        expect(mockClearDateOverrideFn).toHaveBeenCalledWith('post-1'),
       );
       expect(mockFetchFn).not.toHaveBeenCalledWith(
         '/public/v1/posts/post-1/status',

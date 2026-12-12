@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -116,5 +116,102 @@ describe('CalendarWeekProvider undated draft failures', () => {
         hasError: false,
       })
     );
+  });
+});
+
+describe('CalendarWeekProvider optimistic date overrides', () => {
+  const monday = dayjs('2030-01-07T10:00:00.000Z');
+  const tuesday = dayjs('2030-01-08T14:00:00.000Z');
+
+  const DateOverrideProbe = () => {
+    const { undatedPosts, changeDate, clearDateOverride } = useCalendar();
+    return (
+      <div>
+        <div data-testid="undated-ids">
+          {JSON.stringify(undatedPosts.map((post) => post.id))}
+        </div>
+        <button
+          type="button"
+          data-testid="drop-monday"
+          onClick={() => changeDate('undated-1', monday)}
+        />
+        <button
+          type="button"
+          data-testid="drop-tuesday"
+          onClick={() => changeDate('undated-1', tuesday)}
+        />
+        <button
+          type="button"
+          data-testid="clear-monday"
+          onClick={() => clearDateOverride('undated-1', monday.toISOString())}
+        />
+        <button
+          type="button"
+          data-testid="clear-tuesday"
+          onClick={() => clearDateOverride('undated-1', tuesday.toISOString())}
+        />
+      </div>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') {
+        return response(true, {
+          p: [
+            {
+              i: 'undated-1',
+              c: 'Undated draft',
+              s: 'DRAFT',
+              g: 'group-undated',
+              tg: [],
+            },
+          ],
+        });
+      }
+      if (path.startsWith('/posts?')) {
+        return response(true, { p: [], comments: [] });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  });
+
+  const renderProbe = () =>
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <DateOverrideProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+  it('only clears the override that matches the expected date', async () => {
+    renderProbe();
+
+    expect(await screen.findByText('["undated-1"]')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('drop-monday'));
+    expect(screen.getByTestId('undated-ids').textContent).toBe('[]');
+
+    // A newer drop of the same post replaces the optimistic date.
+    fireEvent.click(screen.getByTestId('drop-tuesday'));
+
+    // An older drag finishing now must not clear the newer override.
+    fireEvent.click(screen.getByTestId('clear-monday'));
+    expect(screen.getByTestId('undated-ids').textContent).toBe('[]');
+
+    // Clearing with the matching date drops the override and restores the tray.
+    fireEvent.click(screen.getByTestId('clear-tuesday'));
+    expect(screen.getByTestId('undated-ids').textContent).toBe('["undated-1"]');
   });
 });

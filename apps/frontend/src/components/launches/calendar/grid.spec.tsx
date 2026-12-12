@@ -395,7 +395,10 @@ describe('CalendarColumn drag rollback', () => {
 
     expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
     expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
-    expect(mocks.clearDateOverride).toHaveBeenCalledWith('post-1');
+    expect(mocks.clearDateOverride).toHaveBeenCalledWith(
+      'post-1',
+      mocks.changeDate.mock.calls[0][1].utc().toISOString()
+    );
     expect(mocks.reloadCalendarView.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.clearDateOverride.mock.invocationCallOrder[0]
     );

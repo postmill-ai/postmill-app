@@ -575,7 +575,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onChangeColor,
 }) => {
   const t = useT();
-  const { timezone, userTimezone, clearDateOverride } = useCalendar();
+  const { timezone, userTimezone } = useCalendar();
   const { mutate } = useSWRConfig();
   const modal = useModals();
   const toaster = useToaster();
@@ -1059,10 +1059,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         return;
       }
       toaster.show(t('draft_date_updated', 'Draft date updated'), 'success');
-      // The server now owns the date: drop any optimistic drag override so the
-      // refetched value is what the calendar renders.
-      await refreshPostCaches(activePost.campaignId).catch(() => undefined);
-      clearDateOverride(activePost.id);
+      await refreshPostCaches(activePost.campaignId);
     } catch {
       setDraftDateSelection(null);
       toaster.show(

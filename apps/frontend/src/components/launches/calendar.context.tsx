@@ -100,7 +100,7 @@ export const CalendarContext = createContext({
   changeDate: (id: string, date: dayjs.Dayjs) => {
     /** empty **/
   },
-  clearDateOverride: (id: string) => {
+  clearDateOverride: (id: string, expected?: string) => {
     /** empty **/
   },
   // List view specific — the list renders the same date-range `posts` the
@@ -776,9 +776,13 @@ export const CalendarWeekProvider: FC<{
     }));
   }, []);
 
-  const clearDateOverride = useCallback((id: string) => {
+  const clearDateOverride = useCallback((id: string, expected?: string) => {
     setDateOverrides((prev) => {
       if (!(id in prev)) return prev;
+      // Only drop the override this caller set. A slower earlier drag can
+      // finish after a newer drop of the same post; without the guard it would
+      // delete the newer optimistic date and flash the older server value.
+      if (expected !== undefined && prev[id] !== expected) return prev;
       const next = { ...prev };
       delete next[id];
       return next;
