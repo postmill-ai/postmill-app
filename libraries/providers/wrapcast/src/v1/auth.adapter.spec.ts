@@ -57,6 +57,33 @@ describe('wrapcastAuthModule (Farcaster)', () => {
       );
     });
 
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'fails closed when Neynar rejects the signer uuid %j with a 4xx (KAN-1602)',
+      async (signerUuid) => {
+        lookupSigner.mockRejectedValue(
+          Object.assign(new Error('Signer not found'), {
+            response: { status: 404 },
+          })
+        );
+
+        await expect(makeCapability().getUser(signerUuid)).resolves.toBe(false);
+      }
+    );
+
+    it('rethrows a Neynar 5xx instead of treating it as an invalid signer (KAN-1602)', async () => {
+      const failure = Object.assign(new Error('Neynar unavailable'), {
+        response: { status: 503 },
+      });
+      lookupSigner.mockRejectedValue(failure);
+
+      await expect(makeCapability().getUser('signer-uuid')).rejects.toBe(
+        failure
+      );
+    });
+
     it('returns the Farcaster identity for an approved signer', async () => {
       lookupSigner.mockResolvedValue({
         status: 'approved',
@@ -91,6 +118,39 @@ describe('wrapcastAuthModule (Farcaster)', () => {
           encodedCode({ fid: 123, signer_uuid: 'signer-uuid' })
         )
       ).resolves.toBe('');
+    });
+
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'fails closed when Neynar rejects the signer uuid %j with a 4xx (KAN-1602)',
+      async (signerUuid) => {
+        lookupSigner.mockRejectedValue(
+          Object.assign(new Error('Signer not found'), {
+            response: { status: 404 },
+          })
+        );
+
+        await expect(
+          makeCapability().getToken(
+            encodedCode({ fid: 123, signer_uuid: signerUuid })
+          )
+        ).resolves.toBe('');
+      }
+    );
+
+    it('rethrows a Neynar 5xx instead of treating it as an invalid signer (KAN-1602)', async () => {
+      const failure = Object.assign(new Error('Neynar unavailable'), {
+        response: { status: 503 },
+      });
+      lookupSigner.mockRejectedValue(failure);
+
+      await expect(
+        makeCapability().getToken(
+          encodedCode({ fid: 123, signer_uuid: 'signer-uuid' })
+        )
+      ).rejects.toBe(failure);
     });
 
     it('fails closed for a base64 payload that decodes to JSON null (KAN-1522)', async () => {

@@ -26,6 +26,18 @@ interface AuthProviderRepoLike {
   ): Promise<AuthProviderConfigRow | null>;
 }
 
+/**
+ * Neynar answers a lookup for an unknown or malformed `signer_uuid` with a
+ * 4xx. That is an unverifiable caller, not a Postmill failure: callers fail
+ * closed so the login endpoints answer 400 (KAN-1602). Server and network
+ * failures still propagate instead of masquerading as an invalid signer.
+ */
+function isNeynarClientError(error: unknown): boolean {
+  const status = (error as { response?: { status?: unknown } })?.response
+    ?.status;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}
+
 async function resolveApiKey(ctx: ProviderRuntimeContext): Promise<string> {
   const repo = (ctx.extras as { authProviderRepo?: AuthProviderRepoLike })
     ?.authProviderRepo;
@@ -99,7 +111,16 @@ class FarcasterAuthCapability implements AuthCapability {
     }
 
     const client = await this.getClient();
-    const status = await client.lookupSigner({ signerUuid: signer_uuid });
+    let status: Awaited<ReturnType<typeof client.lookupSigner>>;
+    try {
+      status = await client.lookupSigner({ signerUuid: signer_uuid });
+    } catch (error) {
+      // An unknown/non-UUID signer is a recoverable 400, not a 500.
+      if (isNeynarClientError(error)) {
+        return '';
+      }
+      throw error;
+    }
     return status.status === 'approved' ? signer_uuid : '';
   }
 
@@ -112,7 +133,16 @@ class FarcasterAuthCapability implements AuthCapability {
     }
 
     const client = await this.getClient();
-    const status = await client.lookupSigner({ signerUuid: providerToken });
+    let status: Awaited<ReturnType<typeof client.lookupSigner>>;
+    try {
+      status = await client.lookupSigner({ signerUuid: providerToken });
+    } catch (error) {
+      // An unknown/non-UUID signer is a recoverable 400, not a 500.
+      if (isNeynarClientError(error)) {
+        return false;
+      }
+      throw error;
+    }
     // An approved signer without an fid would otherwise mint the shared
     // `farcaster_undefined` identity (Neynar types fid as optional).
     if (
