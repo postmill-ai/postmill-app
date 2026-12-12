@@ -63,4 +63,48 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('deleteOrganization removes analytics shares and org-wide alert rules', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(prisma as unknown as PrismaService, {
+      create: async () => ({}),
+      // #1519 writes the erasure tombstone via createInTransaction.
+      createInTransaction: async () => ({}),
+    } as any);
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({ data: { name: 'Analytics teardown' } });
+      orgId = org.id;
+      const share = await prisma.analyticsShare.create({
+        data: {
+          organizationId: org.id,
+          token: `${org.id.replace(/-/g, '')}${'0'.repeat(32)}`.slice(0, 64),
+          enabled: true,
+          config: { rangePreset: '7d' },
+        },
+      });
+      const rule = await prisma.analyticsAlertRule.create({
+        data: {
+          organizationId: org.id,
+          integrationId: null,
+          metric: 'views',
+          comparator: 'gte',
+          threshold: 100,
+        },
+      });
+
+      await expect(service.deleteOrganization(org.id)).resolves.toEqual({ id: org.id });
+
+      expect(await prisma.organization.findUnique({ where: { id: org.id } })).toBeNull();
+      expect(await prisma.analyticsShare.findUnique({ where: { id: share.id } })).toBeNull();
+      expect(await prisma.analyticsAlertRule.findUnique({ where: { id: rule.id } })).toBeNull();
+    } finally {
+      if (orgId) {
+        await prisma.analyticsShare.deleteMany({ where: { organizationId: orgId } });
+        await prisma.analyticsAlertRule.deleteMany({ where: { organizationId: orgId } });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
 });

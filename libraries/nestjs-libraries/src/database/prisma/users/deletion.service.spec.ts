@@ -50,6 +50,52 @@ describe('DeletionService', () => {
     );
   });
 
+  it('deleteOrganization removes analytics shares and org-wide alert rules', async () => {
+    const calls: Array<{ op: string; args: any }> = [];
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, model: string) =>
+          new Proxy(
+            {},
+            {
+              get: (_m, method: string) =>
+                vi.fn(async (args: any) => {
+                  calls.push({ op: `${model}.${method}`, args });
+                  // #1515 reads orgPortabilityJob.findMany (expects an array);
+                  // every other teardown call expects a deleteMany count.
+                  return method === 'findMany' ? [] : { count: 0 };
+                }),
+            }
+          ),
+      }
+    ) as any;
+    const prisma = {
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+
+    // #1519 moves the erasure audit into the transaction as
+    // createInTransaction; keep both so this case holds either way.
+    const service = new DeletionService(prisma, {
+      create: vi.fn(),
+      createInTransaction: vi.fn(),
+    } as any);
+    await service.deleteOrganization('org-1');
+
+    const orgWhere = { where: { organizationId: 'org-1' } };
+    expect(calls).toContainEqual({
+      op: 'analyticsShare.deleteMany',
+      args: orgWhere,
+    });
+    expect(calls).toContainEqual({
+      op: 'analyticsAlertRule.deleteMany',
+      args: orgWhere,
+    });
+    const orgDeleteIdx = calls.findIndex((c) => c.op === 'organization.delete');
+    expect(calls.findIndex((c) => c.op === 'analyticsShare.deleteMany')).toBeLessThan(orgDeleteIdx);
+    expect(calls.findIndex((c) => c.op === 'analyticsAlertRule.deleteMany')).toBeLessThan(orgDeleteIdx);
+  });
+
   it('erases only orgs the user is the SOLE MEMBER of, leaving shared orgs intact', async () => {
     const memberships = [
       { organizationId: 'org-solo' },
