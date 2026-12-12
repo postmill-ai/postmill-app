@@ -387,6 +387,80 @@ describe('AuthController — F1 behavioural tests', () => {
     });
   });
 
+  describe('POST /activate', () => {
+    it('rejects a cross-site urlencoded activation before consuming the code', async () => {
+      const activate = vi.fn();
+      const { controller } = makeController({
+        authService: { activate } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.activate(
+          {
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          'activation-code',
+          undefined,
+          res
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(activate).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('rejects a form post with no browser source metadata', async () => {
+      const activate = vi.fn();
+      const { controller } = makeController({
+        authService: { activate } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.activate(
+          { headers: { 'content-type': 'application/x-www-form-urlencoded' } } as any,
+          'activation-code',
+          undefined,
+          res
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(activate).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin JSON activation and sets the auth cookie', async () => {
+      const activate = vi.fn().mockResolvedValue('jwt-token');
+      const { controller } = makeController({
+        authService: { activate } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate(
+        {
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        'activation-code',
+        'visitor-1',
+        res
+      );
+
+      expect(activate).toHaveBeenCalledWith('activation-code', 'visitor-1');
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+      expect(res.cookie).toHaveBeenCalledWith('csrf_token', expect.any(String), expect.any(Object));
+      expect(res.header).toHaveBeenCalledWith('onboarding', 'true');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: true });
+    });
+  });
+
   describe('POST /oauth/:provider/exists', () => {
     it('forwards code, redirect_uri and the callback state to AuthService.checkExists', async () => {
       const { controller, authService } = makeController({
@@ -397,6 +471,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.oauthExists(
+        { headers: {} } as any,
         'code-1',
         'https://app.example.com/integrations/social/x',
         'login.nonce-123',
@@ -426,10 +501,75 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await expect(
-        controller.oauthExists('expired-code', '', undefined, 'GOOGLE', res, '1.2.3.4', 'agent')
+        controller.oauthExists(
+          { headers: {} } as any,
+          'expired-code',
+          '',
+          undefined,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(res.cookie).not.toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cross-site OAuth code exchange before calling the provider', async () => {
+      const checkExists = vi.fn();
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthExists(
+          {
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          'attacker-code',
+          '',
+          undefined,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(checkExists).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin OAuth code exchange', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthExists(
+        {
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        'code-1',
+        '',
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith('GOOGLE', 'code-1', '', undefined);
+      expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
     });
   });
 

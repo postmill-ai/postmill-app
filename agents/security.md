@@ -205,9 +205,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
-- `/auth/login` and `/auth/register` are origin-checked before credentials, invites,
-  or cookies are processed: they call `assertTrustedAuthOrigin`
-  (`apps/backend/src/services/auth/auth.origin.ts`). An
+- `/auth/login`, `/auth/register`, `/auth/activate`, and
+  `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
+  activation codes, OAuth exchanges, or cookies are processed: they call
+  `assertTrustedAuthOrigin` (`apps/backend/src/services/auth/auth.origin.ts`). An
   `Origin` (or `Referer`) must match `FRONTEND_URL`/`MAIN_URL`, a `Sec-Fetch-Site`
   value must be `same-origin`/`none` when no URL source is present, and form content
   types with no browser source metadata fail closed. JSON without fetch metadata stays

@@ -277,10 +277,12 @@ export class AuthController {
   @Post('/activate')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async activate(
+    @Req() req: Request,
     @Body('code') code: string,
     @Body('datafast_visitor_id') datafast_visitor_id: string,
     @Res({ passthrough: false }) response: Response
   ) {
+    assertTrustedAuthOrigin(req);
     const activate = await this._authService.activate(
       code,
       datafast_visitor_id
@@ -329,6 +331,7 @@ export class AuthController {
   @Post('/oauth/:provider/exists')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async oauthExists(
+    @Req() req: Request,
     @Body('code') code: string,
     @Body('redirect_uri') redirect_uri: string,
     // OAuth state echoed by the provider callback (X binds its PKCE verifier
@@ -339,6 +342,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertTrustedAuthOrigin(req);
     const { jwt, token, userId, emailRequired } = await this._authService.checkExists(
       provider,
       code,
