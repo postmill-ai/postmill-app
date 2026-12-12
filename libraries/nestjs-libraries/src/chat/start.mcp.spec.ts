@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, createHmac, randomUUID } from 'crypto';
+
+const MCP_IDEMPOTENCY_TEST_SECRET = 'test-mcp-idempotency-secret';
 
 const mcpServerConfigs = vi.hoisted(() => ({
   captured: [] as any[],
@@ -291,6 +293,7 @@ describe('startMcp idempotency', () => {
 
   async function mountMcp(options: { redisDown?: boolean } = {}) {
     vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    vi.stubEnv('JWT_SECRET', MCP_IDEMPOTENCY_TEST_SECRET);
     vi.mocked(ioRedis.incr).mockResolvedValue(1);
     vi.mocked(ioRedis.pexpire).mockResolvedValue(1);
 
@@ -412,8 +415,8 @@ describe('startMcp idempotency', () => {
       return { status: response.status, body };
     };
 
-    const scopedKey = `mcp:idempotency:${createHash('sha256')
-      .update(['mcp', 'org-1', 'user-1', idempotencyKey].join('\0'))
+    const scopedKey = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
+      .update(['mcp', 'org-1', 'api-key-1', idempotencyKey].join('\0'))
       .digest('hex')}`;
 
     return { call, redisStore, scopedKey, idempotencyKey };
@@ -447,6 +450,30 @@ describe('startMcp idempotency', () => {
     expect(scopedKey).toMatch(/^mcp:idempotency:[0-9a-f]{64}$/);
   });
 
+  it('derives the key from non-secret identity, never the presented credential', async () => {
+    const { call, scopedKey, idempotencyKey } = await mountMcp();
+
+    const first = await call('token-1');
+    await waitFor(() => vi.mocked(ioRedis.set).mock.calls.length === 2);
+
+    // The same credential deterministically maps to the same key.
+    const expected = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
+      .update(['mcp', 'org-1', 'api-key-1', idempotencyKey].join('\0'))
+      .digest('hex')}`;
+    expect(scopedKey).toBe(expected);
+    expect(vi.mocked(ioRedis.set).mock.calls[0][0]).toBe(expected);
+
+    // Neither the bearer token nor its digest is embedded in the Redis key.
+    expect(scopedKey).not.toContain('token-1');
+    expect(scopedKey).not.toContain(createHash('sha256').update('token-1').digest('hex'));
+
+    // A repeat with the same credential reuses that key and is rejected.
+    const repeated = await call('token-1');
+    expect(first.status).toBe(200);
+    expect(repeated.status).toBe(409);
+    expect(mcpServerConfigs.executions).toBe(1);
+  });
+
   it('does not deduplicate the same key across callers', async () => {
     const { call } = await mountMcp();
 
@@ -467,7 +494,7 @@ describe('startMcp idempotency', () => {
     await flush();
     const repeated = await call('token-3');
 
-    const scopedKey = `mcp:idempotency:${createHash('sha256')
+    const scopedKey = `mcp:idempotency:${createHmac('sha256', MCP_IDEMPOTENCY_TEST_SECRET)
       .update(['mcp', 'org-1', 'api-key-3', idempotencyKey].join('\0'))
       .digest('hex')}`;
     expect(vi.mocked(ioRedis.set).mock.calls[0]).toEqual([

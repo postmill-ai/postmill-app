@@ -4,7 +4,7 @@ import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.service';
 import { MCPServer } from '@mastra/mcp';
-import { randomUUID, createHash } from 'crypto';
+import { randomUUID, createHash, createHmac } from 'crypto';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -161,12 +161,22 @@ function checkIdempotencyFallback(key: string): boolean {
 
 type McpCaller = {
   org: { id: string };
-  userId?: string;
-  // Non-secret identifier for the authenticated credential (API-key or OAuth
-  // authorization record id). Only used when there is no user id, so the raw
-  // token/key never reaches the hash.
+  // Non-secret identifier for the authenticated credential row (API-key or OAuth
+  // authorization id). Never the raw token/key.
   callerId: string;
 };
+
+// MCP idempotency keys are keyed hashes, not password digests: HMAC-SHA256 over
+// the entrypoint, organization, credential row id and client key, using the
+// instance secret (same precedence as the media webhook token). The credential
+// id is opaque and non-secret, and no bearer token/key is ever hashed.
+function mcpIdempotencySecret(): string {
+  const secret = process.env.ENCRYPTION_KEY || process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('MCP idempotency requires ENCRYPTION_KEY or JWT_SECRET to be set');
+  }
+  return secret;
+}
 
 async function runMcpIdempotency(
   req: Request,
@@ -178,10 +188,8 @@ async function runMcpIdempotency(
   const idempotencyKey = Array.isArray(header) ? header[0] : header;
   if (!idempotencyKey) return true;
 
-  const scopedKey = `mcp:idempotency:${createHash('sha256')
-    .update(
-      [entrypoint, caller.org.id, caller.userId ?? caller.callerId, idempotencyKey].join('\0'),
-    )
+  const scopedKey = `mcp:idempotency:${createHmac('sha256', mcpIdempotencySecret())
+    .update([entrypoint, caller.org.id, caller.callerId, idempotencyKey].join('\0'))
     .digest('hex')}`;
 
   let release: () => unknown;
