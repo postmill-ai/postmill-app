@@ -6920,6 +6920,7 @@
   "remote_delete_error_provider_unavailable": "Платформа временно недоступна; повторите попытку позже",
   "remote_delete_error_provider_rejected": "Платформа отклонила запрос на удаление",
   "remote_delete_error_manual_cleanup_required": "Предыдущие истории этой публикации были опубликованы до того, как Postmill сохранил их идентификаторы. Удалите их в Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Этот альбом в Telegram был опубликован до того, как Postmill сохранил идентификатор каждого сообщения. Удалите оставшиеся фотографии или видео в Telegram.",
   "remote_delete_error_unknown": "Не удалось завершить удаление на платформе",
   "supported_status": "Поддерживается",
   "deleted": "Удалено",

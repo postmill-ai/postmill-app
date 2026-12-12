@@ -26,6 +26,7 @@ export type RemoteDeletionErrorCode =
   | 'provider_unavailable'
   | 'provider_rejected'
   | 'manual_cleanup_required'
+  | 'manual_cleanup_required_telegram'
   | 'unknown';
 
 export type RemoteDeletionReasonCode =
@@ -92,6 +93,8 @@ const ERROR_MESSAGES: Record<RemoteDeletionErrorCode, string> = {
   provider_rejected: 'The platform rejected the deletion request',
   manual_cleanup_required:
     'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
+  manual_cleanup_required_telegram:
+    'This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.',
   unknown: 'The platform deletion could not be completed',
 };
 
@@ -335,8 +338,9 @@ export class PostDeletionService {
    * platform id. The missing ids cannot be recovered, so report the post as
    * partially deleted instead of claiming the whole group was removed.
    *
-   * Keep the media-count check provider-independent so later fixes (for example
-   * Telegram albums) only need to add their provider/format condition here.
+   * Keep the media-count check provider-independent and add only the
+   * provider-specific format condition here (Facebook stories, Telegram
+   * albums).
    */
   private _manualCleanupResult(post: PostWithIntegration): ReleaseResult | null {
     if (
@@ -346,6 +350,23 @@ export class PostDeletionService {
       this._mediaCount(post.image) <= 1
     ) {
       return null;
+    }
+
+    if (post.integration.providerIdentifier === 'telegram') {
+      // An album published before Postmill retained every message id stored
+      // only the first message. The sibling ids cannot be guessed safely, so
+      // keep the local post and ask for the rest to be removed in Telegram.
+      if (post.releaseId!.includes(',')) {
+        return null;
+      }
+      return {
+        postId: post.id,
+        releaseId: post.releaseId!,
+        releaseURL: post.releaseURL,
+        status: 'failed',
+        code: 'manual_cleanup_required_telegram',
+        message: ERROR_MESSAGES.manual_cleanup_required_telegram,
+      };
     }
 
     const settings = this._parseSettings(post.settings);

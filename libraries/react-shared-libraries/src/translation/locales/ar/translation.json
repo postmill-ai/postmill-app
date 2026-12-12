@@ -7008,6 +7008,7 @@
   "remote_delete_error_provider_unavailable": "المنصة غير متاحة مؤقتًا؛ أعد المحاولة لاحقًا",
   "remote_delete_error_provider_rejected": "رفضت المنصة طلب الحذف",
   "remote_delete_error_manual_cleanup_required": "نُشرت قصص سابقة من هذا المنشور قبل أن يحتفظ Postmill بمعرّفاتها. أزلْها في Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "نُشر هذا الألبوم على Telegram قبل أن يحتفظ Postmill بمعرّف كل رسالة. أزلْ الصور أو الفيديوهات المتبقية في Telegram.",
   "remote_delete_error_unknown": "تعذر إكمال حذف المنصة",
   "supported_status": "مدعوم",
   "deleted": "تم الحذف",

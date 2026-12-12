@@ -6837,6 +6837,7 @@
   "remote_delete_error_provider_unavailable": "A plataforma está temporariamente indisponível; tente novamente mais tarde",
   "remote_delete_error_provider_rejected": "A plataforma rejeitou a solicitação de exclusão",
   "remote_delete_error_manual_cleanup_required": "Stories anteriores desta publicação foram publicadas antes de o Postmill guardar os respetivos IDs. Remova-as no Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Este álbum do Telegram foi publicado antes de o Postmill guardar o ID de cada mensagem. Remova as fotos ou os vídeos restantes no Telegram.",
   "remote_delete_error_unknown": "Não foi possível concluir a exclusão na plataforma",
   "supported_status": "Compatível",
   "deleted": "Excluído",

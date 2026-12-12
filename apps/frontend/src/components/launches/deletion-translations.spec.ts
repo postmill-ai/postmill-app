@@ -61,4 +61,14 @@ describe('remote deletion translation catalogs', () => {
       expect(readCatalog(locale)[key], `${locale} ${key}`).toBeTruthy();
     }
   });
+
+  it('explains manual cleanup after a legacy Telegram album deletion', () => {
+    const key = 'remote_delete_error_manual_cleanup_required_telegram';
+    expect(english[key]).toBe(
+      'This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.',
+    );
+    for (const locale of locales) {
+      expect(readCatalog(locale)[key], `${locale} ${key}`).toBeTruthy();
+    }
+  });
 });

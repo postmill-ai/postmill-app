@@ -6928,6 +6928,7 @@
   "remote_delete_error_provider_unavailable": "Platforma jest tymczasowo niedostępna; spróbuj ponownie później",
   "remote_delete_error_provider_rejected": "Platforma odrzuciła prośbę o usunięcie",
   "remote_delete_error_manual_cleanup_required": "Wcześniejsze relacje z tego posta zostały opublikowane, zanim Postmill zapisał ich identyfikatory. Usuń je w Facebooku.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Ten album w Telegramie został opublikowany, zanim Postmill zapisał identyfikator każdej wiadomości. Usuń pozostałe zdjęcia lub filmy w Telegramie.",
   "remote_delete_error_unknown": "Nie można ukończyć usuwania na platformie",
   "supported_status": "Obsługiwane",
   "deleted": "Usunięte",

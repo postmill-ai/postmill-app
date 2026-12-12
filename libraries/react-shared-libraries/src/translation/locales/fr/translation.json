@@ -6837,6 +6837,7 @@
   "remote_delete_error_provider_unavailable": "La plateforme est temporairement indisponible ; réessayez plus tard",
   "remote_delete_error_provider_rejected": "La plateforme a rejeté la demande de suppression",
   "remote_delete_error_manual_cleanup_required": "Des stories précédentes de cette publication ont été publiées avant que Postmill n'en conserve les identifiants. Supprimez-les dans Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Cet album Telegram a été publié avant que Postmill ne conserve l'identifiant de chaque message. Supprimez les photos ou vidéos restantes dans Telegram.",
   "remote_delete_error_unknown": "La suppression sur la plateforme n'a pas pu être terminée",
   "supported_status": "Pris en charge",
   "deleted": "Supprimé",

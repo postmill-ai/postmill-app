@@ -5967,6 +5967,7 @@
   "remote_delete_error_provider_unavailable": "The platform is temporarily unavailable; retry later",
   "remote_delete_error_provider_rejected": "The platform rejected the deletion request",
   "remote_delete_error_manual_cleanup_required": "Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.",
   "remote_delete_error_unknown": "The platform deletion could not be completed",
   "supported_status": "Supported",
   "deleted": "Deleted",

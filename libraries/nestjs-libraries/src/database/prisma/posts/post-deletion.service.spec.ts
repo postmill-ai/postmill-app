@@ -338,6 +338,91 @@ describe('PostDeletionService', () => {
     });
   });
 
+  it('reports manual cleanup for a legacy Telegram album that only stored the first message', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'telegram' }),
+        image: JSON.stringify([{ path: 'one.jpg' }, { path: 'two.jpg' }]),
+        releaseId: '41',
+        releaseURL: 'https://t.me/channel/41',
+        additionalReleases: null,
+      }),
+    ]);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledWith(
+      'account-1',
+      'token-1',
+      expect.objectContaining({ releaseId: '41' }),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ outcome: 'partial', localDeleted: false });
+    expect(result.channels[0].status).toBe('partial');
+    expect(result.channels[0].releases[0]).toMatchObject({
+      releaseId: '41',
+      status: 'deleted',
+    });
+    expect(result.channels[0].releases[1]).toMatchObject({
+      postId: 'post-1',
+      releaseId: '41',
+      status: 'failed',
+      code: 'manual_cleanup_required_telegram',
+      message:
+        'This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.',
+    });
+  });
+
+  it('does not ask for manual cleanup when a Telegram album stored every message id', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'telegram' }),
+        image: JSON.stringify([{ path: 'one.jpg' }, { path: 'two.jpg' }]),
+        releaseId: '41,42',
+        releaseURL: 'https://t.me/channel/41',
+        additionalReleases: null,
+      }),
+    ]);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledWith(
+      'account-1',
+      'token-1',
+      expect.objectContaining({ releaseId: '41,42' }),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(result).toMatchObject({ outcome: 'deleted', localDeleted: true });
+    expect(result.channels[0].status).toBe('deleted');
+    expect(result.channels[0].releases).toHaveLength(1);
+  });
+
+  it('leaves a single-media Telegram post unchanged', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        integration: integration({ providerIdentifier: 'telegram' }),
+        image: JSON.stringify([{ path: 'one.jpg' }]),
+        releaseId: '41',
+        releaseURL: 'https://t.me/channel/41',
+        additionalReleases: null,
+      }),
+    ]);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(1);
+    expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(result).toMatchObject({ outcome: 'deleted', localDeleted: true });
+    expect(result.channels[0].status).toBe('deleted');
+    expect(result.channels[0].releases).toHaveLength(1);
+  });
+
   it('leaves a legacy single-media Facebook story unchanged', async () => {
     postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
       post({
