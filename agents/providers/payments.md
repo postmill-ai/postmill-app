@@ -106,6 +106,11 @@ retrieves the invoice's subscription and returns `skipRecord` for every invoice 
 subscription is not `postmill`-tagged. A foreign app's invoice on a shared Stripe customer must
 never clear grace, open dunning, track a purchase, or apply a pending tier.
 
+The same ownership rule applies to customer-scoped reads: `_activeSubscriptions` (and the
+cancel/finish-trial/discount lookups) only consider `service=postmill` subscriptions, so another
+application's subscription on a shared Stripe customer is never selected as the org's base or
+add-on subscription, cancelled, re-priced, prorated, or used as its live state.
+
 ## Env keys
 
 Every provider's keys live in **two lockstep places**: the adapter's `requiredEnvKeys` (first =
