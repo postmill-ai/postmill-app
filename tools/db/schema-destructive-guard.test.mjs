@@ -217,6 +217,33 @@ test('still blocks a DROP in a U& Unicode string code body', () => {
   assert.doesNotMatch(result.stderr, /\(line 3\)/);
 });
 
+test('detects DROP TABLE when the keywords span lines', () => {
+  const result = runGuard('DROP\nTABLE "Gone";');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('detects DROP COLUMN and DROP CONSTRAINT split across lines', () => {
+  const sql =
+    'ALTER TABLE "X" DROP\nCOLUMN "gone";\n' + 'ALTER TABLE "X" DROP\nCONSTRAINT "x_pkey";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP CONSTRAINT\] \(line 3\)/);
+});
+
+test('a DROP keyword in a comment does not span lines into a finding', () => {
+  const sql = '-- DROP\nTABLE "fake";\nALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
   const result = runGuard('ALTER TABLE "User" ADD COLUMN "required" TEXT NOT NULL;', {
     ALLOW_DESTRUCTIVE_SCHEMA: 'true',
