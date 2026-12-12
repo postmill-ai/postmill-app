@@ -741,6 +741,65 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-2');
     });
 
+    it('marks an empty-instance provider bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: Provider.GITHUB, providerId: 'gh-1' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
+    });
+
+    it('keeps GENERIC SSO provisioning unrestricted when registration is disabled', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(3);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'oidc-1',
+        email: 'sso@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-5',
+        users: [{ user: { id: 'user-5', email: 'sso@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GENERIC,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.GENERIC,
+          providerId: 'oidc-1',
+        }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
+    });
+
     it('registers an invited provider user without creating a personal org', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       const invite = { orgId: 'org-9', role: 'USER' as const, id: 'invite-1', roleId: 'role-member' };
