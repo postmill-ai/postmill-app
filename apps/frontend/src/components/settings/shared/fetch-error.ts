@@ -7,10 +7,16 @@
 
 export interface FetchError extends Error {
   messageKey?: string;
+  status?: number;
 }
 
-export function createFetchError(messageKey: string, fallback: string): FetchError {
+export function createFetchError(
+  messageKey: string,
+  fallback: string,
+  status?: number
+): FetchError {
   const err = new Error(fallback) as FetchError;
   err.messageKey = messageKey;
+  err.status = status;
   return err;
 }

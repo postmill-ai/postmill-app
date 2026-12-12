@@ -221,6 +221,7 @@ const PlaceImageOpSchema = z
 const UpdateClipPatchSchema = z
   .object({
     text: z.string().max(MAX_TEXT_LEN).optional(),
+    textOrientation: z.enum(['horizontal', 'vertical']).optional(),
     fill: ColorSchema.optional(),
     fillGradient: StrictDesignerGradientSchema.optional(),
     align: z.enum(['left', 'center', 'right', 'justify']).optional(),

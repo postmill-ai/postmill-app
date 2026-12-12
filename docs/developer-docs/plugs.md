@@ -1,6 +1,6 @@
 # Plugs
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Plugs are automation hooks attached to social channel providers. They allow providers to define custom actions that run either on a schedule after publish (auto plugs) or immediately after a post is published (post plugs). Both are configured in the composer's per-channel settings panel.
 
@@ -100,7 +100,7 @@ Both plug types are configured **in the composer's per-channel settings panel** 
 
 Both plug surfaces live in the composer's per-channel settings panel (`composer/providers/high.order.provider.tsx`, portalled into `#social-settings`):
 
-- `composer/providers/channel.global.plugs.tsx` — the channel-wide **auto plugs** section, with per-plug cards and a configuration modal built with `react-hook-form` + validation.
+- `composer/providers/channel.global.plugs.tsx` — the channel-wide **auto plugs** section, with per-plug cards and a configuration modal built with `react-hook-form` + validation. Turning on a plug that has no saved configuration opens the modal instead of calling the activate route. Textarea fields use the AI-assisted `CopilotTextarea` only while AI is active for the org (`useAiActive`) and a plain textarea otherwise, so auto plugs can be set up without an AI provider.
 - `launches/internal.channels.tsx` (`InternalChannels`) — the per-post **post plugs** section.
 
 The configuration modal renders fields based on the plug's `fields` definition (type, placeholder, validation regex).
