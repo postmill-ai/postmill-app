@@ -86,7 +86,7 @@ When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at
 - Audit logging to `MEDIA_MCP_AUDIT_LOG_PATH` (default `/tmp/media-mcp-audit.log`)
 - Multi-tenant resolution and budget caps
 
-`JWT_SECRET` is required before `/media-mcp` is mounted.
+Postmill remains the authenticator: `pos_` OAuth tokens and API keys are opaque, so they are resolved by Postmill first and the resolved principal is adapted into the pinned security package's `AuthContext` (see `libraries/nestjs-libraries/src/chat/media-mcp-security.ts`). The pinned middleware never parses the Postmill token as a JWT, so `JWT_SECRET` is not required for `/media-mcp`. Organization `owner`/`admin` roles receive the four media permissions above; any other role is read-only (`artifact:read`, `cost:read`) and is rejected by the route-level `pipeline:run` check.
 
 ## OAuth server metadata
 

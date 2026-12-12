@@ -15,6 +15,11 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
+import {
+  MEDIA_MCP_RATE_LIMIT,
+  MEDIA_MCP_RBAC_CONFIG,
+  authorizeMediaMcpRequest,
+} from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 // Two-layer auth:
@@ -325,9 +330,17 @@ export const startMcp = async (app: INestApplication) => {
     if (token.startsWith('pos_')) {
       const authorization = await oauthService.getOrgByOAuthToken(token);
       if (!authorization) return null;
+      // The repository loads the granting user's org memberships + roleRef, so
+      // an OAuth token maps to the user's ACTUAL role in the organization —
+      // media MCP RBAC needs that role (KAN-1165). No membership (e.g. a legacy
+      // row without the relation) falls back to the least-privileged role.
+      const userOrg = (authorization as any).user?.organizations?.find(
+        (o: any) => o.organizationId === authorization.organization.id,
+      );
       return {
         auth: authorization.organization,
         userId: (authorization as any).user?.id,
+        role: userOrg?.roleRef?.key ?? 'member',
         scopes: mapPersistedScopes((authorization as any).scope),
       };
     }
@@ -939,18 +952,13 @@ export const startMcp = async (app: INestApplication) => {
 
         // Wire up security middleware
         if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
-          if (!process.env.JWT_SECRET) {
-            throw new Error('JWT_SECRET is required before mounting /media-mcp');
-          }
-
-          const rbac = createRBACMiddleware({
-            secret: process.env.JWT_SECRET,
-            roles: { admin: ['pipeline:run', 'pipeline:define', 'artifact:read', 'cost:read'] },
-          });
-          const rateLimiter = createRateLimiter({
-            windowMs: 60_000,
-            maxRequests: 30,
-          });
+          // Postmill authenticates the opaque API key / OAuth token above; the
+          // pinned RBAC middleware is used for authorization only (it cannot
+          // verify an opaque token as a JWT). Options match the pinned
+          // @reaatech/media-pipeline-mcp-security@0.3.x contract — see
+          // media-mcp-security.ts (KAN-1165).
+          const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
+          const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
           const auditLogger = createAuditLogger({
             exporters: [{ type: 'file', config: { path: process.env.MEDIA_MCP_AUDIT_LOG_PATH || '/tmp/media-mcp-audit.log' } }],
           });
@@ -973,13 +981,17 @@ export const startMcp = async (app: INestApplication) => {
               }
               (req as any).auth = resolved;
 
-              const authContext = await rbac.authenticate(req.headers);
-              if (!authContext.authenticated) {
+              const authorization = authorizeMediaMcpRequest(rbac, {
+                userId: resolved.userId ?? resolved.org.id,
+                organizationId: resolved.org.id,
+                role: resolved.role,
+              });
+              if (!authorization.authorized) {
                 res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
                 return;
               }
 
-              const rateResult = await rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
+              const rateResult = rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
               if (!rateResult.allowed) {
                 res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
                 return;
