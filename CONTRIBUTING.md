@@ -81,9 +81,11 @@ name so stale local tags can't fire a workflow.
 **SDK release** (`@postmill-ai/postmill-sdk`, versioned independently):
 
 1. Bump `version` in `apps/sdk/package.json` and the version line in `docs/developer-docs/sdk.md`; merge.
-2. Optional rehearsal: Actions → *Publish SDK* → *Run workflow* with `dry_run` on.
-3. `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`. `publish-sdk.yml` gates the tag against
-   `package.json`, publishes to npm with provenance and to GitHub Packages, and creates the release.
+2. Optional rehearsal: Actions → *Publish SDK* → *Run workflow* with `dry_run` on. A non-dry-run
+   manual run is only accepted once `sdk-vX.Y.Z` exists on origin; it never publishes ahead of the tag.
+3. `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`. `publish-sdk.yml` requires the remote tag to
+   match `package.json`, publishes to npm with provenance and to GitHub Packages, and creates the
+   release.
 
 **One-time setup** (must be in place before the first run of each workflow):
 
