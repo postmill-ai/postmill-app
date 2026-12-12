@@ -25,6 +25,11 @@ vi.mock('@postmill-ai/frontend/components/ui/page-header', () => ({
   PageHeader: () => <div data-testid="page-header" />,
 }));
 
+// The empty inbox renders the onboarding state, which needs the router.
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => null,
+}));
+
 // Surface the campaign options the inbox passes to the real filter bar so the
 // assertion is about the inbox's data handling, not filter-bar rendering.
 vi.mock('./filters/replies.filter.bar', () => ({
