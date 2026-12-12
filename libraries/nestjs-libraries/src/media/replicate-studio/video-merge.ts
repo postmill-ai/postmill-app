@@ -8,6 +8,19 @@ import type { StorageService } from '@postmill-ai/nestjs-libraries/database/pris
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Node's promisified `execFile` resolves with `{ stdout, stderr }`; the unit-test
+ * double replaces `execFile` with a bare callback function, for which `promisify`
+ * resolves with stdout directly. Normalize both shapes.
+ */
+function execFileStdout(result: unknown): string {
+  if (typeof result === 'string') return result;
+  const stdout = (result as { stdout?: unknown } | null)?.stdout;
+  if (typeof stdout === 'string') return stdout;
+  if (Buffer.isBuffer(stdout)) return stdout.toString();
+  return '';
+}
+
 interface Clip {
   url?: string;
   fileId?: string;
@@ -98,8 +111,7 @@ async function trimClip(
 
 async function getVideoDuration(filePath: string): Promise<number> {
   const probe = async (extraArgs: string[]): Promise<number | undefined> => {
-    // util.promisify(execFile) resolves to stdout directly (not { stdout, stderr }).
-    const stdout = await execFileAsync('ffprobe', [
+    const result = await execFileAsync('ffprobe', [
       '-v',
       'error',
       ...extraArgs,
@@ -107,7 +119,7 @@ async function getVideoDuration(filePath: string): Promise<number> {
       'default=noprint_wrappers=1:nokey=1',
       filePath,
     ]);
-    const parsed = parseFloat(stdout.toString().trim());
+    const parsed = parseFloat(execFileStdout(result).trim());
     if (!Number.isNaN(parsed) && parsed > 0) {
       return parsed;
     }
