@@ -83,12 +83,6 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     );
   }
 
-  async removePoints(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    const client = await this._getClient();
-    await (client as any).client.delete(this._cfg.collectionName, { points: ids });
-  }
-
   async removeSource(
     organizationId: string,
     sourceType: string,

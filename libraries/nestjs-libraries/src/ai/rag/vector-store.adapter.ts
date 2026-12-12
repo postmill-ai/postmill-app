@@ -32,8 +32,6 @@ export interface VectorStoreAdapter {
   probe(): Promise<boolean>;
   search(organizationId: string, vector: number[], limit: number, filter?: Record<string, any>): Promise<RagHit[]>;
   upsertBatch(organizationId: string, points: VectorStorePoint[]): Promise<void>;
-  // Removes an explicit set of point ids.
-  removePoints?(ids: string[]): Promise<void>;
   // Removes a source's points. With a version filter, only points older than the
   // given generation (plus unversioned legacy points) are removed; without one,
   // every point for the source is removed.
