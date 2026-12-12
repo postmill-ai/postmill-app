@@ -125,11 +125,44 @@ export const mergeRemoteDocForGesture = (
 
 type DesignerStoreApi = ReturnType<typeof createDesignerStore>;
 
+/**
+ * A generated clip records the media job that produced it (`VideoClip.jobId`).
+ * Two sessions on the same design can both land the same completed job — the
+ * originator's live poll and a collaborator's remount re-attach — and their
+ * Yjs updates then merge into a document carrying both clips. Collapse them
+ * per output, keeping the first occurrence in document order: that order is the
+ * same on every peer, so all peers converge on the same surviving clip.
+ */
+export const dedupeClipsByJobId = (doc: DesignerDoc): DesignerDoc => {
+  if (doc.mode !== 'video') return doc;
+  let changed = false;
+  const outputs = (doc.outputs as VideoOutput[]).map((output) => {
+    const seenJobs = new Set<string>();
+    let outputChanged = false;
+    const tracks = output.tracks.map((track) => {
+      const clips = track.clips.filter((clip) => {
+        if (!clip.jobId) return true;
+        if (seenJobs.has(clip.jobId)) return false;
+        seenJobs.add(clip.jobId);
+        return true;
+      });
+      if (clips.length === track.clips.length) return track;
+      outputChanged = true;
+      return { ...track, clips };
+    });
+    if (!outputChanged) return output;
+    changed = true;
+    return { ...output, tracks };
+  });
+  return changed ? { ...doc, outputs } : doc;
+};
+
 export const applyRemoteDoc = (store: DesignerStoreApi, remoteDoc: DesignerDoc) => {
   const state = store.getState();
-  state.replaceDocTrusted(state.gestureDepth > 0
+  const next = state.gestureDepth > 0
     ? mergeRemoteDocForGesture(state.doc, remoteDoc, state)
-    : remoteDoc);
+    : remoteDoc;
+  state.replaceDocTrusted(dedupeClipsByJobId(next));
 };
 
 export const createCollaborationSubscription = (
@@ -275,6 +308,9 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'originId',
   'src',
   'fileId',
+  // Generated-artifact provenance — must survive the Yjs round-trip or peers
+  // cannot dedupe a job's clip.
+  'jobId',
   'x',
   'y',
   'width',

@@ -400,3 +400,125 @@ describe('motion path collaboration', () => {
     store.getState().endGesture();
   });
 });
+
+describe('generated clip job id idempotency across peers', () => {
+  it('keeps the job id through the Yjs round-trip', () => {
+    const ydoc = new Y.Doc();
+    const doc = makeVideoDoc();
+    (doc.outputs[0] as VideoOutput).tracks[0].clips[0].jobId = 'job-1';
+    const last: { current: DesignerDoc | null } = { current: null };
+    sendUpdate(ydoc, doc, last);
+
+    const rebuilt = rebuildDocFromY(ydoc.getMap(Y_DOC))!;
+    expect((rebuilt.outputs[0] as VideoOutput).tracks[0].clips[0].jobId).toBe('job-1');
+    expect((rebuilt.outputs[0] as VideoOutput).tracks[0].clips[1].jobId).toBeUndefined();
+  });
+
+  it('collapses two peers landing the same job into one clip on both sides', () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const lastA: { current: DesignerDoc | null } = { current: null };
+    const lastB: { current: DesignerDoc | null } = { current: null };
+    const base = makeVideoDoc();
+    (base.outputs[0] as VideoOutput).tracks[0].clips = [];
+    Y.applyUpdate(docB, sendUpdate(docA, base, lastA));
+    lastB.current = deepClone(base);
+
+    // X's live poll and Y's remount re-attach both land the same job, each at
+    // its own playhead, before either sees the other's insert.
+    const aDoc = deepClone(base);
+    (aDoc.outputs[0] as VideoOutput).tracks[0].clips.push({
+      id: 'clip-from-x',
+      startMs: 0,
+      endMs: 3000,
+      src: '/uploads/generated.mp4',
+      jobId: 'job-1',
+    });
+    const updateA = sendUpdate(docA, aDoc, lastA);
+    const bDoc = deepClone(base);
+    (bDoc.outputs[0] as VideoOutput).tracks[0].clips.push({
+      id: 'clip-from-y',
+      startMs: 2000,
+      endMs: 5000,
+      src: '/uploads/generated.mp4',
+      jobId: 'job-1',
+    });
+    const updateB = sendUpdate(docB, bDoc, lastB);
+
+    Y.applyUpdate(docB, updateA);
+    Y.applyUpdate(docA, updateB);
+
+    const mergedA = rebuildDocFromY(docA.getMap(Y_DOC))!;
+    const mergedB = rebuildDocFromY(docB.getMap(Y_DOC))!;
+    // Yjs keeps both concurrent inserts — that is the duplicate being fixed.
+    expect((mergedA.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(2);
+    expect((mergedB.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(2);
+
+    const storeA = createDesignerStore();
+    const storeB = createDesignerStore();
+    storeA.getState().loadDesign(deepClone(base), 'design-a', 'A');
+    storeB.getState().loadDesign(deepClone(base), 'design-a', 'A');
+    applyRemoteDoc(storeA, mergedA);
+    applyRemoteDoc(storeB, mergedB);
+
+    const clipsA = (storeA.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    const clipsB = (storeB.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clipsA).toHaveLength(1);
+    expect(clipsB).toHaveLength(1);
+    expect(clipsA[0].jobId).toBe('job-1');
+    expect(clipsA[0].id).toBe(clipsB[0].id);
+  });
+
+  it('clears the job id on split, duplicate and paste copies so dedupe keeps them', () => {
+    const loadJobClip = () => {
+      const store = createDesignerStore();
+      const doc = makeVideoDoc();
+      const track = (doc.outputs[0] as VideoOutput).tracks[0];
+      track.clips = [{ ...track.clips[0], jobId: 'job-1' }];
+      store.getState().loadDesign(doc, 'job-copy', 'Job copy');
+      return store;
+    };
+    const clipsOf = (store: ReturnType<typeof createDesignerStore>) =>
+      (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+    const split = loadJobClip();
+    split.getState().splitClip(0, 'track-1', 'clip-a', 2500);
+    applyRemoteDoc(split, deepClone(split.getState().doc));
+    expect(clipsOf(split)).toHaveLength(2);
+    expect(clipsOf(split).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+
+    const duplicate = loadJobClip();
+    duplicate.getState().duplicateClip(0, 'track-1', 'clip-a');
+    applyRemoteDoc(duplicate, deepClone(duplicate.getState().doc));
+    expect(clipsOf(duplicate)).toHaveLength(2);
+    expect(clipsOf(duplicate).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+
+    const paste = loadJobClip();
+    paste.getState().setSelectedClip({ outputIndex: 0, trackId: 'track-1', clipId: 'clip-a' });
+    paste.getState().copySelectedClips();
+    paste.getState().pasteClips(8000);
+    applyRemoteDoc(paste, deepClone(paste.getState().doc));
+    expect(clipsOf(paste)).toHaveLength(2);
+    expect(clipsOf(paste).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+  });
+
+  it('leaves clips without a job id and different jobs untouched', () => {
+    const store = createDesignerStore();
+    const doc = makeVideoDoc();
+    const track = (doc.outputs[0] as VideoOutput).tracks[0];
+    track.clips[0].jobId = 'job-1';
+    track.clips[1].jobId = 'job-1';
+    track.clips.push({ id: 'clip-c', startMs: 10000, endMs: 12000 });
+    (doc.outputs[0] as VideoOutput).tracks.push({
+      id: 'track-2',
+      type: 'video',
+      clips: [{ id: 'clip-d', startMs: 0, endMs: 1000, jobId: 'job-2' }],
+    });
+
+    applyRemoteDoc(store, doc);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    expect(output.tracks[0].clips.map((clip) => clip.id)).toEqual(['clip-a', 'clip-c']);
+    expect(output.tracks[1].clips.map((clip) => clip.id)).toEqual(['clip-d']);
+  });
+});

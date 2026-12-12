@@ -23,7 +23,7 @@ import {
   type SegmentWindow,
 } from './segment-regenerate';
 import { Stepper } from './controls';
-import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
+import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, findClipByJobId, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
 import {
   planTimelineReattach,
   type TimelineDesignTarget,
@@ -3410,6 +3410,11 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (current.designSession !== originDesignSession) return false;
       return originDesignId === null || current.designId === originDesignId;
     };
+    // A real job id (not a direct artifact URL) is persisted on the landed
+    // clip, so re-landing the same job — from a remount re-attach or a second
+    // session's poll — is idempotent instead of inserting a duplicate.
+    const jobId =
+      typeof idOrUrl === 'string' && !isArtifactPath(idOrUrl) ? idOrUrl : undefined;
     // Generated clips land at the playhead. Seek/select the result so it is
     // visibly on the canvas instead of looking like nothing happened.
     const landAndReveal = async (
@@ -3429,6 +3434,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fileId: landedFileId,
           width: metadata?.dimensions?.width,
           height: metadata?.dimensions?.height,
+          jobId,
         });
         if (!clipId) {
           toaster.show(
@@ -3447,6 +3453,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         width: metadata?.dimensions?.width,
         height: metadata?.dimensions?.height,
         durationMs: metadata?.durationMs,
+        jobId,
         isStillValid: stillSameDesign,
       });
       if (landed?.probeFailed) {
@@ -3477,6 +3484,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       toaster.show(translate('generation_was_blocked_or_returned_empty', 'Generation was blocked or returned empty.'), 'warning');
       return false;
     }
+    // This job already landed in this document — a peer's insert can arrive
+    // through collaboration before our poll finishes. Nothing left to do.
+    if (jobId && findClipByJobId(store, jobId)) return false;
     if (isArtifactPath(idOrUrl)) {
       return landAndReveal(idOrUrl, fileId, details?.fileType, details?.metadata);
     }
@@ -3623,6 +3633,11 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (store.getState().designId !== currentDesignId) return;
       for (const plan of planTimelineReattach(jobs, currentDesignId)) {
         if (plan.mode === 'insert') {
+          // The clip may already be here: this session's own live poll landed
+          // it, or a collaborator's insert arrived through Yjs while this
+          // design was loading. Insertion is idempotent per job id anyway;
+          // skipping the poll avoids a redundant duplicate completion.
+          if (findClipByJobId(store, plan.jobId)) continue;
           void landOrPoll(plan.type, plan.jobId);
         } else {
           void resumeTargetJob(plan.jobId, plan.target);

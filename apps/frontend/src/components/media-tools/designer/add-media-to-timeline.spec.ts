@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDesignerStore } from './designer.store';
-import { addImageClipToTimeline, addMediaToTimeline, addVoiceoverToTimeline, regenerateVoiceoverClip, pollMediaJobArtifact, probeAudioMetadata, probeVideoMetadata, timelineMediaTypeForPick } from './add-media-to-timeline';
+import { addImageClipToTimeline, addMediaToTimeline, addVoiceoverToTimeline, regenerateVoiceoverClip, pollMediaJobArtifact, probeAudioMetadata, probeVideoMetadata, timelineMediaTypeForPick, findClipByJobId } from './add-media-to-timeline';
 import { DEFAULT_CLIP_MS } from './add-text';
 import type { VideoOutput } from './designer.store';
 
@@ -1139,5 +1139,75 @@ describe('voiceover metadata + regenerateVoiceoverClip', () => {
       { url: 'https://example.com/x.mp3', durationMs: 1000 }
     );
     expect(ok).toBe(false);
+  });
+});
+
+describe('generated clip landing is idempotent per job id', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const clipsForJob = (store: ReturnType<typeof createDesignerStore>, jobId: string) =>
+    (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .flatMap((track) => track.clips)
+      .filter((clip) => clip.jobId === jobId);
+
+  it('records the job id and returns the existing clip instead of inserting a second one', async () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().loadDesign(store.getState().doc, 'design-a', 'A');
+
+    const options = {
+      type: 'video' as const,
+      url: '/uploads/generated.mp4',
+      jobId: 'job-1',
+      width: 640,
+      height: 360,
+      durationMs: 3000,
+    };
+    const first = await addMediaToTimeline(store, options);
+    expect(first).not.toBeNull();
+    expect(clipsForJob(store, 'job-1')).toHaveLength(1);
+    expect(clipsForJob(store, 'job-1')[0].jobId).toBe('job-1');
+
+    const second = await addMediaToTimeline(store, options);
+    expect(second).toEqual(first);
+    expect(clipsForJob(store, 'job-1')).toHaveLength(1);
+    expect(findClipByJobId(store, 'job-1')).toEqual(first);
+  });
+
+  it('still lands different jobs as separate clips', async () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+
+    await addMediaToTimeline(store, {
+      type: 'video',
+      url: '/uploads/a.mp4',
+      jobId: 'job-a',
+      width: 640,
+      height: 360,
+      durationMs: 2000,
+    });
+    await addMediaToTimeline(store, {
+      type: 'video',
+      url: '/uploads/b.mp4',
+      jobId: 'job-b',
+      width: 640,
+      height: 360,
+      durationMs: 2000,
+    });
+
+    expect(clipsForJob(store, 'job-a')).toHaveLength(1);
+    expect(clipsForJob(store, 'job-b')).toHaveLength(1);
+  });
+
+  it('skips a duplicate image landing for the same job', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+
+    const first = addImageClipToTimeline(store, { url: '/uploads/still.png', jobId: 'job-img' });
+    const second = addImageClipToTimeline(store, { url: '/uploads/still.png', jobId: 'job-img' });
+
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    expect(clipsForJob(store, 'job-img')).toHaveLength(1);
   });
 });

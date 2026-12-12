@@ -765,6 +765,15 @@ export interface VideoClip {
   trimOutMs?: number;
   src?: string;
   fileId?: string;
+  /**
+   * The media job that produced this clip (optional-additive). Server-side
+   * generation is shared by every session on a design, so a remount re-attach
+   * and the originating session's live poll can both see the same completed
+   * job. Storing the id on the landed clip makes insertion idempotent per job,
+   * including across collaboration peers: a second insert for a known job id
+   * is skipped, and concurrent peers converge on one clip.
+   */
+  jobId?: string;
   qr?: QrCodeSettings;
   /**
    * Explicit media-type hint for the clip's `src` (optional-additive). AI-
@@ -1829,6 +1838,9 @@ const clipCommon = {
   originId: z.string().max(200).optional(),
   src: SrcSchema.optional(),
   fileId: z.string().max(200).optional(),
+  // Provenance of a landed generated clip: insertion is idempotent per job id
+  // so a re-attached poll and the originating live poll cannot both insert.
+  jobId: z.string().max(200).optional(),
   qr: QrCodeSettingsSchema.optional(),
   // Media-type hint for extensionless sources (see the VideoClip interface) —
   // additive, so docs saved before it existed keep validating unchanged.

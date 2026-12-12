@@ -3,6 +3,7 @@ import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import type { TimelineDesignTarget } from './timeline-job-reattach';
+import { applyRemoteDoc } from './collaboration';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 
@@ -130,6 +131,41 @@ const mockReattachFetch = (target: TimelineDesignTarget, gate: ReturnType<typeof
   });
 };
 
+const mockInsertReattachFetch = (gate: ReturnType<typeof deferred>) => {
+  fetchMock.mockImplementation((url: string) => {
+    if (url.startsWith('/dashboard/media-jobs')) {
+      const parsed = new URL(url, 'http://localhost');
+      const designId = parsed.searchParams.get('designId');
+      const status = parsed.searchParams.get('status');
+      const jobs =
+        designId === 'design-a' && status === 'pending'
+          ? [
+              {
+                id: 'job-1',
+                operation: 'video',
+                status: 'pending',
+                designId: 'design-a',
+                createdAt: '2026-12-12T09:00:00.000Z',
+              },
+            ]
+          : [];
+      return Promise.resolve(okJson({ jobs }));
+    }
+    if (url === '/media/jobs/job-1') return gate.promise;
+    return Promise.resolve(okJson({}));
+  });
+};
+
+const makeInsertStore = () => {
+  const store = createDesignerStore(400, 300);
+  store.getState().setMode('video');
+  store.getState().loadDesign(store.getState().doc, 'design-a', 'A');
+  return store;
+};
+
+const allClips = (store: ReturnType<typeof createDesignerStore>) =>
+  (store.getState().doc.outputs[0] as VideoOutput).tracks.flatMap((track) => track.clips);
+
 describe('VideoTimeline timeline job re-attach', () => {
   it('resumes a pending target job into its original clip', async () => {
     const { store, target } = makeStore();
@@ -188,5 +224,57 @@ describe('VideoTimeline timeline job re-attach', () => {
 
     await waitFor(() => expect(store.getState().designId).toBe('design-b'));
     expect(clipSrc(store)).toBe('/old.mp4');
+  });
+});
+
+describe('VideoTimeline generated clip job idempotency', () => {
+  it('ends with one clip when two timelines on the same design re-attach the same job', async () => {
+    const first = makeInsertStore();
+    const second = makeInsertStore();
+    const gate = deferred();
+    mockInsertReattachFetch(gate);
+
+    render(<VideoTimeline store={first} />);
+    render(<VideoTimeline store={second} />);
+
+    // Both sessions adopted the design-scoped job and are polling it.
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/media/jobs/job-1')).toHaveLength(2)
+    );
+
+    await act(async () => {
+      gate.resolve(okJson({
+        status: 'completed',
+        artifactUrl: '/uploads/generated.mp4',
+        metadata: { durationMs: 3000, dimensions: { width: 640, height: 360 } },
+      }));
+    });
+
+    await waitFor(() => {
+      expect(allClips(first)).toHaveLength(1);
+      expect(allClips(second)).toHaveLength(1);
+    });
+    expect(allClips(first)[0].jobId).toBe('job-1');
+    expect(allClips(second)[0].jobId).toBe('job-1');
+
+    // The peer docs merge through Yjs with both inserts present. Applying the
+    // merged doc must leave each session with a single clip for the job.
+    const merged = JSON.parse(JSON.stringify(first.getState().doc));
+    const mergedOutput = merged.outputs[0] as VideoOutput;
+    const secondOutput = second.getState().doc.outputs[0] as VideoOutput;
+    for (const track of secondOutput.tracks) {
+      const target = mergedOutput.tracks.find((candidate) => candidate.id === track.id);
+      if (target) target.clips.push(...track.clips);
+      else mergedOutput.tracks.push(track);
+    }
+
+    act(() => {
+      applyRemoteDoc(first, merged);
+      applyRemoteDoc(second, merged);
+    });
+
+    expect(allClips(first)).toHaveLength(1);
+    expect(allClips(second)).toHaveLength(1);
+    expect(allClips(first)[0].id).toBe(allClips(second)[0].id);
   });
 });
