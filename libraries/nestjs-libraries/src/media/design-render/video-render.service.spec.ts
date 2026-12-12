@@ -5,12 +5,13 @@ import * as path from 'path';
 import * as Sentry from '@sentry/nestjs';
 import {
   VideoRenderService,
-  withTimeout,
   NO_CREDIT,
   TEMPLATE_PREVIEW_DURATION_MS,
   TEMPLATE_PREVIEW_FPS,
   TEMPLATE_PREVIEW_SCALE,
 } from './video-render.service';
+import { runWithRenderDeadline, RenderTimeoutError } from './render-deadline';
+import { renderWorkDir } from './render-job-spec';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 vi.mock('@sentry/nestjs', () => ({
@@ -38,6 +39,13 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 const renderAssets = vi.hoisted(() => ({ preloadRenderMedia: vi.fn() }));
 vi.mock('./render-assets', () => ({
   preloadRenderMedia: (...args: any[]) => renderAssets.preloadRenderMedia(...args),
+}));
+
+// The merge exec chain is unit-tested in video-merge.spec.ts; here it is mocked
+// so the merge render's deadline/cleanup behavior is testable without ffmpeg.
+const videoMerge = vi.hoisted(() => ({ mergeLocalFiles: vi.fn() }));
+vi.mock('@postmill-ai/nestjs-libraries/media/replicate-studio/video-merge', () => ({
+  mergeLocalFiles: (...args: any[]) => videoMerge.mergeLocalFiles(...args),
 }));
 
 describe('VideoRenderService', () => {
@@ -115,6 +123,7 @@ describe('VideoRenderService', () => {
     );
 
     vi.clearAllMocks();
+    videoMerge.mergeLocalFiles.mockReset();
     renderAssets.preloadRenderMedia.mockImplementation(
       async ({ composition }: any) => ({ composition, downloaded: 0, bytes: 0 }),
     );
@@ -362,6 +371,64 @@ describe('VideoRenderService', () => {
     encoder.cleanup(tmpDir);
   });
 
+  it('aborts the encode at the render deadline and removes the workdir even when the encode settles late', async () => {
+    const previousTimeout = process.env.VIDEO_RENDER_TIMEOUT_MS;
+    process.env.VIDEO_RENDER_TIMEOUT_MS = '25';
+    try {
+      const composition = { ...videoOutput(10), width: 10, height: 10, fps: 1 };
+      vi.mocked(ioRedis.get).mockResolvedValueOnce(
+        JSON.stringify({ organizationId: orgId, composition }),
+      );
+      const jobWorkDir = renderWorkDir('job-1');
+      let sawSignal: AbortSignal | undefined;
+
+      vi.mocked(encoder.encode).mockImplementationOnce(async (_composition, opts: any) => {
+        sawSignal = opts.signal;
+        const dir = opts.tmpDir as string;
+        // The encoder owns a dir inside the job workdir, known before the
+        // encode settles — so the caller can always clean it up.
+        expect(dir).toBe(path.join(jobWorkDir, 'encode'));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'output.mp4'), Buffer.from('partial'));
+        await new Promise<void>((resolve) => {
+          const settleLate = () => {
+            // Simulate an underlying operation that ignores the abort and
+            // settles successfully AFTER the deadline.
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, 'late.mp4'), Buffer.from('late'));
+            resolve();
+          };
+          if (opts.signal.aborted) settleLate();
+          else opts.signal.addEventListener('abort', settleLate, { once: true });
+        });
+        return {
+          videoPath: path.join(dir, 'output.mp4'),
+          thumbnailPath: path.join(dir, 'missing.jpg'),
+        };
+      });
+
+      await service.processVideoRender('job-1');
+
+      expect(sawSignal?.aborted).toBe(true);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.stringMatching(/exceeded the 25ms wall-clock timeout/),
+        }),
+      );
+      expect(lifecycle.completeJobWithBuffer).not.toHaveBeenCalled();
+      // The private encoder dir and the shared job workdir are both gone —
+      // nothing is left for a late-settling encode to leak.
+      expect(fs.existsSync(path.join(jobWorkDir, 'encode'))).toBe(false);
+      expect(fs.existsSync(jobWorkDir)).toBe(false);
+    } finally {
+      if (previousTimeout === undefined) delete process.env.VIDEO_RENDER_TIMEOUT_MS;
+      else process.env.VIDEO_RENDER_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
   it('stores the custom poster as effective while preserving the generated selected frame', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(JSON.stringify({
@@ -505,6 +572,52 @@ describe('VideoRenderService', () => {
       }),
     );
     expect(vi.mocked(Sentry.captureException)).toHaveBeenCalled();
+  });
+
+  it('aborts an in-process merge at the deadline and removes its workdir', async () => {
+    const previousTimeout = process.env.VIDEO_RENDER_TIMEOUT_MS;
+    process.env.VIDEO_RENDER_TIMEOUT_MS = '25';
+    try {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValue({
+        id: 'job-1',
+        organizationId: orgId,
+        model: 'local/ffmpeg-merge',
+        status: 'pending',
+      } as any);
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(
+        JSON.stringify({
+          clips: [{ trimStart: 0, trimEnd: 1 }],
+          transitions: [{ type: 'fade' }],
+        }),
+      );
+      let mergeSignal: AbortSignal | undefined;
+      videoMerge.mergeLocalFiles.mockImplementationOnce(
+        (_inputs: any, _transitions: any, _workDir: string, _out: string, signal: AbortSignal) => {
+          mergeSignal = signal;
+          return new Promise<void>((resolve) => {
+            const settleLate = () => resolve();
+            if (signal.aborted) settleLate();
+            else signal.addEventListener('abort', settleLate, { once: true });
+          });
+        },
+      );
+
+      await service.processMergeRender('job-1');
+
+      expect(mergeSignal?.aborted).toBe(true);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.stringMatching(/exceeded the 25ms wall-clock timeout/),
+        }),
+      );
+      expect(fs.existsSync(renderWorkDir('job-1'))).toBe(false);
+    } finally {
+      if (previousTimeout === undefined) delete process.env.VIDEO_RENDER_TIMEOUT_MS;
+      else process.env.VIDEO_RENDER_TIMEOUT_MS = previousTimeout;
+    }
   });
 
   it('org-scopes getJob — returns null for another org, the job for the owner', async () => {
@@ -767,20 +880,76 @@ describe('VideoRenderService', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  describe('withTimeout (in-process encoder wall-clock cap)', () => {
-    it('rejects a promise that does not settle within the timeout', async () => {
-      const neverSettles = new Promise<string>(() => {
-        /* an encoder that hangs forever */
-      });
-      await expect(withTimeout(neverSettles, 10, 'encode')).rejects.toThrow(
+  describe('runWithRenderDeadline (in-process encoder wall-clock cap)', () => {
+    it('aborts the task signal before rejecting on timeout', async () => {
+      let seen: AbortSignal | undefined;
+      await expect(
+        runWithRenderDeadline(
+          (signal) => {
+            seen = signal;
+            return new Promise<string>((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          },
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+      expect(seen?.aborted).toBe(true);
+      expect((seen?.reason as Error).message).toMatch(
         /encode exceeded the 10ms wall-clock timeout/,
       );
     });
 
-    it('resolves with the value when the promise settles in time', async () => {
+    it('waits for aborted work to unwind before rejecting (late-settle cleanups run)', async () => {
+      const order: string[] = [];
       await expect(
-        withTimeout(Promise.resolve('done'), 1000, 'encode'),
+        runWithRenderDeadline(
+          (signal) =>
+            new Promise<string>((resolve) => {
+              // Ignores the abort and only settles later — the deadline must
+              // still wait for the task to finish unwinding.
+              signal.addEventListener('abort', () => {
+                setTimeout(() => {
+                  order.push('work-settled');
+                  resolve('late');
+                }, 5);
+              });
+            }),
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+      order.push('deadline-rejected');
+      expect(order).toEqual(['work-settled', 'deadline-rejected']);
+    });
+
+    it('rejects when the task resolves successfully exactly as the deadline fires', async () => {
+      await expect(
+        runWithRenderDeadline(
+          (signal) =>
+            new Promise<string>((resolve) => {
+              signal.addEventListener('abort', () => resolve('late success'), {
+                once: true,
+              });
+            }),
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+    });
+
+    it('resolves with the value and does not abort when the task settles in time', async () => {
+      let signalSeen: AbortSignal | undefined;
+      await expect(
+        runWithRenderDeadline((signal) => {
+          signalSeen = signal;
+          return Promise.resolve('done');
+        }, 1000, 'encode'),
       ).resolves.toBe('done');
+      expect(signalSeen?.aborted).toBe(false);
     });
   });
 

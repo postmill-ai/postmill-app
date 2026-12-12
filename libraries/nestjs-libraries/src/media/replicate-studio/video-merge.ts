@@ -1,12 +1,35 @@
 import { execFile } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { writeFile, unlink, mkdtemp, rm, readFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { throwIfAborted } from '@postmill-ai/nestjs-libraries/media/design-render/render-deadline';
 import type { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Run a child under the render deadline, SIGKILLing it when the signal fires.
+ *
+ * `execFile`'s `signal` option forwards to `spawn`, which sends SIGTERM and
+ * rejects as soon as the signal fires — it does not wait for the child to
+ * exit. A wedged ffmpeg/ffprobe ignores SIGTERM and would outlive the failed
+ * job. SIGKILL guarantees the child is gone before the caller's `finally`
+ * removes the shared workdir it is writing into.
+ */
+async function execFileUnderDeadline(file: string, args: string[], signal?: AbortSignal) {
+  const pending = execFileAsync(file, args, { signal });
+  const child = (pending as Partial<{ child: ChildProcess }>).child;
+  const onAbort = () => child?.kill('SIGKILL');
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await pending;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 interface Clip {
   url?: string;
@@ -65,6 +88,7 @@ async function trimClip(
   trimEnd: number | undefined,
   workDir: string,
   clipIdx: number,
+  signal?: AbortSignal,
 ): Promise<Buffer> {
   const inputPath = join(workDir, `trim_in_${clipIdx}.mp4`);
   const outputPath = join(workDir, `trim_out_${clipIdx}.mp4`);
@@ -80,7 +104,7 @@ async function trimClip(
   args.push('-c', 'copy', outputPath);
 
   try {
-    await execFileAsync('ffmpeg', args);
+    await execFileUnderDeadline('ffmpeg', args, signal);
     return await readFile(outputPath);
   } finally {
     try {
@@ -96,17 +120,21 @@ async function trimClip(
   }
 }
 
-async function getVideoDuration(filePath: string): Promise<number> {
+async function getVideoDuration(filePath: string, signal?: AbortSignal): Promise<number> {
   const probe = async (extraArgs: string[]): Promise<number | undefined> => {
     // util.promisify(execFile) resolves to stdout directly (not { stdout, stderr }).
-    const stdout = await execFileAsync('ffprobe', [
-      '-v',
-      'error',
-      ...extraArgs,
-      '-of',
-      'default=noprint_wrappers=1:nokey=1',
-      filePath,
-    ]);
+    const stdout = await execFileUnderDeadline(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        ...extraArgs,
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      signal,
+    );
     const parsed = parseFloat(stdout.toString().trim());
     if (!Number.isNaN(parsed) && parsed > 0) {
       return parsed;
@@ -157,7 +185,9 @@ export async function mergeLocalFiles(
   transitions: Transition[],
   workDir: string,
   outputPath: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   if (inputs.length === 0) {
     throw new Error('At least one clip is required');
   }
@@ -167,9 +197,17 @@ export async function mergeLocalFiles(
 
   const tempFiles: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
+    throwIfAborted(signal);
     let buffer = await readFile(inputs[i].path);
     if (inputs[i].trimStart !== undefined || inputs[i].trimEnd !== undefined) {
-      buffer = await trimClip(buffer, inputs[i].trimStart, inputs[i].trimEnd, workDir, i);
+      buffer = await trimClip(
+        buffer,
+        inputs[i].trimStart,
+        inputs[i].trimEnd,
+        workDir,
+        i,
+        signal,
+      );
     }
     const tempPath = join(workDir, `clip_${i}.mp4`);
     await writeFile(tempPath, buffer);
@@ -177,7 +215,11 @@ export async function mergeLocalFiles(
   }
 
   if (tempFiles.length === 1) {
-    await execFileAsync('ffmpeg', ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath]);
+    await execFileUnderDeadline(
+      'ffmpeg',
+      ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath],
+      signal,
+    );
     return;
   }
 
@@ -188,7 +230,8 @@ export async function mergeLocalFiles(
 
   const durations: number[] = [];
   for (const tf of tempFiles) {
-    durations.push(await getVideoDuration(tf));
+    throwIfAborted(signal);
+    durations.push(await getVideoDuration(tf, signal));
   }
 
   const filterParts: string[] = [];
@@ -225,7 +268,7 @@ export async function mergeLocalFiles(
     lastAudio = audOut;
   }
 
-  await execFileAsync('ffmpeg', [
+  await execFileUnderDeadline('ffmpeg', [
     '-y',
     ...ffmpegInputs,
     '-filter_complex',
@@ -243,7 +286,7 @@ export async function mergeLocalFiles(
     '-c:a',
     'aac',
     outputPath,
-  ]);
+  ], signal);
 }
 
 /**
@@ -293,6 +336,7 @@ export async function mergeClips(
   orgId: string,
   storageService: StorageService,
   resolveFileId: (fileId: string) => Promise<string>,
+  signal?: AbortSignal,
 ): Promise<Buffer> {
   const tmpDir = await mkdtemp(join(tmpdir(), 'replicate-merge-'));
   try {
@@ -304,7 +348,7 @@ export async function mergeClips(
       tmpDir,
     );
     const outputPath = join(tmpDir, 'merged.mp4');
-    await mergeLocalFiles(inputs, transitions, tmpDir, outputPath);
+    await mergeLocalFiles(inputs, transitions, tmpDir, outputPath, signal);
     return await readFile(outputPath);
   } finally {
     try {

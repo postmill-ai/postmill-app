@@ -26,6 +26,7 @@ import {
 import { capCompositionDuration } from '@postmill-ai/nestjs-libraries/media/designer-doc/composition-cap';
 import { sanitizeDownloadName } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { preloadRenderMedia } from './render-assets';
+import { runWithRenderDeadline } from './render-deadline';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import * as fs from 'fs';
@@ -157,18 +158,6 @@ function validateVideoComposition(composition: any): void {
       );
     }
   }
-}
-
-/** Reject a promise if it does not settle within `ms` (in-process encoder wall-clock cap). Exported for unit testing. */
-export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} exceeded the ${ms}ms wall-clock timeout`)),
-      ms,
-    );
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer)) as Promise<T>;
 }
 
 function baseUrl(): string {
@@ -532,20 +521,28 @@ export class VideoRenderService {
         const progress = createThrottledProgressWriter((frame, total) =>
           writeRenderProgress(jobId, frame, total),
         );
-        // The in-process encoder has no external timeout (only Podman enforces one);
-        // cap its wall-clock so a pathological composition can't pin a worker forever.
-        const result = await withTimeout(
-          this._encoder.encode(renderComposition, {
-            ...options,
-            onProgress: (p) => progress.report(p.frame, p.total),
-          }),
+        // Own the encoder's output directory BEFORE encoding: the job workdir is
+        // known from the start, so a deadline that fires while the encoder is in
+        // flight can always remove the frame sequence/output it leaves behind.
+        workDir = renderWorkDir(jobId);
+        const encoderWorkDir = path.join(workDir, 'encode');
+        // The in-process encoder has no external timeout (only Podman enforces one).
+        // The deadline aborts a signal the encoder forwards to Chromium/ffmpeg, so
+        // a pathological composition cannot keep burning CPU after the job fails.
+        const result = await runWithRenderDeadline(
+          (signal) =>
+            this._encoder.encode(renderComposition, {
+              ...options,
+              tmpDir: encoderWorkDir,
+              signal,
+              onProgress: (p) => progress.report(p.frame, p.total),
+            }),
           renderTimeoutMs,
           'In-process video encode',
         );
         await progress.flush();
         videoPath = result.videoPath;
         thumbnailPath = result.thumbnailPath;
-        workDir = path.dirname(videoPath);
       }
 
       const videoBuffer = fs.readFileSync(videoPath);
@@ -703,7 +700,16 @@ export class VideoRenderService {
           trimStart: c.trimStart,
           trimEnd: c.trimEnd,
         }));
-        await mergeLocalFiles(inputs, input.transitions, workDir, outputPath);
+        // Same wall-clock budget as the container path (PodmanRenderService uses
+        // getRenderTimeoutMs when no override is passed). On timeout the deadline
+        // kills the in-flight ffmpeg/ffprobe children instead of letting a hung
+        // merge outlive its failed job (and the workdir cleanup that follows).
+        await runWithRenderDeadline(
+          (signal) =>
+            mergeLocalFiles(inputs, input.transitions, workDir, outputPath, signal),
+          getRenderTimeoutMs(),
+          'Local clip merge',
+        );
       }
 
       const buffer = fs.readFileSync(outputPath);
