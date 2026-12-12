@@ -138,7 +138,7 @@ Base: `/public/v1`
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). Every analytics operation declares both the `api-key` and `bearer` security schemes in the generated OpenAPI document, so generated clients send credentials instead of defaulting to unauthenticated requests. See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
