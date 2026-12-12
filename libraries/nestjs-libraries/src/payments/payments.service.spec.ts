@@ -1220,7 +1220,9 @@ describe('dunning grace (F5)', () => {
   it('keeps the trial marker when a past_due cannot be verified as real dunning', async () => {
     const { service, capability, subscriptionService } = build(fakeCapability(), { isTrailing: true });
     capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
-    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true });
+    await expect(
+      service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })
+    ).rejects.toThrow('api down');
     expect(subscriptionService.endTrial).not.toHaveBeenCalled();
   });
 });
