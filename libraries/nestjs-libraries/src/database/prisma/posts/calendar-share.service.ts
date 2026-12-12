@@ -151,15 +151,63 @@ export class CalendarShareService {
 
   async saveShare(organizationId: string, input: SaveCalendarShareInput) {
     const target = await this._target(organizationId, input);
-    const existing = await this._repository.findShare(organizationId, target.scopeKey) as ShareRecord | null;
-    const rotating = !!existing && !existing.enabled && input.enabled === true;
-    const share = await this._repository.saveShare(target, {
-      token: rotating || !existing ? randomBytes(32).toString('hex') : existing.token,
-      enabled: input.enabled ?? existing?.enabled ?? true,
-      approvalsEnabled: input.approvalsEnabled ?? existing?.approvalsEnabled ?? false,
-      expiresAt: this._expiry(input.expiresAt, existing?.expiresAt),
-    });
-    return this._managementShare(share as ShareRecord);
+    const existing = await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    const enabled = input.enabled ?? existing?.enabled ?? true;
+    const approvalsEnabled = input.approvalsEnabled ?? existing?.approvalsEnabled ?? false;
+    const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+
+    // First save: create once. A concurrent request may win the unique
+    // (organizationId, scopeKey) race; we then reuse its row instead of
+    // replacing the token its successful response already returned.
+    if (!existing) {
+      const created = await this._repository.createShareIfAbsent(target, {
+        token: randomBytes(32).toString('hex'),
+        enabled,
+        approvalsEnabled,
+        expiresAt,
+      });
+      if (created) return this._managementShare(created as ShareRecord);
+    }
+
+    const current = existing ?? await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    if (!current) throw new NotFoundException('Calendar share not found');
+
+    // Re-enable rotates the token exactly once. If a concurrent re-enable wins
+    // the conditional write, fall through and return the token it persisted so
+    // both successful responses contain a link that resolves.
+    if (!current.enabled && enabled) {
+      const rotated = await this._repository.rotateTokenIfDisabled(
+        organizationId,
+        target.scopeKey,
+        {
+          token: randomBytes(32).toString('hex'),
+          enabled: true,
+          approvalsEnabled,
+          expiresAt,
+        },
+      );
+      if (rotated) return this._managementShare(rotated as ShareRecord);
+    } else {
+      const updated = await this._repository.updateShare(
+        organizationId,
+        target.scopeKey,
+        { enabled, approvalsEnabled, expiresAt },
+      );
+      if (updated) return this._managementShare(updated as ShareRecord);
+    }
+
+    const persisted = await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    if (!persisted) throw new NotFoundException('Calendar share not found');
+    return this._managementShare(persisted);
   }
 
   async disableShare(organizationId: string, input: CalendarShareInput) {

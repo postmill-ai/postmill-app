@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -57,6 +57,8 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const modal = useModals();
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
+  const [shareBusy, setShareBusy] = useState(false);
+  const sharePending = useRef(false);
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
   const publicUrl = useMemo(() => {
@@ -113,16 +115,26 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   }, [fetch, toast, t, campaign, onMutate]);
 
   const shareCampaign = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-    if (!r.ok) {
-      toast.show(t('share_failed', 'Failed to create share link'), 'warning');
-      return;
+    // A ref guards against a second click landing before React re-renders the
+    // disabled/loading button; two inflight enables would otherwise race.
+    if (sharePending.current) return;
+    sharePending.current = true;
+    setShareBusy(true);
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!r.ok) {
+        toast.show(t('share_failed', 'Failed to create share link'), 'warning');
+        return;
+      }
+      const updated = await r.json();
+      setShareEnabled(true);
+      setShareToken(updated.shareToken || '');
+      onMutate();
+      toast.show(t('share_enabled', 'Public share link created'), 'success');
+    } finally {
+      sharePending.current = false;
+      setShareBusy(false);
     }
-    const updated = await r.json();
-    setShareEnabled(true);
-    setShareToken(updated.shareToken || '');
-    onMutate();
-    toast.show(t('share_enabled', 'Public share link created'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
   const deleteShare = useCallback(async () => {
@@ -162,6 +174,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
       <div className="flex flex-wrap items-center justify-end gap-[8px]">
         <Button
           secondary
+          loading={shareBusy}
           onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
           className="h-[36px]! px-[12px]! text-[13px]"
         >

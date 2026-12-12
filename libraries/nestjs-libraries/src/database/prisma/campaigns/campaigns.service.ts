@@ -593,11 +593,17 @@ export class CampaignsService {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const token = randomBytes(32).toString('hex');
-    return this._campaignsRepository.update(id, organizationId, {
-      shareToken: token,
-      shareEnabled: true,
-    });
+    // Enabling is idempotent: only mint when the campaign has no live link.
+    // The conditional write lets concurrent requests converge on one token, so
+    // every successful response carries the token that is actually persisted.
+    await this._campaignsRepository.enableShare(
+      id,
+      organizationId,
+      randomBytes(32).toString('hex'),
+    );
+    const shared = await this._campaignsRepository.findById(id, organizationId);
+    if (!shared) throw new NotFoundException('Campaign not found');
+    return shared;
   }
 
   async disableShare(id: string, organizationId: string) {
