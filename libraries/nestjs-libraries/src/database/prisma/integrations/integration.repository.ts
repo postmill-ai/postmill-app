@@ -72,11 +72,15 @@ export class IntegrationRepository {
    * Facebook/Instagram; equal to internalId for Instagram-standalone/Threads).
    * Used by Meta's deauthorize / data-deletion callbacks, which carry no org.
    */
-  findByMetaUser(identifiers: string[], userId: string) {
+  findByMetaUser(
+    identifiers: string[],
+    userId: string,
+    options: { includeDeleted?: boolean } = {},
+  ) {
     return this._integration.model.integration.findMany({
       where: {
         providerIdentifier: { in: identifiers },
-        deletedAt: null,
+        ...(options.includeDeleted ? {} : { deletedAt: null }),
         OR: [{ rootInternalId: userId }, { internalId: userId }],
       },
     });

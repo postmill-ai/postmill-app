@@ -283,6 +283,16 @@ describe('IntegrationRepository', () => {
         },
       });
     });
+
+    it('can include soft-deleted rows for legal data deletion', async () => {
+      await repository.findByMetaUser(['threads'], 'th-9', { includeDeleted: true });
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: { in: ['threads'] },
+          OR: [{ rootInternalId: 'th-9' }, { internalId: 'th-9' }],
+        },
+      });
+    });
   });
 
   describe('getPostingTimes', () => {
