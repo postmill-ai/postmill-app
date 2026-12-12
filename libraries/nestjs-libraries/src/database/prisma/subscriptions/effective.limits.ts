@@ -1,4 +1,6 @@
-import { ADDONS, PlanInterface } from './pricing';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ADDONS, PlanInterface, pricing } from './pricing';
+import { isSubscriptionLive, SubscriptionLivenessColumns } from './subscription.liveness';
 
 /**
  * Numeric PlanInterface limits a super-admin may override via
@@ -71,4 +73,35 @@ export function mergeEffectiveLimits(
   }
 
   return options;
+}
+
+export interface TeamSeatSubscriptionColumns
+  extends SubscriptionLimitColumns,
+    SubscriptionLivenessColumns {
+  subscriptionTier: string;
+}
+
+export const TEAM_SEAT_LIMIT_MESSAGE =
+  'This workspace has no available team seats. Ask an organization admin to upgrade the plan or remove a member, then try again.';
+
+/**
+ * The enabled-member allowance an organization can admit right now: the base
+ * plan for its live tier plus team-seat add-ons and manual overrides. A lapsed
+ * dunning grace window, a soft-deleted row, or a `cancelAt` past its slack all
+ * fall back to STARTER — the same entitlement the permission gates see.
+ *
+ * Billing-disabled (self-hosted) deployments have no seat cap; the permission
+ * layer bypasses quota checks entirely there.
+ */
+export function effectiveTeamSeatLimit(
+  subscription: TeamSeatSubscriptionColumns | null | undefined,
+  now: Date = new Date()
+): number {
+  if (!billingEnabled()) {
+    return Number.POSITIVE_INFINITY;
+  }
+
+  const live = isSubscriptionLive(subscription, now) ? subscription : null;
+  const base = pricing[live?.subscriptionTier ?? 'STARTER'] ?? pricing.STARTER;
+  return mergeEffectiveLimits(base, live).team_members;
 }

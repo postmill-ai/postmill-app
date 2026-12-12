@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
 const mockOrganization = {
@@ -10,6 +10,7 @@ const mockOrganization = {
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      $queryRaw: vi.fn().mockResolvedValue([]),
     })),
   },
 };
@@ -18,6 +19,7 @@ const mockUserOrg = {
     create: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
+    count: vi.fn(),
   },
 };
 const mockUser = {
@@ -37,6 +39,7 @@ const mockAppRole = {
 const mockPrismaRepository = (model: any) => ({ model });
 
 import { OrganizationRepository } from './organization.repository';
+import { TEAM_SEAT_LIMIT_MESSAGE } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 const orgModel = mockOrganization.organization;
 const userOrgModel = mockUserOrg.userOrganization;
@@ -219,6 +222,32 @@ describe('OrganizationRepository', () => {
         orgModel.findFirst.mockResolvedValue({
           subscription: { subscriptionTier: 'STARTER' },
         });
+        userOrgModel.count.mockResolvedValue(1);
+
+        await expect(
+          repository.getInviteJoinFailureReason('invite-1', 'org-1')
+        ).resolves.toBe('workspace_plan_requires_upgrade');
+      } finally {
+        delete process.env.STRIPE_PUBLISHABLE_KEY;
+      }
+    });
+
+    it('reports a paid workspace at its effective seat cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      try {
+        userModel.findFirst.mockResolvedValue(null);
+        orgModel.findFirst.mockResolvedValue({
+          subscription: {
+            subscriptionTier: 'PRO',
+            totalChannels: 10,
+            extraTeamMembers: 0,
+            limitOverrides: null,
+            gracePeriodEnd: null,
+            cancelAt: null,
+            deletedAt: null,
+          },
+        });
+        userOrgModel.count.mockResolvedValue(3);
 
         await expect(
           repository.getInviteJoinFailureReason('invite-1', 'org-1')
@@ -233,10 +262,123 @@ describe('OrganizationRepository', () => {
       orgModel.findFirst.mockResolvedValue({
         subscription: { subscriptionTier: 'TEAM' },
       });
+      userOrgModel.count.mockResolvedValue(1);
 
       await expect(
         repository.getInviteJoinFailureReason('invite-1', 'org-1')
       ).resolves.toBeNull();
+    });
+  });
+
+  describe('invite redemption seat capacity', () => {
+    const originalStripeKey = process.env.STRIPE_PUBLISHABLE_KEY;
+    const subscription = (overrides: Record<string, unknown> = {}) => ({
+      subscriptionTier: 'PRO',
+      totalChannels: 10,
+      extraTeamMembers: 0,
+      limitOverrides: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+      deletedAt: null,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    });
+
+    afterEach(() => {
+      if (originalStripeKey === undefined) {
+        delete process.env.STRIPE_PUBLISHABLE_KEY;
+      } else {
+        process.env.STRIPE_PUBLISHABLE_KEY = originalStripeKey;
+      }
+    });
+
+    it('refuses an existing user at the effective enabled-seat cap without writing', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userOrgModel.findUnique.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({ subscription: subscription() });
+      userOrgModel.count.mockResolvedValue(3);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+      expect(userModel.update).not.toHaveBeenCalled();
+    });
+
+    it('counts team-seat add-ons and overrides in the effective cap', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userOrgModel.findUnique.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: subscription({
+          extraTeamMembers: 2,
+          limitOverrides: { team_members: 6 },
+        }),
+      });
+      userOrgModel.count.mockResolvedValue(5);
+      userOrgModel.create.mockResolvedValue({ id: 'uo-1', organizationId: 'org-1' });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toEqual({ id: 'uo-1', organizationId: 'org-1' });
+      expect(userOrgModel.create).toHaveBeenCalled();
+    });
+
+    it('falls back to the STARTER allowance when the grace window lapsed', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userOrgModel.findUnique.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: subscription({ gracePeriodEnd: new Date('2000-01-01') }),
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+      expect(userModel.update).not.toHaveBeenCalled();
+    });
+
+    it('still returns the existing membership when a member replays an invite at capacity', async () => {
+      const membership = { id: 'uo-1', userId: 'u-1', organizationId: 'org-1' };
+      userModel.findFirst.mockResolvedValue({ id: 'u-1' });
+      userOrgModel.findUnique.mockResolvedValue(membership);
+      userOrgModel.count.mockResolvedValue(3);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(membership);
+      expect(userOrgModel.count).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a new invited account at the cap without creating the user', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({ subscription: subscription() });
+      userOrgModel.count.mockResolvedValue(3);
+
+      await expect(
+        repository.createInvitedUser(
+          {
+            company: 'Invited org',
+            email: 'invitee@example.com',
+            password: 'secret123',
+            provider: 'LOCAL' as const,
+          },
+          false,
+          'ip',
+          'ua',
+          { orgId: 'org-1', role: 'USER' as const, id: 'invite-1' }
+        )
+      ).rejects.toThrow(TEAM_SEAT_LIMIT_MESSAGE);
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
     });
   });
 

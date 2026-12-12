@@ -108,6 +108,8 @@ export class BrandsController {
 
 A valid invite creates the user/profile and invited-org membership in one transaction, with the invite marked consumed. LOCAL and OAuth invited registration must never create a personal Organization or a second membership before that transaction succeeds. Registration rejects a present but invalid/expired invite cookie rather than silently creating a personal org; login proceeds without joining and clears that stale cookie. Ordinary uninvited signup continues through `createOrgAndUser`.
 
+Both redemption paths — existing-user `addUserToOrg` and new-user `createInvitedUser` — re-check the **current** effective enabled-seat allowance when the invite is accepted, not when it was minted. The allowance is the live plan base plus team-seat add-ons and `limitOverrides` (`effectiveTeamSeatLimit`); a lapsed grace window, soft-deleted subscription, or expired `cancelAt` falls back to `STARTER`. Admission takes a transaction-scoped per-org advisory lock before counting enabled memberships, so concurrent redemptions cannot both take the last seat. At capacity an existing user's join is skipped: login still succeeds and reports `inviteError: workspace_plan_requires_upgrade`, and `POST /user/join-org` returns `{ id: null }`. A new invited registration is refused with an actionable 400 and commits no user or membership.
+
 A user with no active membership keeps their session and receives `403 NO_WORKSPACE`; the frontend renders `/no-workspace` instead of a logout loop. Only `/user/organizations`, `/user/join-org`, and `/user/logout` bypass that rejection so the user can inspect memberships, accept a new invite, or sign out. No personal org is created automatically when the last membership is removed.
 
 ---

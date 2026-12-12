@@ -1,10 +1,15 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType } from '@prisma/client';
+import { Prisma, ShortLinkPreference, Provider, StorageProviderType } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import {
+  effectiveTeamSeatLimit,
+  TEAM_SEAT_LIMIT_MESSAGE,
+  TeamSeatSubscriptionColumns,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -262,54 +267,6 @@ export class OrganizationRepository {
     role: 'USER' | 'ADMIN',
     roleId?: string,
   ) {
-    const checkIfInviteExists = await this._user.model.user.findFirst({
-      where: {
-        inviteId: id,
-      },
-    });
-
-    if (checkIfInviteExists) {
-      if (checkIfInviteExists.id === userId) {
-        const membership = await this._userOrg.model.userOrganization.findUnique({
-          where: {
-            userId_organizationId: { userId, organizationId: orgId },
-          },
-        });
-        if (membership) {
-          return membership;
-        }
-        return false;
-      } else {
-        Logger.warn(
-          `addUserToOrg: invite ${id} already consumed (user=${userId} org=${orgId})`,
-          OrganizationRepository.name
-        );
-        return false;
-      }
-    }
-
-    const checkForSubscription =
-      await this._organization.model.organization.findFirst({
-        where: {
-          id: orgId,
-        },
-        select: {
-          subscription: true,
-        },
-      });
-
-    if (
-      billingEnabled() &&
-      checkForSubscription?.subscription?.subscriptionTier ===
-        SubscriptionTier.STARTER
-    ) {
-      Logger.warn(
-        `addUserToOrg: org=${orgId} is on STARTER — seat limit blocks invite join (user=${userId})`,
-        OrganizationRepository.name
-      );
-      return false;
-    }
-
     const appRole = roleId
       ? await this._resolveOrgRole(orgId, roleId)
       : await this._appRole.model.appRole.findFirst({
@@ -318,6 +275,39 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
+        // Serialise redemption per workspace: the enabled-seat count and the
+        // membership insert must be one atomic admission decision, otherwise
+        // two concurrent invitees can both observe the last free seat.
+        if (billingEnabled()) {
+          await this._lockSeatAdmission(tx, orgId);
+        }
+
+        const checkIfInviteExists = await tx.user.findFirst({
+          where: {
+            inviteId: id,
+          },
+        });
+
+        if (checkIfInviteExists) {
+          if (checkIfInviteExists.id === userId) {
+            const membership = await tx.userOrganization.findUnique({
+              where: {
+                userId_organizationId: { userId, organizationId: orgId },
+              },
+            });
+            if (membership) {
+              return membership;
+            }
+            return false;
+          } else {
+            Logger.warn(
+              `addUserToOrg: invite ${id} already consumed (user=${userId} org=${orgId})`,
+              OrganizationRepository.name
+            );
+            return false;
+          }
+        }
+
         const existingMembership = await tx.userOrganization.findUnique({
           where: {
             userId_organizationId: { userId, organizationId: orgId },
@@ -325,6 +315,18 @@ export class OrganizationRepository {
         });
         if (existingMembership) {
           return existingMembership;
+        }
+
+        const organization = await tx.organization.findFirst({
+          where: {
+            id: orgId,
+          },
+          select: {
+            subscription: true,
+          },
+        });
+        if (!(await this._seatAvailable(tx, orgId, organization?.subscription))) {
+          return false;
         }
 
         const membership = await tx.userOrganization.create({
@@ -362,6 +364,43 @@ export class OrganizationRepository {
     }
   }
 
+  private async _lockSeatAdmission(
+    tx: Prisma.TransactionClient,
+    orgId: string
+  ) {
+    // A transaction-scoped advisory lock keeps admission serialised per
+    // organization without a schema change. It is released on commit/rollback.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${orgId}))::text`;
+  }
+
+  private async _seatAvailable(
+    db: Pick<Prisma.TransactionClient, 'userOrganization'>,
+    orgId: string,
+    subscription: TeamSeatSubscriptionColumns | null | undefined
+  ): Promise<boolean> {
+    if (!billingEnabled()) {
+      return true;
+    }
+
+    const limit = effectiveTeamSeatLimit(subscription);
+    const enabledMembers = await db.userOrganization.count({
+      where: {
+        organizationId: orgId,
+        disabled: false,
+      },
+    });
+
+    if (enabledMembers >= limit) {
+      Logger.warn(
+        `_seatAvailable: org=${orgId} has ${enabledMembers}/${limit} enabled seats`,
+        OrganizationRepository.name
+      );
+      return false;
+    }
+
+    return true;
+  }
+
   /**
    * Explains why addUserToOrg returned false for this invite. Only called
    * after a failed join, so the extra reads never sit on the success path.
@@ -385,8 +424,11 @@ export class OrganizationRepository {
     });
 
     if (
-      billingEnabled() &&
-      organization?.subscription?.subscriptionTier === SubscriptionTier.STARTER
+      !(await this._seatAvailable(
+        this._userOrg.model,
+        orgId,
+        organization?.subscription
+      ))
     ) {
       return 'workspace_plan_requires_upgrade';
     }
@@ -408,6 +450,13 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
+      // Serialise admission with existing-user redemption; the transaction
+      // rolls back the new account on a capacity rejection, so no partial user
+      // or membership survives.
+      if (billingEnabled()) {
+        await this._lockSeatAdmission(tx, invite.orgId);
+      }
+
       const inviteConsumed = await tx.user.findFirst({
         where: { inviteId: invite.id },
         select: { id: true },
@@ -423,12 +472,6 @@ export class OrganizationRepository {
       if (!organization) {
         throw new BadRequestException('Organization not found');
       }
-      if (
-        billingEnabled() &&
-        organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
-      ) {
-        throw new BadRequestException('The organization has no available seats');
-      }
 
       const existingUser = await tx.user.findFirst({
         where: { email: body.email, providerName: body.provider },
@@ -436,6 +479,16 @@ export class OrganizationRepository {
       });
       if (existingUser) {
         throw new BadRequestException('Email already exists');
+      }
+
+      if (
+        !(await this._seatAvailable(
+          tx,
+          invite.orgId,
+          organization.subscription
+        ))
+      ) {
+        throw new BadRequestException(TEAM_SEAT_LIMIT_MESSAGE);
       }
 
       const user = await tx.user.create({

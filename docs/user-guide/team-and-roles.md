@@ -21,6 +21,9 @@ The Team page is available when your subscription tier includes team members. Fr
 - **Expired or invalid link** — registration is refused with **Invitation is invalid or expired**;
   ask an owner or admin to send a new invitation. A stale invitation does not block a normal
   sign-in.
+- **Workspace at its team-seat limit** — an existing account signs in and sees a notice that the
+  workspace can't add members on its current plan; a new account is refused and nothing is created.
+  Ask an owner or admin to upgrade the plan, buy more seats, or remove a member first.
 - **No active workspace** — if your account no longer belongs to any active organisation (for
   example, you were removed), you see a **No active workspace** page with a sign-out button. Ask a
   workspace owner for a new invitation, or sign in with a different account.
