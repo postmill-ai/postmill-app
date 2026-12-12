@@ -638,23 +638,22 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Freeze Frame uses fixed-duration replacement: it holds
-  the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
-  bakes any keyframed or motion-path transform at the cut, and carries no keyframes, motion path or
-  ramp. The hold also drops fades and transitions unless it consumes the remaining tail, in which
-  case it keeps the original fade-out and outgoing transition. The first and resumed segments split
-  keyframes and motion paths at their boundaries with interpolated boundary values, and retain only
-  the original outer fades and transitions. Boundary frames carry only the props their own keyframe
-  group animates (manual, entrance, emphasis, exit), so they never override another group. The split
-  goes through the shared `splitKeyframes` (`designer-doc/keyframes`). A finished entrance leaves
-  the resumed segment and an exit that has not started leaves the first, unless its held opacity
-  still replaces the clip's, in which case it stays as one held frame. An entrance that straddles
-  the cut is split, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
+  half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut: it clones
+  the original clip's crop/fit/focal/filter/mask/blend state, bakes any keyframed or motion-path
+  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The
+  resumed half keeps the whole remaining source window, continuing from the cut source through the
+  original end (honouring speed, ramps and reverse), and keeps the original outer fade-out and
+  outgoing transition. The first and resumed segments split keyframes and motion paths at the cut
+  with interpolated boundary values; only the original outer fades/transitions survive on them.
+  Boundary frames carry only the props their own keyframe group animates (manual, entrance,
+  emphasis, exit), so they never override another group. The split goes through the shared
+  `splitKeyframes` (`designer-doc/keyframes`). An entrance that straddles the cut continues on the
+  resumed half, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
   their authored shape — the boundary handles are derived from the original curve, including the
-  midpoint frame that `easeInOut` requires. It then resumes at the
-  source mapping for the cut plus the hold.
-  Near the clip end the hold consumes
-  the remaining tail without creating an empty resumed segment; output duration stays unchanged.
+  midpoint frame that `easeInOut` requires. The hold ripples later clips on that track by 2 s, so a flush
+  successor stays flush, and grows the output duration only when the inserted hold pushes past the
+  current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
+  is a no-op.
   Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs

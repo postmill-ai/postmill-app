@@ -4,6 +4,7 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import {
   interpolateClipWithMotionPath,
   splitMotionPath,
@@ -32,37 +33,31 @@ export const freezeFrameAt = (
     Math.min(original.endMs - 100, state.playheadMs)
   );
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
-  const freezeDuration = Math.min(2000, original.endMs - splitPoint);
-  const resumePoint = splitPoint + freezeDuration;
+  const freezeDuration = 2000;
   const durationMs = original.endMs - original.startMs;
   const cutOffsetMs = splitPoint - original.startMs;
-  const resumeOffsetMs = resumePoint - original.startMs;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
+  // Both halves split at the CUT, not at a later resume point: the inserted
+  // hold replays no source, so the resumed half continues from the cut and
+  // keeps the whole remaining source window.
   const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
-  const resumeCurveSplit = splitSpeedCurveForClip(original, resumeOffsetMs);
-  const firstSplit = original.keyframes?.length
+  const keyframeSplit = original.keyframes?.length
     ? splitKeyframes(original, cutOffsetMs)
     : undefined;
-  const resumedSplit = resumePoint < original.endMs && original.keyframes?.length
-    ? splitKeyframes(original, resumeOffsetMs)
+  const motionSplit = splitMotionPath(original.motionPath, cutOffsetMs, durationMs);
+  const firstKeyframes = keyframeSplit?.first.length
+    ? keyframeSplit.first as VideoClip['keyframes']
     : undefined;
-  const firstKeyframes = firstSplit?.first.length
-    ? firstSplit.first as VideoClip['keyframes']
-    : undefined;
-  const resumedKeyframes = resumedSplit?.second.length
-    ? resumedSplit.second as VideoClip['keyframes']
-    : undefined;
-  const firstMotionPath = splitMotionPath(original.motionPath, cutOffsetMs, durationMs).first;
-  const resumedMotionPath = resumePoint < original.endMs
-    ? splitMotionPath(original.motionPath, resumeOffsetMs, durationMs).second
+  const resumedKeyframes = keyframeSplit?.second.length
+    ? keyframeSplit.second as VideoClip['keyframes']
     : undefined;
   // The source frame under the playhead — the clip's speed/curve/reverse
   // mapping, not an elapsed-time guess.
   const frozenSourceMs = sourceTimeForClipTime(original, cutOffsetMs);
   const frozenAppearance = original.keyframes?.length || original.motionPath
-    ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
+    ? interpolateClipWithMotionPath(original, cutOffsetMs)
     : undefined;
 
   const first: VideoClip = {
@@ -70,7 +65,7 @@ export const freezeFrameAt = (
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
     keyframes: firstKeyframes,
-    motionPath: firstMotionPath,
+    motionPath: motionSplit.first,
     fadeOutMs: undefined,
     transitionOut: undefined,
     ...(curveSplit
@@ -83,7 +78,7 @@ export const freezeFrameAt = (
     ...original,
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
-    endMs: resumePoint,
+    endMs: splitPoint + freezeDuration,
     ...(frozenAppearance
       ? {
           x: frozenAppearance.x,
@@ -103,42 +98,62 @@ export const freezeFrameAt = (
     fadeOutMs: undefined,
     transitionIn: undefined,
     transitionOut: undefined,
-    // A hold that consumes the tail is the last segment, so the original's
-    // outgoing edge still has to play on it.
-    ...(resumePoint >= original.endMs
-      ? { fadeOutMs: original.fadeOutMs, transitionOut: original.transitionOut }
-      : {}),
     speedCurve: undefined,
     freezeAtMs: undefined,
   };
-  const replacement: VideoClip[] = [first, freeze];
-  if (resumePoint < original.endMs) {
-    replacement.push({
-      ...original,
-      id: `el-${Date.now()}-${counter + 2}`,
-      startMs: resumePoint,
-      keyframes: resumedKeyframes,
-      motionPath: resumedMotionPath,
-      fadeInMs: undefined,
-      transitionIn: undefined,
-      ...(resumeCurveSplit
-        ? {
-            speedCurve: resumeCurveSplit.second.speedCurve,
-            trimInMs: resumeCurveSplit.second.trimInMs,
-          }
-        : original.reverse
-          ? {}
-          : { trimInMs: sourceTimeForClipTime(original, resumeOffsetMs) }),
-    });
+  const resumed: VideoClip = {
+    ...original,
+    id: `el-${Date.now()}-${counter + 2}`,
+    startMs: splitPoint + freezeDuration,
+    endMs: original.endMs + freezeDuration,
+    keyframes: resumedKeyframes,
+    motionPath: motionSplit.second,
+    fadeInMs: undefined,
+    transitionIn: undefined,
+    ...(curveSplit
+      ? {
+          speedCurve: curveSplit.second.speedCurve,
+          trimInMs: curveSplit.second.trimInMs,
+        }
+      : original.reverse
+        ? {}
+        : { trimInMs: frozenSourceMs }),
+  };
+
+  // Inserting the hold grows this track's timeline by the hold length. Ripple
+  // every clip from the cut onward so a successor that was flush with the old
+  // end stays flush with the new one instead of overlapping the resumed half.
+  const clips = track.clips.map((clip, index) =>
+    index === clipIndex || clip.startMs < splitPoint
+      ? clip
+      : {
+          ...clip,
+          startMs: clip.startMs + freezeDuration,
+          endMs: clip.endMs + freezeDuration,
+        }
+  );
+  clips.splice(clipIndex, 1, first, freeze, resumed);
+
+  const tracks = output.tracks.map((candidate) =>
+    candidate.id === trackId ? { ...candidate, clips } : candidate
+  );
+  // The hold can push the composition past its current duration; grow it so
+  // the resumed half is inside the rendered window. At the hard cap there is
+  // no room for the hold, so leave the document untouched rather than save an
+  // invalid or silently clipped timeline.
+  const requiredEnd = Math.max(
+    ...tracks.flatMap((candidate) =>
+      candidate.clips.map((clip) => clip.endMs + (clip.freezeAtMs || 0))
+    )
+  );
+  if (requiredEnd > MAX_VIDEO_DURATION_MS || output.durationMs > MAX_VIDEO_DURATION_MS) {
+    return false;
   }
 
-  const clips = [...track.clips];
-  clips.splice(clipIndex, 1, ...replacement);
   return state.commitVideoOutput(outputIndex, {
     ...output,
-    tracks: output.tracks.map((candidate) =>
-      candidate.id === trackId ? { ...candidate, clips } : candidate
-    ),
+    durationMs: Math.max(output.durationMs, requiredEnd),
+    tracks,
   }, 'freeze_frame');
 };
 
