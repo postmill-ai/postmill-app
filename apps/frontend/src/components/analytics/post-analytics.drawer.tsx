@@ -7,7 +7,7 @@ import { usePostDetail } from './hooks/usePostDetail';
 import { usePostShortlinkStats } from './hooks/usePostShortlinkStats';
 import { PostDetailChart } from './post.detail.chart';
 import { Drawer } from './kit/drawer';
-import { ChannelAvatar } from './kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 
 interface PostDetailBodyProps {
   postDetail?: PostDetail;
@@ -84,21 +84,15 @@ export const PostDetailBody: FC<PostDetailBodyProps> = ({
         )}
         {postDetail && (
           <>
-            <div className="flex items-center gap-[8px]">
-              <ChannelAvatar
-                src={postDetail.integration.picture}
-                name={postDetail.integration.name}
+            <div>
+              <ChannelIdentity
                 identifier={postDetail.integration.identifier}
+                providerName={postDetail.integration.providerName}
+                accountName={postDetail.integration.name}
                 size={24}
-                className="rounded-[6px] object-cover"
               />
-              <div>
-                <div className="text-[14px] font-medium">
-                  {postDetail.integration.name}
-                </div>
-                <div className="text-[11px] text-newTableText">
-                  {new Date(postDetail.publishedAt).toLocaleString()}
-                </div>
+              <div className="text-[11px] text-newTableText mt-[4px]">
+                {new Date(postDetail.publishedAt).toLocaleString()}
               </div>
             </div>
             <div className="text-[13px] leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-y-auto">

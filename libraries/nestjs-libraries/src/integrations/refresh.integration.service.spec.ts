@@ -102,6 +102,23 @@ describe('RefreshIntegrationService', () => {
       expect(result).toEqual(mockAuthTokenDetails);
     });
 
+    it('uses the refreshed business name for Pinterest', async () => {
+      mockRefreshToken.mockResolvedValue({
+        ...mockAuthTokenDetails,
+        name: 'Solstice Supply Co.',
+      });
+
+      await service.refresh({
+        ...mockIntegration,
+        providerIdentifier: 'pinterest',
+        name: '123456789012345',
+      } as any);
+
+      expect(mockIntegrationService.createOrUpdateIntegration.mock.calls[0][3]).toBe(
+        'Solstice Supply Co.',
+      );
+    });
+
     it('returns false when refreshProcess returns false', async () => {
       mockRefreshToken.mockRejectedValue(new Error('API error'));
       const result = await service.refresh(mockIntegration as any);

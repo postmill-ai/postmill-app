@@ -18,19 +18,19 @@ export class UpdateCampaignDto {
 
   @IsOptional()
   @IsString()
-  color?: string;
+  color?: string | null;
 
   @IsOptional()
   @IsString()
-  description?: string;
+  description?: string | null;
 
   @IsOptional()
   @IsDateString()
-  startDate?: string;
+  startDate?: string | null;
 
   @IsOptional()
   @IsDateString()
-  endDate?: string;
+  endDate?: string | null;
 
   @IsOptional()
   @IsBoolean()
@@ -39,6 +39,10 @@ export class UpdateCampaignDto {
   @IsOptional()
   @IsBoolean()
   utmEnabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  brandId?: string | null;
 
   @IsOptional()
   @IsString()
@@ -59,5 +63,5 @@ export class UpdateCampaignDto {
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CampaignGoalDto)
-  goals?: CampaignGoalDto[];
+  goals?: CampaignGoalDto[] | null;
 }

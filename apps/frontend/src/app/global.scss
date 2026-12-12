@@ -36,29 +36,8 @@
   font-family: 'Playwrite England Joined', cursive;
 }
 
-@font-face {
-  font-family: 'Wendy One';
-  src: url('/fonts/WendyOne-Regular.ttf') format('truetype');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-.font-wendy {
-  font-family: 'Wendy One', sans-serif;
-}
-
-h1 {
-  font-family: 'Wendy One', sans-serif;
-}
-
-h2 {
-  font-family: 'Wendy One', sans-serif;
-  color: var(--heading-accent);
-}
-
-h3 {
-  font-family: 'Wendy One', sans-serif;
+.eyebrow-label {
+  @apply text-[11px] font-[600] uppercase tracking-[0.14em] text-headingAccent;
 }
 
 @keyframes spin {
@@ -455,18 +434,6 @@ div div .set-font-family {
   font-weight: 400 !important;
 }
 
-.col-calendar:hover:before {
-  content: 'Date passed';
-  color: var(--new-btn-text);
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  white-space: nowrap;
-  opacity: 30%;
-  font-size: 14px;
-}
-
 .loading-shimmer {
   position: relative;
   color: rgba(255, 255, 255, 0.5);
@@ -611,6 +578,18 @@ html[dir='rtl'] [dir='ltr'] {
 .uppy-Dashboard-files {
   display: none;
 }
+
+.media-picker-uploader .uppy-Dashboard-inner {
+  width: 100% !important;
+}
+
+.media-picker-uploader .uppy-Dashboard-AddFiles {
+  display: flex !important;
+}
+
+.media-picker-uploader .uppy-Dashboard-files {
+  display: block;
+}
 //
 .uppy-DashboardContent-bar {
   display: none !important;
@@ -641,6 +620,19 @@ html[dir='rtl'] [dir='ltr'] {
   color: var(--new-btn-primary);
 }
 
+.ProseMirror .social-text-token,
+.preview-social-text {
+  color: var(--new-btn-primary);
+}
+
+[data-text-style='script'] {
+  font-family: cursive;
+}
+
+[data-text-style='small-caps'] {
+  font-variant-caps: small-caps;
+}
+
 /* Inline AI completion. Rendered as a ProseMirror decoration, so it is never
    part of the document — see ghost-completion.extension.ts. It has to read as
    "not yours yet": dimmed, unselectable, and transparent to pointer events so a
@@ -661,7 +653,7 @@ html[dir='rtl'] [dir='ltr'] {
 
 .preview ul,
 .preview li {
-  white-space: nowrap;
+  white-space: pre-wrap;
 }
 
 .ProseMirror h1,
