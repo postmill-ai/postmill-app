@@ -520,6 +520,29 @@ describe('BudgetService', () => {
       );
     });
 
+    it('reads UTC windows when rebuilding the alert accumulator', async () => {
+      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      mockGetSettings.mockResolvedValue({ budgetSettings: {} });
+      service = freshService();
+
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.01,
+      });
+
+      // _batchTotals (month, day), then _batchProviderTotals (month, day).
+      const windows = windowStarts();
+      expect(windows[0].toISOString()).toBe('2026-12-01T00:00:00.000Z');
+      expect(windows[1].toISOString()).toBe('2026-12-12T00:00:00.000Z');
+      expect(windows[2].toISOString()).toBe('2026-12-01T00:00:00.000Z');
+      expect(windows[3].toISOString()).toBe('2026-12-12T00:00:00.000Z');
+    });
+
     it('uses the UTC day window when admitting an in-flight lease', async () => {
       vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
       mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
