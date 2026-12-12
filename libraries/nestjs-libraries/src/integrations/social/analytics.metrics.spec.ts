@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   METRIC_REGISTRY,
   PROVIDER_METRIC_MAP,
+  CHANNEL_METRICS,
+  POST_ONLY_METRICS,
   normalizeMetric,
+  isChannelMetric,
   isKnownMetric,
 } from './analytics.metrics';
 
@@ -232,5 +235,27 @@ describe('isKnownMetric', () => {
 
   it('returns false for unknown metrics', () => {
     expect(isKnownMetric('nonexistent')).toBe(false);
+  });
+});
+
+describe('channel-level metric classification', () => {
+  it('marks post-only metrics as not channel-level', () => {
+    for (const metric of ['score', 'upvote_ratio', 'favorites', 'reactions', 'outbound_clicks']) {
+      expect(POST_ONLY_METRICS.has(metric)).toBe(true);
+      expect(isChannelMetric(metric)).toBe(false);
+      expect(CHANNEL_METRICS).not.toContain(metric);
+    }
+  });
+
+  it('keeps metrics emitted by channel analytics() alertable', () => {
+    for (const metric of ['impressions', 'followers', 'likes', 'reach', 'page_views']) {
+      expect(isChannelMetric(metric)).toBe(true);
+      expect(CHANNEL_METRICS).toContain(metric);
+    }
+  });
+
+  it('rejects unknown metrics as non-channel-level', () => {
+    expect(isChannelMetric('nonexistent')).toBe(false);
+    expect(CHANNEL_METRICS).not.toContain('nonexistent');
   });
 });

@@ -14976,11 +14976,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:
@@ -15046,11 +15041,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:

@@ -291,6 +291,28 @@ export const PROVIDER_METRIC_MAP: Record<string, Record<string, string>> = {
   },
 };
 
+// Metrics that are only ever written to per-post snapshots (postAnalytics).
+// No provider's channel-level analytics() emits these, so a channel-scoped
+// alert rule (which only evaluates AnalyticsSnapshot rows) could never fire on
+// one. Keep this list in lockstep with PROVIDER_METRIC_MAP / the provider
+// analytics() implementations: `score` + `upvote_ratio` (Reddit), `favorites`
+// (YouTube/Mastodon family), `reactions` (Facebook/Misskey family), and
+// `outbound_clicks` (Pinterest) are post-level only today.
+export const POST_ONLY_METRICS = new Set<string>([
+  'score',
+  'upvote_ratio',
+  'favorites',
+  'reactions',
+  'outbound_clicks',
+]);
+
+// The subset of canonical metrics an alert rule may target. Alert rules are
+// evaluated against channel snapshots, so post-only metrics are rejected at
+// validation time instead of silently persisting a rule that never fires.
+export const CHANNEL_METRICS = Object.keys(METRIC_REGISTRY).filter(
+  (metric) => !POST_ONLY_METRICS.has(metric)
+);
+
 export function normalizeMetric(
   provider: string,
   label: string
@@ -300,4 +322,8 @@ export function normalizeMetric(
 
 export function isKnownMetric(metric: string): boolean {
   return metric in METRIC_REGISTRY;
+}
+
+export function isChannelMetric(metric: string): boolean {
+  return metric in METRIC_REGISTRY && !POST_ONLY_METRICS.has(metric);
 }
