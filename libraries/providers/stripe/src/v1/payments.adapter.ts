@@ -533,7 +533,6 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         baseSub.items.data[0]?.price?.recurring?.interval === 'year' ? 'YEARLY' : 'MONTHLY';
       const currentPrice = await this._getOrCreatePrice(request.plan, period);
       await this.stripe.subscriptions.update(baseSub.id, {
-        cancel_at_period_end: false,
         proration_behavior: 'none',
         items: [{ id: baseSub.items.data[0].id, price: currentPrice.id, quantity: 1 }],
         metadata: {

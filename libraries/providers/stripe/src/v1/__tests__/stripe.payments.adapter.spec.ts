@@ -401,14 +401,14 @@ describe('plan changes', () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'TEAM' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_team_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
-      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: 'PRO' } }],
+      data: [{ id: 'sub_1', status: 'active', cancel_at_period_end: true, items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: 'PRO' } }],
     });
     const r = await adapter.changePlan({ customerRef: 'cus_1', currentTier: 'TEAM', plan: { ...PLAN, tier: 'TEAM' }, period: 'MONTHLY', direction: 'undo', identifier: 'id-1', userId: 'u', metadata: {} });
     expect(r).toEqual({ kind: 'applied' });
     // The earlier downgrade was applied without proration; undo must not invoice
-    // a difference. '' is Stripe's documented metadata-key delete.
+    // a difference. '' is Stripe's documented metadata-key delete. The exact
+    // update also proves undo never touches a scheduled cancellation.
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', {
-      cancel_at_period_end: false,
       proration_behavior: 'none',
       items: [{ id: 'si_1', price: 'price_team_y', quantity: 1 }],
       metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: '' },

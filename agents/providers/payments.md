@@ -148,5 +148,6 @@ env table and `docs/operations-guide/subscriptions.md`.
   expiry cron acts on it, and only for providers that need it.
 - Undoing a scheduled downgrade sends `changePlan` with `direction: 'undo'` and the current
   tier as `plan`. The adapter must restore renewal at that tier **without proration** and
-  delete its pending marker; only an `applied` result lets the orchestrator clear the local
-  `pendingTier` (a redirect/portal leaves it in place until the customer approves).
+  delete its pending marker; the orchestrator clears the local `pendingTier` on `applied` and
+  on an approval `redirect`, and keeps it on `portal`, `pending` or an error; the adapter must
+  not change the subscription's scheduled cancellation.

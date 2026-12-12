@@ -870,12 +870,25 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 
-  it('changePlan: a provider approval redirect keeps the local pending marker', async () => {
+  it('changePlan: a provider approval redirect clears the local marker and returns to Settings', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
     capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://paypal.com/approve' });
 
     expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({ url: 'https://paypal.com/approve' });
+    expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({
+      direction: 'undo',
+      metadata: { returnUrl: 'https://app/settings/subscription' },
+    }));
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+  });
+
+  it('changePlan: a portal fallback keeps the local pending marker', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
+    capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
+
+    expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({ portal: 'https://portal' });
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 

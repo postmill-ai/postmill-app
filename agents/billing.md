@@ -163,8 +163,9 @@ super-admin branch to the billing path.
 - **Undoing a pending downgrade is vendor-first:** `POST /billing/change-plan` with the
   current tier triggers `direction: 'undo'` when `pendingTier` is set. The adapter restores the
   current tier's price with no proration and deletes its pending marker; only then does the
-  orchestrator clear `Subscription.pendingTier`. A redirect/portal response keeps the local
-  marker because the customer has not approved the cancellation yet.
+  orchestrator clear `Subscription.pendingTier`. A PayPal approval redirect clears it as well
+  (PayPal snapshots never carry a pending tier, so nothing could clear it after approval); a
+  portal response keeps it. Undo never changes a scheduled cancellation.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.
