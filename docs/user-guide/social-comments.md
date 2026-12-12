@@ -131,7 +131,8 @@ post publishes successfully. This behavior is part of the publish workflow:
 2. If a first comment is configured and the channel supports it (`firstComment: true`), the
    comment is posted immediately after.
 3. **Idempotent**: The `firstCommentPostedAt` timestamp and `firstCommentId` are recorded in the
-   post settings. If the workflow retries or replays, the first comment is not posted again.
+   post settings. If the workflow retries or replays the same occurrence, the first comment is not
+   posted again. Each occurrence of a recurring post gets its own first comment.
 4. **Non-fatal**: If the first comment fails, the main post remains published. You receive an
    in-app notification explaining the failure (e.g., "First comment could not be posted on X").
 

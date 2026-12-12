@@ -379,14 +379,28 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
+    // Occurrence identity for the first-comment marker. Recurrences reuse the
+    // same root Post row (and therefore the same settings blob) for every
+    // occurrence, so a plain `firstCommentPostedAt` marker from occurrence N
+    // would suppress the comment on occurrence N+1. Repeat events carry the
+    // scheduled occurrence in `occurrenceDate`; the initial publish uses the
+    // post's publish date. Normalise it so retries compare the same instant.
+    const firstCommentOccurrence = dayjs(currentOccurrenceDate).toISOString();
+
     const firstCommentPosted = await step.run(
       'post-first-comment',
       async () => {
         const parsedSettings = JSON.parse(post.settings || '{}');
         const firstComment = parsedSettings?.firstComment;
-        const alreadyPosted =
-          parsedSettings?.firstCommentPostedAt ||
-          parsedSettings?.firstCommentId;
+        // Non-repeat posts keep the original "posted once per post row"
+        // behaviour. Recurrences are idempotent per occurrence: a marker from
+        // an earlier occurrence must not suppress this one, but a replay of
+        // this exact occurrence must not comment twice.
+        const alreadyPosted = repeat
+          ? parsedSettings?.firstCommentOccurrenceDate ===
+            firstCommentOccurrence
+          : parsedSettings?.firstCommentPostedAt ||
+            parsedSettings?.firstCommentId;
 
         if (!firstComment || alreadyPosted || postsResults.length === 0) {
           return null;
@@ -440,6 +454,7 @@ const runPostPublish = (postActivity: PostActivity) =>
           firstCommentId: firstCommentPosted.firstCommentId,
           firstCommentReleaseURL: firstCommentPosted.firstCommentReleaseURL,
           firstCommentPostedAt: new Date().toISOString(),
+          firstCommentOccurrenceDate: firstCommentOccurrence,
         };
         await postActivity.updatePostSettings(
           postsList[0].id,
