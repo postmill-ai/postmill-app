@@ -1613,11 +1613,14 @@ describe('pinterest deep', () => {
 
   it('analytics fetches daily metrics', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(resp({
-      all: { daily_metrics: [{ date: '2024-01-01', metrics: { PIN_CLICK_RATE: 0.5, IMPRESSION: 100, PIN_CLICK: 10, ENGAGEMENT: 20, SAVE: 5 } }] },
+      all: { daily_metrics: [{ date: '2024-01-01', metrics: { PIN_CLICK_RATE: 0.15, IMPRESSION: 100, PIN_CLICK: 10, ENGAGEMENT: 20, SAVE: 5 } }] },
     }));
     const r = await provider.analytics('user123', 'tok', 7);
     expect(r).toHaveLength(5);
     expect(r[0].label).toBe('Pin click rate');
+    // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction (docs example 0.15);
+    // percent metric formatters expect 0–100.
+    expect(r[0].data[0].total).toBe(15);
   });
 
   it('analytics returns empty metrics when no data', async () => {

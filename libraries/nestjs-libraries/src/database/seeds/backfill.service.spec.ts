@@ -22,6 +22,24 @@ type Tx = {
   mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
+  analyticsSnapshot: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  postAnalyticsSnapshot: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  analyticsAnomaly: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  analyticsAlertRule: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  migrationLedger: { create: ReturnType<typeof vi.fn> };
+  $queryRaw: ReturnType<typeof vi.fn>;
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
   integration: { findMany: ReturnType<typeof vi.fn> };
@@ -51,6 +69,24 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+  analyticsSnapshot: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
+  postAnalyticsSnapshot: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
+  analyticsAnomaly: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
+  analyticsAlertRule: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
+  migrationLedger: { create: vi.fn().mockResolvedValue({}) },
+  $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
   integration: { findMany: vi.fn().mockResolvedValue([]) },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -199,6 +235,119 @@ describe('BackfillService — org AI budget caps migration', () => {
 
     await expect(makeService(tx).backfill()).resolves.toBeUndefined();
     expect(tx.organization.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — Pinterest pin click rate percent migration', () => {
+  const cutoff = new Date('2026-12-12T12:00:00Z');
+  const before = new Date('2026-12-01T00:00:00Z');
+  const after = new Date('2026-12-12T13:00:00Z');
+
+  const makeLedger = (applied = false) => ({
+    wasApplied: vi.fn().mockResolvedValue(applied),
+    markApplied: vi.fn().mockResolvedValue(undefined),
+  });
+
+  const runBackfill = (tx: Tx, ledger = makeLedger()) => {
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+    return new BackfillService(prisma as never, ledger as never).backfill();
+  };
+
+  it('multiplies legacy rows by 100, including a weekly flow sum above 1', async () => {
+    const tx = makeTx();
+    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
+    tx.analyticsSnapshot.findMany.mockResolvedValue([
+      { id: 'daily', value: 0.15, createdAt: before },
+      { id: 'weekly', value: 1.05, createdAt: before },
+    ]);
+    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
+      { id: 'post', value: 0.2, createdAt: before },
+    ]);
+    tx.analyticsAnomaly.findMany.mockResolvedValue([
+      { id: 'anomaly', value: 0.15, baseline: 0.1, createdAt: before },
+    ]);
+    tx.analyticsAlertRule.findMany.mockResolvedValue([
+      { id: 'gte-rule', comparator: 'gte', threshold: 0.1, updatedAt: before },
+      {
+        id: 'change-rule',
+        comparator: 'change_pct',
+        threshold: 30,
+        updatedAt: before,
+      },
+    ]);
+
+    await runBackfill(tx);
+
+    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'daily' }), data: { value: 15 } }),
+    );
+    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'weekly' }), data: { value: 105 } }),
+    );
+    expect(tx.postAnalyticsSnapshot.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'post' }), data: { value: 20 } }),
+    );
+    expect(tx.analyticsAnomaly.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'anomaly' }),
+        data: { value: 15, baseline: 10 },
+      }),
+    );
+    expect(tx.analyticsAlertRule.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'gte-rule' }),
+        data: { threshold: 10 },
+      }),
+    );
+    // change_pct thresholds are week-over-week percentages, not metric units.
+    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'change-rule' }) }),
+    );
+  });
+
+  it('leaves a corrected row written after the cutoff untouched', async () => {
+    const tx = makeTx();
+    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
+    tx.analyticsSnapshot.findMany.mockResolvedValue([
+      { id: 'new-daily', value: 0.45, createdAt: after },
+    ]);
+    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
+      { id: 'new-post', value: 0.45, createdAt: after },
+    ]);
+    tx.analyticsAnomaly.findMany.mockResolvedValue([
+      { id: 'new-anomaly', value: 0.45, baseline: 0.4, createdAt: after },
+    ]);
+    tx.analyticsAlertRule.findMany.mockResolvedValue([
+      { id: 'new-rule', comparator: 'gte', threshold: 0.45, updatedAt: after },
+    ]);
+
+    await runBackfill(tx);
+
+    expect(tx.analyticsSnapshot.updateMany).not.toHaveBeenCalled();
+    expect(tx.postAnalyticsSnapshot.updateMany).not.toHaveBeenCalled();
+    expect(tx.analyticsAnomaly.updateMany).not.toHaveBeenCalled();
+    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('writes the ledger marker in the same transaction so a second run is a no-op', async () => {
+    const tx = makeTx();
+    const ledger = makeLedger();
+
+    await runBackfill(tx, ledger);
+
+    expect(tx.migrationLedger.create).toHaveBeenCalledWith({
+      data: { key: 'backfill:Pinterest pin click rate percent' },
+    });
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(
+      'backfill:Pinterest pin click rate percent',
+    );
+
+    tx.analyticsSnapshot.findMany.mockClear();
+    ledger.wasApplied.mockResolvedValue(true);
+    await runBackfill(tx, ledger);
+    expect(tx.analyticsSnapshot.findMany).not.toHaveBeenCalled();
   });
 });
 
