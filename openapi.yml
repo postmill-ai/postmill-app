@@ -1395,33 +1395,39 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: Optional id of an existing channel to reconnect. Omit it for a fresh connection.
           schema:
             type: string
         - name: externalUrl
-          required: true
+          required: false
           in: query
+          description: Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.
           schema:
             type: string
         - name: redirectUrl
-          required: true
+          required: false
           in: query
+          description: Optional return URL after the OAuth flow.
           schema:
             type: string
         - name: onboarding
-          required: true
+          required: false
           in: query
+          description: Set to "true" to start the connect flow from onboarding.
           schema:
             type: string
         - name: config
-          required: true
+          required: false
           in: query
+          description: Optional id of the channel credential set to connect with.
           schema:
             type: string
         - name: campaign
-          required: true
+          required: false
           in: query
+          description: Optional campaign id to scope the connect flow to.
           schema:
             type: string
       responses:
