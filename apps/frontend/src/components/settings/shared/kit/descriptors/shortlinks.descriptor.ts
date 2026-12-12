@@ -105,10 +105,20 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
     credentialFieldsFromMeta: (m) => m?.credentialFields ?? [],
     buildBody: (state) => ({
       name: state.name || undefined,
+      // Stored secrets are never sent to the form, so a blank credential input
+      // is indistinguishable from an untouched one: blank means "keep". Send the
+      // map only when the user entered at least one value; the backend merges the
+      // supplied keys into the stored map.
       credentials: Object.values(state.credentials).some((v) => v)
         ? state.credentials
         : undefined,
-      customDomain: state.extra.customDomain || undefined,
+      // `customDomain` is the one saved extra field seeded back into the form, so
+      // an empty value is an explicit clear; leaving it untouched omits the key.
+      ...(state.extra.customDomain !== undefined
+        ? { customDomain: state.extra.customDomain }
+        : {}),
+      // Same merge contract for OAuth client settings: send only non-empty
+      // values, so rotating clientId keeps clientSecret intact.
       extraConfig:
         state.extra.clientId || state.extra.clientSecret
           ? {
