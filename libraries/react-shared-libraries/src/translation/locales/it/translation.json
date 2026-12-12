@@ -7768,6 +7768,7 @@
   "key_name": "Nome chiave",
   "knowledge_base": "Cosa sa l'AI di te",
   "knowledge_base_description_v2": "Dai all'AI esempi e fatti sulla tua attività — i tuoi post migliori, pagine web o note. Li userà per suonare più come te e azzeccare i dettagli. Nulla di quanto qui è obbligatorio per iniziare.",
+  "knowledge_failed_jobs": "Impossibile apprendere {{failedCount}} elemento/i della conoscenza dopo diversi tentativi. Salva di nuovo il contenuto per riprovare.",
   "knowledge_enabled": "Conoscenza attivata per questa organizzazione",
   "knowledge_platform_enabled": "Consenti la conoscenza su questa distribuzione",
   "knowledge_status_failed": "Impossibile caricare la conoscenza. Riprova.",

@@ -21,6 +21,13 @@ interface RagStatus {
   lastIndexed: string | null;
   embeddingModel: string;
   vectorStore: string;
+  failedJobs: number;
+  failedSources: Array<{
+    sourceType: string;
+    sourceId: string;
+    attempts: number;
+    lastFailedAt: string | null;
+  }>;
 }
 
 interface RagItem {
@@ -429,6 +436,19 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             </span>
           </div>
         </div>
+
+        {!!status?.failedJobs && (
+          <div
+            role="status"
+            className="rounded-[8px] border border-amber-500/40 bg-amber-500/10 p-[16px] text-[13px] leading-relaxed text-amber-900 dark:text-amber-200"
+          >
+            {t(
+              'knowledge_failed_jobs',
+              '{{failedCount}} Knowledge item(s) could not be learned after repeated attempts. Save the content again to try once more.',
+              { failedCount: status.failedJobs },
+            )}
+          </div>
+        )}
       </div>
 
       {!knowledgeEnabled && (

@@ -7763,6 +7763,7 @@
   "key_name": "Tên khóa",
   "knowledge_base": "Những gì AI biết về bạn",
   "knowledge_base_description_v2": "Cung cấp cho AI ví dụ và thông tin về doanh nghiệp — bài đăng hay nhất, trang web hoặc ghi chú. AI sẽ dùng chúng để viết giống bạn hơn và đúng chi tiết. Không bắt buộc phải có để bắt đầu.",
+  "knowledge_failed_jobs": "Không thể học {{failedCount}} mục kiến thức sau nhiều lần thử. Hãy lưu lại nội dung để thử lại.",
   "knowledge_enabled": "Đã bật Kiến thức cho tổ chức này",
   "knowledge_platform_enabled": "Cho phép Kiến thức trên bản triển khai này",
   "knowledge_status_failed": "Không tải được Kiến thức. Vui lòng thử lại.",

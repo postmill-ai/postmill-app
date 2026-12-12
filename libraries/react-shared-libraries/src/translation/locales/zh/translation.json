@@ -7763,6 +7763,7 @@
   "key_name": "密钥名称",
   "knowledge_base": "AI 对您的了解",
   "knowledge_base_description_v2": "为 AI 提供关于您业务的示例和事实 — 您的最佳帖子、网页或笔记。它会用这些内容让自己更像您，并把细节写准确。开始使用时无需添加任何内容。",
+  "knowledge_failed_jobs": "经过多次尝试，仍有 {{failedCount}} 个知识条目无法学习。请重新保存内容以重试。",
   "knowledge_enabled": "已为此组织启用知识",
   "knowledge_platform_enabled": "允许此部署使用知识功能",
   "knowledge_status_failed": "无法加载知识，请重试。",
