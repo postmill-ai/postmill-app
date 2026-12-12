@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createHash } from 'crypto';
 import { RagService } from './rag.service';
+import { CapabilityNotAvailable } from './errors';
 import { EventEmitter } from 'events';
 
 const redisEmitter = new EventEmitter();
@@ -204,14 +205,20 @@ vi.mock('@reaatech/hybrid-rag-retrieval', () => ({
 }));
 
 const mockEmbeddingModel = {
+  modelId: 'text-embedding-3-small',
   doEmbed: vi.fn().mockResolvedValue({ embeddings: [] }),
 };
 
 const mockAiModelProvider = {
   embeddingModel: vi.fn().mockResolvedValue(mockEmbeddingModel),
-  resolveConfigForScope: vi.fn().mockResolvedValue({
+  resolveEmbeddingModel: vi.fn().mockResolvedValue({
     providerId: 'openai',
     modelId: 'text-embedding-3-small',
+    dimension: 3,
+  }),
+  resolveConfigForScope: vi.fn().mockResolvedValue({
+    providerId: 'openai',
+    modelId: 'gpt-4.1',
   }),
 };
 
@@ -222,10 +229,6 @@ const mockBudgetService = {
 
 const mockAiSettingsManager = {
   getSettings: vi.fn().mockResolvedValue(null),
-};
-
-const mockOrgDefaultModels = {
-  get: vi.fn().mockResolvedValue(null),
 };
 
 const mockBrands = {
@@ -263,14 +266,15 @@ function createService() {
     mockAiSettingsManager as any,
     {} as any,
     mockBudgetService as any,
-    mockOrgDefaultModels as any,
     mockBrands as any,
   );
 }
 
 function enableRag(overrides: Record<string, any> = {}) {
   mockAiSettingsManager.getSettings.mockResolvedValue({
-    ragSettings: { enabled: true, ...overrides },
+    // Embedding fixtures use 3-dimension vectors; the store dimension must match
+    // or the service (correctly) falls back to text-only indexing.
+    ragSettings: { enabled: true, embeddingDimension: 3, ...overrides },
   });
 }
 
@@ -298,6 +302,11 @@ describe('RagService', () => {
     mockCreateSpendLog.mockResolvedValue(undefined);
     mockAiSettingsManager.getSettings.mockResolvedValue(null);
     mockAiModelProvider.embeddingModel.mockResolvedValue(mockEmbeddingModel);
+    mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue({
+      providerId: 'openai',
+      modelId: 'text-embedding-3-small',
+      dimension: 3,
+    });
     mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [] });
     mockQdrantSearch.mockResolvedValue([]);
     mockQdrantUpsert.mockResolvedValue(undefined);
@@ -633,7 +642,7 @@ describe('RagService', () => {
 
   describe('_ensureSideTable', () => {
     it('creates pgvector side table and returns available', async () => {
-      enableRag();
+      enableRag({ embeddingDimension: 1536 });
       mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
       const service = createService();
       const result = await (service as any)._ensureSideTable();
@@ -827,7 +836,7 @@ describe('RagService', () => {
       enableRag();
       const chunks = new Array(25).fill('test chunk').map((c, i) => `${c} ${i}`);
       mockEmbeddingModel.doEmbed.mockResolvedValue({
-        embeddings: [[0.1, 0.2]],
+        embeddings: [[0.1, 0.2, 0.3]],
       });
       const service = createService();
       const embeds = await (service as any)._computeEmbeddings(chunks, 'org-1');
@@ -837,13 +846,49 @@ describe('RagService', () => {
 
     it('requests the configured RAG embedding model instead of the chat model', async () => {
       enableRag({ embeddingModel: 'text-embedding-3-large' });
-      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       const service = createService();
       await (service as any)._computeEmbeddings(['chunk'], 'org-1');
       expect(mockAiModelProvider.embeddingModel).toHaveBeenCalledWith(
         'utility',
         'org-1',
-        { modelId: 'text-embedding-3-large' },
+        { modelId: 'text-embedding-3-large', dimension: 3 },
+      );
+    });
+
+    it('indexes text-only when the provider has no embedding capability', async () => {
+      enableRag();
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding'),
+      );
+      mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
+      const service = createService();
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['chunk.'], 'h1', 1n),
+      ).resolves.toBeUndefined();
+
+      expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ pgvectorAvailable: true, embeddings: [] }),
+      );
+    });
+
+    it('drops vectors whose width does not match the vector store', async () => {
+      enableRag();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      const service = createService();
+      const embeds = await (service as any)._computeEmbeddings(['chunk'], 'org-1');
+      expect(embeds).toEqual([]);
+    });
+
+    it('tags embedding spend with the embedding model, not the chat model', async () => {
+      enableRag();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      const service = createService();
+      await (service as any)._computeEmbeddings(['chunk'], 'org-1');
+      expect(mockBudgetService.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'text-embedding-3-small' }),
       );
     });
 
@@ -866,11 +911,38 @@ describe('RagService', () => {
     it('skips non-array embeddings in batch results', async () => {
       enableRag();
       mockEmbeddingModel.doEmbed.mockResolvedValue({
-        embeddings: ['not-an-array', [0.1, 0.2], null, [0.3, 0.4]],
+        embeddings: ['not-an-array', [0.1, 0.2, 0.3], null, [0.3, 0.4, 0.5]],
       });
       const service = createService();
       const embeds = await (service as any)._computeEmbeddings(['chunk1', 'chunk2', 'chunk3', 'chunk4'], 'org-1');
       expect(embeds.length).toBe(2);
+    });
+  });
+
+  describe('getStatus embedding model', () => {
+    it('reports the provider embedding model, never the utility chat model', async () => {
+      enableRag();
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue({
+        providerId: 'openai',
+        modelId: 'text-embedding-3-small',
+        dimension: 3,
+      });
+      const service = createService();
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({
+        embeddingModel: 'openai/text-embedding-3-small',
+      });
+      expect(mockAiModelProvider.resolveEmbeddingModel).toHaveBeenCalledWith(
+        'utility',
+        'org-1',
+        { modelId: undefined, dimension: 3 },
+      );
+    });
+
+    it('reports no embedding model when the provider cannot embed', async () => {
+      enableRag();
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      const service = createService();
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({ embeddingModel: '' });
     });
   });
 
@@ -1445,6 +1517,7 @@ describe('RagService', () => {
       mockAiSettingsManager.getSettings.mockResolvedValue({
         ragSettings: {
           enabled: true,
+          embeddingDimension: 3,
           vectorStore: 'qdrant',
           qdrantUrl: 'http://qdrant:6333',
           qdrantCollection: 'postmill_rag',

@@ -83,7 +83,7 @@ function createExternalService(repository: AiRagRepository, adapter: VectorStore
       resolveConfigForScope: async () => ({}),
     },
     _aiSettingsManager: {
-      getSettings: async () => ({ ragSettings: { enabled: true, vectorStore: 'qdrant' } }),
+      getSettings: async () => ({ ragSettings: { enabled: true, embeddingDimension: 3, vectorStore: 'qdrant' } }),
     },
     _budget: { recordSpend: async () => undefined },
     _ragSettingsCache: null,
@@ -338,7 +338,9 @@ describe('AiRagRepository index ordering (integration)', () => {
         resolveConfigForScope: async () => ({}),
       },
       _aiSettingsManager: {
-        getSettings: async () => ({ ragSettings: { enabled: true, vectorStore: 'qdrant' } }),
+        getSettings: async () => ({
+          ragSettings: { enabled: true, embeddingDimension: 3, vectorStore: 'qdrant' },
+        }),
       },
       _budget: { recordSpend: async () => undefined },
       _ragSettingsCache: null,

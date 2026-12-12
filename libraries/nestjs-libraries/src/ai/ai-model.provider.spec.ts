@@ -304,6 +304,7 @@ describe('AIModelProvider', () => {
             id: 'text-embedding-3-small',
             label: 'Text Embedding 3 Small',
             kind: 'embedding',
+            dimension: 1536,
             capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
           },
         ]),
@@ -316,7 +317,49 @@ describe('AIModelProvider', () => {
         { apiKey: 'sk-test-key' },
         'text-embedding-3-large',
       );
-      expect(openai.listModels).not.toHaveBeenCalled();
+    });
+
+    it('allows an embedding model whose dimension matches the vector store', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).resolves.toBeDefined();
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the model width does not fit the vector store', async () => {
+      const google = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-004',
+            label: 'Text Embedding 004',
+            kind: 'embedding',
+            dimension: 768,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(google);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).rejects.toBeInstanceOf(CapabilityNotAvailable);
+      expect(google.createEmbeddingModel).not.toHaveBeenCalled();
     });
 
     it('throws CapabilityNotAvailable when the catalog has no embedding model', async () => {
@@ -363,6 +406,50 @@ describe('AIModelProvider', () => {
       await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
         CapabilityNotAvailable,
       );
+    });
+
+    it('resolveEmbeddingModel reports the catalog embedding model for status', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toEqual({
+        providerId: 'openai',
+        modelId: 'text-embedding-3-small',
+        dimension: 1536,
+      });
+    });
+
+    it('resolveEmbeddingModel returns null when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toBeNull();
+    });
+
+    it('does not record a provider failure when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+      expect(health.recordError).not.toHaveBeenCalled();
     });
   });
 
