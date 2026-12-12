@@ -65,23 +65,37 @@ export class CommsInboundService {
   }
 
   /**
-   * One /sync round for a matrix config: poll from the stored cursor, persist
-   * the new cursor, return the inbound messages for the caller to enqueue.
+   * One /sync round for a matrix config: poll from the stored cursor, return
+   * the inbound messages and the cursor that becomes valid once those messages
+   * are durable. The caller commits the cursor separately — persisting it here
+   * would make a crash between polling and emission lose the batch (KAN-1079).
    */
   async pollConfig(orgId: string, configId: string, identifier: string) {
     const adapter = await this._configService.resolveAdapter(orgId, identifier);
-    if (!adapter.pollInbound) return { messages: [] };
+    if (!adapter.pollInbound) return { messages: [], nextCursor: undefined };
     const config = await this._configs.getById(configId);
-    if (!config || config.organizationId !== orgId) return { messages: [] };
-    const result = await adapter.pollInbound(config.syncCursor ?? undefined);
-    if (result.nextCursor && result.nextCursor !== config.syncCursor) {
-      await this._configs.updateSyncCursor(configId, result.nextCursor);
+    if (!config || config.organizationId !== orgId) {
+      return { messages: [], nextCursor: undefined };
     }
+    const result = await adapter.pollInbound(config.syncCursor ?? undefined);
     return {
       messages: result.messages.filter(
         (m) => m.kind === 'message' && m.externalUserId && m.text,
       ),
+      nextCursor:
+        result.nextCursor && result.nextCursor !== config.syncCursor
+          ? result.nextCursor
+          : undefined,
     };
+  }
+
+  /**
+   * Commit the cursor returned by pollConfig. Call only after the batch's
+   * inbound events are durably emitted; replaying the old cursor is what makes
+   * an interrupted poll recoverable.
+   */
+  commitSyncCursor(orgId: string, configId: string, nextCursor: string) {
+    return this._configs.updateSyncCursor(configId, nextCursor, orgId);
   }
 
   /**
