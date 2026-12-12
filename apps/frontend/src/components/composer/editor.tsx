@@ -97,6 +97,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { DesignFormatAttachments } from '@postmill-ai/frontend/components/composer/design-format-attachment';
 import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/components/composer/scheduled-comments';
+import { mergeThreadValues } from '@postmill-ai/frontend/components/composer/thread-values';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
@@ -268,16 +269,14 @@ export const EditorWrapper: FC<{
 
   const setValue = useCallback(
     (value: string[]) => {
-      const newValue = value.map((p, index) => {
-        return {
-          id: makeId(10),
-          delay: 0,
-          ...(items?.[index]?.media
-            ? { media: items[index].media }
-            : { media: [] }),
-          content: p,
-        };
-      });
+      // Reuse the identity (id, media, Designer state, client key) of thread
+      // items the assistant kept instead of minting ids for every slot.
+      const newValue = mergeThreadValues(items, value, (content) => ({
+        id: makeId(10),
+        delay: 0,
+        media: [],
+        content,
+      }));
       if (internal) {
         return setInternalValue(current, newValue);
       }

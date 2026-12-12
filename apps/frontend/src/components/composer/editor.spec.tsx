@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,9 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorWrapper } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
+import { designAttachmentKey, designSelectionKey } from './design-format-matching';
+import { mergeThreadValues } from './thread-values';
+import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 
-const { deleteDialogMock } = vi.hoisted(() => ({
+const { deleteDialogMock, copilotActions } = vi.hoisted(() => ({
   deleteDialogMock: vi.fn(),
+  copilotActions: new Map<string, any>(),
 }));
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -57,7 +62,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
-  useAiActive: () => false,
+  useAiActive: vi.fn(() => false),
+}));
+vi.mock('@copilotkit/react-core', () => ({
+  useCopilotReadable: () => undefined,
+  useCopilotAction: (action: any) => {
+    copilotActions.set(action.name, action);
+  },
 }));
 vi.mock(
   '@postmill-ai/frontend/components/launches/helpers/use.existing.data',
@@ -372,5 +383,192 @@ describe('EditorWrapper follow-up deletion', () => {
         '<p>Other row</p>',
       ]);
     });
+  });
+});
+
+describe('mergeThreadValues', () => {
+  const mint = (content: string) => ({
+    id: `new-${content}`,
+    content,
+    delay: 0,
+    media: [],
+    key: `key-${content}`,
+  });
+
+  it('keeps ids and attachments when the assistant rewrites the text in place', () => {
+    const previous = [
+      { id: 'a', content: 'A', delay: 5, media: [{ id: 'file-a' }], key: 'key-a' },
+      { id: 'b', content: 'B', delay: 0, media: [], key: 'key-b' },
+    ];
+
+    expect(mergeThreadValues(previous, ['A rewritten', 'B rewritten'], mint)).toEqual([
+      {
+        id: 'a',
+        content: 'A rewritten',
+        delay: 5,
+        media: [{ id: 'file-a' }],
+        key: 'key-a',
+      },
+      {
+        id: 'b',
+        content: 'B rewritten',
+        delay: 0,
+        media: [],
+        key: 'key-b',
+      },
+    ]);
+  });
+
+  it('keeps surviving items when a post is inserted between them', () => {
+    const previous = [
+      { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
+      { id: 'c', content: 'C', delay: 0, media: [], key: 'key-c' },
+    ];
+
+    expect(
+      mergeThreadValues(previous, ['A', 'B', 'C'], mint).map((value) => value.id),
+    ).toEqual(['a', 'new-B', 'c']);
+  });
+
+  it('keeps surviving items when a post is deleted', () => {
+    const previous = [
+      { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
+      { id: 'b', content: 'B', delay: 0, media: [], key: 'key-b' },
+      { id: 'c', content: 'C', delay: 0, media: [], key: 'key-c' },
+    ];
+
+    expect(
+      mergeThreadValues(previous, ['A', 'C'], mint).map((value) => value.id),
+    ).toEqual(['a', 'c']);
+  });
+
+  it('follows content when the assistant reorders the thread', () => {
+    const previous = [
+      { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
+      { id: 'b', content: 'B', delay: 0, media: [], key: 'key-b' },
+    ];
+
+    expect(
+      mergeThreadValues(previous, ['B', 'A'], mint).map((value) => value.id),
+    ).toEqual(['b', 'a']);
+  });
+
+  it('mints ids for every item when there is no previous thread', () => {
+    expect(
+      mergeThreadValues(undefined, ['A', 'B'], mint).map((value) => value.id),
+    ).toEqual(['new-A', 'new-B']);
+  });
+});
+
+describe('EditorWrapper Copilot setPosts', () => {
+  const channel = {
+    id: 'channel-1',
+    identifier: 'facebook',
+    providerName: 'Facebook',
+    name: 'Test channel',
+    editor: 'normal',
+  } as any;
+  const catalog = {
+    design: { id: 'design-1', name: 'Launch' },
+    sourceFileId: 'file-ig',
+    sourceOutputId: 'ig',
+    formats: [
+      {
+        outputId: 'ig',
+        formatId: 'ig-portrait',
+        name: 'IG',
+        width: 1080,
+        height: 1350,
+        provider: 'facebook',
+        category: 'social',
+        file: { id: 'file-ig', path: '/ig.png' },
+      },
+      {
+        outputId: 'fb',
+        formatId: 'fb-post',
+        name: 'Facebook',
+        width: 1200,
+        height: 630,
+        provider: 'facebook',
+        category: 'social',
+        file: { id: 'file-fb', path: '/fb.png' },
+      },
+    ],
+  } as any;
+  const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([channel]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+    useLaunchStore.getState().setGlobalValue([
+      {
+        id: 'value-1',
+        content: '<p>First</p>',
+        delay: 5,
+        media: [{ id: 'file-ig', path: '/ig.png' }],
+      },
+      { id: 'value-2', content: '<p>Second</p>', delay: 0, media: [] },
+    ]);
+    useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog);
+    useLaunchStore
+      .getState()
+      .setDesignManualSelection(attachmentKey, channel.id, 'fb');
+    useLaunchStore.getState().setCurrent('global');
+    useLaunchStore.getState().setEditor('normal');
+    vi.mocked(useAiActive).mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+    copilotActions.clear();
+    vi.mocked(useAiActive).mockReturnValue(false);
+  });
+
+  const runSetPosts = async (content: string[]) => {
+    render(<EditorWrapper totalPosts={content.length} value="" />);
+    const action = copilotActions.get('setPosts');
+    expect(action).toBeTruthy();
+    await act(async () => {
+      await action.handler({ content });
+    });
+  };
+
+  it('keeps the manual Designer choice and existing item ids', async () => {
+    await runSetPosts(['<p>Rewritten first</p>', '<p>Rewritten second</p>']);
+
+    const state = useLaunchStore.getState();
+    expect(state.global.map((value) => value.id)).toEqual([
+      'value-1',
+      'value-2',
+    ]);
+    expect(state.global.map((value) => value.content)).toEqual([
+      '<p>Rewritten first</p>',
+      '<p>Rewritten second</p>',
+    ]);
+    expect(state.global[0].media).toEqual([{ id: 'file-ig', path: '/ig.png' }]);
+    expect(state.global[0].delay).toBe(5);
+    expect(state.designAttachments[attachmentKey]).toBe(catalog);
+    expect(
+      state.designManualSelections[
+        designSelectionKey(attachmentKey, channel.id)
+      ],
+    ).toBe('fb');
+  });
+
+  it('mints an id only for a newly added post', async () => {
+    await runSetPosts([
+      '<p>Rewritten first</p>',
+      '<p>Rewritten second</p>',
+      '<p>New follow-up</p>',
+    ]);
+
+    const global = useLaunchStore.getState().global;
+    expect(global[0].id).toBe('value-1');
+    expect(global[1].id).toBe('value-2');
+    expect(global[2].id).not.toBe('value-1');
+    expect(global[2].id).not.toBe('value-2');
+    expect(global[2].content).toBe('<p>New follow-up</p>');
   });
 });
