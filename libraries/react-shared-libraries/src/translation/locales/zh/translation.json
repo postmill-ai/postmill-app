@@ -7962,6 +7962,8 @@
   "output_type_image": "图片",
   "output_type_video": "视频",
   "page_of": "第 {{page}} 页，共 {{total}} 页",
+  "previous_page": "上一页",
+  "next_page": "下一页",
   "page_x_of_y": "第 {{page}} 页，共 {{pages}} 页",
   "password": "密码",
   "password_min_length": "密码至少需要 8 个字符",

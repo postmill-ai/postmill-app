@@ -8254,6 +8254,8 @@
   "output_type_image": "صورة",
   "output_type_video": "فيديو",
   "page_of": "صفحة {{page}} من {{total}}",
+  "previous_page": "الصفحة السابقة",
+  "next_page": "الصفحة التالية",
   "page_x_of_y": "صفحة {{page}} من {{pages}}",
   "password": "كلمة المرور",
   "password_min_length": "يجب أن تتكون كلمة المرور من 8 أحرف على الأقل",

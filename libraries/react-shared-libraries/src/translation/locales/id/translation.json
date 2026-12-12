@@ -7962,6 +7962,8 @@
   "output_type_image": "Gambar",
   "output_type_video": "Video",
   "page_of": "Halaman {{page}} dari {{total}}",
+  "previous_page": "Halaman sebelumnya",
+  "next_page": "Halaman berikutnya",
   "page_x_of_y": "Halaman {{page}} dari {{pages}}",
   "password": "Kata sandi",
   "password_min_length": "Kata sandi harus minimal 8 karakter",

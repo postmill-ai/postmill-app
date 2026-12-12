@@ -8116,6 +8116,8 @@
   "output_type_image": "Obraz",
   "output_type_video": "Wideo",
   "page_of": "Strona {{page}} z {{total}}",
+  "previous_page": "Poprzednia strona",
+  "next_page": "Następna strona",
   "page_x_of_y": "Strona {{page}} z {{pages}}",
   "password": "Hasło",
   "password_min_length": "Hasło musi mieć co najmniej 8 znaków",

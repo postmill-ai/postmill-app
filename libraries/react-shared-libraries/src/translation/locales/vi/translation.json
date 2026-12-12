@@ -7962,6 +7962,8 @@
   "output_type_image": "Hình ảnh",
   "output_type_video": "Video",
   "page_of": "Trang {{page}} / {{total}}",
+  "previous_page": "Trang trước",
+  "next_page": "Trang sau",
   "page_x_of_y": "Trang {{page}} / {{pages}}",
   "password": "Mật khẩu",
   "password_min_length": "Mật khẩu phải có ít nhất 8 ký tự",

@@ -7962,6 +7962,8 @@
   "output_type_image": "Afbeelding",
   "output_type_video": "Video",
   "page_of": "Pagina {{page}} van {{total}}",
+  "previous_page": "Vorige pagina",
+  "next_page": "Volgende pagina",
   "page_x_of_y": "Pagina {{page}} van {{pages}}",
   "password": "Wachtwoord",
   "password_min_length": "Wachtwoord moet minstens 8 tekens bevatten",
