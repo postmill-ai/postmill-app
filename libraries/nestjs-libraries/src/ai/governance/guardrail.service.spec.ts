@@ -183,6 +183,33 @@ describe('GuardrailService', () => {
     });
   });
 
+  describe('hasActiveOutputGuardrails', () => {
+    it('returns true when the default output guardrails are enabled', async () => {
+      await expect(service.hasActiveOutputGuardrails()).resolves.toBe(true);
+    });
+
+    it('returns false when no guardrail settings are configured', async () => {
+      mockGetSettings.mockResolvedValue(null);
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      await expect(service.hasActiveOutputGuardrails()).resolves.toBe(false);
+    });
+
+    it('returns false when every output guardrail is disabled', async () => {
+      mockGetSettings.mockResolvedValue({
+        guardrailSettings: {
+          enabled: true,
+          outputGuardrails: {
+            contentPolicy: { enabled: false, action: 'block' },
+            brandSafety: { enabled: false, action: 'redact' },
+            nsfwDetection: { enabled: false, action: 'block' },
+          },
+        },
+      });
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      await expect(service.hasActiveOutputGuardrails()).resolves.toBe(false);
+    });
+  });
+
   describe('invalidateCache', () => {
     it('forces rebuild of chains on next call', async () => {
       mockGetSettings.mockResolvedValue(guardrailSettings(true));
