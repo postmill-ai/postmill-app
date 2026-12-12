@@ -13,6 +13,7 @@ describe('BillingController — plan changes and cancellations', () => {
     };
     const paymentsService = {
       changePlan: vi.fn().mockResolvedValue({ ok: true }),
+      grantSubscription: vi.fn().mockResolvedValue(undefined),
       ...((overrides.paymentsService as any) || {}),
     };
     const cancellationService = {
@@ -67,6 +68,20 @@ describe('BillingController — plan changes and cancellations', () => {
           tier
         );
       }
+    });
+  });
+
+  describe('POST /add-subscription', () => {
+    it('drives the operator grant through PaymentsService', async () => {
+      const { controller, paymentsService } = buildController();
+
+      await controller.addSubscription({ subscription: 'TEAM' } as any, user, org);
+
+      expect(paymentsService.grantSubscription).toHaveBeenCalledWith(
+        org.id,
+        user.id,
+        'TEAM'
+      );
     });
   });
 

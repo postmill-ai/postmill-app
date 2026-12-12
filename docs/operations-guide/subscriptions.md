@@ -330,6 +330,16 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
   uses the lower amount, and apply the new limits at the next billing period (triggered by
   `invoice.payment_succeeded`).
 
+## Operator plan grants
+
+`POST /billing/add-subscription` is a super-admin/operator action that applies a plan without a
+vendor purchase. If the organization is still bound to a payment provider, the backend first
+cancels that live vendor subscription immediately (using the provider's normal cancel path), then
+rebinds the organization to the manual plan. If the provider cannot cancel — a store-managed
+subscription, a provider that is no longer configured, or a failed vendor call — the grant is
+refused with an error asking the operator to cancel first. Organizations with no vendor binding are
+granted without any vendor call.
+
 ## Lifetime codes
 
 Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code

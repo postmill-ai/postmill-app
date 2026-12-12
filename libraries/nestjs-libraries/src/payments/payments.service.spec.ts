@@ -57,6 +57,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     deleteSubscription: vi.fn().mockResolvedValue(undefined),
     updateCustomerId: vi.fn().mockResolvedValue(undefined),
     checkSubscription: vi.fn().mockResolvedValue(false),
+    addSubscription: vi.fn().mockResolvedValue(undefined),
     setPendingTier: vi.fn().mockResolvedValue(undefined),
     clearPendingTier: vi.fn().mockResolvedValue(undefined),
     modifySubscriptionByOrg: vi.fn().mockResolvedValue(undefined),
@@ -989,6 +990,143 @@ describe('cancel + expiry', () => {
     });
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 2, tornDown: 1, failed: 1, staleStripe: 0 });
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-2', 'paypal');
+  });
+});
+
+describe('operator plan grants', () => {
+  it.each(['active', 'trialing', 'past_due', 'incomplete'])(
+    'cancels a %s vendor subscription before rebinding the org to the manual plan',
+    async (status) => {
+      const { service, capability, subscriptionService } = build();
+      capability.fetchSubscriptionState.mockResolvedValue(state({ status }));
+
+      await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+        customerRef: 'cus_1',
+      });
+      expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+      const cancelOrder = capability.cancelNow.mock.invocationCallOrder[0];
+      const grantOrder =
+        subscriptionService.addSubscription.mock.invocationCallOrder[0];
+      expect(cancelOrder).toBeLessThan(grantOrder);
+      expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'TEAM'
+      );
+    }
+  );
+
+  it('does not call the vendor again for an already-canceled subscription', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'canceled' }));
+
+    await service.grantSubscription('org-1', 'user-1', 'PRO');
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'PRO'
+    );
+  });
+
+  it('makes no vendor call when the org has no vendor binding', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'AGENCY');
+
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'AGENCY'
+    );
+  });
+
+  it('refuses the grant when the provider cannot cancel the live subscription', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ cancelNow: undefined })
+    );
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/cannot be cancelled automatically/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('refuses the grant when the vendor cancellation fails', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    capability.cancelNow.mockRejectedValue(new Error('stripe unavailable'));
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/stripe unavailable/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('cancels a dunning subscription the live read hides (Stripe excludes past_due)', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: new Date('2030-01-01'),
+      cancelAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
+  });
+
+  it('does not call the vendor when the live read is null and no vendor row remains', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue(null);
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
+  });
+
+  it('refuses the grant when the bound provider is no longer configured and a vendor row remains', async () => {
+    const { service, config, subscriptionService } = build();
+    config.tryResolve.mockReturnValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/no longer configured/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the row when the live vendor state cannot be read', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('read failed'));
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
   });
 });
 
