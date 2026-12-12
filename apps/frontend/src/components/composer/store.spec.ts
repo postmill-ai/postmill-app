@@ -176,6 +176,19 @@ describe('useLaunchStore', () => {
       expect(global[0].media).toEqual([]);
     });
 
+    it('keeps ids pinned to slot position while content shifts up on delete', () => {
+      const store = useLaunchStore;
+      seed();
+
+      store.getState().deleteGlobalValue(1); // delete middle (B)
+
+      const global = store.getState().global;
+      expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2']);
+      // Content (and its key) shifted up onto the surviving ids.
+      expect(global.map((g) => g.content)).toEqual(['A', 'C']);
+      expect(global.map((g) => g.key)).toEqual(['key-1', 'key-3']);
+    });
+
     it('does not attach media when the keyed item was deleted', () => {
       const store = useLaunchStore;
       seed();
