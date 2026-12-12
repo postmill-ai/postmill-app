@@ -23,6 +23,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 import {
   FfmpegVideoEncoderService,
+  atempoChain,
   ffmpegErrorDetail,
   posterCaptureFrameNumber,
   posterSeekSeconds,
@@ -62,6 +63,34 @@ describe('ffmpegErrorDetail', () => {
 
   it('falls back to a bounded stderr tail when no known root cause is present', () => {
     expect(ffmpegErrorDetail(`prefix\n${'x'.repeat(1000)}`)).toHaveLength(800);
+  });
+});
+
+describe('atempoChain', () => {
+  it('keeps a single filter inside the supported atempo range', () => {
+    expect(atempoChain(0.5)).toEqual([0.5]);
+    expect(atempoChain(1.5)).toEqual([1.5]);
+    expect(atempoChain(2)).toEqual([2]);
+  });
+
+  it('chains fast and slow tempos with every filter inside 0.5–2', () => {
+    for (const tempo of [0.1, 0.25, 3, 10]) {
+      const chain = atempoChain(tempo);
+      expect(chain.length).toBeLessThanOrEqual(8);
+      expect(chain.every((v) => v >= 0.5 && v <= 2)).toBe(true);
+      expect(chain.reduce((acc, v) => acc * v, 1)).toBeCloseTo(tempo, 10);
+    }
+  });
+
+  it.each([
+    -1,
+    -0.5,
+    0,
+    Number.NEGATIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+    Number.NaN,
+  ])('rejects an invalid tempo (%s) instead of looping forever', (tempo) => {
+    expect(() => atempoChain(tempo)).toThrow(/Invalid audio tempo|too many/);
   });
 });
 
@@ -109,6 +138,36 @@ describe('FfmpegVideoEncoderService.mixAudio filter graph', () => {
     expect(graph).not.toMatch(',\s*\[');
     expect(graph).toContain('[p0]');
     expect(graph).toContain('[outa]');
+  });
+
+  it('rejects a negative clip speed instead of building an unbounded atempo chain', async () => {
+    const service = new FfmpegVideoEncoderService();
+    vi.spyOn(service as any, 'getAudioDurationMs').mockResolvedValue(60000);
+    vi.spyOn(service as any, 'downloadAudio').mockResolvedValue('/tmp/fake.mp4');
+
+    await expect(
+      service.mixAudio(
+        {
+          ...output,
+          tracks: [
+            {
+              type: 'audio',
+              gain: 1,
+              clips: [
+                {
+                  id: 'clip-negative',
+                  startMs: 0,
+                  endMs: 5000,
+                  src: 'https://example.com/a.mp3',
+                  speed: -1,
+                },
+              ],
+            },
+          ],
+        },
+        '/tmp',
+      ),
+    ).rejects.toThrow(/Invalid audio tempo -1/);
   });
 
   it('encode() places the audio input before any output options', async () => {
