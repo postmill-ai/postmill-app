@@ -21,9 +21,12 @@ function getAllowedPrivateCidrs(): net.BlockList | null {
   if (raw === _allowedCidrCacheKey) {
     return _allowedCidrList;
   }
-  _allowedCidrCacheKey = raw;
 
+  // Cache only a successfully parsed value. An invalid value must throw on
+  // every call instead of leaving the previous key/list (or a null list)
+  // cached under the invalid key, which would silently skip validation.
   if (!raw.trim()) {
+    _allowedCidrCacheKey = raw;
     _allowedCidrList = null;
     return null;
   }
@@ -65,6 +68,7 @@ function getAllowedPrivateCidrs(): net.BlockList | null {
     );
   }
 
+  _allowedCidrCacheKey = raw;
   _allowedCidrList = list;
   return _allowedCidrList;
 }

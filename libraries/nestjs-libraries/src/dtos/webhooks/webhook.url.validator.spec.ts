@@ -65,6 +65,21 @@ describe('SSRF IP blocking', () => {
     expect(() => isBlockedIp('10.1.2.3')).toThrow(/not a valid IPv4\/IPv6/);
   });
 
+  it('keeps throwing on every call after an invalid config replaces a valid one', () => {
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '10.0.0.0/8';
+    expect(isBlockedIp('10.1.2.3')).toBe(false);
+
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'not-an-ip';
+    expect(() => isBlockedIp('10.1.2.3')).toThrow(/not a valid IPv4\/IPv6/);
+    expect(() => isBlockedIp('10.1.2.3')).toThrow(/not a valid IPv4\/IPv6/);
+  });
+
+  it('keeps throwing on every call when the first config is invalid', () => {
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'not-an-ip';
+    expect(() => isBlockedIp('10.1.2.3')).toThrow(/not a valid IPv4\/IPv6/);
+    expect(() => isBlockedIp('10.1.2.3')).toThrow(/not a valid IPv4\/IPv6/);
+  });
+
   it('throws on out-of-range prefix lengths', () => {
     process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '10.0.0.0/33';
     expect(() => isBlockedIp('10.1.2.3')).toThrow(
