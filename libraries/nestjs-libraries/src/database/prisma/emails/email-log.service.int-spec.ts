@@ -1,0 +1,122 @@
+import { inject, vi } from 'vitest';
+import type { EmailLog, PrismaClient } from '@prisma/client';
+import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { EmailLogRepository } from './email-log.repository';
+import { EmailLogService } from './email-log.service';
+
+// Reproduces the interleaving the app-level rank check cannot see: both webhook
+// requests read the same stale row, but the repository's guarded UPDATE decides
+// which write may commit. The terminal-negative invariant must survive a
+// delivered/opened event whose in-memory snapshot predates a bounce/complaint.
+describe('EmailLogService webhook concurrency (integration)', () => {
+  const provider = 'kan-1132-test';
+  let prisma: PrismaClient;
+  let repository: EmailLogRepository;
+  let service: EmailLogService;
+
+  beforeEach(() => {
+    prisma = getTestPrisma(inject('dbUrl'));
+    repository = new EmailLogRepository(
+      new PrismaRepository<'emailLog'>(prisma as unknown as PrismaService),
+    );
+    service = new EmailLogService(repository);
+  });
+
+  afterEach(async () => {
+    await prisma.emailLog.deleteMany({ where: { provider } });
+    await prisma.$disconnect();
+  });
+
+  async function createSentRow(messageId: string) {
+    return prisma.emailLog.create({
+      data: {
+        provider,
+        toAddress: 'concurrency@example.com',
+        fromAddress: 'sender@example.com',
+        subject: 'concurrency test',
+        providerMessageId: messageId,
+        status: 'sent',
+      },
+    });
+  }
+
+  function staleSentReads(row: EmailLog) {
+    // Both requests observe the same pre-race `sent` snapshot.
+    return vi.spyOn(repository, 'findByMessageId').mockResolvedValue({
+      ...row,
+      status: 'sent',
+    });
+  }
+
+  it('keeps a committed bounce when a delivered event read the same sent row concurrently', async () => {
+    const messageId = `bounce-${Date.now()}`;
+    const created = await createSentRow(messageId);
+    staleSentReads(created);
+
+    await Promise.all([
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        status: 'bounced',
+        occurredAt: new Date('2024-06-15T10:00:00Z'),
+      }),
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        status: 'delivered',
+        occurredAt: new Date('2024-06-15T10:00:01Z'),
+      }),
+    ]);
+
+    const row = await prisma.emailLog.findFirst({
+      where: { provider, providerMessageId: messageId },
+    });
+    expect(row?.status).toBe('bounced');
+  });
+
+  it('keeps a committed complaint when a delivered event read the same sent row', async () => {
+    const messageId = `complaint-${Date.now()}`;
+    const created = await createSentRow(messageId);
+    await prisma.emailLog.update({
+      where: { id: created.id },
+      data: { status: 'complained' },
+    });
+    // Simulate the delayed webhook having read `sent` before the complaint landed.
+    staleSentReads(created);
+
+    await service.applyWebhookEvent(provider, {
+      providerMessageId: messageId,
+      status: 'delivered',
+      occurredAt: new Date('2024-06-15T10:00:00Z'),
+    });
+
+    const row = await prisma.emailLog.findUnique({ where: { id: created.id } });
+    expect(row?.status).toBe('complained');
+  });
+
+  it('keeps the higher-precedence nonterminal result when opened and delivered race from the same sent row', async () => {
+    const messageId = `precedence-${Date.now()}`;
+    const created = await createSentRow(messageId);
+    staleSentReads(created);
+
+    await Promise.all([
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        status: 'delivered',
+        occurredAt: new Date('2024-06-15T10:00:00Z'),
+      }),
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        status: 'opened',
+        occurredAt: new Date('2024-06-15T10:00:01Z'),
+      }),
+    ]);
+
+    const row = await prisma.emailLog.findFirst({
+      where: { provider, providerMessageId: messageId },
+    });
+    expect(row?.status).toBe('opened');
+  });
+});

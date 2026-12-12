@@ -203,7 +203,7 @@ database/prisma/
 ├── emails/            → email-log.repository.ts
 ├── featured-providers/→ featured-provider.repository.ts
 ├── federation/        → federation.repository.ts
-├── file/              → file.repository.ts
+├── file/              → file.repository.ts, file-usage.repository.ts
 ├── health/            → readiness ping
 ├── inngest-runs/      → InngestFunctionRun
 ├── integrations/      → integration.repository.ts
@@ -214,7 +214,7 @@ database/prisma/
 ├── oauth/             → oauth.repository.ts
 ├── org-portability/   → org-portability.repository.ts, org-import.repository.ts
 ├── organizations/     → organization.repository.ts
-├── posts/             → posts.repository.ts
+├── posts/             → posts.repository.ts, calendar-share.repository.ts
 ├── provider-configs/  → org-provider-config.repository.ts
 ├── retention/         → retention-purge queries
 ├── roles/             → roles.repository.ts
@@ -223,7 +223,8 @@ database/prisma/
 ├── signatures/        → signature.repository.ts
 ├── social-comments/   → social.comments.repository.ts
 ├── storage/           → storage.repository.ts
-├── subscriptions/     → subscription.repository.ts, payment-event.repository.ts
+├── subscriptions/     → subscription.repository.ts, payment-event.repository.ts, cancellation-feedback.repository.ts
+├── template-store/    → template-store.repository.ts
 ├── users/             → users.repository.ts
 ├── vpn/               → OrgVpnConfig
 ├── watchlist/         → watchlist.repository.ts
@@ -244,4 +245,4 @@ Resolution is through `ProviderResolutionService` — the kernel is the sole res
 
 See [Architecture](./architecture.md) and [Provider Framework](./provider-framework.md).
 
-> Verified against v1.6.0
+> Verified against v1.7.0

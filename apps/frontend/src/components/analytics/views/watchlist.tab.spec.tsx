@@ -15,8 +15,12 @@ vi.mock('../charts/line.chart', () => ({
 }));
 
 const mockFetch = vi.fn();
+let permissionAllowed = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
 }));
 
 const mockToasterShow = vi.fn();
@@ -67,6 +71,7 @@ function stubSeries(over: any = {}) {
 describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionAllowed = true;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -89,12 +94,34 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
+  it('hides add, toggle and remove controls from a read-only viewer', () => {
+    permissionAllowed = false;
+    stubAccounts({ data: [account()] });
+    render(<WatchlistTab />);
+
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Growth' })).toBeTruthy();
+  });
+
+  it('focuses the handle input from the empty action and hides it from viewers', () => {
+    stubAccounts({ data: [] });
+    const { rerender } = render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first account' }));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('@username'));
+
+    permissionAllowed = false;
+    rerender(<WatchlistTab />);
+    expect(screen.queryByRole('button', { name: 'Add your first account' })).toBeNull();
+  });
+
   it('offers one option per platform the public-profile probe supports', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
     expect(
       screen.getAllByRole('option').map((option) => option.textContent),
-    ).toEqual(['X/Twitter', 'Instagram', 'TikTok', 'YouTube']);
+    ).toEqual(['X', 'Instagram', 'TikTok', 'YouTube']);
   });
 
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {
@@ -112,7 +139,7 @@ describe('WatchlistTab', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
 
-    fireEvent.change(screen.getByDisplayValue('X/Twitter'), {
+    fireEvent.change(screen.getByDisplayValue('X'), {
       target: { value: 'tiktok' },
     });
     fireEvent.change(screen.getByPlaceholderText('@username'), {

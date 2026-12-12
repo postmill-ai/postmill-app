@@ -174,7 +174,7 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
                   </label>
                 ))}
               </div>
-              <p className="mt-2 px-1 text-[10px] leading-relaxed text-textColor/50">
+              <p className="mt-2 px-1 text-[10px] leading-relaxed text-newTableText">
                 {t('designer_product_scene_format_limit', 'Up to {{count}} formats ({{requests}} backgrounds) per run.', {
                   count: MAX_PRODUCT_SCENE_FORMATS_PER_RUN,
                   requests: MAX_PRODUCT_SCENE_FORMATS_PER_RUN * 3,
@@ -182,7 +182,7 @@ export const ProductSceneDialog: FC<ProductSceneDialogProps> = ({
               </p>
             </fieldset>
           )}
-          <p className="text-[11px] leading-relaxed text-textColor/50">
+          <p className="text-[11px] leading-relaxed text-newTableText">
             {generationCount === 3
               ? t('designer_product_scene_cost_hint', 'Generates three backgrounds from one product extraction. Your product remains a separate editable layer.')
               : t('designer_product_scene_cost_hint_multi', 'Generates {{count}} backgrounds (3 per selected format) from one product extraction. Your product remains a separate editable layer.', { count: generationCount })}

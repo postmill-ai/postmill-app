@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -20,7 +21,7 @@ import {
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete, splitReleaseIds } from '@postmill-ai/provider-kernel';
 import WebSocket from 'ws';
 import { Logger } from '@nestjs/common';
 import { Tool } from '@postmill-ai/provider-kernel';
@@ -38,7 +39,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   identifier = 'reddit';
   name = 'Reddit';
   isBetweenSteps = false;
-  scopes = ['read', 'identity', 'submit', 'flair'];
+  scopes = ['read', 'identity', 'submit', 'flair', 'edit'];
   editor = 'normal' as const;
   dto = RedditSettingsDto;
 
@@ -245,6 +246,31 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       throw new RefreshToken('reddit', 'No location header found in upload response', {} as BodyInit);
     }
     return match[0][1];
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    let alreadyDeleted = true;
+    for (const releaseId of splitReleaseIds(postDetails.releaseId)) {
+      const fullname = releaseId.startsWith('t3_') || releaseId.startsWith('t1_')
+        ? releaseId
+        : `${postDetails.parentReleaseId ? 't1' : 't3'}_${releaseId}`;
+      const result = await runSocialDelete(() =>
+        this.fetch('https://oauth.reddit.com/api/del', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({ id: fullname }),
+        })
+      );
+      if (result.status === 'deleted') alreadyDeleted = false;
+    }
+    return { status: alreadyDeleted ? 'already_deleted' as const : 'deleted' as const };
   }
 
   async post(
