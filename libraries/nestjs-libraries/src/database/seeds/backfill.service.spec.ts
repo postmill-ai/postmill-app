@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
@@ -439,16 +440,20 @@ describe('BackfillService — TIFF media rows', () => {
     metadata: Record<string, unknown> | null;
   };
 
-  const makeFileTx = (rows: Row[]) => {
-    const data = rows.map((row) => ({ ...row }));
+  const makeFileDelegate = (data: Row[]) => {
     const findMany = vi.fn(async (args: any) => {
       let matching = data
         .filter((row) => row.type === args.where.type)
         .filter((row) => row.path.toLowerCase().includes('.tif'))
         .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.where.id?.gt) {
+        matching = matching.filter((row) => row.id > args.where.id.gt);
+      }
       if (args.cursor) {
-        const index = matching.findIndex((row) => row.id === args.cursor.id);
-        matching = matching.slice(index + (args.skip ?? 0));
+        // Prisma ANDs the cursor into the WHERE (after the type filter already
+        // dropped the just-reclassified cursor row), then applies OFFSET skip.
+        matching = matching.filter((row) => row.id >= args.cursor.id);
+        matching = matching.slice(args.skip ?? 0);
       }
       return matching.slice(0, args.take).map((row) => ({
         id: row.id,
@@ -459,14 +464,26 @@ describe('BackfillService — TIFF media rows', () => {
     const updateMany = vi.fn(async (args: any) => {
       let count = 0;
       for (const row of data) {
-        if (row.id === args.where.id && row.type === args.where.type) {
-          Object.assign(row, args.data);
-          count += 1;
+        if (row.id !== args.where.id || row.type !== args.where.type) continue;
+        if (args.where.metadata) {
+          const expected = args.where.metadata.equals;
+          const matches =
+            expected === Prisma.DbNull
+              ? row.metadata === null
+              : JSON.stringify(row.metadata) === JSON.stringify(expected);
+          if (!matches) continue;
         }
+        Object.assign(row, args.data);
+        count += 1;
       }
       return { count };
     });
-    return { tx: { file: { findMany, updateMany } }, data };
+    return { findMany, updateMany };
+  };
+
+  const makeFileTx = (rows: Row[]) => {
+    const data = rows.map((row) => ({ ...row }));
+    return { tx: { file: makeFileDelegate(data) }, data };
   };
 
   const runStep = (tx: { file: unknown }) =>
@@ -540,7 +557,7 @@ describe('BackfillService — TIFF media rows', () => {
     expect(data.map((row) => row.type)).toEqual(['document', 'image']);
   });
 
-  it('reclassifies a backlog in cursor-batched pages', async () => {
+  it('reclassifies a backlog in id-ordered pages', async () => {
     const rows = Array.from({ length: 501 }, (_, index) => ({
       id: `file-${String(index).padStart(4, '0')}`,
       path: `/uploads/scan-${index}.tif`,
@@ -571,5 +588,57 @@ describe('BackfillService — TIFF media rows', () => {
 
     expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
     expect(data[0].type).toBe('image');
+  });
+
+  it('runs outside the boot transaction so a large backlog cannot time out', async () => {
+    const rows = Array.from({ length: 501 }, (_, index) => ({
+      id: `file-${String(index).padStart(4, '0')}`,
+      path: `/uploads/scan-${index}.tif`,
+      type: 'document',
+      metadata: null,
+    }));
+    const data = rows.map((row) => ({ ...row }));
+    const tx = makeTx();
+    tx.file = makeFileDelegate(data);
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      file: makeFileDelegate(data),
+    };
+
+    await new BackfillService(prisma as never).backfill();
+
+    expect(prisma.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+    const txTiffQueries = tx.file.findMany.mock.calls.filter(
+      ([args]: any[]) => args?.where?.type === 'document',
+    );
+    expect(txTiffQueries).toHaveLength(0);
+  });
+
+  it('leaves a row alone when its metadata changed after the read', async () => {
+    const { tx, data } = makeFileTx([
+      {
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        metadata: { originalName: 'scan.tif' },
+      },
+    ]);
+    const read = tx.file.findMany.getMockImplementation()!;
+    tx.file.findMany.mockImplementationOnce(async (args: any) => {
+      const rows = await (read as any)(args);
+      // A concurrent request edits the row between our SELECT and UPDATE.
+      data[0].metadata = { originalName: 'scan.tif', editedByUser: true };
+      return rows;
+    });
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].metadata).toEqual({
+      originalName: 'scan.tif',
+      editedByUser: true,
+    });
   });
 });

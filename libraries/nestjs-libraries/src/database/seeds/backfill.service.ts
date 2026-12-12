@@ -80,10 +80,18 @@ export class BackfillService {
     // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
     // `.tif` were stored as documents. New legacy rows can keep appearing until
     // that fix is deployed, so re-scan every boot; after the first pass this is
-    // a no-op.
-    await this._runStep('TIFF media rows', (tx) =>
-      this.backfillTiffMediaTypes(tx),
-    );
+    // a no-op. Deliberately outside `_runStep`: each row's write commits on its
+    // own, so a backlog that outlives Prisma's 5 s interactive-transaction
+    // timeout keeps progressing instead of rolling back and repeating forever.
+    try {
+      await this.backfillTiffMediaTypes();
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "TIFF media rows" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+    }
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
     // RAG media providers self-disables by stripping its blob, but ledger-gate it too so a
@@ -507,31 +515,48 @@ export class BackfillService {
    * back to `application/octet-stream`, so TIFF uploads were persisted with
    * `type: 'document'`. Reclassify those rows as `image` (and correct the stored
    * MIME) without touching the stored bytes or rewriting paths. Idempotent and
-   * cursor-batched so a large backlog never loads in one transaction.
+   * read in id-ordered pages so a large backlog never loads at once. Each row's
+   * write is compare-and-set on the metadata it read, and commits on its own, so
+   * a concurrent metadata edit is never clobbered and a crash resumes on the
+   * next boot.
    */
-  private async backfillTiffMediaTypes(tx: Prisma.TransactionClient) {
+  private async backfillTiffMediaTypes(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
     let cursor: string | undefined;
     let reclassified = 0;
 
     for (;;) {
-      const rows = await tx.file.findMany({
+      const rows = await db.file.findMany({
         where: {
           deletedAt: null,
           type: 'document',
           path: { contains: '.tif', mode: 'insensitive' },
+          // Keyset paging on the id, not a Prisma cursor: the cursor row is
+          // reclassified above, so it no longer matches `type: 'document'` and
+          // a cursor + skip would drop the first unprocessed row of the page.
+          ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: { id: true, path: true, metadata: true },
         orderBy: { id: 'asc' },
         take: TIFF_MEDIA_BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
 
       if (!rows.length) break;
 
       for (const row of rows) {
         if (!isTiffPath(row.path)) continue;
-        const result = await tx.file.updateMany({
-          where: { id: row.id, type: 'document' },
+        const result = await db.file.updateMany({
+          where: {
+            id: row.id,
+            type: 'document',
+            // Compare-and-set the metadata we read: a concurrent edit leaves
+            // the row a document and the next boot retries it.
+            metadata:
+              row.metadata === null
+                ? { equals: Prisma.DbNull }
+                : { equals: row.metadata as Prisma.InputJsonValue },
+          },
           data: {
             type: 'image',
             metadata: {
