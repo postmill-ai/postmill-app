@@ -186,8 +186,13 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'audio/mp3',
   'audio/mp4',
   'audio/wav',
+  'audio/x-wav',
   'audio/ogg',
   'audio/webm',
+  // Safari/MediaRecorder uploads sniff to these; the upload pipe admits them, so
+  // the artifact allowlist must too or a completed audio file cannot be moved.
+  'audio/x-m4a',
+  'audio/aac',
   'text/plain',
   'application/json',
   'font/ttf',
@@ -200,6 +205,9 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
 
 const STORED_ARTIFACT_EXTENSIONS: Record<string, string> = {
   'application/json': 'json',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/x-wav': 'wav',
   'text/plain': 'txt',
   'font/ttf': 'ttf',
   'font/otf': 'otf',
@@ -487,9 +495,7 @@ export class S3StorageBase implements StorageCapability {
     if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
       throw new Error(`Unsupported stored artifact type: ${mime}`);
     }
-    const ext =
-      detected?.ext ||
-      (mime === 'application/json' ? 'json' : mime === 'text/plain' ? 'txt' : 'bin');
+    const ext = detected?.ext || STORED_ARTIFACT_EXTENSIONS[mime] || 'bin';
     const key = this.newKey(ext);
 
     await this.client.send(

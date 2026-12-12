@@ -137,6 +137,49 @@ describe('S3StorageBase', () => {
       expect(cmd.config.Key).toMatch(/\.txt$/);
       expect(url).toContain('https://cdn.example.com/');
     });
+
+    it('allows an uploaded M4A detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.concat([
+        Buffer.from([0, 0, 0, 0x20]),
+        Buffer.from('ftypM4A '),
+        Buffer.from([0, 0, 0, 0]),
+        Buffer.from('M4A mp42isom'),
+        Buffer.alloc(32),
+      ]);
+
+      await adapter.writeBuffer(body);
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/x-m4a');
+      expect(cmd.config.Key).toMatch(/\.m4a$/);
+    });
+
+    it('allows an uploaded ADTS AAC detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from([
+        0xff, 0xf1, 0x50, 0x80, 0x01, 0x7f, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00,
+      ]);
+
+      await adapter.writeBuffer(body);
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/aac');
+      expect(cmd.config.Key).toMatch(/\.aac$/);
+    });
+
+    it('keeps a .wav extension for a declared audio/x-wav without magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('not-a-real-wav'), 'audio/x-wav');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/x-wav');
+      expect(cmd.config.Key).toMatch(/\.wav$/);
+    });
   });
 
   describe('writeFileStream', () => {
