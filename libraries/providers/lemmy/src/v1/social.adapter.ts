@@ -133,7 +133,7 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
         key: 'service',
         label: 'Service',
         defaultValue: 'https://lemmy.world',
-        validation: `/^https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,6}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)$/`,
+        validation: `/^https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,63}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)$/`,
         type: 'text' as const,
       },
       {

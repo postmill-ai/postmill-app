@@ -735,3 +735,24 @@ describe('BlueskyProvider plug metadata', () => {
     ).toBe('The amount of likes to trigger the plug');
   });
 });
+
+describe('BlueskyProvider custom fields', () => {
+  const parseValidation = (validation: string) => {
+    const match = validation.match(/^\/(.*)\/([a-z]*)$/);
+    if (!match) throw new Error(`Unparseable validation: ${validation}`);
+    return new RegExp(match[1], match[2]);
+  };
+
+  it('accepts service URLs with top-level domains longer than six characters', async () => {
+    const fields = await new BlueskyProvider().customFields();
+    const service = fields.find((field) => field.key === 'service')!;
+    const regex = parseValidation(service.validation);
+
+    expect(regex.test('https://bsky.social')).toBe(true);
+    expect(regex.test('https://pds.technology')).toBe(true);
+    expect(regex.test('https://pds.example.software')).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(63)}`)).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(64)}`)).toBe(false);
+    expect(regex.test('not a url')).toBe(false);
+  });
+});

@@ -125,3 +125,24 @@ describe('LemmyProvider.authenticate (S-11)', () => {
     expect(result).toBe('Invalid credentials');
   });
 });
+
+describe('LemmyProvider custom fields', () => {
+  const parseValidation = (validation: string) => {
+    const match = validation.match(/^\/(.*)\/([a-z]*)$/);
+    if (!match) throw new Error(`Unparseable validation: ${validation}`);
+    return new RegExp(match[1], match[2]);
+  };
+
+  it('accepts service URLs with top-level domains longer than six characters', async () => {
+    const fields = await new LemmyProvider().customFields();
+    const service = fields.find((field) => field.key === 'service')!;
+    const regex = parseValidation(service.validation);
+
+    expect(regex.test('https://lemmy.world')).toBe(true);
+    expect(regex.test('https://lemmy.technology')).toBe(true);
+    expect(regex.test('https://social.example.software')).toBe(true);
+    expect(regex.test(`https://lemmy.${'a'.repeat(63)}`)).toBe(true);
+    expect(regex.test(`https://lemmy.${'a'.repeat(64)}`)).toBe(false);
+    expect(regex.test('not a url')).toBe(false);
+  });
+});
