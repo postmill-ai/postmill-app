@@ -47,6 +47,13 @@ describe('TelegramCommsAdapter', () => {
     });
   });
 
+  it('refuses to send to a group chat id left by a group-claimed link', async () => {
+    await expect(
+      adapter.sendDirectMessage({ externalUserId: '-100777', text: 'hi' }),
+    ).rejects.toThrow('not a private chat');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   describe('parseInbound', () => {
     it('maps a private text message update', () => {
       const [msg] = adapter.parseInbound(
