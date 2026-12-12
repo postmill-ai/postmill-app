@@ -1,6 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 const mockFetch = vi.fn();
 const mockT = (key: string, fallback: string) => fallback;
@@ -19,13 +22,13 @@ import {
 } from './campaign.hooks';
 
 describe('resolveCampaignAnalyticsRange', () => {
-  const today = dayjs().format('YYYY-MM-DD');
+  const today = dayjs.utc().format('YYYY-MM-DD');
 
   it('bounds an old ongoing campaign to the last 400 days', () => {
     const { from, to, capped } = resolveCampaignAnalyticsRange('2020-01-01', null);
     expect(to).toBe(today);
     expect(from).toBe(
-      dayjs().subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day').format('YYYY-MM-DD')
+      dayjs.utc().subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day').format('YYYY-MM-DD')
     );
     expect(capped).toBe(true);
     expect(dayjs(to).diff(dayjs(from), 'day')).toBeLessThanOrEqual(
@@ -37,14 +40,14 @@ describe('resolveCampaignAnalyticsRange', () => {
     const { from, to, capped } = resolveCampaignAnalyticsRange(null, null);
     expect(to).toBe(today);
     expect(from).toBe(
-      dayjs().subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day').format('YYYY-MM-DD')
+      dayjs.utc().subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day').format('YYYY-MM-DD')
     );
     expect(capped).toBe(false);
   });
 
   it('keeps a start older than 90 days when it is still within the max window', () => {
-    const start = dayjs().subtract(150, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(100, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(150, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(100, 'day').format('YYYY-MM-DD');
     const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(from).toBe(start);
     expect(to).toBe(end);
@@ -52,7 +55,7 @@ describe('resolveCampaignAnalyticsRange', () => {
   });
 
   it('bounds a campaign that ended more than 400 days ago to its last 400 days', () => {
-    const end = dayjs().subtract(500, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(500, 'day').format('YYYY-MM-DD');
     const expectedFrom = dayjs(end)
       .subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day')
       .format('YYYY-MM-DD');
@@ -66,8 +69,8 @@ describe('resolveCampaignAnalyticsRange', () => {
   });
 
   it('campaign ended >90 days ago → from ≤ to, not an inverted empty range', () => {
-    const start = dayjs().subtract(150, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(150, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(120, 'day').format('YYYY-MM-DD');
     const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(start);
@@ -77,8 +80,8 @@ describe('resolveCampaignAnalyticsRange', () => {
 
   it('clamps from down to to when the start is after the (past) end', () => {
     // Pathological: start after end. from must collapse to to, never invert.
-    const start = dayjs().subtract(100, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(120, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(100, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(120, 'day').format('YYYY-MM-DD');
     const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(to).toBe(end);
     expect(from).toBe(end);
@@ -87,20 +90,46 @@ describe('resolveCampaignAnalyticsRange', () => {
 
   it('clamps an end in the future down to today', () => {
     const { to } = resolveCampaignAnalyticsRange(
-      dayjs().subtract(10, 'day').format('YYYY-MM-DD'),
-      dayjs().add(30, 'day').format('YYYY-MM-DD')
+      dayjs.utc().subtract(10, 'day').format('YYYY-MM-DD'),
+      dayjs.utc().add(30, 'day').format('YYYY-MM-DD')
     );
     expect(to).toBe(today);
   });
 
   it('keeps an in-window start/end unchanged', () => {
-    const start = dayjs().subtract(20, 'day').format('YYYY-MM-DD');
-    const end = dayjs().subtract(2, 'day').format('YYYY-MM-DD');
+    const start = dayjs.utc().subtract(20, 'day').format('YYYY-MM-DD');
+    const end = dayjs.utc().subtract(2, 'day').format('YYYY-MM-DD');
     const { from, to, capped } = resolveCampaignAnalyticsRange(start, end);
     expect(from).toBe(start);
     expect(to).toBe(end);
     expect(capped).toBe(false);
   });
+});
+
+describe('resolveCampaignAnalyticsRange timezone handling', () => {
+  const previousTz = process.env.TZ;
+
+  afterEach(() => {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  });
+
+  it.each(['America/Los_Angeles', 'UTC'])(
+    'parses stored UTC-midnight campaign dates in %s',
+    (tz) => {
+      process.env.TZ = tz;
+      const { from, to, capped } = resolveCampaignAnalyticsRange(
+        '2024-01-01T00:00:00.000Z',
+        '2024-02-01T00:00:00.000Z'
+      );
+      const expectedTo = dayjs.utc('2024-02-01').isAfter(dayjs.utc())
+        ? dayjs.utc().format('YYYY-MM-DD')
+        : '2024-02-01';
+      expect(from).toBe('2024-01-01');
+      expect(to).toBe(expectedTo);
+      expect(capped).toBe(false);
+    }
+  );
 });
 
 describe('useCampaignAnalytics', () => {

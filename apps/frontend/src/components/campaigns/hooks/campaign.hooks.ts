@@ -5,8 +5,11 @@ import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 export interface OrgEntityOption {
   id: string;
@@ -113,15 +116,19 @@ export const CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS = 400;
 //   from = max(from, to − 400d)           — bounded to the API's accepted window
 // `capped` is true when the campaign starts before the bounded window, so the
 // UI can explain that it is showing the most recent 400 days rather than failing.
+//
+// Campaign dates are stored as UTC midnight (the create/edit modal sends a
+// YYYY-MM-DD value), so parse and compare them in UTC like the modal. Local-time
+// parsing shifts the window one day back for browsers west of UTC.
 export const resolveCampaignAnalyticsRange = (
   startDate?: string | null,
   endDate?: string | null
 ): { from: string; to: string; capped: boolean } => {
-  const today = dayjs();
-  const end = endDate ? dayjs(endDate) : today;
+  const today = dayjs.utc();
+  const end = endDate ? dayjs.utc(endDate) : today;
   const to = end.isAfter(today) ? today : end;
   let from = startDate
-    ? dayjs(startDate)
+    ? dayjs.utc(startDate)
     : to.subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day');
   if (from.isAfter(to)) from = to;
   const earliestFrom = to.subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day');
