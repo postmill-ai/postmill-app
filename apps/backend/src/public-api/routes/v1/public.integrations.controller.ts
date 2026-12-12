@@ -390,12 +390,26 @@ export class PublicIntegrationsController {
       );
     }
 
-    try {
-      const clientInformation = await this._integrationManager.requireClientInformation(
-        providerId,
-        org.id
-      );
+    // 'direct' channels (Bluesky & co.) connect with ACCOUNT credentials entered
+    // in the connect form — there is no developer app, so requiring org/env
+    // credentials would make them unconnectable. Mirror the internal connect
+    // route: those providers take the optional path and still reach
+    // generateAuthUrl. Resolve credentials outside the catch so a genuine
+    // ProviderNotConfiguredError keeps its typed 409 rather than becoming a 500.
+    const needsAppCredentials =
+      !integrationProvider.externalUrl &&
+      integrationProvider.setupDescriptor?.authType !== 'direct';
+    const clientInformation = needsAppCredentials
+      ? await this._integrationManager.requireClientInformation(
+          providerId,
+          org.id
+        )
+      : await this._integrationManager.getClientInformation(
+          providerId,
+          org.id
+        );
 
+    try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl(clientInformation);
 
