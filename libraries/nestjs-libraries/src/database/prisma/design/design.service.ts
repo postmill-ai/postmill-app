@@ -818,7 +818,13 @@ export class DesignService {
       ? this._designerDocService.validate(data.doc)
       : undefined;
     if (validatedDoc) {
-      payload = { ...payload, doc: validatedDoc };
+      payload = {
+        ...payload,
+        doc: validatedDoc,
+        // A saved document is a new revision: any animated preview still
+        // rendering for an older save is stale (see linkTemplatePreview).
+        previewRevision: { increment: 1 },
+      };
     }
     const needsServerPreview = !!validatedDoc &&
       (validatedDoc.mode === 'video' || !data.thumbnailFileId);
@@ -849,6 +855,31 @@ export class DesignService {
       if (regenId) await this._cleanupReplacedFile(orgId, regenId, null);
       throw err;
     }
+  }
+
+  /**
+   * Point a template's thumbnail at a rendered animated preview — but only when
+   * the render belongs to the template's latest saved revision. `previewRevision`
+   * is captured at enqueue time; a late render from an older save is ignored and
+   * the current thumbnail File is left untouched. The caller is expected to
+   * discard the stale artifact.
+   */
+  async linkTemplatePreview(
+    orgId: string,
+    templateId: string,
+    previewRevision: number,
+    thumbnailFileId: string
+  ) {
+    const result = await this._designRepository.linkTemplatePreview(
+      templateId,
+      orgId,
+      previewRevision,
+      thumbnailFileId
+    );
+    if (result.linked) {
+      await this._cleanupReplacedFile(orgId, result.previousThumbnailFileId, thumbnailFileId);
+    }
+    return result;
   }
 
   async deleteTemplate(orgId: string, id: string) {

@@ -47,9 +47,12 @@ describe('VideoRenderService', () => {
   let encoder: FfmpegVideoEncoderService;
   let fileService: {
     getFileByPath: ReturnType<typeof vi.fn>;
+    softDelete: ReturnType<typeof vi.fn>;
     saveRenderedVideoPoster: ReturnType<typeof vi.fn>;
   };
-  let designService: { getTemplate: ReturnType<typeof vi.fn>; updateTemplate: ReturnType<typeof vi.fn> };
+  let designService: {
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
+  };
 
   const orgId = 'org-1';
 
@@ -98,11 +101,15 @@ describe('VideoRenderService', () => {
 
     fileService = {
       getFileByPath: vi.fn().mockResolvedValue({ id: 'file-anim-1' }),
+      softDelete: vi.fn().mockResolvedValue(undefined),
       saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
     };
     designService = {
-      getTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1', organizationId: orgId }),
-      updateTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
+      linkTemplatePreview: vi.fn().mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'file-static',
+        previousThumbnailFileId: 'file-static',
+      }),
     };
 
     service = new VideoRenderService(
@@ -826,7 +833,7 @@ describe('VideoRenderService', () => {
   describe('template animated previews', () => {
     it('enqueueTemplatePreview caps the composition and stores a no-credit webp payload', async () => {
       const composition = videoOutput(10000);
-      const result = await service.enqueueTemplatePreview(orgId, 'tpl-1', composition);
+      const result = await service.enqueueTemplatePreview(orgId, 'tpl-1', composition, 7);
 
       expect(result).toMatchObject({ id: 'job-1', status: 'pending' });
       // No video_export credit — the NO_CREDIT sentinel keeps the job out of
@@ -840,6 +847,7 @@ describe('VideoRenderService', () => {
       );
       const stored = JSON.parse(vi.mocked(ioRedis.set).mock.calls[0][1] as string);
       expect(stored.templateId).toBe('tpl-1');
+      expect(stored.previewRevision).toBe(7);
       expect(stored.format).toBe('webp-animated');
       expect(stored.fps).toBe(TEMPLATE_PREVIEW_FPS);
       expect(stored.scale).toBe(TEMPLATE_PREVIEW_SCALE);
@@ -852,7 +860,7 @@ describe('VideoRenderService', () => {
 
     it('enqueueTemplatePreview skips empty/zero-length compositions', async () => {
       await expect(
-        service.enqueueTemplatePreview(orgId, 'tpl-1', { durationMs: 0, tracks: [] }),
+        service.enqueueTemplatePreview(orgId, 'tpl-1', { durationMs: 0, tracks: [] }, 0),
       ).resolves.toBeNull();
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
     });
@@ -867,6 +875,7 @@ describe('VideoRenderService', () => {
           fps: TEMPLATE_PREVIEW_FPS,
           scale: TEMPLATE_PREVIEW_SCALE,
           templateId: 'tpl-1',
+          previewRevision: 3,
         }),
       );
 
@@ -902,17 +911,27 @@ describe('VideoRenderService', () => {
         orgId,
         '/uploads/org-1/video-job-1.webp',
       );
-      expect(designService.updateTemplate).toHaveBeenCalledWith(orgId, 'tpl-1', {
-        thumbnailFileId: 'file-anim-1',
-      });
+      expect(designService.linkTemplatePreview).toHaveBeenCalledWith(
+        orgId,
+        'tpl-1',
+        3,
+        'file-anim-1',
+      );
+      expect(fileService.softDelete).not.toHaveBeenCalled();
 
       encoder.cleanup(tmpDir);
     });
 
-    it('still completes the job when the thumbnail link fails', async () => {
+    it('drops a late preview from an older revision without touching the current thumbnail', async () => {
       const composition = videoOutput(TEMPLATE_PREVIEW_DURATION_MS);
       vi.mocked(ioRedis.get).mockResolvedValueOnce(
-        JSON.stringify({ organizationId: orgId, composition, templateId: 'tpl-1' }),
+        JSON.stringify({
+          organizationId: orgId,
+          composition,
+          format: 'webp-animated',
+          templateId: 'tpl-1',
+          previewRevision: 2,
+        }),
       );
 
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
@@ -922,17 +941,69 @@ describe('VideoRenderService', () => {
         videoPath,
         thumbnailPath: path.join(tmpDir, 'missing.jpg'),
       });
-      designService.getTemplate.mockResolvedValueOnce(null);
+      vi.mocked(aiSettings.getMediaJobById).mockResolvedValue({
+        id: 'job-1',
+        organizationId: orgId,
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/video-job-1.webp',
+      } as any);
+      // The template moved on to revision 3, whose preview is already linked.
+      designService.linkTemplatePreview.mockResolvedValueOnce({
+        linked: false,
+        currentThumbnailFileId: 'file-newer',
+        previousThumbnailFileId: null,
+      });
 
       await service.processVideoRender('job-1');
 
-      // The render itself succeeded; the missing template only skips the link.
+      expect(designService.linkTemplatePreview).toHaveBeenCalledWith(
+        orgId,
+        'tpl-1',
+        2,
+        'file-anim-1',
+      );
+      // The stale render's own artifact is discarded; the live preview File stays.
+      expect(fileService.softDelete).toHaveBeenCalledWith('file-anim-1', orgId);
+      expect(fileService.softDelete).not.toHaveBeenCalledWith('file-newer', orgId);
       expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
         orgId,
         'job-1',
         expect.objectContaining({ status: 'failed' }),
       );
-      expect(designService.updateTemplate).not.toHaveBeenCalled();
+
+      encoder.cleanup(tmpDir);
+    });
+
+    it('still completes the job when the thumbnail link fails', async () => {
+      const composition = videoOutput(TEMPLATE_PREVIEW_DURATION_MS);
+      vi.mocked(ioRedis.get).mockResolvedValueOnce(
+        JSON.stringify({
+          organizationId: orgId,
+          composition,
+          templateId: 'tpl-1',
+          previewRevision: 0,
+        }),
+      );
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+      const videoPath = path.join(tmpDir, 'output.webp-animated');
+      fs.writeFileSync(videoPath, Buffer.from('fake-webp'));
+      vi.mocked(encoder.encode).mockResolvedValueOnce({
+        videoPath,
+        thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+      });
+      designService.linkTemplatePreview.mockRejectedValueOnce(
+        new Error('template lookup failed'),
+      );
+
+      await service.processVideoRender('job-1');
+
+      // The render itself succeeded; the failed link only skips the thumbnail.
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({ status: 'failed' }),
+      );
 
       encoder.cleanup(tmpDir);
     });

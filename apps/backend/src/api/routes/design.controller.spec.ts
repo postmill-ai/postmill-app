@@ -1038,6 +1038,33 @@ describe('DesignController', () => {
         ...body,
       });
     });
+
+    it('hands the saved revision to the animated preview render', async () => {
+      const videoRenderService = {
+        enqueueTemplatePreview: vi.fn().mockResolvedValue({ id: 'job-1' }),
+      };
+      const videoController = new DesignTemplateController(
+        designService as any,
+        videoRenderService as any,
+        designExportService as any,
+      );
+      const composition = { id: 'out-1', durationMs: 3000, tracks: [] };
+      const doc = { mode: 'video', outputs: [composition] };
+      designService.createTemplate.mockResolvedValue({
+        id: 't1',
+        doc,
+        previewRevision: 5,
+      });
+
+      await videoController.create(org, { name: 'Reel', category: 'video', doc });
+
+      expect(videoRenderService.enqueueTemplatePreview).toHaveBeenCalledWith(
+        'org-1',
+        't1',
+        composition,
+        5,
+      );
+    });
   });
 
   describe('DELETE /media/design-templates/:id', () => {

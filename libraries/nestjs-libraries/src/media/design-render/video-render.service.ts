@@ -286,7 +286,12 @@ export class VideoRenderService {
    * static JPEG thumbnail stays as the fallback if this render fails. No
    * `video_export` credit is charged (NO_CREDIT sentinel — see media-jobs.activity).
    */
-  async enqueueTemplatePreview(orgId: string, templateId: string, composition: any) {
+  async enqueueTemplatePreview(
+    orgId: string,
+    templateId: string,
+    composition: any,
+    previewRevision: number,
+  ) {
     const capped = capCompositionDuration(
       composition || {},
       TEMPLATE_PREVIEW_DURATION_MS,
@@ -320,6 +325,7 @@ export class VideoRenderService {
       scale,
       fps,
       templateId,
+      previewRevision,
       enqueuedAt: new Date().toISOString(),
     };
 
@@ -625,7 +631,12 @@ export class VideoRenderService {
       }
 
       if (isTemplatePreview) {
-        await this.linkTemplatePreview(orgId, jobId, input.templateId);
+        await this.linkTemplatePreview(
+          orgId,
+          jobId,
+          input.templateId,
+          input.previewRevision,
+        );
       }
     } catch (err) {
       this.logger.error(
@@ -733,18 +744,20 @@ export class VideoRenderService {
   /**
    * Point a template's thumbnail at the freshly rendered animated preview file.
    * Best-effort: the static JPEG uploaded at template save stays as the
-   * fallback, so a link failure is logged, never thrown. `updateTemplate`
-   * soft-deletes the replaced static thumbnail file itself.
+   * fallback, so a link failure is logged, never thrown.
+   *
+   * The render carries the template revision it was started from. A newer save
+   * bumps that revision; a render that finishes late for an older save is
+   * discarded (artifact soft-deleted) instead of overwriting the current preview
+   * or letting the replaced-file cleanup delete the newer File.
    */
-  private async linkTemplatePreview(orgId: string, jobId: string, templateId: string) {
+  private async linkTemplatePreview(
+    orgId: string,
+    jobId: string,
+    templateId: string,
+    previewRevision: number,
+  ) {
     try {
-      const template = await this._designService.getTemplate(orgId, templateId);
-      if (!template) {
-        this.logger.warn(
-          `Template preview ${jobId}: template ${templateId} no longer exists; leaving static thumbnail`,
-        );
-        return;
-      }
       const completed = await this._aiSettings.getMediaJobById(orgId, jobId);
       const file = completed?.artifactUrl
         ? await this._fileService.getFileByPath(orgId, completed.artifactUrl)
@@ -753,10 +766,24 @@ export class VideoRenderService {
         this.logger.warn(`Template preview ${jobId}: stored artifact file not found`);
         return;
       }
-      await this._designService.updateTemplate(orgId, templateId, {
-        thumbnailFileId: file.id,
-      });
-      this.logger.log(`Template ${templateId} thumbnail set to animated preview ${file.id}`);
+      const result = await this._designService.linkTemplatePreview(
+        orgId,
+        templateId,
+        previewRevision,
+        file.id,
+      );
+      if (result.linked) {
+        this.logger.log(`Template ${templateId} thumbnail set to animated preview ${file.id}`);
+        return;
+      }
+      this.logger.log(
+        `Template preview ${jobId}: revision ${previewRevision} is no longer current for template ${templateId}; discarding artifact ${file.id}`,
+      );
+      // The artifact is new and unreferenced, but never delete the File the
+      // template currently points at (a duplicate completion can land here).
+      if (result.currentThumbnailFileId !== file.id) {
+        await this._fileService.softDelete(file.id, orgId);
+      }
     } catch (err) {
       this.logger.warn(
         `Linking template preview ${jobId} to template ${templateId} failed: ${(err as Error).message}`,
