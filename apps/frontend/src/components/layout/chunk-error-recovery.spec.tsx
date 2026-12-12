@@ -74,6 +74,51 @@ describe('ChunkErrorRecovery', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('recovers a later stale-chunk failure after the reload cooldown', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      render(<ChunkErrorRecovery />);
+
+      window.dispatchEvent(rejectionEvent(chunkError()));
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // A later deployment invalidates chunks again. The previous attempt must
+      // not disable recovery for the rest of the tab session.
+      vi.setSystemTime(new Date('2026-01-01T00:00:31Z'));
+      window.dispatchEvent(rejectionEvent(chunkError()));
+
+      expect(reload).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not treat the legacy once-per-session flag as a recent attempt', () => {
+    window.sessionStorage.setItem('chunk-reload-attempted', '1');
+    render(<ChunkErrorRecovery />);
+
+    window.dispatchEvent(rejectionEvent(chunkError()));
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload when the attempt cannot be persisted', () => {
+    const blockedStorage = memoryStorage();
+    blockedStorage.setItem = () => {
+      throw new Error('storage blocked');
+    };
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: blockedStorage,
+    });
+    render(<ChunkErrorRecovery />);
+
+    window.dispatchEvent(rejectionEvent(chunkError()));
+
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it('reloads for an ErrorEvent carrying the chunk error', () => {
     render(<ChunkErrorRecovery />);
 
