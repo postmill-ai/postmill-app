@@ -1075,6 +1075,8 @@
   "campaigns": "Campagnes",
   "close_menu": "Menu sluiten",
   "configure_channel": "Kanaal configureren",
+  "configure_channels_in_settings": "Configureer {{channels}} in Instellingen → Kanalen.",
+  "open_channel_settings": "Kanaalinstellingen openen",
   "confirm_delete": "Verwijderen bevestigen",
   "could_not_validate_payment_method": "We konden je betaalmethode niet valideren, probeer het opnieuw",
   "create_new": "Nieuw maken",

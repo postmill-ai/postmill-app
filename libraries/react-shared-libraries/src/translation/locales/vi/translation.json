@@ -1075,6 +1075,8 @@
   "campaigns": "Chiến dịch",
   "close_menu": "Đóng menu",
   "configure_channel": "Cấu hình kênh",
+  "configure_channels_in_settings": "Định cấu hình {{channels}} trong Cài đặt → Kênh.",
+  "open_channel_settings": "Mở cài đặt kênh",
   "confirm_delete": "Xác nhận xóa",
   "could_not_validate_payment_method": "Chúng tôi không thể xác thực phương thức thanh toán của bạn, vui lòng thử lại",
   "create_new": "Tạo mới",

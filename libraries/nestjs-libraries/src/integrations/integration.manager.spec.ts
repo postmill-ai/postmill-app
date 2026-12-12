@@ -620,6 +620,18 @@ describe('IntegrationManager', () => {
       expect(telegram.isChromeExtension).toBe(false);
     });
 
+    it('exposes the setupDescriptor authType so Add Channel can hide settings-only channels', async () => {
+      const result = await manager.getAllIntegrations();
+
+      const x = result.social.find((s: any) => s.identifier === 'x');
+      expect(x.authType).toBe('oauth1');
+
+      const discord = result.social.find(
+        (s: any) => s.identifier === 'discord'
+      );
+      expect(discord.authType).toBeNull();
+    });
+
     it('org context: no org configs and no env apps → all providers listed', async () => {
       mockOrgPcm.getEnabledIdentifiers.mockResolvedValue([]);
       mockOrgPcm.getAllConfigs.mockResolvedValue([]);

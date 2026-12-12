@@ -123,6 +123,9 @@ export class IntegrationManager {
               isExternal: !!p.externalUrl,
               isWeb3: !!p.isWeb3,
               isChromeExtension: !!p.isChromeExtension,
+              // Add Channel routes on this: token-auth providers (LINE) have no
+              // composer connect flow and are configured in Settings → Channels.
+              authType: p.setupDescriptor?.authType ?? null,
               // True when the deployment env provides a platform app for this
               // provider — the frontend renders it as one-click Connect.
               platformConfigured: isEnvEnabled(p.identifier),
