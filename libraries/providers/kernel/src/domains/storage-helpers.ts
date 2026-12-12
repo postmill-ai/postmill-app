@@ -226,10 +226,10 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts (a
-// broader set than user uploads: adds video/webm + audio/webm and the transcript/
-// provenance sidecars). PDFs and the text document types accepted by the upload pipe
-// are included so a library file can be moved between storage providers without
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts. It
+// adds video/x-m4v, audio/mp3 and application/zip to the upload allowlist above, but
+// omits audio/x-m4a, audio/aac and audio/x-wav. PDFs and the upload text document
+// types are included so a library file can be moved between storage providers without
 // losing its MIME. This still blocks a provider from landing `text/html` (or any other
 // active type) in the org bucket, where it could be served and executed. Types without
 // dependable magic bytes use the caller's declared content-type only after passing

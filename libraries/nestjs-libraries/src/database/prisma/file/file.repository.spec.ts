@@ -231,6 +231,20 @@ describe('mimeFromStoredFile', () => {
       mimeFromStoredFile({ name: 'a1b2', metadata: { mimeType: 'document' } }),
     ).toBeUndefined();
   });
+
+  it('drops a client-settable name that maps to a type outside the stored allowlist', () => {
+    // `File.name` is client-set through bulk-save; an SVG hint must never reach
+    // R2/MediaLocker, which store it inline and do not re-check the allowlist.
+    expect(
+      mimeFromStoredFile({ name: 'x.svg', metadata: { mimeType: 'image/svg+xml' } }),
+    ).toBeUndefined();
+  });
+
+  it('falls back to an allowlisted extension when the saved MIME is unsafe', () => {
+    expect(
+      mimeFromStoredFile({ name: 'a1b2.md', metadata: { mimeType: 'image/svg+xml' } }),
+    ).toBe('text/markdown');
+  });
 });
 
 describe('FileRepository — deleteFolder', () => {

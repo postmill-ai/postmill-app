@@ -444,6 +444,30 @@ describe('FileService — cross-provider move', () => {
     );
   });
 
+  it('never forwards a client-set name that maps to an unsafe content type', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'x.svg',
+      type: 'document',
+      metadata: { mimeType: 'image/svg+xml' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+  });
+
   it('recovers the document MIME from the extension when saved metadata is generic', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({

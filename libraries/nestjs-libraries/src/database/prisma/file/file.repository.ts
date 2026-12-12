@@ -1,4 +1,5 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma } from '@prisma/client';
@@ -80,13 +81,16 @@ export function mimeFromStoredFile(file: {
       : typeof metadata.mime === 'string'
         ? metadata.mime
         : undefined;
-  if (stored?.includes('/') && stored !== 'application/octet-stream') {
+  // Only a type the stored-artifact allowlist admits may become the
+  // destination's Content-Type hint: `name` is client-settable via bulk-save,
+  // so `x.svg` must not turn into an inline `image/svg+xml` object on R2.
+  if (stored && STORED_ARTIFACT_ALLOWED_MIME.has(stored)) {
     return stored;
   }
   for (const candidate of [file.name, file.originalName]) {
     if (!candidate) continue;
     const mime = mimeFromName(candidate);
-    if (mime !== 'application/octet-stream') return mime;
+    if (STORED_ARTIFACT_ALLOWED_MIME.has(mime)) return mime;
   }
   return undefined;
 }
