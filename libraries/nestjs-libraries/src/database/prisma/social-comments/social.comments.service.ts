@@ -279,12 +279,21 @@ export class SocialCommentsService {
     );
   }
 
+  // `forceRefresh` is set by the one-shot retry after a provider rejects a
+  // token whose stored expiry is absent or still in the future: the expiry-only
+  // check would otherwise return the same revoked token and the retry would
+  // fail identically. Forcing the refresh makes the retry use a new access
+  // token, or surface the reconnect requirement when refresh fails.
   private async refreshTokenIfExpired(
     integration: { token: string; tokenExpiration?: Date | null; organizationId: string } & Integration,
-    provider: SocialProvider
+    provider: SocialProvider,
+    forceRefresh = false
   ): Promise<{ token: string; integration: typeof integration }> {
     let token = integration.token;
-    if (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs())) {
+    if (
+      forceRefresh ||
+      (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs()))
+    ) {
       const refreshed = await this._refreshIntegrationService.refresh(integration);
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
@@ -341,7 +350,7 @@ export class SocialCommentsService {
       throw new BadRequestException('Comments not supported for this channel');
     }
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -414,7 +423,7 @@ export class SocialCommentsService {
       throw new BadRequestException('Comments not supported for this channel');
     }
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -1028,7 +1037,7 @@ Return valid JSON matching the requested schema.`,
       throw new BadRequestException('Comments not supported for this channel');
     }
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,

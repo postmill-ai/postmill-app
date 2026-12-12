@@ -417,6 +417,171 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('refresh-token recovery for comment actions', () => {
+    let refreshRepository: any;
+    let refreshPostsService: any;
+    let refreshProvider: any;
+    let refreshService: any;
+    let integrationService: any;
+    let commentService: SocialCommentsService;
+    const integration = {
+      id: 'integration-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      providerConfigId: null,
+      internalId: 'internal-1',
+      token: 'revoked-token',
+      // Stored expiry is still in the future, so the expiry-only pre-check
+      // would hand a retry the same revoked token.
+      tokenExpiration: new Date(Date.now() + 60 * 60 * 1000),
+      refreshNeeded: false,
+    } as any;
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration,
+    } as any;
+    const comment = {
+      id: 'comment-1',
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'platform-comment-1',
+    } as any;
+    const replyResult = {
+      platformCommentId: 'platform-reply-1',
+      parentPlatformCommentId: 'platform-comment-1',
+      author: { id: 'author-1', name: 'Author' },
+      content: 'reply',
+      createdAt: new Date().toISOString(),
+    };
+    const likeResult = { liked: true, likeCount: 2 };
+
+    const refreshTokenError = () =>
+      new RefreshToken('integration-1', '{}', '{}', 'refresh required');
+
+    beforeEach(() => {
+      refreshProvider = {
+        replyToComment: vi.fn(),
+        likeComment: vi.fn(),
+      };
+      refreshRepository = {
+        getCommentById: vi.fn().mockResolvedValue(comment),
+        upsertComment: vi.fn().mockResolvedValue(undefined),
+      };
+      refreshPostsService = {
+        getPostById: vi.fn().mockResolvedValue(post),
+      };
+      const refreshIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(refreshProvider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      refreshService = { refresh: vi.fn() };
+      integrationService = {
+        disconnectChannel: vi.fn().mockResolvedValue(undefined),
+      };
+
+      commentService = new SocialCommentsService(
+        refreshRepository,
+        refreshPostsService,
+        refreshIntegrationManager,
+        refreshService,
+        integrationService,
+        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+      );
+    });
+
+    it('refreshes and retries a reply with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.replyToComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(replyResult);
+
+      await expect(
+        commentService.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'reply'
+        )
+      ).resolves.toEqual(replyResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshService.refresh).toHaveBeenCalledWith(integration);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.replyToComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.replyToComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('refreshes and retries a like with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.likeComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(likeResult);
+
+      await expect(
+        commentService.likeComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          true
+        )
+      ).resolves.toEqual(likeResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.likeComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.likeComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.likeComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('refreshes and retries a top-level comment with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.replyToComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(replyResult);
+
+      await expect(
+        commentService.replyToPost('org-1', 'user-1', 'post-1', 'comment')
+      ).resolves.toEqual(replyResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.replyToComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.replyToComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('surfaces the reconnect requirement without retrying the unchanged token when refresh fails', async () => {
+      refreshService.refresh.mockResolvedValue(false);
+      refreshProvider.replyToComment.mockRejectedValue(refreshTokenError());
+
+      await expect(
+        commentService.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'reply'
+        )
+      ).rejects.toThrow(BadRequestException);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(1);
+      expect(integrationService.disconnectChannel).toHaveBeenCalledWith(
+        'org-1',
+        integration
+      );
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;
