@@ -89,7 +89,13 @@ default**: a client that omits `scope` receives the identity scopes only — the
 capability must be requested explicitly and appears on the consent screen as
 "Install templates into your Postmill designs". The granted scope string is
 persisted on the `FederationGrant` and re-checked on every install call, so
-revoking the grant (or its 1 h token expiring) closes the capability. See
+revoking the grant (or its 1 h token expiring) closes the capability.
+
+Consent is also subordinate to the granting member's **current** org role:
+both consent and every install resolve `media:create`/`media:manage` through
+the same RBAC path as the dashboard. A read-only member cannot grant the
+capability, and a role downgrade, disabled membership, or removal from the
+organization closes existing tokens immediately (403 `access_denied`). See
 [Template store integration](./template-store-integration.md) for the install flow.
 
 ## Login flow (store side)

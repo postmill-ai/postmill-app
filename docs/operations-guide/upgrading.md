@@ -372,7 +372,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   pnpm --filter postmill-command start backfill:design-thumbnails <org-id>
   ```
 - **Sentry volume changes.** Uncaught controller 500s are now reported to Sentry (they were not before), so expect issues that were previously invisible. Provider upstream errors return the 502 `ProviderUpstreamError` envelope again, and account-explained kinds (quota, billing, bad key) no longer create Sentry issues.
-- **Postmill ID federation.** A first write-capable scope, `templates:install`, and `POST /federation/install-template` exist for trusted template stores. The scope is never granted unless a client asks for it and the user consents; existing clients are unaffected.
+- **Postmill ID federation.** A first write-capable scope, `templates:install`, and `POST /federation/install-template` exist for trusted template stores. The scope is never granted unless a client asks for it and the user consents, and both consent and install require the member's current `media:create`/`media:manage` permission; identity-only sign-in is unaffected.
 - **Setup completion is role-checked.** `POST /settings/setup/complete` requires `settings:update`; owners and admins are unaffected.
 
 ## v1.3.0

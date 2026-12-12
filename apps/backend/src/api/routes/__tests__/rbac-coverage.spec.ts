@@ -30,6 +30,7 @@ import { DesignShareController } from '../design-share.controller';
 import { DesignTemplateController } from '../design.controller';
 import { DesignerProxyController } from '../design.controller';
 import { DesignRenderFrameController } from '../design.controller';
+import { FederationAuthorizedController } from '../federation.controller';
 import { EnterpriseController } from '../enterprise.controller';
 import { FilesController } from '../files.controller';
 import { HeyGenController } from '../heygen.controller';
@@ -115,15 +116,13 @@ const PUBLIC_CONTROLLERS = new Set<string>([
   'OAuthController',
   'OAuthAuthorizedController',
   // Postmill ID federation: discovery/JWKS/authorize-metadata are anonymous; token
-  // exchange is PKCE-authenticated; userinfo is Bearer posf_-authenticated; the
-  // approve/deny POST is session-authenticated via authenticatedController (same
-  // shape as OAuthAuthorizedController above). install-template is Bearer
-  // posf_-authenticated AND scope-gated (templates:install, checked against the
-  // grant's persisted scope on every call) — token auth, not session, so org RBAC
-  // does not apply.
+  // exchange is PKCE-authenticated; userinfo is Bearer posf_-authenticated;
+  // install-template is Bearer posf_-authenticated AND scope-gated
+  // (templates:install, checked against the grant's persisted scope on every
+  // call) — token auth, not session, so org RBAC does not apply. The
+  // session-authenticated consent controller is classified as org-resource below.
   'FederationDiscoveryController',
   'FederationController',
-  'FederationAuthorizedController',
   'OrgPortabilityDownloadController',
   'PublicDesignShareController',
 ]);
@@ -160,6 +159,7 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
   { name: 'DesignRenderFrameController', ctor: DesignRenderFrameController },
   { name: 'EnterpriseController', ctor: EnterpriseController },
   { name: 'FilesController', ctor: FilesController },
+  { name: 'FederationAuthorizedController', ctor: FederationAuthorizedController },
   { name: 'HeyGenController', ctor: HeyGenController },
   { name: 'MediaController', ctor: MediaController },
   { name: 'MediaDefaultsController', ctor: MediaDefaultsController },
@@ -193,6 +193,13 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
 // @RequirePermission; add here only when the route is genuinely public,
 // super-admin-only, an external handshake, or transient/no-persistence.
 const INTENTIONALLY_UNGATED = new Set<string>([
+  // Federation consent is session-authenticated, but its RBAC requirement depends on
+  // the requested scopes: identity-only sign-in must stay available to read-only
+  // members, while `templates:install` is checked in FederationService against the
+  // granting member's CURRENT media:create/media:manage — at consent and on every
+  // install. Deny must also stay available to every member.
+  'FederationAuthorizedController.approveOrDeny',
+
   // Stateless external onboarding handshake — registers a Moltbook agent with the
   // external service and returns a claim URL/api key. Mutates no org resource.
   'IntegrationsController.moltbookRegister',

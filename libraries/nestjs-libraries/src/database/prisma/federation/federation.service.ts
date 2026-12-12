@@ -1,6 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { FederationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.repository';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { sign } from 'jsonwebtoken';
@@ -47,7 +48,8 @@ export class FederationService {
   constructor(
     private _federationRepository: FederationRepository,
     private _encryptionService: EncryptionService,
-    private _designService: DesignService
+    private _designService: DesignService,
+    private _rolesService: RolesService
   ) {}
 
   private lookupHash(value: string) {
@@ -222,6 +224,40 @@ export class FederationService {
     return [...new Set(granted)];
   }
 
+  /**
+   * `templates:install` is a capability that creates designs and bundled media
+   * in the granting organization, so it is subordinate to the granting
+   * member's CURRENT `media:create`/`media:manage` permission — the same
+   * resolution path as `OrgRbacGuard` and the AI Designer gateway. Checked at
+   * consent and again on every install, so a role downgrade, a disabled
+   * membership, or removal from the org closes existing grants immediately.
+   */
+  private async assertTemplateInstallPermission(
+    organizationId: string,
+    userId: string
+  ) {
+    const effective = await this._rolesService.getEffectivePermissions(
+      organizationId,
+      userId
+    );
+    if (
+      !effective ||
+      (!effective.permissions.includes('media:create') &&
+        !effective.permissions.includes('media:manage'))
+    ) {
+      throw new HttpException(
+        {
+          error: 'access_denied',
+          error_description:
+            'Installing templates creates media in this organization and requires the media:create permission',
+          message:
+            'Your role does not allow creating media in this organization',
+        },
+        HttpStatus.FORBIDDEN
+      );
+    }
+  }
+
   async createAuthorizationCode(
     userId: string,
     organizationId: string,
@@ -247,7 +283,11 @@ export class FederationService {
       );
     }
 
-    const scope = this.sanitizeScope(options.scope).join(' ');
+    const scopes = this.sanitizeScope(options.scope);
+    if (scopes.includes('templates:install')) {
+      await this.assertTemplateInstallPermission(organizationId, userId);
+    }
+    const scope = scopes.join(' ');
     const code = makeId(32);
     const codeExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -437,6 +477,11 @@ export class FederationService {
    * capability check below runs on every call, so an identity-only grant
    * (or one predating the scope) can never install. 401 unknown/expired
    * token, 403 insufficient_scope when the user never consented to it.
+   *
+   * Consent alone is not sufficient: the granting member's CURRENT role must
+   * still carry `media:create`/`media:manage`, so a downgrade after consent
+   * (or a disabled/removed membership) revokes the capability for existing
+   * tokens as well. 403 access_denied in that case, before any asset lands.
    */
   async installTemplate(
     accessToken: string,
@@ -463,6 +508,8 @@ export class FederationService {
         HttpStatus.FORBIDDEN
       );
     }
+
+    await this.assertTemplateInstallPermission(grant.organizationId, grant.userId);
 
     const design = await this._designService.importDesign(
       grant.organizationId,

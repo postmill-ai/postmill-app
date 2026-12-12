@@ -184,6 +184,12 @@ export class FederationController {
 export class FederationAuthorizedController {
   constructor(private _federationService: FederationService) {}
 
+  /**
+   * Approve or deny a federation consent request. Deny stays available to
+   * every authenticated member; approving `templates:install` is additionally
+   * gated in FederationService on the member's current media:create/media:manage
+   * (identity-only sign-in must remain usable by read-only members).
+   */
   @Post('/authorize')
   @ApiOperation({ summary: 'Approve or deny a federation consent request' })
   async approveOrDeny(
