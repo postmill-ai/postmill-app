@@ -43,7 +43,12 @@ export class CampaignTagService {
 
     let name: string;
     if (entityType === 'POST') {
-      await this._items.setPostCampaign(orgId, entityId, campaignId);
+      // Same ownership gate as the other entity types: the update is scoped to
+      // this org and excludes soft-deleted posts, so a zero count means the
+      // target is missing, foreign, or deleted. Fail before writing an audit
+      // entry instead of reporting a tag that never happened.
+      const { count } = await this._items.setPostCampaign(orgId, entityId, campaignId);
+      if (count === 0) throw new NotFoundException('Item not found');
       name = await this._resolveOneName(orgId, entityType, entityId);
     } else {
       // Ownership gate: the resolver only returns rows scoped to this org+type,

@@ -5,7 +5,7 @@ import { CampaignTagService } from './campaign-item.service';
 function makeService(overrides: any = {}) {
   const items = {
     tag: vi.fn().mockResolvedValue({}),
-    setPostCampaign: vi.fn().mockResolvedValue({}),
+    setPostCampaign: vi.fn().mockResolvedValue({ count: 1 }),
     copyAllToCampaign: vi.fn().mockResolvedValue(0),
     deleteExpired: vi.fn().mockResolvedValue({ count: 0 }),
     ...overrides.items,
@@ -64,15 +64,35 @@ describe('CampaignTagService.tagItem', () => {
     });
   });
 
-  it('keeps the POST scoping path (no resolver gate)', async () => {
-    const { service, items, resolver } = makeService();
+  it('tags an existing, org-owned, non-deleted POST', async () => {
+    const { service, items, resolver, audit } = makeService();
 
-    await service.tagItem('org1', 'c1', 'u1', 'post', 'p1');
+    const res = await service.tagItem('org1', 'c1', 'u1', 'post', 'p1');
 
+    expect(res).toEqual({ success: true });
     expect(items.setPostCampaign).toHaveBeenCalledWith('org1', 'p1', 'c1');
     expect(items.tag).not.toHaveBeenCalled();
     // POST resolves its name via the fixed 'a post' short-circuit, never the resolver.
     expect(resolver.resolveBatch).not.toHaveBeenCalled();
+    expect(audit.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.item.add',
+        details: JSON.stringify({ entityType: 'post', entityId: 'p1', itemName: 'a post' }),
+      })
+    );
+  });
+
+  it('rejects a missing, foreign, or soft-deleted POST (zero update count) without auditing', async () => {
+    const { service, items, audit } = makeService({
+      items: { setPostCampaign: vi.fn().mockResolvedValue({ count: 0 }) },
+    });
+
+    await expect(service.tagItem('org1', 'c1', 'u1', 'post', 'p1')).rejects.toBeInstanceOf(
+      NotFoundException
+    );
+
+    expect(items.setPostCampaign).toHaveBeenCalledWith('org1', 'p1', 'c1');
+    expect(audit.create).not.toHaveBeenCalled();
   });
 
   describe('purgeExpiredItems', () => {
