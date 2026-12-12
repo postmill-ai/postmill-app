@@ -666,6 +666,23 @@ export class StorageService {
     };
   }
 
+  /**
+   * Validate that a client-supplied `storageProviderId` may be written onto a
+   * FileFolder. Only an org-owned, mounted config may become a mount root:
+   * mount() is the audited flow that creates them, and an unmounted config's
+   * bucket must not receive uploads through a hand-made folder binding. A
+   * foreign id is a 404 (never echo another org's config).
+   */
+  async assertFolderProviderBinding(id: string, orgId: string) {
+    const config = await this.#getOrgScopedConfig(id, orgId);
+    if (!config.mounted) {
+      throw new BadRequestException(
+        'Cannot bind a folder to a storage provider that is not mounted. Mount it first.'
+      );
+    }
+    return config;
+  }
+
   async mount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
 

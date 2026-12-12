@@ -676,7 +676,9 @@ export class FileRepository {
           select: { files: true, designs: true, children: true },
         },
         storageProvider: {
-          select: { id: true, type: true, name: true },
+          // organizationId is selected only to org-scope the join below; it is
+          // stripped from the response.
+          select: { id: true, type: true, name: true, organizationId: true },
         },
       },
       orderBy: { name: 'asc' },
@@ -688,10 +690,20 @@ export class FileRepository {
       _count: { _all: true },
     });
     const countByFolder = new Map(counts.map((row) => [row.folderId, row._count._all]));
-    const visibleFolders = folders.map((folder) => ({
-      ...folder,
-      _count: { ...folder._count, files: countByFolder.get(folder.id) || 0 },
-    }));
+    const visibleFolders = folders.map((folder) => {
+      const provider = folder.storageProvider;
+      // Defense in depth for rows written before creation validated the
+      // binding: never echo another org's provider through the folder tree.
+      const ownProvider = provider && provider.organizationId === org ? provider : null;
+      return {
+        ...folder,
+        storageProviderId: ownProvider ? folder.storageProviderId : null,
+        storageProvider: ownProvider
+          ? { id: ownProvider.id, type: ownProvider.type, name: ownProvider.name }
+          : null,
+        _count: { ...folder._count, files: countByFolder.get(folder.id) || 0 },
+      };
+    });
     return this._buildTree(visibleFolders);
   }
 

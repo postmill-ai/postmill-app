@@ -1073,3 +1073,43 @@ describe('StorageService — operator-selected S3 base', () => {
     expect(quota).toHaveBeenCalledWith('org-1', 100);
   });
 });
+
+describe('StorageService — folder provider binding (KAN-1435)', () => {
+  const cloud = {
+    ...localConfig,
+    id: 'r2-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    mounted: true,
+  };
+
+  it('accepts an org-owned mounted config', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(cloud) });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).resolves.toMatchObject({ id: 'r2-1' });
+  });
+
+  it('rejects an unmounted config with 400', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...cloud, mounted: false }),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('treats another org’s config as not found (404)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...cloud, organizationId: 'org-2' }),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).rejects.toMatchObject({ status: 404 });
+  });
+});

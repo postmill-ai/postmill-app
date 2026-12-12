@@ -393,6 +393,21 @@ export class FileService {
       }
     }
 
+    // A provider binding makes the folder a mount root; it must not shadow an
+    // ancestor's backend, and the config must be an org-owned, mounted one.
+    // Mount roots are otherwise created only by StorageService.mount().
+    if (data.storageProviderId) {
+      if (data.parentId) {
+        throw new BadRequestException(
+          'A storage-bound folder must be a root folder.'
+        );
+      }
+      await this._storageService.assertFolderProviderBinding(
+        data.storageProviderId,
+        org
+      );
+    }
+
     return this._fileRepository.createFolder(org, data);
   }
 
