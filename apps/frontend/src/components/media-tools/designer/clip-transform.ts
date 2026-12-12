@@ -1,7 +1,13 @@
 import { JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS } from './add-media-to-timeline';
 import { isArtifactPath } from '@postmill-ai/frontend/components/launches/ai.video';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
-import type { createDesignerStore, VideoOutput } from './designer.store';
+import {
+  beginClipMediaOperation,
+  clipAt,
+  clipMediaOperationIsLatest,
+  clipMediaSourceMatches,
+} from './clip-media';
+import type { createDesignerStore } from './designer.store';
 
 type StoreApi = ReturnType<typeof createDesignerStore>;
 
@@ -49,13 +55,25 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
   const { store, target, endpoint, body, fetch, translate, toaster } = options;
   const isMounted = options.isMounted ?? (() => true);
   const state = store.getState();
-  const vo = state.doc.outputs[target.outputIndex] as VideoOutput | undefined;
-  const track = vo?.tracks?.find((t: { id: string }) => t.id === target.trackId);
-  const clip = track?.clips.find((c: { id: string }) => c.id === target.clipId);
+  const clip = clipAt(store, target);
   if (!clip?.src) {
     toaster.show(translate('clip_has_no_source', 'Selected clip has no source'), 'warning');
     return;
   }
+  // A transform is async (immediate artifact or polled job). Remember which
+  // media/operation/design it started from so a slow, superseded result cannot
+  // overwrite a newer transform or a user-selected source. Unlike the short
+  // image replacement/background-removal paths, a transform can poll for many
+  // minutes while the rest of the document stays editable, so this must not
+  // require the history reference to be unchanged: any unrelated edit would
+  // otherwise silently discard the finished (and paid-for) result.
+  const before = clip;
+  const operation = beginClipMediaOperation(store, target);
+  const designSession = store.getState().designSession;
+  const resultIsCurrent = () =>
+    store.getState().designSession === designSession &&
+    clipMediaOperationIsLatest(store, target, operation) &&
+    clipMediaSourceMatches(before, clipAt(store, target));
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -65,6 +83,7 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
     if (!res.ok) throw new Error(translate('transform_failed', 'Transform failed'));
     const { id } = await res.json();
     if (isArtifactPath(id)) {
+      if (!resultIsCurrent()) return;
       state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
         src: id,
         fileId: undefined,
@@ -79,6 +98,7 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
         const job = await jobRes.json();
         if (job.status === 'completed') {
           if (!job.artifactUrl) throw new Error(translate('no_artifact', 'No artifact'));
+          if (!resultIsCurrent()) return;
           state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
             src: job.artifactUrl,
             fileId: undefined,

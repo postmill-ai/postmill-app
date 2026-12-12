@@ -1,31 +1,31 @@
 import { describe, it, expect, vi } from 'vitest';
 import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
 
-const makeStore = (clip: { src?: string } | undefined) => {
-  const updateClipSilent = vi.fn().mockReturnValue(true);
-  const pushHistory = vi.fn();
-  const store = {
-    getState: () => ({
-      doc: {
-        outputs: [
-          { tracks: [{ id: 'track-1', clips: clip ? [{ id: 'clip-1', ...clip }] : [] }] },
-        ],
-      },
-      updateClipSilent,
-      pushHistory,
-    }),
-  };
-  // The runner only touches getState/updateClipSilent/pushHistory — a partial
-  // store stands in for the zustand api.
-  return { store: store as never, updateClipSilent, pushHistory };
+const makeStore = (src?: string) => {
+  const store = createDesignerStore();
+  store.getState().setMode('video');
+  const output = store.getState().doc.outputs[0] as VideoOutput;
+  const trackId = output.tracks[0].id;
+  store.getState().addClip(0, trackId, {
+    id: 'clip-1',
+    startMs: 0,
+    endMs: 4000,
+    src,
+  } as VideoClip);
+  return { store, trackId, target: { outputIndex: 0, trackId, clipId: 'clip-1' } };
 };
+
+const clip = (store: ReturnType<typeof createDesignerStore>, trackId: string) =>
+  (store.getState().doc.outputs[0] as VideoOutput).tracks
+    .find((track) => track.id === trackId)!
+    .clips.find((item) => item.id === 'clip-1')!;
 
 const translate = (_key: string, fallback: string) => fallback;
 const okJson = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
 
 const baseOptions = () => ({
-  target: { outputIndex: 0, trackId: 'track-1', clipId: 'clip-1' },
   endpoint: '/media/remove-video-background',
   translate,
   toaster: { show: vi.fn() },
@@ -42,7 +42,7 @@ describe('VIDEO_BG_REMOVAL_MODELS', () => {
 
 describe('runClipTransformRequest', () => {
   it('POSTs the body (incl. the model choice) and swaps the clip src when the API returns an artifact path', async () => {
-    const { store, updateClipSilent, pushHistory } = makeStore({ src: 'https://x/clip.mp4' });
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
     const fetch = vi.fn().mockResolvedValue(okJson({ id: '/uploads/nobg.mp4' }));
     const { toaster } = baseOptions();
 
@@ -50,6 +50,7 @@ describe('runClipTransformRequest', () => {
       ...baseOptions(),
       toaster,
       store,
+      target,
       fetch,
       body: { videoUrl: 'https://x/clip.mp4', model: VIDEO_BG_REMOVAL_MODELS.white },
     });
@@ -62,16 +63,13 @@ describe('runClipTransformRequest', () => {
         body: JSON.stringify({ videoUrl: 'https://x/clip.mp4', model: 'lucataco/rembg-video' }),
       }),
     );
-    expect(updateClipSilent).toHaveBeenCalledWith(0, 'track-1', 'clip-1', {
-      src: '/uploads/nobg.mp4',
-      fileId: undefined,
-    });
-    expect(pushHistory).toHaveBeenCalled();
+    expect(clip(store, trackId)).toMatchObject({ src: '/uploads/nobg.mp4' });
+    expect(clip(store, trackId).fileId).toBeUndefined();
     expect(toaster.show).not.toHaveBeenCalled();
   });
 
   it('polls /media/jobs/:id and swaps the clip src on completion', async () => {
-    const { store, updateClipSilent, pushHistory } = makeStore({ src: 'https://x/clip.mp4' });
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(okJson({ id: 'job-1' }))
@@ -80,43 +78,43 @@ describe('runClipTransformRequest', () => {
     await runClipTransformRequest({
       ...baseOptions(),
       store,
+      target,
       fetch,
       body: { videoUrl: 'https://x/clip.mp4' },
     });
 
     expect(fetch).toHaveBeenNthCalledWith(2, '/media/jobs/job-1');
-    expect(updateClipSilent).toHaveBeenCalledWith(0, 'track-1', 'clip-1', {
-      src: '/uploads/done.mp4',
-      fileId: undefined,
-    });
-    expect(pushHistory).toHaveBeenCalled();
+    expect(clip(store, trackId)).toMatchObject({ src: '/uploads/done.mp4' });
+    expect(clip(store, trackId).fileId).toBeUndefined();
   });
 
   it('toasts and leaves the clip alone when the POST fails', async () => {
-    const { store, updateClipSilent } = makeStore({ src: 'https://x/clip.mp4' });
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
     const fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) } as Response);
     const toaster = { show: vi.fn() };
 
     await runClipTransformRequest({
       ...baseOptions(),
       store,
+      target,
       fetch,
       toaster,
       body: { videoUrl: 'https://x/clip.mp4' },
     });
 
     expect(toaster.show).toHaveBeenCalledWith('Transform failed', 'warning');
-    expect(updateClipSilent).not.toHaveBeenCalled();
+    expect(clip(store, trackId).src).toBe('https://x/clip.mp4');
   });
 
   it('refuses to run when the clip has no source', async () => {
-    const { store } = makeStore({ src: undefined });
+    const { store, target } = makeStore(undefined);
     const fetch = vi.fn();
     const toaster = { show: vi.fn() };
 
     await runClipTransformRequest({
       ...baseOptions(),
       store,
+      target,
       fetch,
       toaster,
       body: { videoUrl: '' },
@@ -124,5 +122,191 @@ describe('runClipTransformRequest', () => {
 
     expect(toaster.show).toHaveBeenCalledWith('Selected clip has no source', 'warning');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not let an older immediate artifact overwrite a newer media source', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    const historyLength = store.getState().history.length;
+    let resolveArtifact!: (value: Response) => void;
+    const fetch = vi.fn().mockReturnValue(new Promise<Response>((resolve) => {
+      resolveArtifact = resolve;
+    }));
+    const toaster = { show: vi.fn() };
+
+    const pending = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      toaster,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+
+    store.getState().updateClipSilent(0, target.trackId, 'clip-1', {
+      src: '/uploads/newer.mp4',
+      fileId: 'newer-file',
+    });
+    resolveArtifact(okJson({ id: '/uploads/stale.mp4' }));
+    await pending;
+
+    expect(clip(store, trackId)).toMatchObject({
+      src: '/uploads/newer.mp4',
+      fileId: 'newer-file',
+    });
+    expect(store.getState().history).toHaveLength(historyLength);
+    expect(toaster.show).not.toHaveBeenCalled();
+  });
+
+  it('does not let a slow polled result overwrite a newer media source', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    const historyLength = store.getState().history.length;
+    let resolvePoll!: (value: Response) => void;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(okJson({ id: 'job-1' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      }));
+
+    const pending = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    store.getState().updateClipSilent(0, target.trackId, 'clip-1', {
+      src: '/uploads/newer.mp4',
+      fileId: 'newer-file',
+    });
+    resolvePoll(okJson({ status: 'completed', artifactUrl: '/uploads/stale.mp4' }));
+    await pending;
+
+    expect(clip(store, trackId)).toMatchObject({
+      src: '/uploads/newer.mp4',
+      fileId: 'newer-file',
+    });
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
+  it('does not let an older transform overwrite a newer transform result', async () => {
+    const { store, target } = makeStore('https://x/clip.mp4');
+    let resolveFirst!: (value: Response) => void;
+    const firstFetch = vi.fn().mockReturnValue(new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    }));
+
+    const first = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch: firstFetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(firstFetch).toHaveBeenCalledTimes(1));
+
+    const secondFetch = vi.fn().mockResolvedValue(okJson({ id: '/uploads/newer.mp4' }));
+    await runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch: secondFetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    expect(clip(store, target.trackId).src).toBe('/uploads/newer.mp4');
+
+    resolveFirst(okJson({ id: '/uploads/older.mp4' }));
+    await first;
+
+    expect(clip(store, target.trackId).src).toBe('/uploads/newer.mp4');
+  });
+
+  it('lands a polled result after an unrelated edit elsewhere in the document', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    store.getState().addClip(0, trackId, {
+      id: 'clip-2',
+      startMs: 4000,
+      endMs: 8000,
+      src: 'https://x/clip-2.mp4',
+    } as VideoClip);
+    let resolvePoll!: (value: Response) => void;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(okJson({ id: 'job-1' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      }));
+
+    const pending = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    store.getState().updateClipSilent(0, trackId, 'clip-2', { opacity: 0.5 });
+    store.getState().pushHistory();
+    resolvePoll(okJson({ status: 'completed', artifactUrl: '/uploads/done.mp4' }));
+    await pending;
+
+    expect(clip(store, trackId).src).toBe('/uploads/done.mp4');
+  });
+
+  it('lands a polled result after the target clip timing is trimmed', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    let resolvePoll!: (value: Response) => void;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(okJson({ id: 'job-1' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      }));
+
+    const pending = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    store.getState().updateClipSilent(0, trackId, 'clip-1', { endMs: 3500 });
+    store.getState().pushHistory();
+    resolvePoll(okJson({ status: 'completed', artifactUrl: '/uploads/done.mp4' }));
+    await pending;
+
+    expect(clip(store, trackId)).toMatchObject({ src: '/uploads/done.mp4', endMs: 3500 });
+  });
+
+  it('discards a polled result after another design is loaded', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    let resolvePoll!: (value: Response) => void;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(okJson({ id: 'job-1' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      }));
+
+    const pending = runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    store.getState().loadDesign(store.getState().doc, 'design-copy', 'Copy');
+    resolvePoll(okJson({ status: 'completed', artifactUrl: '/uploads/done.mp4' }));
+    await pending;
+
+    expect(clip(store, trackId).src).toBe('https://x/clip.mp4');
   });
 });
