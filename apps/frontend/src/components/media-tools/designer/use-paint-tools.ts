@@ -212,9 +212,15 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       }
       if (state.doc.mode === 'video') {
         const vo = state.doc.outputs[state.currentOutput] as unknown as VideoOutput;
-        const ownerClip = vo.tracks.flatMap((track) => track.clips)
-          .find((clip) => clip.id === state.maskTargetId);
-        if (ownerClip) {
+        const ownerTrack = vo.tracks.find((track) =>
+          track.clips.some((clip) => clip.id === state.maskTargetId)
+        );
+        const ownerClip = ownerTrack?.clips.find((clip) => clip.id === state.maskTargetId);
+        if (ownerClip && ownerTrack) {
+          // The shared store guard, not a local guess: a mask on a locked
+          // track is as read-only as the clip it belongs to. Refuse instead
+          // of falling through to a different (raster) paint target.
+          if (!state.canWriteClip(state.currentOutput, ownerTrack.id, ownerClip.id)) return null;
           maskOwnerId.current = ownerClip.id;
           return {
             ...ownerClip,
@@ -236,11 +242,15 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
     if (state.doc.mode === 'video') {
       const vo = state.doc.outputs[state.currentOutput] as unknown as VideoOutput;
-      let track = vo.tracks?.find((tr) => tr.type === 'raster');
-      if (!track) {
+      const rasterTracks = vo.tracks?.filter((tr) => tr.type === 'raster') || [];
+      // Locked raster tracks are skipped: painting must land on a track that
+      // accepts writes. A new track is created only when the document has no
+      // raster track at all — a locked one is not an invitation to append.
+      let track = rasterTracks.find((tr) => !tr.locked);
+      if (!track && rasterTracks.length === 0) {
         state.addTrack(state.currentOutput, 'raster');
         const refreshed = store.getState().doc.outputs[state.currentOutput] as unknown as VideoOutput;
-        track = refreshed.tracks.find((tr) => tr.type === 'raster');
+        track = refreshed.tracks.find((tr) => tr.type === 'raster' && !tr.locked);
       }
       if (!track) return null;
       rasterClipTrack.current = track.id;
@@ -495,31 +505,37 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
           ? output.tracks.find((track) => track.clips.some((clip) => clip.id === owner))
           : undefined;
         if (ownerTrack) {
-          state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
+          if (state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
             maskSrc: result.src,
             maskFileId: result.fileId,
             maskEnabled: true,
-          });
+          })) {
+            state.pushHistory();
+          }
         } else {
           state.updateElement(owner, {
             maskSrc: result.src,
             maskFileId: result.fileId,
             maskEnabled: true,
           });
+          state.pushHistory();
         }
-        state.pushHistory();
         return;
       }
       const trackId = rasterClipTrack.current;
       if (trackId) {
-        store.getState().updateClipSilent(store.getState().currentOutput, trackId, id, {
+        // Only a landed write earns an undo entry; a track locked mid-stroke
+        // refuses the commit and must not leave an empty step behind.
+        if (store.getState().updateClipSilent(store.getState().currentOutput, trackId, id, {
           src: result.src,
           fileId: result.fileId,
-        });
+        })) {
+          store.getState().pushHistory();
+        }
       } else {
         store.getState().updateElement(id, { src: result.src, fileId: result.fileId });
+        store.getState().pushHistory();
       }
-      store.getState().pushHistory();
     }
   }, [fetchFn, store]);
 

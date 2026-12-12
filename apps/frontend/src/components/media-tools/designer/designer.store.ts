@@ -138,6 +138,30 @@ export { migrateDoc };
  *  drag-below-creates-track gesture, landing on occupied tracks) would
  *  otherwise grow the doc and the render graph without limit. */
 export const MAX_TRACKS = 40;
+
+/**
+ * The single clip-write guard.
+ *
+ * Every surface that mutates a clip — inspector controls, the keyframe lane,
+ * the paint tools, smart-filter bakes — funnels through this resolution, so
+ * "the track is locked" cannot drift between gestures, history and autosave.
+ * Null means the write must be refused: no doc change, no history entry, no
+ * upload. A frozen output and a missing clip are refused for the same reason.
+ */
+export const resolveClipWriteTarget = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  trackId: string,
+  clipId: string
+): { output: VideoOutput; track: VideoTrack; clip: VideoClip } | null => {
+  const output = doc.outputs[outputIndex] as VideoOutput | undefined;
+  if (!output || doc.mode !== 'video' || isOutputFrozen(output)) return null;
+  const track = output.tracks.find((candidate) => candidate.id === trackId);
+  if (!track || track.locked) return null;
+  const clip = track.clips.find((candidate) => candidate.id === clipId);
+  if (!clip) return null;
+  return { output, track, clip };
+};
 export {
   pageChildren,
   pageCount,
@@ -504,6 +528,13 @@ export interface DesignerActions {
   // same discipline `updateElementsSilent` gives element sliders.
   // Returns whether the write landed.
   updateClipSilent: (outputIndex: number, trackId: string, clipId: string, updates: Partial<VideoClip>) => boolean;
+  /**
+   * The shared lock check: whether a clip accepts writes right now (video
+   * document, unfrozen output, unlocked track, clip exists). Surfaces use it
+   * to refuse a gesture before it starts and to skip the history commit that
+   * would otherwise leave an empty undo entry.
+   */
+  canWriteClip: (outputIndex: number, trackId: string, clipId: string) => boolean;
   setVideoDuration: (outputIndex: number, durationMs: number) => void;
   splitClip: (outputIndex: number, trackId: string, clipId: string, atMs: number) => void;
   setMode: (mode: 'image' | 'video') => void;
@@ -2715,20 +2746,20 @@ export const createDesignerStore = (
         }
       },
 
+      canWriteClip: (outputIndex, trackId, clipId) =>
+        !!resolveClipWriteTarget(get().doc, outputIndex, trackId, clipId),
+
       // Returns whether the write landed — a rejected update (unknown clip,
-      // degenerate timing) must not become an empty undo step.
+      // locked track, degenerate timing) must not become an empty undo step.
       updateClipSilent: (outputIndex, trackId, clipId, updates) => {
         const { doc, editFormatOnly, linkedUpdateFlash } = get();
-        const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return false;
-        const track = vo.tracks.find((t) => t.id === trackId);
-        const clip = track?.clips.find((c) => c.id === clipId);
-        if (!clip) return false;
         // A locked track protects its clips from every mutation path, not just
         // the timeline drag/trim gesture. The Inspector keeps rendering values
         // but its writes funnel through here, so reject them without touching
         // the doc (and therefore without history or autosave).
-        if (track.locked) return false;
+        const target = resolveClipWriteTarget(doc, outputIndex, trackId, clipId);
+        if (!target) return false;
+        const { output: vo, track, clip } = target;
         let patched = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
