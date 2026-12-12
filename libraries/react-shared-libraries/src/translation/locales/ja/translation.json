@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "current_key": "現在のキー",
+  "current_expiry": "現在の有効期限",
+  "no_expiry": "有効期限なし",
+  "replacement_expires_on": "代替キーは {{date}} に期限切れになります。",
+  "replacement_no_expiry": "代替キーに有効期限は設定されません。",
+  "rotation_expiry_required": "代替キーの有効期限を選択してください"
 }

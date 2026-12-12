@@ -9114,5 +9114,11 @@
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
   "designer_submenu_video": "Видео",
-"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
+"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов.",
+  "current_key": "Текущий ключ",
+  "current_expiry": "Текущий срок действия",
+  "no_expiry": "Без срока действия",
+  "replacement_expires_on": "Срок действия нового ключа истечёт {{date}}.",
+  "replacement_no_expiry": "Срок действия нового ключа не истечёт.",
+  "rotation_expiry_required": "Выберите дату истечения срока действия нового ключа"
 }

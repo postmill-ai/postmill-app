@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "Penajaman",
   "designer_submenu_stylize": "Stilisasi",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba."
+"billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba.",
+  "current_key": "Kunci saat ini",
+  "current_expiry": "Kedaluwarsa saat ini",
+  "no_expiry": "Tanpa kedaluwarsa",
+  "replacement_expires_on": "Kunci pengganti akan kedaluwarsa pada {{date}}.",
+  "replacement_no_expiry": "Kunci pengganti tidak akan kedaluwarsa.",
+  "rotation_expiry_required": "Pilih tanggal kedaluwarsa untuk kunci pengganti"
 }
