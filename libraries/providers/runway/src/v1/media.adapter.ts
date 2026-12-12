@@ -56,6 +56,13 @@ function resolveVideoRatio(
   options?: Pick<MediaGenerateOptions, 'aspect' | 'aspectRatio'>,
   inputRatio?: string,
 ): string {
+  // A requested orientation (the public API's `16:9`/`9:16`, or KAN-1207's
+  // `aspect`/`aspectRatio` pair) beats a stored org/studio ratio.
+  const hinted = options?.aspectRatio ? ORIENTATION_HINTS[options.aspectRatio] : undefined;
+  if (hinted) {
+    if (model === 'gen3a_turbo') return hinted === 'tall' ? '768:1280' : '1280:768';
+    return NEWER_MODEL_RATIOS[hinted];
+  }
   const requested = inputRatio || options?.aspectRatio;
   if (model === 'gen3a_turbo') {
     if (requested && GEN3A_TURBO_RATIOS.includes(requested)) return requested;

@@ -85,6 +85,39 @@ describe('runway media adapter', () => {
     expect(JSON.parse(recs[0].body).ratio).toBe('1280:768');
   });
 
+  it('lets a requested orientation beat a stored ratio for gen3a_turbo and newer models', async () => {
+    const gen3 = makeCtx(() => res({ id: 'task-1' }));
+    const a1: any = runwayMediaModule.create(gen3.ctx as any);
+    await a1.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      aspectRatio: '9:16',
+      aspect: 'tall',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:768' },
+    });
+    expect(JSON.parse(gen3.recs[0].body).ratio).toBe('768:1280');
+
+    const newerPortrait = makeCtx(() => res({ id: 'task-2' }));
+    const a2: any = runwayMediaModule.create(newerPortrait.ctx as any);
+    await a2.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      aspectRatio: '9:16',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:720' },
+    });
+    expect(JSON.parse(newerPortrait.recs[0].body).ratio).toBe('720:1280');
+
+    const newerLandscape = makeCtx(() => res({ id: 'task-3' }));
+    const a3: any = runwayMediaModule.create(newerLandscape.ctx as any);
+    await a3.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      aspectRatio: '16:9',
+      input: { promptImage: 'https://img/me.png', ratio: '720:1280' },
+    });
+    expect(JSON.parse(newerLandscape.recs[0].body).ratio).toBe('1280:720');
+  });
+
   it('keeps newer models on the 720p ratio family', async () => {
     const explicit = makeCtx(() => res({ id: 'task-1' }));
     const a1: any = runwayMediaModule.create(explicit.ctx as any);
