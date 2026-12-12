@@ -30,6 +30,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
+import { resolveCompositionFileSources } from '@postmill-ai/nestjs-libraries/media/design-render/composition-file-sources';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { isBlankDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-blank';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
@@ -1042,12 +1043,46 @@ export class DesignService {
     const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
     const stripped = this._designerDocService.stripIds(remapped);
     const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
+    const resolved = await this._resolveImportedFileSources(orgId, normalized);
 
     const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
     const name = importedName
       || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
 
-    return this.createDesign(orgId, userId, { name, doc: normalized });
+    return this.createDesign(orgId, userId, { name, doc: resolved });
+  }
+
+  /**
+   * Import is the documented way a fileId-only media reference enters the
+   * system (a hand-written or third-party .json): `src` and `fileId` are
+   * independently optional in the schema, and lenient validation accepts a
+   * clip whose only reference is the File id. Every renderer draws from
+   * `src`, so resolve those references to the IMPORTING org's File paths
+   * before the doc is stored — the editor, previews and export then all see a
+   * renderable source. An unresolvable reference (e.g. a v1 cross-org import,
+   * which is documented to stay broken) is left verbatim rather than failing
+   * the import; the render enqueue reports it instead of silently omitting it.
+   */
+  private async _resolveImportedFileSources(
+    orgId: string,
+    doc: DesignerDoc
+  ): Promise<DesignerDoc> {
+    let changed = false;
+    const outputs = await Promise.all(
+      doc.outputs.map(async (output) => {
+        if (!('tracks' in output)) return output;
+        const { composition } = await resolveCompositionFileSources(
+          output,
+          async (fileId) => {
+            const file = await this._fileService.getFileById(orgId, fileId);
+            return file ? { path: file.path, type: file.type } : null;
+          }
+        );
+        if (composition !== output) changed = true;
+        return composition as typeof output;
+      })
+    );
+    return changed ? { ...doc, outputs } : doc;
   }
 
   /**
