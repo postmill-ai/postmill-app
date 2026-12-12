@@ -4,6 +4,7 @@ import {
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { withCaptionClips } from './captions';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -65,15 +66,42 @@ export const freezeFrameAt = (
     ...original,
     id: `el-${Date.now()}-${counter + 2}`,
     startMs: splitPoint + freezeDuration,
+    // The resumed half keeps its ENTIRE remaining source window. Advancing the
+    // start by the hold without advancing the end is what inverted the clip
+    // (and, for mid-clip cuts, silently dropped the last two seconds of source).
+    endMs: original.endMs + freezeDuration,
     ...(curveSplit
       ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
       : { trimInMs: frozenSourceMs }),
   };
 
-  const clips = [...track.clips];
+  // Inserting the hold grows this track's timeline by the hold length. Ripple
+  // every clip from the cut onward so a successor that was flush with the old
+  // end stays flush with the new one instead of overlapping it.
+  const shifted = track.clips.map((clip, index) =>
+    index === clipIndex || clip.startMs < splitPoint
+      ? clip
+      : {
+          ...clip,
+          startMs: clip.startMs + freezeDuration,
+          endMs: clip.endMs + freezeDuration,
+        }
+  );
+  const clips = [...shifted];
   clips.splice(clipIndex, 1, first, freeze, second);
+
+  // The hold can push the composition past its current duration; grow it so
+  // the resumed half is inside the rendered window. At the hard cap there is
+  // no room for the hold, so leave the document untouched rather than save an
+  // invalid or silently clipped timeline.
+  const requiredEnd = Math.max(
+    ...clips.map((clip) => clip.endMs + (clip.freezeAtMs || 0))
+  );
+  if (requiredEnd > MAX_VIDEO_DURATION_MS) return false;
+
   return state.commitVideoOutput(outputIndex, {
     ...output,
+    durationMs: Math.max(output.durationMs, requiredEnd),
     tracks: output.tracks.map((candidate) =>
       candidate.id === trackId ? { ...candidate, clips } : candidate
     ),

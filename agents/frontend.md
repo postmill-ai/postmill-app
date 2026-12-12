@@ -534,7 +534,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Consecutive clips follow the renderer's
+  half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut, extends the
+  output duration by the hold, and ripples later clips on that track by the same amount; the
+  resumed half keeps the source from the cut for its whole remaining window. It never creates a
+  zero/negative interval, and a hold that would pass the 180 s cap is a no-op. Consecutive clips
+  follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing
