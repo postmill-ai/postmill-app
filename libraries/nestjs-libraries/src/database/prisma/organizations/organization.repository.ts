@@ -756,10 +756,14 @@ export class OrganizationRepository {
     });
     const ownerRoleId = ownerRole?.id || '';
 
+    // Retained seats are chosen from currently ENABLED non-owner memberships.
+    // Already-disabled rows must not occupy a retention slot, otherwise a
+    // downgrade disables active members that fit the new allowance.
     const members = await this._userOrg.model.userOrganization.findMany({
       where: {
         organizationId: orgId,
         roleId: { not: ownerRoleId },
+        disabled: false,
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true },
