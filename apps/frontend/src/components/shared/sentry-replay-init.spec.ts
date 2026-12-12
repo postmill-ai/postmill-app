@@ -49,6 +49,8 @@ describe('frontend Sentry Replay privacy', () => {
     '/auth?code=login-code&state=login&provider=GOOGLE',
     '/settings?code=shortlink-code&state=shortlink-state',
     '/settings/templates/callback?code=store-code&state=store-state',
+    '/auth/activate/activation-jwt',
+    '/auth/forgot/reset-token',
   ])('does not record credential callback page loads (%s)', (url) => {
     window.history.replaceState({}, '', url);
 
@@ -73,6 +75,8 @@ describe('frontend Sentry Replay privacy', () => {
     expect(replayIntegration).toHaveBeenCalledOnce();
     expect(shouldRecordSentryReplay('/launches', '?week=3')).toBe(true);
     expect(shouldRecordSentryReplay('/posts')).toBe(true);
+    expect(shouldRecordSentryReplay('/auth/activate')).toBe(true);
+    expect(shouldRecordSentryReplay('/auth/forgot')).toBe(true);
   });
 
   it('redacts OAuth code/state query values from recording frames', () => {

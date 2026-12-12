@@ -315,10 +315,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `scrubReplayEvent` from the shared helper to redact `code`/`state`/`token` query values
   in later replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
   through `beforeSend`, so they need this separate hook. Replay is not started at all on a
-  page load whose URL query carries a credential parameter (`shouldRecordSentryReplay`):
-  this covers OAuth callbacks on `/integrations/social/*`, `/auth`, `/settings` and
-  `/settings/templates/callback`. The raw page URL is carried by the rrweb meta event and
-  `replay_event.urls` / `request.url`, which do not pass through the recording hook.
+  page load whose URL carries a credential (`shouldRecordSentryReplay`): any page load
+  whose query carries a credential parameter (OAuth callbacks on `/integrations/social/*`,
+  `/auth`, `/settings` and `/settings/templates/callback`), plus the path-borne activation
+  and password-reset links (`/auth/activate/<jwt>`, `/auth/forgot/<token>`). The raw page
+  URL is carried by the rrweb meta event and `replay_event.urls` / `request.url`, which do
+  not pass through the recording hook.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
