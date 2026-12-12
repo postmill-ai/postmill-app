@@ -765,6 +765,19 @@ describe('payment.succeeded — pendingTier apply-on-renewal (B9.2) + tracking',
     expect(trackService.track).toHaveBeenCalledWith('track-1', '1.1.1.1', 'ua', expect.anything(), { value: 29 });
   });
 
+  it('does not apply a pending tier from a sale whose live status is no longer paid', async () => {
+    for (const subscriptionStatus of ['past_due', 'canceled'] as const) {
+      const { service, capability, subscriptionService, trackService } = build();
+      subscriptionService.getSubscription.mockResolvedValue({ pendingTier: 'PRO', subscriptionTier: 'TEAM', period: 'MONTHLY' });
+      await service.applyEvent('stripe', { ...paid, subscriptionStatus });
+      expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+      expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+      expect(capability.commitPendingTier).not.toHaveBeenCalled();
+      // The charge itself is still tracked — it really happened.
+      expect(trackService.track).toHaveBeenCalled();
+    }
+  });
+
   it('does nothing when there is no pending tier and skips add-on invoices entirely', async () => {
     const { service, subscriptionService, capability } = build();
     subscriptionService.getSubscription.mockResolvedValue({ pendingTier: null });
