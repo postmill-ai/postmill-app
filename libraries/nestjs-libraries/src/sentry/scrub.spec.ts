@@ -91,6 +91,71 @@ describe('scrubEvent', () => {
   });
 });
 
+describe('Sentry outgoing-fetch query fields', () => {
+  it('drops split query and fragment fields from fetch breadcrumbs', () => {
+    const breadcrumb = {
+      category: 'fetch',
+      message: 'GET https://cdn.example.com/bucket/clip.mp4',
+      data: {
+        url: 'https://cdn.example.com/bucket/clip.mp4',
+        status_code: 403,
+        'http.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+        'http.fragment': 'fragmenttoken',
+        'http.response.status_code': 403,
+      },
+    };
+
+    const result = scrubBreadcrumb(breadcrumb);
+
+    expect(result.data.url).toBe('https://cdn.example.com');
+    expect(result.data['http.query']).toBeUndefined();
+    expect(result.data['http.fragment']).toBeUndefined();
+    expect(result.data.status_code).toBe(403);
+    expect(result.data['http.response.status_code']).toBe(403);
+    expect(JSON.stringify(result)).not.toContain('deadbeefsig');
+    expect(JSON.stringify(result)).not.toContain('fragmenttoken');
+  });
+
+  it('drops split query fields from span data and trace context data', () => {
+    const event = {
+      type: 'transaction',
+      spans: [
+        {
+          op: 'http.client',
+          description: 'GET https://cdn.example.com/bucket/clip.mp4',
+          data: {
+            'http.method': 'GET',
+            'http.response.status_code': 403,
+            url: 'https://cdn.example.com/bucket/clip.mp4',
+            'url.full': 'https://cdn.example.com/bucket/clip.mp4',
+            'url.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+            'http.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+          },
+        },
+      ],
+      contexts: {
+        trace: {
+          data: {
+            'url.full':
+              'https://cdn.example.com/bucket/clip.mp4?X-Amz-Signature=deadbeefsig',
+          },
+        },
+      },
+    };
+
+    const result = scrubEvent(event);
+
+    expect(result.spans[0].data['url.full']).toBe('https://cdn.example.com');
+    expect(result.spans[0].data['url.query']).toBeUndefined();
+    expect(result.spans[0].data['http.query']).toBeUndefined();
+    expect(result.spans[0].data['http.response.status_code']).toBe(403);
+    expect(result.contexts.trace.data['url.full']).toBe(
+      'https://cdn.example.com',
+    );
+    expect(JSON.stringify(result)).not.toContain('deadbeefsig');
+  });
+});
+
 describe('scrubBreadcrumb', () => {
   it('redacts URLs in breadcrumb messages and data, then bounds the message', () => {
     const breadcrumb = {

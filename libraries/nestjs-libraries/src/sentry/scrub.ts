@@ -69,6 +69,27 @@ export function scrubRequestBody(body: any): any {
   return scrubbed;
 }
 
+/**
+ * Scrub a telemetry data bag that may hold Sentry's split URL fields. Sentry's
+ * outgoing-fetch instrumentation keeps the raw query and fragment in
+ * `http.query` / `http.fragment` (breadcrumbs) and `url.query` / `url.fragment`
+ * (spans) as bare `?…` strings, so the whole-URL redaction in
+ * `scrubRequestBody` never sees them. Drop those fields outright: the URL host
+ * and status codes are the useful context, and a query string can only carry
+ * credentials.
+ */
+function scrubUrlFields(data: any): any {
+  const scrubbed = scrubRequestBody(data);
+  if (!scrubbed || typeof scrubbed !== 'object' || Array.isArray(scrubbed)) {
+    return scrubbed;
+  }
+  delete scrubbed['http.query'];
+  delete scrubbed['http.fragment'];
+  delete scrubbed['url.query'];
+  delete scrubbed['url.fragment'];
+  return scrubbed;
+}
+
 function isInngestRequest(request?: Record<string, any>): boolean {
   if (!request) return false;
 
@@ -134,12 +155,23 @@ export function scrubEvent(event: any): any {
     event.extra = extra;
   }
   scrubExceptionValues(event);
+  if (Array.isArray(event.spans)) {
+    for (const span of event.spans) {
+      if (span && typeof span.data === 'object' && span.data !== null) {
+        span.data = scrubUrlFields(span.data);
+      }
+    }
+  }
+  const traceData = event.contexts?.trace?.data;
+  if (traceData && typeof traceData === 'object') {
+    event.contexts.trace.data = scrubUrlFields(traceData);
+  }
   return event;
 }
 
 export function scrubBreadcrumb(breadcrumb: any): any {
   if (breadcrumb.data) {
-    breadcrumb.data = scrubRequestBody(breadcrumb.data);
+    breadcrumb.data = scrubUrlFields(breadcrumb.data);
   }
   if (typeof breadcrumb.message === 'string') {
     const scrubbed = scrubValue(breadcrumb.message) as string;

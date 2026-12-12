@@ -298,9 +298,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `SENSITIVE_FIELDS` redacting headers/cookies/body fields via
   `beforeSend` / `beforeSendTransaction` and `beforeBreadcrumb`;
   `user.email`/`user.username` always `[REDACTED]`; Inngest request bodies dropped;
-  exception values, request URLs, breadcrumb messages and `extra` strings have every
-  embedded URL reduced to scheme + host so signed query credentials, userinfo, path
-  and fragment tokens never reach Sentry (KAN-1200); `openAIIntegration({
+  exception values, request URLs, breadcrumb messages, `extra` strings, span data
+  and trace-context data have every embedded URL reduced to scheme + host, and
+  Sentry's split outgoing-fetch `http.query`/`http.fragment`/`url.query`/`url.fragment`
+  fields are dropped, so signed query credentials, userinfo, path and fragment
+  tokens never reach Sentry (KAN-1200); `openAIIntegration({
   recordInputs: false, recordOutputs: false })`.
 - Render download failures keep the HTTP status and asset host/index but never the
   source URL's userinfo, path, query or fragment in logs, Sentry events, or the stored
