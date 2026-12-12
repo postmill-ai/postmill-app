@@ -28,6 +28,7 @@ import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governan
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import dayjs from 'dayjs';
+import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -469,11 +470,9 @@ export class PostActivity {
     const slug = encodeURIComponent(campaign.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''));
     const utm = `utm_campaign=${slug}&utm_source=${encodeURIComponent(providerIdentifier)}&utm_medium=social`;
 
-    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) => {
-      if (url.includes('utm_campaign')) return url;
-      const sep = url.includes('?') ? '&' : '?';
-      return `${url}${sep}${utm}`;
-    });
+    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) =>
+      appendUtmToUrl(url, utm)
+    );
   }
 
   // 2.2: capability guard. If any payload item carries a poll but the provider's

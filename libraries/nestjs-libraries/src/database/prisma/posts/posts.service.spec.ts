@@ -1376,6 +1376,67 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     // Raw URL tagged; trailing '.' preserved outside the query string.
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
   });
+
+  it('puts query parameters before the fragment', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      ['Install: https://example.com/guide#install'],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(
+      'Install: https://example.com/guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social#install'
+    );
+  });
+
+  it('tags URLs whose path or unrelated query merely contains utm_campaign', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [
+        'See https://example.com/blog/utm_campaign-guide and https://example.com/page?notutm_campaign=1',
+      ],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toContain(
+      'https://example.com/blog/utm_campaign-guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+    expect(out).toContain(
+      'https://example.com/page?notutm_campaign=1&utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+  });
+
+  it('does not add a second utm_campaign to a URL already tagged in its query', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+    const url = 'https://example.com/guide?utm_campaign=existing&page=2#install';
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [`Read ${url}.`],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(`Read ${url}.`);
+  });
 });
 
 describe('1.7 — reject scheduling in the past', () => {

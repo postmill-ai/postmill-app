@@ -59,6 +59,7 @@ dayjs.extend(isoWeek);
 import * as Sentry from '@sentry/nestjs';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 import { AnalyticsData } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { normalizeMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { timer } from '@postmill-ai/helpers/utils/timer';
@@ -1316,12 +1317,10 @@ export class PostsService {
         // Don't swallow trailing punctuation into the URL — reattach it after.
         const trailing = url.match(/[).,]+$/)?.[0] || '';
         const core = trailing ? url.slice(0, -trailing.length) : url;
-        if (core.includes('utm_campaign')) return url;
         if (shortLinkDomain && shortLinkDomain !== 'empty' && core.includes(shortLinkDomain)) {
           return url;
         }
-        const sep = core.includes('?') ? '&' : '?';
-        return `${core}${sep}${utm}${trailing}`;
+        return `${appendUtmToUrl(core, utm)}${trailing}`;
       })
     );
   }
