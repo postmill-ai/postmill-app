@@ -24,6 +24,19 @@ const preview = (text: unknown, full = false): string => {
 const quote = (value: unknown, full = false): string =>
   `"${preview(value, full)}"`;
 
+// Objects and arrays (campaign goals, tags, settings values) would otherwise
+// stringify to `[object Object]` in a summary the user is asked to approve.
+const formatValue = (value: unknown): string => {
+  if (typeof value === 'object' && value !== null) {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value ?? '');
+};
+
 const SCHEDULE_TYPE_WORDS: Record<string, string> = {
   now: 'Publish now',
   schedule: 'Schedule',
@@ -37,12 +50,41 @@ const SUMMARIZERS: Record<string, Summarizer> = {
     const posts: any[] = Array.isArray(a?.socialPost) ? a.socialPost : [];
     if (!posts.length) return 'Schedule a post (no channels given)';
     const items = posts.map((p) => {
+      const prefix =
+        `${SCHEDULE_TYPE_WORDS[p?.type] ?? 'Schedule'} on channel ${p?.integrationId ?? '?'}` +
+        ` at ${p?.date ?? '?'} (UTC) — `;
+      if (full) {
+        // The browser approval card is the human's only view of what will be
+        // published, so show every body and attachment in full, not a count.
+        const entries = (p?.postsAndComments ?? []).map(
+          (entry: any, index: number) => {
+            const attachments = (entry?.attachments ?? []).map((url: any) =>
+              String(url),
+            );
+            return (
+              `${index === 0 ? 'post' : `comment ${index}`}: ${quote(entry?.content, true)}` +
+              (attachments.length
+                ? ` [attachments: ${attachments.join(', ')}]`
+                : '')
+            );
+          },
+        );
+        const settings = (p?.settings ?? []).map(
+          (setting: any) =>
+            `${setting?.key ?? '?'}=${formatValue(setting?.value)}`,
+        );
+        return (
+          prefix +
+          entries.join('; ') +
+          (settings.length ? ` [settings: ${settings.join(', ')}]` : '')
+        );
+      }
       const first = p?.postsAndComments?.[0];
       const attachments = first?.attachments?.length ?? 0;
       const comments = Math.max((p?.postsAndComments?.length ?? 1) - 1, 0);
       return (
-        `${SCHEDULE_TYPE_WORDS[p?.type] ?? 'Schedule'} on channel ${p?.integrationId ?? '?'}` +
-        ` at ${p?.date ?? '?'} (UTC) — ${quote(first?.content, full)}` +
+        prefix +
+        quote(first?.content) +
         (attachments ? `, ${attachments} attachment(s)` : '') +
         (comments ? `, ${comments} comment(s)` : '')
       );
@@ -76,7 +118,7 @@ const SUMMARIZERS: Record<string, Summarizer> = {
   campaignUpdate: (a, full) => {
     const fields = Object.entries(a ?? {})
       .filter(([k, v]) => k !== 'id' && v !== undefined && v !== null)
-      .map(([k, v]) => `${k}=${preview(v, full)}`);
+      .map(([k, v]) => `${k}=${preview(formatValue(v), full)}`);
     return `Update campaign ${a?.id ?? '?'}: ${fields.join(', ') || 'no changes'}`;
   },
   campaignTag: (a) =>

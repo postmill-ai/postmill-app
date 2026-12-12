@@ -42,6 +42,51 @@ describe('summarizeToolCall', () => {
     expect(text).not.toContain('…');
   });
 
+  it('shows every post and comment body and the attachment URLs in the full summary', () => {
+    const text = summarizeToolCall(
+      'schedulePostTool',
+      {
+        socialPost: [
+          {
+            integrationId: 'int-1',
+            date: '2026-09-15T10:00:00Z',
+            type: 'schedule',
+            postsAndComments: [
+              { content: '<p>the full post body</p>', attachments: ['https://cdn/a.png'] },
+              { content: '<p>the first comment</p>', attachments: [] },
+              {
+                content: '<p>the second comment</p>',
+                attachments: ['https://cdn/b.png'],
+              },
+            ],
+            settings: [
+              { key: 'subreddit', value: 'test' },
+              { key: 'options', value: { nsfw: true } },
+            ],
+          },
+        ],
+      },
+      { full: true },
+    );
+    expect(text).toContain('post: "the full post body" [attachments: https://cdn/a.png]');
+    expect(text).toContain('comment 1: "the first comment"');
+    expect(text).toContain(
+      'comment 2: "the second comment" [attachments: https://cdn/b.png]',
+    );
+    expect(text).toContain('[settings: subreddit=test, options={"nsfw":true}]');
+  });
+
+  it('renders campaign goals instead of [object Object]', () => {
+    const text = summarizeToolCall('campaignUpdate', {
+      id: 'c1',
+      goals: [{ metric: 'impressions', target: 1000 }],
+      tags: ['launch'],
+    });
+    expect(text).toContain('goals=[{"metric":"impressions","target":1000}]');
+    expect(text).toContain('tags=["launch"]');
+    expect(text).not.toContain('[object Object]');
+  });
+
   it.each([
     ['deletePost', { group: 'g1' }, 'Delete post group g1 (every channel in the group)'],
     ['approveDraft', { postId: 'p1' }, 'Approve draft post p1'],
