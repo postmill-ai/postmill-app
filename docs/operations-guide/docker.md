@@ -239,6 +239,10 @@ docker exec -w /app postmill node_modules/.bin/prisma migrate status \
 ./tools/db/postmill-migrate.sh
 ```
 
+The helper and `docker exec` only work on a running container. If it is crash-looping after a failed
+migration, use the one-off `docker compose run` form in
+[Upgrading → Verify migrations](./upgrading.md#_5-verify-migrations).
+
 For local prototyping or reset only, `pnpm run prisma-db-push` is available; never use it against a
 shared or production database.
 

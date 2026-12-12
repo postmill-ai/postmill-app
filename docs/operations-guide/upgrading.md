@@ -16,6 +16,8 @@ Before every upgrade, read `CHANGELOG.md` at the new version tag. Note:
 - **Breaking changes** — env var renames, Docker identifier changes, config relocation
 - **New required env vars** — boot will fail if missing
 - **Schema changes** — additive columns are safe; renames/drops need a manual plan
+- **Pre-upgrade checks** — a version section below may list queries to run first. Run them against
+  the current database before step 4; redeploying applies that version's migrations immediately.
 
 ### 2. Back up
 
@@ -56,22 +58,42 @@ The image applies the committed migrations automatically **before it starts the 
 nginx**. The Prisma client is generated at image build time to match the schema baked into the image,
 so the entrypoint first runs `prisma migrate deploy` (through `tools/db/migrate-deploy-safe.mjs`).
 A new image therefore cannot answer requests against the previous schema. If a migration fails, the
-container exits without serving traffic and the restart policy retries it; fix the migration and
-redeploy.
+container exits without serving traffic and the restart policy retries it. A crash-looping container
+cannot run `docker exec` or `tools/db/postmill-migrate.sh`, so resolve the failure with a one-off
+container first (below), then redeploy or restart.
 
 Check the container log for `migrate-deploy-safe: migrations applied.` and confirm the database is
 current:
 
 ```bash
-# Run inside the container, using the Prisma CLI already installed in the image
+# Run inside the healthy container, using the Prisma CLI already installed in the image
 # (pnpm is not installed in the runtime image; no download needed)
 docker exec -w /app postmill node_modules/.bin/prisma migrate status \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 ```
 
+If the container is crash-looping on a failed migration, `docker exec` and the helper script cannot
+reach it because nothing is running. Stop the service and run a one-off container against the same
+database instead. Use `migrate resolve --rolled-back <migration_name>` after fixing or removing the
+failed migration's partial effects; use `migrate status` in place of `migrate resolve …` to inspect
+only:
+
+```bash
+docker compose stop postmill
+docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+  migrate resolve --rolled-back <migration_name> \
+  --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+docker compose up -d postmill
+```
+
+If the log shows P3005, the database has tables but no migration history. Check that `DATABASE_URL`
+points at Postmill's database; if it does, open an issue with the `prisma migrate status` output
+before changing anything. The entrypoint passes `--no-baseline`, so it refuses to record a baseline
+on its own.
+
 Postmill ships committed Prisma migrations under
-`libraries/nestjs-libraries/src/database/prisma/migrations/`. The same command can be run manually if
-you need to recover an interrupted migration or apply outside the normal upgrade path:
+`libraries/nestjs-libraries/src/database/prisma/migrations/`. To apply them to a running container
+outside the normal upgrade path (for example after resolving a failed migration), run:
 
 ```bash
 docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
@@ -151,14 +173,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   WHERE "integrationId" IS NOT NULL AND "releaseId" IS NOT NULL AND "releaseId" <> 'missing'
   GROUP BY 1, 2 HAVING count(*) > 1;
   ```
-  If it returns rows, don't run `migrate deploy` yet. Deleting one of the posts in the app does not
+  If it returns rows, don't redeploy with the v1.7.0 image yet. Deleting one of the posts in the app does not
   help, because deletion is a soft delete and the row still counts. Postmill has no built-in cleanup
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
 - **Concurrent index builds.** The six index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
-  so run `migrate deploy` in a low-traffic window. `CONCURRENTLY` cannot run inside a transaction, so
+  and the new container serves nothing until every migration, including these index builds, has
+  finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
   each is a single-statement migration that Prisma runs outside a transaction. If a build fails
   or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
   ```sql
@@ -170,9 +193,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
-  docker exec -w /app postmill node_modules/.bin/prisma migrate resolve \
-    --rolled-back 20261208120001_file_org_last_used_concurrent_idx \
-    --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose stop postmill
+  docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+    migrate resolve --rolled-back 20261208120001_file_org_last_used_concurrent_idx \
+    --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose up -d postmill
   ```
   See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
@@ -453,13 +478,17 @@ v1.0.0 ships with zero legacy support. Note these points when upgrading into it:
 
 ## Manual schema sync
 
-From a source checkout, the helper script runs step 5's `prisma migrate deploy` inside the running
-container for you, using the Prisma CLI already installed in the image (no download):
+From a source checkout, the helper script runs `prisma migrate deploy` inside the running container
+for you, using the Prisma CLI already installed in the image (no download):
 
 ```bash
 # Container name defaults to `postmill` (docker-compose.yaml); override with POSTMILL_CONTAINER
 ./tools/db/postmill-migrate.sh
 ```
+
+The helper and `docker exec` only work on a running container. If the container is crash-looping on
+a failed migration, use the one-off `docker compose run` form in
+[Verify migrations](#_5-verify-migrations) instead.
 
 > **Back up before applying a release that ships a destructive migration.** See
 > [Backup & Retention](./backup-and-retention.md) and

@@ -117,6 +117,12 @@ Three endpoints, all unauthenticated and throttle-exempt:
 Wire liveness to `/health/live` and readiness to `/health/ready`. Don't use `/health/ready`
 for liveness — a transient DB blip would restart an otherwise healthy process.
 
+The entrypoint applies pending migrations before the backend starts, so `/health/live` doesn't
+answer during an upgrade's migrations. Give the liveness probe a startup allowance longer than the
+release's migrations (a Kubernetes `startupProbe`). With several replicas, roll out one replica first
+and scale up once it is healthy. Prisma lets only one replica apply migrations; the others exit when
+their advisory-lock wait times out and are restarted.
+
 ## Graceful shutdown
 
 On `SIGTERM`/`SIGINT` the backend stops accepting HTTP work, closes idle keep-alive and
