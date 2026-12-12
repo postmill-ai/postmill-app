@@ -993,12 +993,64 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Folder ids whose bytes live on a BYO provider: every folder carrying a
+   * `storageProviderId` plus all of its descendants (nested folders inherit the
+   * provider through the ancestor walk in `resolveAdapterForFolderWithConfigId`).
+   */
+  async #providerBackedFolderIds(org: string): Promise<string[]> {
+    const folders = await this._fileFolder.model.fileFolder.findMany({
+      where: { organizationId: org },
+      select: { id: true, parentId: true, storageProviderId: true },
+    });
+    if (!folders.length) return [];
+
+    const childrenByParent = new Map<string, string[]>();
+    for (const folder of folders) {
+      if (!folder.parentId) continue;
+      const siblings = childrenByParent.get(folder.parentId) ?? [];
+      siblings.push(folder.id);
+      childrenByParent.set(folder.parentId, siblings);
+    }
+
+    const providerBacked = new Set<string>();
+    const queue = folders
+      .filter((folder) => !!folder.storageProviderId)
+      .map((folder) => folder.id);
+    for (const folderId of queue) providerBacked.add(folderId);
+
+    while (queue.length) {
+      const current = queue.pop()!;
+      for (const childId of childrenByParent.get(current) ?? []) {
+        if (providerBacked.has(childId)) continue;
+        providerBacked.add(childId);
+        queue.push(childId);
+      }
+    }
+
+    return [...providerBacked];
+  }
+
+  /**
+   * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
+   * bucket and must not be charged against — or block — the hosted plan cap.
+   * `assertWithinQuota` adds the incoming write to this figure.
+   */
   async getStorageBytes(org: string): Promise<number> {
+    const providerBackedFolderIds = await this.#providerBackedFolderIds(org);
     const result = await this._file.model.file.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,
         deletedAt: null,
+        ...(providerBackedFolderIds.length
+          ? {
+              OR: [
+                { folderId: null },
+                { folderId: { notIn: providerBackedFolderIds } },
+              ],
+            }
+          : {}),
       },
     });
     return result._sum.fileSize ?? 0;
