@@ -120,6 +120,93 @@ describe('shared Sentry scrubber', () => {
     });
   });
 
+  it.each([
+    '/integrations/social/x/connect',
+    '/integrations/social-connect/x',
+    '/integrations/provider/x/connect',
+    '/integrations/public/provider/x/connect',
+    '/auth/oauth/x',
+    '/auth/oauth/x/exists',
+    '/auth/oauth-mobile-callback',
+    '/oauth/authorize',
+    '/oauth/token',
+    '/settings/comms/oauth/slack/callback',
+    '/settings/shortlinks/config/bitly/oauth/callback',
+  ])('redacts code and state from the OAuth request body on %s', (url) => {
+    const event = scrubEvent({
+      request: {
+        url,
+        data: JSON.stringify({
+          code: 'oauth-code',
+          state: 'oauth-state',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('oauth-code');
+    expect(event.request.data).not.toContain('oauth-state');
+  });
+
+  it('keeps a body field named code on non-OAuth routes', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/integrations/provider/x/settings?keep=visible',
+        data: JSON.stringify({ code: 'validation_error', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: 'validation_error',
+      keep: 'visible',
+    });
+  });
+
+  it('redacts OAuth body fields in absolute URLs and object bodies', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/api/integrations/social/x/connect?keep=visible',
+        data: {
+          code: 'oauth-code',
+          state: 'oauth-state',
+          nested: { code: 'nested-oauth-code', keep: 'visible' },
+        },
+      },
+    });
+
+    expect(event.request.data).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      nested: { code: '[REDACTED]', keep: 'visible' },
+    });
+    expect(JSON.stringify(event)).not.toContain('oauth-code');
+    expect(JSON.stringify(event)).not.toContain('oauth-state');
+  });
+
+  it('keeps code in extra and breadcrumb bodies on OAuth routes', () => {
+    const event = scrubEvent({
+      request: { url: '/integrations/social/x/connect' },
+      extra: { code: 'provider_error_code', state: 'machine-state' },
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: { code: 'provider_error_code', state: 'machine-state' },
+    });
+
+    expect(event.extra).toEqual({
+      code: 'provider_error_code',
+      state: 'machine-state',
+    });
+    expect(breadcrumb.data).toEqual({
+      code: 'provider_error_code',
+      state: 'machine-state',
+    });
+  });
+
   it('redacts user email and username', () => {
     const event = scrubEvent({
       user: { id: '42', email: 'person@example.test', username: 'person' },

@@ -48,6 +48,51 @@ describe('initializeSentry callbacks', () => {
     expect(JSON.stringify(scrubbed)).not.toContain('pm_live_lowercase_secret');
   });
 
+  it('redacts OAuth code and state in the channel-connect request body', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: 'https://app.example.test/integrations/social/x/connect',
+          data: JSON.stringify({
+            code: 'oauth-code',
+            state: 'oauth-state',
+            keep: 'visible',
+          }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(JSON.stringify(scrubbed)).not.toContain('oauth-code');
+    expect(JSON.stringify(scrubbed)).not.toContain('oauth-state');
+  });
+
+  it('keeps a body field named code on non-OAuth routes', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: '/integrations/provider/x/settings',
+          data: JSON.stringify({ code: 'validation_error', keep: 'visible' }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      code: 'validation_error',
+      keep: 'visible',
+    });
+  });
+
   it('redacts tokens in log messages and attributes before delivery', () => {
     const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
     const log = {
