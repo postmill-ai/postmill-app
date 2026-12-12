@@ -397,10 +397,12 @@ describe('plan changes', () => {
     });
   });
 
-  it('commitPendingTier rewrites metadata.billing on the given subscription', async () => {
+  it('commitPendingTier rewrites metadata.billing and unsets pendingTier on the given subscription', async () => {
     mockStripe.subscriptions.retrieve.mockResolvedValue({ id: 'sub_1', metadata: { billing: 'TEAM', pendingTier: 'PRO' } });
     await adapter.commitPendingTier('cus_1', 'PRO', 'sub_1');
-    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { metadata: { billing: 'PRO', pendingTier: 'PRO' } });
+    // An empty value removes the key in Stripe; a merged `pendingTier: 'PRO'`
+    // would let a later snapshot resurrect the committed downgrade.
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { metadata: { billing: 'PRO', pendingTier: '' } });
   });
 });
 

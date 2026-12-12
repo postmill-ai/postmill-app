@@ -558,8 +558,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!sub) {
       return;
     }
+    // Stripe metadata updates merge, so an existing `pendingTier` survives
+    // unless explicitly unset (an empty value removes the key). Leaving it
+    // behind lets a later subscription snapshot resurrect the downgrade we just
+    // committed.
     await this.stripe.subscriptions.update(sub.id, {
-      metadata: { ...sub.metadata, billing: tier },
+      metadata: { ...sub.metadata, billing: tier, pendingTier: '' },
     });
   }
 
