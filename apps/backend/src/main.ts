@@ -262,8 +262,8 @@ function checkConfiguration() {
   checker.check();
 
   // Fail-fast (A1): refuse to boot on a fatal-missing secret in production, or anywhere
-  // CONFIG_CHECK_STRICT is set. NOT_SECURED only relaxes the exit in development; a
-  // stray production NOT_SECURED must not make a broken deployment listen.
+  // CONFIG_CHECK_STRICT is set. NOT_SECURED never bypasses the exit, so a stray
+  // production NOT_SECURED cannot make a broken deployment listen.
   if (checker.hasFatalIssues()) {
     const failFast = shouldFailFastOnFatalConfiguration(process.env);
 
