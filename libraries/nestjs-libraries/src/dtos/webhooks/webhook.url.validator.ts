@@ -118,6 +118,11 @@ function parseIPv6(ip: string): number[] | null {
   return parsed;
 }
 
+/** Render two consecutive IPv6 groups as the IPv4 address they embed. */
+function embeddedIpv4(high: number, low: number): string {
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
 /**
  * The IPv4 address embedded in an IPv4-mapped IPv6 address (`::ffff:0:0/96`),
  * in any spelling. Returns null for every other address.
@@ -135,12 +140,7 @@ function extractMappedIpv4(ip: string): string | null {
   ) {
     return null;
   }
-  return [
-    groups[6] >> 8,
-    groups[6] & 0xff,
-    groups[7] >> 8,
-    groups[7] & 0xff,
-  ].join('.');
+  return embeddedIpv4(groups[6], groups[7]);
 }
 
 export function isAllowedPrivateIp(ip: string): boolean {
@@ -200,17 +200,24 @@ export function isBlockedIPv6(ip: string): boolean {
   // IPv4-compatible IPv6 (::/96) also carries an embedded IPv4 address. This
   // includes `::` (0.0.0.0) and `::1` (0.0.0.1), which are blocked as reserved.
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    return isBlockedIPv4(
-      [g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff].join('.')
-    );
+    return isBlockedIPv4(embeddedIpv4(g6, g7));
+  }
+
+  // IPv4-translated (::ffff:0:0:0/96, RFC 2765). A stateless translator maps
+  // these to the embedded IPv4 address, so apply the same policy.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isBlockedIPv4(embeddedIpv4(g6, g7));
+  }
+
+  // 6to4 (2002::/16, RFC 3056) embeds the IPv4 address in bits 16-47.
+  if (g0 === 0x2002) {
+    return isBlockedIPv4(embeddedIpv4(g1, g2));
   }
 
   // NAT64 well-known prefix (64:ff9b::/96, RFC 6052). A NAT64 gateway
   // translates these to the embedded IPv4 address, so apply the same policy.
   if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    return isBlockedIPv4(
-      [g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff].join('.')
-    );
+    return isBlockedIPv4(embeddedIpv4(g6, g7));
   }
 
   return (
