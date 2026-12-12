@@ -8,6 +8,7 @@ import {
 import { Organization } from '@prisma/client';
 import {
   NormalizedPaymentEvent,
+  NormalizedSubscriptionState,
   PaymentsAddonSpec,
   PaymentsCapability,
   PaymentsPeriod,
@@ -721,6 +722,65 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Ordering guard (F5/I3): vendor events are unordered snapshots and an org
+   * keeps its `paymentId` after teardown, so a delayed `subscription.updated`
+   * processed after `subscription.canceled` would otherwise upsert a fresh
+   * paid row from the stale snapshot. When the org has no live subscription
+   * there is nothing legitimate for an update to mutate: reconcile against the
+   * vendor's current state and only rebuild from an authoritative active/
+   * trialing snapshot.
+   *
+   * A canceled/expired live state means the event is stale, so an update is
+   * ignored rather than resurrecting access. A failed live lookup is
+   * indeterminate: it propagates so the webhook answers 500 and the vendor
+   * redelivers, instead of permanently dropping a genuine update. A
+   * (re)activation may fall back to its own snapshot only when the vendor
+   * returns an unknown (`null`) state, so a first purchase is never dropped on
+   * an API hiccup; an explicit non-entitled live state still rejects it.
+   *
+   * Returns the state to apply, or `null` when the event must be ignored.
+   */
+  private async _reconcileRecreatedSubscription(
+    providerId: string,
+    cap: PaymentsCapability,
+    orgId: string,
+    type: 'subscription.activated' | 'subscription.updated',
+    customerRef: string,
+    state: NormalizedSubscriptionState
+  ): Promise<NormalizedSubscriptionState | null> {
+    const existing = await this._subscriptionService.getSubscription(orgId);
+    if (isSubscriptionLive(existing)) {
+      return state;
+    }
+    if (!cap.fetchSubscriptionState) {
+      // Without a live-state hook an update must never recreate a torn-down row.
+      return type === 'subscription.updated' ? null : state;
+    }
+    let live: NormalizedSubscriptionState | null;
+    try {
+      live = await cap.fetchSubscriptionState({
+        customerRef,
+        providerSubscriptionRef: state.providerSubscriptionRef,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not verify ${providerId} ${type} for ref ${customerRef}: ${
+          (err as Error)?.message ?? err
+        }`
+      );
+      // Do not decide on an indeterminate lookup: leave the event unapplied so
+      // the webhook answers 500 and the vendor redelivers it.
+      throw err;
+    }
+    if (live && (live.status === 'active' || live.status === 'trialing')) {
+      return live;
+    }
+    // An unknown live state on activation keeps the historical snapshot path;
+    // an explicit canceled/incomplete/past_due state is a stale replay.
+    return type === 'subscription.activated' && !live ? state : null;
+  }
+
   /** The single sink for vendor state. Returns the historical `{ ok }` shapes. */
   async applyEvent(providerId: string, event: NormalizedPaymentEvent, capability?: PaymentsCapability) {
     const cap = capability ?? this._config.resolve(providerId);
@@ -737,7 +797,20 @@ export class PaymentsService {
           );
           return { ok: false };
         }
-        const state = event.state;
+        const state = await this._reconcileRecreatedSubscription(
+          providerId,
+          cap,
+          org.id,
+          event.type,
+          event.customerRef,
+          event.state
+        );
+        if (!state) {
+          this._logger.warn(
+            `${providerId} ${event.type} for ref ${event.customerRef} resolved org ${org.id} with no live subscription; ignoring the stale snapshot instead of recreating paid access`
+          );
+          return { ok: false };
+        }
         if (state.status === 'incomplete') {
           return { ok: false };
         }
