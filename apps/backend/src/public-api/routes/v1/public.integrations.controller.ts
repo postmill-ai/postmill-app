@@ -448,8 +448,18 @@ export class PublicIntegrationsController {
           prompt,
           params.videoUrl as string,
         );
-      } else {
+      } else if (body.type === 'text-to-video') {
         artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+      } else {
+        // VideoDto's @IsIn already 400s unknown types at the HTTP boundary.
+        // Keep the rejection here too so non-HTTP/direct callers can never
+        // silently start a text-to-video job the caller did not request.
+        throw new HttpException(
+          {
+            error: `Unsupported video type "${body.type}". Expected one of: text-to-video, image-to-video, video-to-video.`,
+          },
+          400,
+        );
       }
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {

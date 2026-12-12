@@ -14896,6 +14896,10 @@ components:
       type: object
       properties:
         type:
+          enum:
+            - text-to-video
+            - image-to-video
+            - video-to-video
           type: string
           description: Video generator identifier.
         output:
