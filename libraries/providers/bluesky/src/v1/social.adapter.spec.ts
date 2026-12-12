@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -63,7 +64,7 @@ vi.mock('@atproto/api', () => ({
       };
     }
     async getPostThread() {
-      return { data: { thread: { post: { likeCount: 0 } } } };
+      return h.getPostThreadMock();
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -144,6 +145,10 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
+  h.getPostThreadMock.mockReset();
+  h.getPostThreadMock.mockResolvedValue({
+    data: { thread: { post: { likeCount: 0 } } },
+  });
 
   installPorts();
 });
@@ -612,6 +617,85 @@ describe('BlueskyProvider remediation', () => {
   });
 });
 
+
+describe('BlueskyProvider.fetchComments', () => {
+  it('marks the connected account own replies as own and leaves third-party replies unchanged', async () => {
+    const root = 'at://did:plc:abc/app.bsky.feed.post/root';
+    const customer = `${root}/customer`;
+    h.getPostThreadMock.mockResolvedValue({
+      data: {
+        thread: {
+          replies: [
+            {
+              post: {
+                uri: `${root}/own-follow-up`,
+                author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                record: {
+                  text: 'Part 2 of the thread',
+                  createdAt: '2026-12-12T10:00:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:00:01.000Z',
+              },
+            },
+            {
+              post: {
+                uri: customer,
+                author: { did: 'did:plc:customer', handle: 'customer.bsky.social' },
+                record: {
+                  text: 'A customer question',
+                  createdAt: '2026-12-12T10:01:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:01:01.000Z',
+              },
+              replies: [
+                {
+                  post: {
+                    uri: `${root}/own-answer`,
+                    author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                    record: {
+                      text: 'Our answer',
+                      createdAt: '2026-12-12T10:02:00.000Z',
+                      reply: { parent: { uri: customer } },
+                    },
+                    indexedAt: '2026-12-12T10:02:01.000Z',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.fetchComments(
+      'did:plc:abc',
+      'token',
+      root,
+      undefined,
+      { internalId: 'did:plc:abc', customInstanceDetails: 'encrypted' } as any,
+    );
+
+    expect(result.comments).toHaveLength(3);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: `${root}/own-follow-up`,
+      content: 'Part 2 of the thread',
+      isOwn: true,
+    });
+    expect(result.comments[1]).toMatchObject({
+      platformCommentId: customer,
+      content: 'A customer question',
+    });
+    expect(result.comments[1].isOwn).toBeUndefined();
+    expect(result.comments[2]).toMatchObject({
+      platformCommentId: `${root}/own-answer`,
+      content: 'Our answer',
+      isOwn: true,
+    });
+  });
+});
 
 describe('BlueskyProvider.deletePost', () => {
   it('deletes the stored AT URI through the authenticated agent', async () => {

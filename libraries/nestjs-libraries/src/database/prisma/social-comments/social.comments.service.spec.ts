@@ -546,6 +546,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let webhooksService: any;
     let syncService: SocialCommentsService;
     const post = {
       id: 'post-1',
@@ -583,6 +584,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
+      webhooksService = {
+        dispatchEvent: vi.fn().mockResolvedValue(undefined),
+      };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
@@ -593,7 +597,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationManager,
         { refresh: vi.fn() },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        webhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
@@ -649,6 +653,57 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('stores a comment the adapter marks own as isOwn without firing comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-follow-up',
+            author: { id: 'did:plc:abc', name: 'Connected account' },
+            content: 'Part 2 of the thread',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-follow-up',
+          isOwn: true,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('leaves a third-party comment unchanged and fires comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'customer-comment',
+            author: { id: 'did:plc:customer', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({ commentId: 'customer-comment' }),
+      );
     });
   });
 });

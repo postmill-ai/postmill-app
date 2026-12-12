@@ -656,7 +656,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     replies: any[],
     out: SocialCommentDTO[] = [],
     depth = 0,
-    maxDepth = 6
+    maxDepth = 6,
+    ownDid?: string
   ): SocialCommentDTO[] {
     if (depth >= maxDepth) return out;
 
@@ -679,11 +680,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         likeCount: post.likeCount,
         replyCount: post.replyCount,
         likedByMe: !!post.viewer?.like,
+        // A thread follow-up published by Postmill is not incoming customer
+        // work. The DID is the stable author identity; `internalId` also holds
+        // it, but the agent session is the authoritative connected account.
+        ...(ownDid && post.author?.did === ownDid ? { isOwn: true } : {}),
         raw: r,
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth, ownDid);
       }
     }
 
@@ -708,7 +713,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies);
+      const ownDid = agent.session?.did || integration.internalId;
+      const comments = this.flattenBlueskyReplies(replies, [], 0, 6, ownDid);
 
       return { comments };
     } catch (err) {

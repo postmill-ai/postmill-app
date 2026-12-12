@@ -91,6 +91,12 @@ export interface SocialCommentDTO {
   likeCount?: number;
   replyCount?: number;
   likedByMe?: boolean;
+  /**
+   * Set by an adapter when the fetched comment was authored by the connected
+   * account but its platform author id cannot be compared with
+   * `Integration.internalId` by the sync service.
+   */
+  isOwn?: boolean;
   raw?: any;
 }
 
