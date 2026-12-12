@@ -430,9 +430,31 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
-  it('cancelNow throws without a live subscription', async () => {
+  it('cancelNow reports not-canceled when every subscription is already canceled', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 's', status: 'canceled' }] });
-    await expect(adapter.cancelNow('cus_1')).rejects.toThrow('No active subscription found');
+    expect(await adapter.cancelNow('cus_1')).toEqual({ canceled: false });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancelNow treats a missing Stripe customer as already canceled', async () => {
+    mockStripe.subscriptions.list.mockRejectedValue(
+      Object.assign(new Error('No such customer'), { statusCode: 404, code: 'resource_missing' }),
+    );
+    expect(await adapter.cancelNow('cus_gone')).toEqual({ canceled: false });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancelNow throws on a Stripe auth failure', async () => {
+    mockStripe.subscriptions.list.mockRejectedValue(
+      Object.assign(new Error('Invalid API Key provided'), { statusCode: 401, code: 'api_key_invalid' }),
+    );
+    await expect(adapter.cancelNow('cus_1')).rejects.toThrow('Invalid API Key');
+  });
+
+  it('cancelNow reports canceled after a successful teardown', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base()] });
+    expect(await adapter.cancelNow('cus_1')).toEqual({ canceled: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 });
 

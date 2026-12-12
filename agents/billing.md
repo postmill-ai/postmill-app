@@ -175,9 +175,13 @@ super-admin branch to the billing path.
   and calls the adapter's `cancelNow` before rebinding the org to `manual`; if the provider
   cannot cancel (or the call fails), the grant is refused with a clear 400. For an App Store or
   Google Play subscription the customer cancels it in their store settings, and the grant
-  succeeds once it has expired — auto-renew off still counts as live until then. An unbound org
-  makes no vendor call. This is what stops a post-grant Stripe/PayPal subscription from
-  continuing to charge a customer whose ref Postmill no longer tracks.
+  succeeds once it has expired — auto-renew off still counts as live until then. When the vendor
+  confirms the subscription is already canceled or absent (for example a missed
+  `customer.subscription.deleted` webhook left a live-looking local row), the orchestrator logs a
+  warning, removes the stale row and lets the grant proceed; genuine vendor auth/network failures
+  still refuse it. An unbound org makes no vendor call. This is what stops a post-grant
+  Stripe/PayPal subscription from continuing to charge a customer whose ref Postmill no longer
+  tracks.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with

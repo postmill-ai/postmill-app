@@ -196,6 +196,17 @@ describe('plan change + cancel', () => {
     });
   });
 
+  it('cancelNow reports canceled, and treats a 404 as an already-cancelled subscription', async () => {
+    f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));
+    expect(await adapter.cancelNow('I-ABC')).toEqual({ canceled: true });
+
+    f.routes.set('POST /v1/billing/subscriptions/I-GONE/cancel', () => ({ status: 404, body: { name: 'RESOURCE_NOT_FOUND' } }));
+    expect(await adapter.cancelNow('I-GONE')).toEqual({ canceled: false });
+
+    f.routes.set('POST /v1/billing/subscriptions/I-BAD/cancel', () => ({ status: 500, body: {} }));
+    await expect(adapter.cancelNow('I-BAD')).rejects.toThrow(/500/);
+  });
+
   it('cancel is immediate at PayPal but reports the paid-through date; resume is unsupported', async () => {
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub() }));
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));

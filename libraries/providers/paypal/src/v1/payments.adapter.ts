@@ -2,6 +2,7 @@ import { metadata as providerMetadata } from './metadata';
 import {
   NormalizedPaymentEvent,
   NormalizedSubscriptionState,
+  PaymentsCancelResult,
   PaymentsCapability,
   PaymentsCapabilityFlags,
   PaymentsCharge,
@@ -427,10 +428,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return this._toState(live);
   }
 
-  async cancelNow(customerRef: string): Promise<void> {
-    await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
-      reason: 'Cancelled from Postmill',
-    });
+  async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
+    try {
+      await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
+        reason: 'Cancelled from Postmill',
+      });
+    } catch (err) {
+      // PayPal already forgot the subscription (a missed CANCELLED/EXPIRED
+      // webhook left only our local row). Confirmed absent; auth/5xx still throw.
+      if (err instanceof PaypalApiError && err.status === 404) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    return { canceled: true };
   }
 
   async finishTrial(_customerRef: string): Promise<void> {

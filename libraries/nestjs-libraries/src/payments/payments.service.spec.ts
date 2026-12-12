@@ -1018,18 +1018,96 @@ describe('operator plan grants', () => {
     }
   );
 
-  it('does not call the vendor again for an already-canceled subscription', async () => {
+  it('does not call the vendor again for an already-canceled subscription and reconciles the stale row', async () => {
     const { service, capability, subscriptionService } = build();
     capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'canceled' }));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     await service.grantSubscription('org-1', 'user-1', 'PRO');
 
     expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Vendor stripe reports no live subscription.*stale local row/)
+    );
     expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
       'org-1',
       'user-1',
       'PRO'
     );
+    warn.mockRestore();
+  });
+
+  it('reconciles the stale row and grants when the vendor has nothing left to cancel', async () => {
+    const { service, capability, subscriptionService } = build();
+    // The deleted webhook was missed: no live vendor subscription, but the
+    // local row still looks live.
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+    capability.cancelNow.mockResolvedValue({ canceled: false });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Vendor stripe reports no live subscription.*stale local row/)
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+    warn.mockRestore();
+  });
+
+  it('accepts an adapter that still throws "No active subscription found" as already canceled', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+    capability.cancelNow.mockRejectedValue(new Error('No active subscription found'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.grantSubscription('org-1', 'user-1', 'PRO');
+
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'PRO'
+    );
+    warn.mockRestore();
+  });
+
+  it('still refuses the grant when the vendor auth check fails', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('Invalid API Key provided'));
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+    capability.cancelNow.mockRejectedValue(new Error('Invalid API Key provided'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/Invalid API Key/);
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('makes no vendor call when the org has no vendor binding', async () => {

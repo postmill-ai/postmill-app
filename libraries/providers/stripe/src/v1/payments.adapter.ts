@@ -4,6 +4,7 @@ import {
   NormalizedPaymentEvent,
   NormalizedSubscriptionState,
   PaymentsAddonSpec,
+  PaymentsCancelResult,
   PaymentsCapability,
   PaymentsCapabilityFlags,
   PaymentsCharge,
@@ -640,14 +641,39 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     };
   }
 
-  async cancelNow(customerRef: string): Promise<void> {
-    const subscriptions = (
-      await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled');
-    if (!subscriptions.length) {
-      throw new Error('No active subscription found');
+  async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
+    let subscriptions: Stripe.Subscription[];
+    try {
+      subscriptions = (
+        await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
+      ).data.filter((f) => f.status !== 'canceled');
+    } catch (err) {
+      // The customer is already gone from Stripe (deleted account/data). There
+      // is nothing left to cancel, so this is a confirmed teardown — not an
+      // auth/network failure, which still throws.
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
     }
-    await this.stripe.subscriptions.cancel(subscriptions[0].id);
+    if (!subscriptions.length) {
+      return { canceled: false };
+    }
+    try {
+      await this.stripe.subscriptions.cancel(subscriptions[0].id);
+    } catch (err) {
+      // Lost a race with the dashboard/customer cancelling it first.
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    return { canceled: true };
+  }
+
+  private _isStripeNotFound(err: unknown): boolean {
+    const error = err as { statusCode?: number; code?: string };
+    return error?.statusCode === 404 || error?.code === 'resource_missing';
   }
 
   async finishTrial(customerRef: string): Promise<void> {

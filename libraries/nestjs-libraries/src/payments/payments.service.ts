@@ -542,7 +542,17 @@ export class PaymentsService {
       return;
     }
 
-    if (!(await this._hasLiveVendorSubscription(org, providerId, customerRef, capability))) {
+    const liveState = await this._vendorSubscriptionStateForGrant(
+      org,
+      providerId,
+      customerRef,
+      capability
+    );
+    if (liveState === 'none') {
+      return;
+    }
+    if (liveState === 'canceled') {
+      await this._reconcileCanceledVendorRow(org, providerId, customerRef);
       return;
     }
 
@@ -554,58 +564,107 @@ export class PaymentsService {
         `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings; grant the plan after it has expired.`
       );
     }
+    let result: Awaited<ReturnType<NonNullable<PaymentsCapability['cancelNow']>>>;
     try {
-      await cancelNow.call(capability, customerRef);
+      result = await cancelNow.call(capability, customerRef);
     } catch (err) {
+      // An org whose `customer.subscription.deleted` webhook was missed still
+      // has a live-looking row locally, while the vendor has nothing left to
+      // cancel. That is not a failure to cancel — reconcile the stale row and
+      // let the grant proceed. Auth/network failures still refuse the grant.
+      if (this._isAlreadyCanceledVendorError(err)) {
+        await this._reconcileCanceledVendorRow(org, providerId, customerRef);
+        return;
+      }
       throw new BadRequestException(
         `Failed to cancel the organization's ${providerId} subscription: ${
           (err as Error)?.message ?? String(err)
         }. Cancel it at ${providerId} before granting a plan.`
       );
     }
+    if (result && result.canceled === false) {
+      await this._reconcileCanceledVendorRow(org, providerId, customerRef);
+      return;
+    }
     this._logger.log(
       `Cancelled live ${providerId} subscription ${customerRef} before granting a manual plan to org ${org.id}`
     );
   }
 
-  private async _hasLiveVendorSubscription(
+  /**
+   * The vendor's view of the subscription a grant would replace.
+   * `canceled` means the vendor confirmed it is already gone, so the local row
+   * is stale. `live` includes dunning states that must still be torn down.
+   */
+  private async _vendorSubscriptionStateForGrant(
     org: Organization,
     providerId: string,
     customerRef: string,
     capability: PaymentsCapability
-  ): Promise<boolean> {
+  ): Promise<'live' | 'canceled' | 'none'> {
     if (capability.fetchSubscriptionState) {
       try {
         const state = await capability.fetchSubscriptionState({ customerRef });
         if (state) {
           // A state that is not canceled (active, trialing, past_due, incomplete)
           // can still bill.
-          return state.status !== 'canceled';
+          return state.status === 'canceled' ? 'canceled' : 'live';
         }
         // `null` means the adapter found no active/trialing base subscription.
         // That is not enough: Stripe's live read deliberately excludes past_due,
         // whose dunning retries can still charge. Fall back to our own row.
         const subscription = await this._subscriptionService.getSubscription(org.id);
-        return this._rowCanStillBeBilled(subscription, providerId);
+        return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
       } catch (err) {
         this._logger.warn(
           `Could not read ${providerId} subscription state for org ${org.id} before a plan grant: ${
             (err as Error)?.message ?? String(err)
           }`
         );
-        // The read failed, not the subscription. Treat any surviving row as
-        // potentially billable; cancelNow below either cancels it or refuses.
+        // The read failed, not the subscription. Treat a surviving row as
+        // potentially billable; cancelNow below either resolves the vendor or
+        // surfaces the auth/network error and refuses the grant.
         const subscription = await this._subscriptionService.getSubscription(org.id);
-        return (
-          !!subscription &&
-          subscription.provider === providerId &&
-          !subscription.deletedAt
-        );
+        return subscription?.provider === providerId && !subscription.deletedAt
+          ? 'live'
+          : 'none';
       }
     }
     // Provider without a live-state read: fall back to the row.
     const subscription = await this._subscriptionService.getSubscription(org.id);
-    return this._rowCanStillBeBilled(subscription, providerId);
+    return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+  }
+
+  /**
+   * Drop a local row whose vendor subscription no longer exists (missed
+   * `customer.subscription.deleted` webhook). Going through the normal
+   * cancellation teardown keeps org resources within the vendor-free plan
+   * before the grant reapplies its tier.
+   */
+  private async _reconcileCanceledVendorRow(
+    org: Organization,
+    providerId: string,
+    customerRef: string
+  ) {
+    this._logger.warn(
+      `Vendor ${providerId} reports no live subscription for org ${org.id}; removing the stale local row before granting a manual plan`
+    );
+    await this._subscriptionService.deleteSubscription(customerRef, providerId);
+  }
+
+  /**
+   * Adapters that predate the `PaymentsCancelResult` return (and some vendor
+   * errors surfaced through them) still signal "nothing to cancel" by
+   * throwing. Keep that distinguishable from an auth/network failure.
+   */
+  private _isAlreadyCanceledVendorError(err: unknown): boolean {
+    const error = err as { statusCode?: number; code?: string; message?: string };
+    if (error?.statusCode === 404 || error?.code === 'resource_missing') {
+      return true;
+    }
+    return /no active subscription|no such subscription|subscription (?:is )?already cancel(?:l)?ed/i.test(
+      error?.message ?? ''
+    );
   }
 
   private _rowCanStillBeBilled(

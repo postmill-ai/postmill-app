@@ -286,6 +286,16 @@ export interface PaymentsWebhookInput {
   query: Record<string, string>;
 }
 
+/**
+ * Outcome of an immediate vendor teardown. `canceled: false` is the vendor
+ * confirming there was no live subscription left (already canceled, or a 404
+ * for an absent customer/subscription), not a transient failure — failures
+ * still throw so callers can keep refusing the operation.
+ */
+export interface PaymentsCancelResult {
+  canceled: boolean;
+}
+
 export interface PaymentsCapability {
   name: string;
   capabilities: PaymentsCapabilityFlags;
@@ -329,7 +339,8 @@ export interface PaymentsCapability {
     customerRef: string,
     cancel: boolean | 'toggle',
   ): Promise<{ cancelAt: Date | null; cancelAtPeriodEnd: boolean; canceledNow: boolean }>;
-  cancelNow?(customerRef: string): Promise<void>;
+  /** Immediate teardown; reports whether the vendor still had anything to cancel. */
+  cancelNow?(customerRef: string): Promise<PaymentsCancelResult>;
   finishTrial?(customerRef: string): Promise<void>;
   checkDiscount?(customerRef: string): Promise<boolean>;
   applyDiscount?(customerRef: string): Promise<boolean>;
