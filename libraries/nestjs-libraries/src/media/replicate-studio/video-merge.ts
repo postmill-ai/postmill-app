@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { writeFile, unlink, mkdtemp, rm, readFile } from 'fs/promises';
 import { join } from 'path';
@@ -21,6 +22,27 @@ function execFileStdout(result: unknown): string {
   if (typeof stdout === 'string') return stdout;
   if (Buffer.isBuffer(stdout)) return stdout.toString();
   return '';
+}
+
+/**
+ * Run a child under the render deadline, SIGKILLing it when the signal fires.
+ *
+ * `execFile`'s `signal` option forwards to `spawn`, which sends SIGTERM and
+ * rejects as soon as the signal fires — it does not wait for the child to
+ * exit. A wedged ffmpeg/ffprobe ignores SIGTERM and would outlive the failed
+ * job. SIGKILL guarantees the child is gone before the caller's `finally`
+ * removes the shared workdir it is writing into.
+ */
+async function execFileUnderDeadline(file: string, args: string[], signal?: AbortSignal) {
+  const pending = execFileAsync(file, args, { signal });
+  const child = (pending as Partial<{ child: ChildProcess }>).child;
+  const onAbort = () => child?.kill('SIGKILL');
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await pending;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 interface Clip {
@@ -120,7 +142,7 @@ async function trimClip(
   args.push('-c', 'copy', outputPath);
 
   try {
-    await execFileAsync('ffmpeg', args, { signal });
+    await execFileUnderDeadline('ffmpeg', args, signal);
     return await readFile(outputPath);
   } finally {
     try {
@@ -138,14 +160,18 @@ async function trimClip(
 
 async function getVideoDuration(filePath: string, signal?: AbortSignal): Promise<number> {
   const probe = async (extraArgs: string[]): Promise<number | undefined> => {
-    const result = await execFileAsync('ffprobe', [
-      '-v',
-      'error',
-      ...extraArgs,
-      '-of',
-      'default=noprint_wrappers=1:nokey=1',
-      filePath,
-    ], { signal });
+    const result = await execFileUnderDeadline(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        ...extraArgs,
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      signal,
+    );
     const parsed = parseFloat(execFileStdout(result).trim());
     if (!Number.isNaN(parsed) && parsed > 0) {
       return parsed;
@@ -187,17 +213,21 @@ async function getVideoDuration(filePath: string, signal?: AbortSignal): Promise
  */
 async function hasAudioStream(filePath: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    const result = await execFileAsync('ffprobe', [
-      '-v',
-      'error',
-      '-select_streams',
-      'a',
-      '-show_entries',
-      'stream=index',
-      '-of',
-      'csv=p=0',
-      filePath,
-    ], { signal });
+    const result = await execFileUnderDeadline(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'a',
+        '-show_entries',
+        'stream=index',
+        '-of',
+        'csv=p=0',
+        filePath,
+      ],
+      signal,
+    );
     return execFileStdout(result).trim().length > 0;
   } catch {
     return true;
@@ -251,9 +281,11 @@ export async function mergeLocalFiles(
   }
 
   if (tempFiles.length === 1) {
-    await execFileAsync('ffmpeg', ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath], {
+    await execFileUnderDeadline(
+      'ffmpeg',
+      ['-y', '-i', tempFiles[0], '-c', 'copy', outputPath],
       signal,
-    });
+    );
     return;
   }
 
@@ -317,7 +349,7 @@ export async function mergeLocalFiles(
     lastAudio = audOut;
   }
 
-  await execFileAsync('ffmpeg', [
+  await execFileUnderDeadline('ffmpeg', [
     '-y',
     ...ffmpegInputs,
     '-filter_complex',
@@ -341,7 +373,7 @@ export async function mergeLocalFiles(
     '-c:a',
     'aac',
     outputPath,
-  ], { signal });
+  ], signal);
 }
 
 /**
