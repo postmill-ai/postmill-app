@@ -396,9 +396,9 @@ export class PinterestProvider
       // Download the source media through safeFetch (SSRF-validated). safeFetch
       // returns non-2xx responses without throwing, so guard `ok` before reading
       // (otherwise a 404/403 body would be uploaded as the "video").
-      const mediaResponse = await safeFetch(
-        postDetails?.[0]?.media?.[0]?.path!
-      );
+      // Download the MP4 itself — never media[0], which is the cover image when
+      // the cover is attached first (KAN-1225).
+      const mediaResponse = await safeFetch(findMp4.path!);
       if (!mediaResponse.ok) {
         throw new BadBody(
           'pinterest',
