@@ -289,6 +289,40 @@ export class StorageService {
   }
 
   /**
+   * KAN-1432: never pair a stored secret with a destination the editor just
+   * changed. MediaLocker's `baseUrl` is a `text` credential and its adapter
+   * sends the stored `apiKey` as a bearer token to that URL, so merging a new
+   * destination over a stored secret would exfiltrate a secret the API never
+   * returns. When any non-secret credential field changes, require the operator
+   * to resubmit every stored secret.
+   */
+  #assertSecretsResubmittedOnReroute(
+    type: StorageProviderType,
+    stored: Record<string, string>,
+    submitted: Record<string, string>
+  ) {
+    const kernelId = this.#storageTypeToKernelId(type);
+    const manifest = this._resolution
+      .listManifests('storage')
+      .find((m) => m.providerId === kernelId);
+    const secretKeys = new Set(
+      (manifest?.credentialFields ?? [])
+        .filter((f) => f.type === 'password')
+        .map((f) => f.key)
+    );
+    const rerouted = Object.entries(submitted).some(
+      ([key, value]) => !secretKeys.has(key) && stored[key] !== value
+    );
+    if (!rerouted) return;
+    if ([...secretKeys].some((key) => stored[key] && !submitted[key])) {
+      throw new HttpException(
+        'Re-enter the secret credentials when changing where they are sent.',
+        400
+      );
+    }
+  }
+
+  /**
    * Test a candidate config that has not been persisted yet, using the config
    * fields the same request would write. Kept separate from testConnection so a
    * rejected edit never touches the stored row's health columns (KAN-1432).
@@ -334,13 +368,23 @@ export class StorageService {
     // id) and produced a fingerprint for a credential set the row never had.
     let mergedCredentials: Record<string, string> | undefined;
     if (data.credentials !== undefined) {
+      const storedCredentials = this.#decryptCredentials(config);
+      const submittedCredentials = Object.fromEntries(
+        Object.entries(data.credentials).filter(
+          ([, value]) => value !== undefined && value !== null && value !== ''
+        )
+      );
+      // A changed non-secret field (e.g. MediaLocker's baseUrl) may redirect
+      // the stored secret to a new host, so refuse to reuse it unless it was
+      // resubmitted (KAN-1432).
+      this.#assertSecretsResubmittedOnReroute(
+        config.type,
+        storedCredentials,
+        submittedCredentials
+      );
       mergedCredentials = {
-        ...this.#decryptCredentials(config),
-        ...Object.fromEntries(
-          Object.entries(data.credentials).filter(
-            ([, value]) => value !== undefined && value !== null && value !== ''
-          )
-        ),
+        ...storedCredentials,
+        ...submittedCredentials,
       };
     }
 

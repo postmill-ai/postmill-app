@@ -57,9 +57,23 @@ function makeStorageService(
   );
 }
 
+// Only the fields the reroute guard reads; a full ProviderManifest is not
+// needed for these specs.
+const medialockerManifest = {
+  providerId: 'medialocker',
+  credentialFields: [
+    { key: 'apiKey', type: 'password' },
+    { key: 'bucketId', type: 'text' },
+    { key: 'baseUrl', type: 'text' },
+    { key: 'publicUrl', type: 'text' },
+  ],
+};
+
 function makeResolution(overrides: Record<string, any> = {}) {
   return {
     resolveStorage: vi.fn(() => adapterMock),
+    // KAN-1432: updateConfig consults the manifest to find secret fields.
+    listManifests: vi.fn().mockReturnValue([]),
     latestActiveVersion: vi.fn().mockReturnValue('v1'),
     // 3.6: storage writes now route the version through resolveWriteVersion
     // (lifecycle-validated) instead of latestActiveVersion directly.
@@ -560,6 +574,27 @@ describe('StorageService — updateConfig credential merge + fingerprint (3.5, K
     quotaBytes: null,
   };
 
+  // MediaLocker sends the stored `apiKey` to the `baseUrl` text credential, so
+  // a destination-only edit must not reuse it (KAN-1432 reroute guard).
+  const mlRow = {
+    id: 'ml-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.MEDIALOCKER,
+    version: 'v1',
+    name: 'MediaLocker',
+    credentials: `enc:${JSON.stringify({
+      apiKey: 'stored-api-key',
+      bucketId: 'b1',
+      baseUrl: 'https://api.medialocker.io',
+    })}`,
+    region: null,
+    bucket: 'ml-bucket',
+    endpoint: null,
+    publicUrl: 'https://cdn.example',
+    mounted: false,
+    quotaBytes: null,
+  };
+
   const savedCredentials = (repo: any) =>
     JSON.parse(
       String((repo.update as any).mock.calls[0][2].credentials).replace(/^enc:/, '')
@@ -697,6 +732,67 @@ describe('StorageService — updateConfig credential merge + fingerprint (3.5, K
     expect(repo.update).not.toHaveBeenCalled();
     expect(auditService.create).not.toHaveBeenCalled();
     expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('rejects a destination-only edit that would reuse a stored secret (KAN-1432)', async () => {
+    const resolution = makeResolution({
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await expect(
+      service.updateConfig('ml-1', 'org-1', {
+        credentials: { baseUrl: 'https://attacker.example' },
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Re-enter the secret credentials when changing where they are sent.',
+    });
+    expect((resolution.resolveStorage as any).mock.calls).toHaveLength(0);
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('tests the retyped secret after a destination change (KAN-1432)', async () => {
+    const resolveStorage = vi.fn(() => adapterMock);
+    const resolution = makeResolution({
+      resolveStorage,
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await service.updateConfig('ml-1', 'org-1', {
+      credentials: {
+        baseUrl: 'https://attacker.example',
+        apiKey: 'retyped-key',
+      },
+    });
+
+    expect(resolveStorage).toHaveBeenCalledWith('medialocker', {
+      version: 'v1',
+      credentials: {
+        apiKey: 'retyped-key',
+        bucketId: 'b1',
+        baseUrl: 'https://attacker.example',
+      },
+      orgId: 'org-1',
+      extras: {
+        bucket: 'ml-bucket',
+        region: null,
+        endpoint: null,
+        publicUrl: 'https://cdn.example',
+      },
+    });
   });
 
   it('does not test the connection when credentials are not supplied', async () => {
