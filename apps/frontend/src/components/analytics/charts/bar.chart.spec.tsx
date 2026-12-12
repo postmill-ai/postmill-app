@@ -1,6 +1,13 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
 
 const instances: { config: any }[] = [];
 vi.mock('chart.js/auto', () => ({
@@ -81,5 +88,42 @@ describe('BarChart', () => {
     expect(config.data.labels).toEqual(['Instagram', 'Facebook', 'LinkedIn']);
     expect(config.options.scales.x.ticks.autoSkip).toBe(false);
     expect(config.options.scales.x.ticks.maxRotation).toBe(45);
+  });
+
+  it('exposes bar values in an accessible table', () => {
+    const { container } = render(
+      <BarChart labels={['Instagram', 'Facebook']} values={[10, 1200]} />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Bar chart with 2 bars');
+    expect(screen.getByRole('table', { name: 'Bar chart data by category' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Instagram' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '10' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1,200' })).toBeTruthy();
+  });
+
+  it('opens the data table and drills into a bar from its row action', () => {
+    const onBarClick = vi.fn();
+    render(
+      <BarChart
+        labels={['Instagram', 'Facebook']}
+        values={[10, 20]}
+        onBarClick={onBarClick}
+      />
+    );
+
+    const action = screen.getByRole('button', {
+      name: 'Open details for Facebook',
+    });
+    expect(action.tabIndex).toBe(-1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View data table' }));
+    expect(action.tabIndex).toBe(0);
+
+    action.focus();
+    fireEvent.click(action);
+    expect(onBarClick).toHaveBeenCalledWith(1);
   });
 });

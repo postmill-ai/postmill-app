@@ -1,7 +1,7 @@
 import React from 'react';
 import dayjs from 'dayjs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
@@ -379,6 +379,58 @@ describe('OverviewTab', () => {
     );
     screen.getByRole('button', { name: 'View Impressions details' }).click();
     expect(onSelectMetric).toHaveBeenCalledWith('impressions');
+  });
+
+  it('drills into a chart day from the line chart data table', () => {
+    const onSelectDate = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectDate={onSelectDate}
+      />
+    );
+    const table = screen.getByRole('table', { name: 'Line chart data by date' });
+    const panel = table.parentElement as HTMLElement;
+    const toggle = document.querySelector(
+      `button[aria-controls="${panel.id}"]`
+    ) as HTMLButtonElement;
+    fireEvent.click(toggle);
+
+    const action = within(panel).getByRole('button', {
+      name: 'Open details for Jan 1, 2024',
+    });
+    action.focus();
+    fireEvent.click(action);
+    expect(onSelectDate).toHaveBeenCalledWith('2024-01-01', 'impressions');
+  });
+
+  it('drills into a channel bar from the bar chart data table', () => {
+    const onSelectChannel = vi.fn();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        onSelectChannel={onSelectChannel}
+      />
+    );
+    const [platformTable] = screen.getAllByRole('table', {
+      name: 'Bar chart data by category',
+    });
+    const panel = platformTable.parentElement as HTMLElement;
+    const toggle = document.querySelector(
+      `button[aria-controls="${panel.id}"]`
+    ) as HTMLButtonElement;
+    fireEvent.click(toggle);
+
+    const action = within(panel).getByRole('button', {
+      name: 'Open details for X',
+    });
+    action.focus();
+    fireEvent.click(action);
+    expect(onSelectChannel).toHaveBeenCalledWith('i1');
   });
 
   it('closes metric detail panel via onSelectMetric', () => {

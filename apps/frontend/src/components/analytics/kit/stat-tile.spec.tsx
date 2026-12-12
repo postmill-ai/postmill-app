@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { StatTile } from './stat-tile';
 import { KPI } from '../utils';
 
@@ -110,6 +110,25 @@ describe('StatTile (rich / kpi variant)', () => {
       />
     );
     expect(container.querySelector('canvas')).toBeTruthy();
+  });
+
+  it('keeps the decorative sparkline free of nested buttons in the clickable tile', () => {
+    const { container } = render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          sparkline: [
+            { date: '2024-01-01', value: 10 },
+            { date: '2024-01-02', value: 20 },
+          ],
+        }}
+        onClick={vi.fn()}
+      />
+    );
+
+    const tile = screen.getByRole('button', { name: 'View Impressions details' });
+    expect(within(tile).queryByRole('button')).toBeNull();
+    expect(container.querySelector('canvas')?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('does not render sparkline for single data point', () => {

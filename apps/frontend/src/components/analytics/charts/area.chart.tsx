@@ -2,13 +2,20 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
 interface AreaChartProps {
   data: { date: string; value: number }[];
   color?: string;
   height?: number;
   format?: 'number' | 'percent';
+  /**
+   * Render the accessible data table. Set false for decorative sparklines whose
+   * parent already exposes the value (StatTile); the canvas is then aria-hidden.
+   */
+  dataTable?: boolean;
 }
 
 export const AreaChart: FC<AreaChartProps> = ({
@@ -16,7 +23,9 @@ export const AreaChart: FC<AreaChartProps> = ({
   color = '#2b5cd3',
   height = 200,
   format = 'number',
+  dataTable = true,
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const bgColor = useCSSToken('var(--new-bgColorInner)', '#1a1919');
@@ -100,5 +109,48 @@ export const AreaChart: FC<AreaChartProps> = ({
     };
   }, [data, color, height, format, bgColor, textColor, tableText, borderColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  const formatValue = (value: number) => {
+    if (format === 'percent') return value.toFixed(1) + '%';
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = data.map((point) => ({
+    label: point.date,
+    values: [formatValue(point.value)],
+  }));
+
+  if (!dataTable) {
+    return (
+      <canvas
+        ref={ref}
+        aria-hidden="true"
+        style={{ width: '100%', height: '100%' }}
+      />
+    );
+  }
+
+  return (
+    <ChartDataTable
+      caption={t('chart_area_caption', 'Area chart data by date')}
+      labelHeader={t('chart_date_column', 'Date')}
+      columns={[t('chart_value_column', 'Value')]}
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={t(
+          'chart_area_aria_label',
+          'Area chart with {{count}} data points',
+          { count: data.length }
+        )}
+        style={{ width: '100%', height: '100%' }}
+      />
+    </ChartDataTable>
+  );
 };

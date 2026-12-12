@@ -20,7 +20,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('../charts/area.chart', () => ({
-  AreaChart: () => <div data-testid="area-chart" />,
+  AreaChart: ({ dataTable = true }: { dataTable?: boolean }) => (
+    <div data-testid="area-chart">
+      {dataTable && <button type="button">View data table</button>}
+    </div>
+  ),
 }));
 
 vi.mock('../kit/channel-avatar', () => ({
@@ -160,6 +164,12 @@ describe('ChannelDetailPanel', () => {
     expect(screen.getByText('23.4%')).toBeTruthy();
     // series has >1 point → area chart
     expect(screen.getByTestId('area-chart')).toBeTruthy();
+  });
+
+  it('renders the KPI sparkline without a nested data-table toggle', () => {
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    const tile = screen.getByLabelText('View Impressions details');
+    expect(tile.querySelector('button')).toBeNull();
   });
 
   it('hides the change badge when percentageChange is zero', () => {
