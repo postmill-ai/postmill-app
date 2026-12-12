@@ -35,11 +35,13 @@
  *     Baselining applies only to a pre-migrations database created by `db push` from the
  *     `0_init` baseline schema (all baseline tables, no `_prisma_migrations` history). Do NOT
  *     point this at a DB pushed from an older or otherwise different schema — it would be
- *     marked baselined while missing columns/tables that the later migrations assume. Use
- *     `pnpm run prisma-reset` for a local DB (or restore a backup) instead.
- *   - A P3005 database that cannot be identified as that pre-migrations baseline should be
- *     inspected with `prisma migrate status` before baselining; `--no-baseline` turns the
- *     ambiguity into a hard failure.
+ *     marked baselined while missing columns/tables that the later migrations assume. For
+ *     a local DB, empty it and re-apply the committed migrations (`prisma migrate reset
+ *     --schema <schema>`); for a shared DB, restore a backup instead.
+ *   - A P3005 database that cannot be identified as that pre-migrations baseline must not be
+ *     baselined; `--no-baseline` turns the ambiguity into a hard failure. `prisma migrate
+ *     status` cannot identify it: on such a DB it only suggests `migrate resolve --applied
+ *     0_init`.
  *   - Baseline detection keys on Prisma's **P3005** error code (pinned at prisma@6.5.0). If a
  *     future Prisma changes that code/message, the deploy falls through to a hard fail (the
  *     safe direction) rather than baselining blindly — re-pin/adjust the match if you bump prisma.
