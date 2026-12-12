@@ -123,6 +123,14 @@ export class CommsInboundService {
       return { handled: 'ignored_unknown_sender' };
     }
 
+    // The link row survives membership removal/disable, so it cannot be the
+    // only gate: check the live membership before touching the link or
+    // starting an agent turn (CommsAgentActivity re-checks as defense in depth).
+    if (!(await this._links.isOrgMember(organizationId, link.userId))) {
+      await this._reply(event, DISABLED_REPLY);
+      return { handled: 'membership_disabled' };
+    }
+
     if (
       event.externalChannelId &&
       event.externalChannelId !== link.externalChannelId

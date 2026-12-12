@@ -19,6 +19,7 @@ describe('CommsAgentActivity', () => {
   let generateMock: any;
   let saveMessagesMock: any;
   let gate: any;
+  let links: any;
 
   beforeEach(() => {
     budget = { checkBudget: vi.fn().mockResolvedValue({ allowed: true }) };
@@ -47,6 +48,9 @@ describe('CommsAgentActivity', () => {
       getPending: vi.fn().mockResolvedValue(null),
       executeConfirmed: vi.fn().mockResolvedValue({ output: ['post-1'] }),
     };
+    links = {
+      isOrgMember: vi.fn().mockResolvedValue({ userId: 'user-1' }),
+    };
     activity = new CommsAgentActivity(
       budget,
       mastraService,
@@ -54,6 +58,7 @@ describe('CommsAgentActivity', () => {
       aiModelProvider,
       telemetry,
       gate,
+      links,
     );
   });
 
@@ -192,6 +197,23 @@ describe('CommsAgentActivity', () => {
       expect(outcome.ok).toBe(false);
       expect(gate.executeConfirmed).not.toHaveBeenCalled();
     });
+
+    it('refuses a parked write when the linked user is no longer an active member', async () => {
+      links.isOrgMember.mockResolvedValue(null);
+      const outcome = await activity.runConfirmedAction({ ...base, pending });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('no longer active');
+      expect(gate.executeConfirmed).not.toHaveBeenCalled();
+      expect(budget.checkBudget).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses an agent turn when the linked user is no longer an active member', async () => {
+    links.isOrgMember.mockResolvedValue(null);
+    const result = await activity.generateReply(PARAMS);
+    expect(result.text).toContain('no longer active');
+    expect(generateMock).not.toHaveBeenCalled();
+    expect(budget.checkBudget).not.toHaveBeenCalled();
   });
 
   it('returns a budget message without generating when the budget is exhausted', async () => {
