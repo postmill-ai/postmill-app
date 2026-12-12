@@ -22,7 +22,7 @@ export interface ClipMediaTarget {
   clipId: string;
 }
 
-const clipAt = (store: Store, target: ClipMediaTarget): VideoClip | undefined => {
+export const clipAt = (store: Store, target: ClipMediaTarget): VideoClip | undefined => {
   const output = store.getState().doc.outputs[target.outputIndex];
   if (!output || !('tracks' in output)) return undefined;
   return output.tracks
@@ -30,7 +30,7 @@ const clipAt = (store: Store, target: ClipMediaTarget): VideoClip | undefined =>
     ?.clips.find((clip) => clip.id === target.clipId);
 };
 
-interface ClipMediaOperation {
+export interface ClipMediaOperation {
   id: number;
   history: unknown;
 }
@@ -39,7 +39,7 @@ const mediaOperations = new WeakMap<Store, Map<string, number>>();
 const operationKey = (target: ClipMediaTarget) =>
   `${target.outputIndex}:${target.trackId}:${target.clipId}`;
 
-const beginClipMediaOperation = (store: Store, target: ClipMediaTarget): ClipMediaOperation => {
+export const beginClipMediaOperation = (store: Store, target: ClipMediaTarget): ClipMediaOperation => {
   let operations = mediaOperations.get(store);
   if (!operations) {
     operations = new Map<string, number>();
@@ -58,6 +58,12 @@ export const clipMediaOperationIsCurrent = (
 ): boolean =>
   mediaOperations.get(store)?.get(operationKey(target)) === operation.id &&
   store.getState().history === operation.history;
+
+export const clipMediaOperationIsLatest = (
+  store: Store,
+  target: ClipMediaTarget,
+  operation: ClipMediaOperation
+): boolean => mediaOperations.get(store)?.get(operationKey(target)) === operation.id;
 
 export const imageReplacementPatch = (item: {
   url: string;
