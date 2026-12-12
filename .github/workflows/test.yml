@@ -83,6 +83,11 @@ jobs:
       - name: Lint
         run: pnpm exec eslint . --report-unused-disable-directives
 
+      - name: Type-check provider packages
+        # Each provider tsconfig includes its specs, so this catches spec type
+        # errors that the backend/frontend build programs never see.
+        run: pnpm run typecheck:providers
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45

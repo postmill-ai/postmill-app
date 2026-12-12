@@ -371,7 +371,7 @@ describe('PinterestProvider — account display name', () => {
         },
       ])('$label', async ({ account, expected }) => {
         const fetchMock = vi.spyOn(provider as any, 'fetch').mockImplementation(
-          async (url: string) => ({
+          async (url: unknown) => ({
             json: async () =>
               url === 'https://api.pinterest.com/v5/oauth/token'
                 ? {
