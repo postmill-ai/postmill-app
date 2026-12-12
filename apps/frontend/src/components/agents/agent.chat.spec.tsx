@@ -308,8 +308,8 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
   it('shows the human summary and approves through the confirmation endpoint', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
-      text: async () => '{"success":true}',
-      json: async () => ({ success: true }),
+      text: async () => '{"designId":"design-1","previewFileId":"file-1"}',
+      json: async () => ({ designId: 'design-1', previewFileId: 'file-1' }),
     });
 
     const view = render(<PendingApprovalCard pending={pending} />);
@@ -328,9 +328,31 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
       '/copilot/confirmations/abcdef123456'
     );
     expect(fetchMock.mock.calls[0][1].method).toBe('POST');
-    await waitFor(() =>
-      expect(view.getByText('Approved and sent')).toBeTruthy()
-    );
+    // The approved result is surfaced (not just a toast): the design link and
+    // the generated preview file are reachable from the card.
+    await waitFor(() => {
+      expect(
+        view.container.querySelector('a[href="/media/designer?designId=design-1"]')
+      ).toBeTruthy();
+      expect(
+        view.container.querySelector('a[href="/files?highlight=file-1"]')
+      ).toBeTruthy();
+    });
+  });
+
+  it('shows the full parked summary, not a 140-character preview', () => {
+    const tail = 'TAIL-OF-THE-SCHEDULED-POST';
+    const longPending = {
+      key: 'action:abcdef123456:0',
+      kind: 'action' as const,
+      draft: {
+        confirmationId: 'abcdef123456',
+        summary: `1 post(s): Schedule on channel int-1 at 2026-09-15T10:00:00Z (UTC) — "${'x'.repeat(200)} ${tail}"`,
+        toolId: 'schedulePostTool',
+      },
+    };
+    const view = render(<PendingApprovalCard pending={longPending} />);
+    expect(view.getByText(new RegExp(tail))).toBeTruthy();
   });
 
   it('rejecting a server-held draft never calls the API', async () => {

@@ -76,12 +76,12 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 | `triggerTool` | `IntegrationTriggerTool` | read | no | no |
 | `schedulePostTool` | `IntegrationSchedulePostTool` | write | yes | server-held draft + approval card |
 | `generatePostContent` | `GenerateContentTool` | read/AI | no | no |
-| `runGenerator` | `RunGeneratorTool` | read/AI | no | no |
+| `runGenerator` | `RunGeneratorTool` | read/AI | no | server-held draft + approval card |
 | `runContentPipeline` | `RunContentPipelineTool` | read/AI | no | no |
-| `generateImageTool` | `GenerateImageTool` | write/AI | yes | no |
-| `generateVideoTool` | `GenerateVideoTool` | write/AI | yes | no |
-| `uploadFromUrlTool` | `UploadFromUrlTool` | write | yes | no |
-| `designerDesign` | `DesignerDesignTool` | write | yes | no |
+| `generateImageTool` | `GenerateImageTool` | write/AI | yes | server-held draft + approval card |
+| `generateVideoTool` | `GenerateVideoTool` | write/AI | yes | server-held draft + approval card |
+| `uploadFromUrlTool` | `UploadFromUrlTool` | write | yes | server-held draft + approval card |
+| `designerDesign` | `DesignerDesignTool` | write | yes | server-held draft + approval card |
 | `analyticsOverview` | `AnalyticsOverviewTool` | read | no | no |
 | `bestTime` | `AnalyticsBestTimeTool` | read | no | no |
 | `recommendations` | `AnalyticsRecommendationsTool` | read | no | no |
@@ -89,25 +89,25 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 | `watchlist` | `AnalyticsWatchlistTool` | read | no | no |
 | `listMediaProviders` | `ListMediaProvidersTool` | read | no | no |
 | `listMediaModels` | `ListMediaModelsTool` | read | no | no |
-| `mediaStudioGenerate` | `MediaStudioGenerateTool` | write/AI | yes | yes |
+| `mediaStudioGenerate` | `MediaStudioGenerateTool` | write/AI | yes | typed draft card |
 | `mediaJobStatus` | `MediaJobStatusTool` | read | no | no |
-| `campaignCreate` | `CampaignCreateTool` | write | yes | yes |
-| `campaignUpdate` | `CampaignUpdateTool` | write | yes | yes |
+| `campaignCreate` | `CampaignCreateTool` | write | yes | server-held draft + approval card |
+| `campaignUpdate` | `CampaignUpdateTool` | write | yes | server-held draft + approval card |
 | `campaignDashboard` | `CampaignDashboardTool` | read | no | no |
-| `campaignTag` | `CampaignTagTool` | write | yes | yes |
+| `campaignTag` | `CampaignTagTool` | write | yes | server-held draft + approval card |
 | `commentsInbox` | `CommentsInboxTool` | read | no | no |
-| `commentReply` | `CommentReplyTool` | write | yes | yes |
+| `commentReply` | `CommentReplyTool` | write | yes | typed draft card |
 | `listPosts` | `PostsListTool` | read | no | no |
 | `getPost` | `PostsGetTool` | read | no | no |
-| `reschedulePost` | `PostsRescheduleTool` | write | yes | yes |
-| `deletePost` | `PostsDeleteTool` | write | yes | yes |
-| `approveDraft` | `PostsApproveTool` | write | yes | yes |
+| `reschedulePost` | `PostsRescheduleTool` | write | yes | server-held draft + approval card |
+| `deletePost` | `PostsDeleteTool` | write | yes | server-held draft + approval card |
+| `approveDraft` | `PostsApproveTool` | write | yes | server-held draft + approval card |
 | `filesSearch` | `FilesSearchTool` | read | no | no |
 | `stockSearch` | `StockSearchTool` | read | no | no |
 | `ragSearch` | `RagSearchTool` | read | no | no |
 | `brandMemorySearch` | `BrandMemorySearchTool` | read | no | no |
 | `brandProfile` | `BrandProfileTool` | read | no | no |
-| `brandMemoryReindex` | `BrandMemoryReindexTool` | write | yes | no |
+| `brandMemoryReindex` | `BrandMemoryReindexTool` | write | yes | server-held draft + approval card |
 
 ---
 
@@ -121,11 +121,13 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 
 ### Browser agent (`/agents`): server-held approval
 
-When the request originates from the UI (`ui = 'true'`, `access.mode = 'user'`), outward and destructive tools are **structurally gated in code**, not by prompt wording. `CommsConfirmationGate` wraps every non-read-only tool outside the firewall and, for the tool ids in `UI_APPROVAL_TOOL_IDS` (`schedulePostTool`, `campaignCreate`, `campaignUpdate`, `campaignTag`, `reschedulePost`, `deletePost`, `approveDraft`), parks the exact call in Redis (`ui:pending:<confirmationId>`, 15 min) on its first invocation. The tool returns a non-executing `{ needsConfirmation: true, confirmationId, summary, draft }`; the model must not retry or claim success.
+When the request originates from the UI (`ui = 'true'`, `access.mode = 'user'`), **every non-read-only tool** is **structurally gated in code**, not by prompt wording. `CommsConfirmationGate` wraps each non-read-only tool outside the firewall and parks the exact call in Redis (`ui:pending:<confirmationId>`, 15 min) on its first invocation. The tool returns a non-executing `{ needsConfirmation: true, confirmationId, summary, draft }` with the **full** (untruncated) summary; the model must not retry or claim success. The gate is fail-closed: a newly added write tool is parked without being added to a list.
 
-The frontend renders a confirmation card from that result (top-level or nested under a delegated specialist). Approving calls `POST /copilot/confirmations/:id`; the endpoint is authenticated + CSRF-protected + RBAC-gated, consumes the one-shot, org/user-scoped record **before** execution, and re-runs the parked tool through the full wrapper chain with `ui = 'false'`. Rejecting does nothing server-side; the record expires. There is no model-settable bypass and no way for the acting LLM to mint a confirmation id.
+The only exemptions are the two tools that own a typed frontend draft and REST dispatch, `commentReply` and `mediaStudioGenerate` (see below). Their cards are the human click.
 
-Two outward tools keep their typed frontend cards and REST dispatch: `commentReply` and `mediaStudioGenerate` already return a draft in UI mode and their cards approve through `POST /posts/:id/social-comments…` and `POST /media/studio/:provider/generate` respectively.
+The frontend renders a confirmation card from the result (top-level or nested under a delegated specialist). Approving calls `POST /copilot/confirmations/:id`; the endpoint is authenticated + CSRF-protected + RBAC-gated, resolves the approving member's current effective permissions, consumes the one-shot, org/user-scoped record **before** execution, and re-runs the parked tool through the full wrapper chain with `ui = 'false'`. Rejecting does nothing server-side; the record expires. There is no model-settable bypass and no way for the acting LLM to mint a confirmation id. After success the card shows the approved call's result (generated file, design, campaign, or scheduled post links), not just a toast.
+
+`commentReply` and `mediaStudioGenerate` keep their typed frontend cards and REST dispatch: they already return a draft in UI mode and their cards approve through `POST /posts/:id/social-comments…` and `POST /media/studio/:provider/generate` respectively.
 
 * `manualPosting` is a frontend-only action that opens the composer modal pre-filled with the draft.
 
@@ -135,7 +137,7 @@ MCP/headless callers do not get a UI card; they rely on tool annotations (`readO
 
 Turns that arrive from Slack/Telegram/Discord/Matrix/LINE (`access.mode = 'comms'`, `ui = 'false'`) have no cards either, so the confirmation is enforced in code, not by the model:
 
-* `CommsConfirmationGate` (`chat/tools/comms-confirmation.gate.ts`) wraps every tool that is not `readOnlyHint: true`, **outside** the tool firewall. In comms mode the first call does not execute: the exact call (`toolId` + args) is parked in Redis under `comms:pending:<threadId>` (15 min, one per thread) and the model receives `{ needsConfirmation: true, summary, instructions }` — a one-line human summary from `comms-action-summary.ts` it must relay, ending with "Reply YES to confirm or NO to cancel." (`CommsInboundService` appends that line if the model forgets). The same gate also parks the seven browser-agent outward/destructive tools under `ui:pending:<confirmationId>`; see the browser section above.
+* `CommsConfirmationGate` (`chat/tools/comms-confirmation.gate.ts`) wraps every tool that is not `readOnlyHint: true`, **outside** the tool firewall. In comms mode the first call does not execute: the exact call (`toolId` + args) is parked in Redis under `comms:pending:<threadId>` (15 min, one per thread) and the model receives `{ needsConfirmation: true, summary, instructions }` — a one-line human summary from `comms-action-summary.ts` it must relay, ending with "Reply YES to confirm or NO to cancel." (`CommsInboundService` appends that line if the model forgets). The same gate also parks every browser-agent non-read-only tool except the two typed-draft tools under `ui:pending:<confirmationId>`; see the browser section above.
 * The user's next message is inspected **before** any LLM turn: a literal yes/ok/confirm/approve/… consumes the parked record first (an Inngest retry can never run it twice) and re-invokes the same wrapped tool with `access.confirmed = <id>`, so the confirmed run still passes the firewall and schema validation. no/cancel/stop drops it. Anything else is a normal turn; the prompt is told a confirmation is still pending.
 * The prompt's "Conversation surface" block (`LoadToolsService._conversationSurface`) is emitted only for comms turns; web UI and MCP prompts are unchanged.
 
@@ -192,7 +194,7 @@ Every entrypoint stamps an **access mode** into the tool request context, and ea
 
 | Mode | Set by | Read allowed | Write allowed |
 |---|---|---|---|
-| `user` | CopilotKit (`/copilot/*`) | yes | yes, but the seven outward/destructive tools are parked for an approval card (`POST /copilot/confirmations/:id`) |
+| `user` | CopilotKit (`/copilot/*`) | yes | yes, but every non-read-only tool except `commentReply`/`mediaStudioGenerate` is parked for an approval card (`POST /copilot/confirmations/:id`) |
 | `mcp` | `/mcp*`, `/sse` | with `mcp:read` | with `mcp:posts:write` |
 | `headless` | weekly digest | yes | **never** (hard invariant) |
 | `comms` | chat-app turn for a connect-code-verified org member (`CommsAgentActivity`) | yes | yes, but every non-read-only tool is parked by `CommsConfirmationGate` until the user replies YES in chat |

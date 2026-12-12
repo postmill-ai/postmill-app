@@ -76,16 +76,90 @@ describe('CommsConfirmationGate', () => {
     expect(redis.set).not.toHaveBeenCalled();
   });
 
-  it('user UI sessions pass non-outward tools straight through', async () => {
+  it('parks a previously unlisted write tool in a user UI session (fail closed)', async () => {
     const tool = { id: 'generateImageTool', mcp: { annotations: { readOnlyHint: false } }, execute: vi.fn(async () => ({ ok: true })) };
     const wrapped = gate.wrap('generateImageTool', tool);
     const result = await wrapped.execute(
       { prompt: 'a cat' },
       ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
     );
-    expect(tool.execute).toHaveBeenCalled();
-    expect(result).toEqual({ ok: true });
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      needsConfirmation: true,
+      confirmationId: expect.stringMatching(/^[0-9a-f]{12}$/),
+      summary: expect.stringContaining('Generate an image'),
+      draft: { toolId: 'generateImageTool', args: { prompt: 'a cat' } },
+    });
+    expect(redis.set).toHaveBeenCalledWith(
+      `ui:pending:${result.confirmationId}`,
+      expect.any(String),
+      900,
+    );
+  });
+
+  it('parks a new, unlisted non-read-only tool in a user UI session', async () => {
+    const tool = {
+      id: 'brandNewWriteTool',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async () => ({ ok: true })),
+    };
+    const wrapped = gate.wrap('brandNewWriteTool', tool);
+    const result = await wrapped.execute(
+      { thing: 'new' },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      needsConfirmation: true,
+      confirmationId: expect.stringMatching(/^[0-9a-f]{12}$/),
+      draft: { toolId: 'brandNewWriteTool', args: { thing: 'new' } },
+    });
+    expect(redis.set).toHaveBeenCalledWith(
+      `ui:pending:${result.confirmationId}`,
+      expect.any(String),
+      900,
+    );
+  });
+
+  it('leaves commentReply to its own typed UI draft', async () => {
+    const draft = {
+      needsConfirmation: true,
+      draft: { action: 'replyToPost', postId: 'p1', message: 'hi' },
+    };
+    const tool = {
+      id: 'commentReply',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async () => draft),
+    };
+    const wrapped = gate.wrap('commentReply', tool);
+    const result = await wrapped.execute(
+      { postId: 'p1', message: 'hi' },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(tool.execute).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(draft);
     expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('includes the full post body in a UI parked summary (no 140-char cut)', async () => {
+    const tail = 'TAIL-OF-THE-LONG-POST';
+    const content = `<p>${'x'.repeat(200)} ${tail}</p>`;
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const result = await wrapped.execute(
+      {
+        socialPost: [
+          {
+            integrationId: 'int-1',
+            date: '2026-09-15T10:00:00Z',
+            type: 'schedule',
+            postsAndComments: [{ content, attachments: [] }],
+          },
+        ],
+      },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(result.summary).toContain(tail);
+    expect(result.summary).not.toContain('…');
   });
 
   it('parks an outward UI call: non-executing draft, confirmation id, Redis record', async () => {

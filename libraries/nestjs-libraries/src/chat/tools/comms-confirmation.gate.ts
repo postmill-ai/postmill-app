@@ -1,7 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
-import { getAccess, parseOrg, parseUser } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import {
+  getAccess,
+  parseOrg,
+  parseUser,
+} from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import * as toolHelpers from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { summarizeToolCall } from '@postmill-ai/nestjs-libraries/chat/tools/comms-action-summary';
 
 export type PendingAction = {
@@ -31,26 +36,18 @@ const UI_PARKED_INSTRUCTIONS =
   'This action has NOT been executed. It is waiting for the user to approve it in the confirmation card. Do not call the tool again and do not claim the action happened.';
 
 /**
- * Outward/destructive tools that get a server-held draft in a browser (UI)
- * session. The generic confirmation card approves them out-of-band through
- * `POST /copilot/confirmations/:id`, which re-runs the parked call server-side.
+ * Tools that already return their own typed UI draft and approve through a
+ * dedicated frontend card + REST route. They are the ONLY exceptions to the
+ * browser-agent rule below; keeping them out of the generic gate avoids
+ * double-confirming the same human click.
  *
- * `commentReply` and `mediaStudioGenerate` are deliberately absent: their own
- * execute() already returns a typed UI draft and their dedicated frontend cards
- * dispatch through the REST routes the ticket's safe pattern calls for. Keeping
- * them out avoids double-gating the same human click.
- *
- * Keep this in lockstep with the "Human-in-the-loop in UI" column in
- * docs/developer-docs/agent-architecture.md.
+ * Every other wrapped tool (all non-`readOnlyHint` tools) is parked. The gate is
+ * fail-closed on purpose: a new write tool cannot ship with no human approval
+ * just because someone forgot to add it here.
  */
-export const UI_APPROVAL_TOOL_IDS = new Set([
-  'schedulePostTool',
-  'campaignCreate',
-  'campaignUpdate',
-  'campaignTag',
-  'reschedulePost',
-  'deletePost',
-  'approveDraft',
+export const UI_TYPED_DRAFT_TOOL_IDS = new Set([
+  'commentReply',
+  'mediaStudioGenerate',
 ]);
 
 type WrappedExecute = (inputData: any, context: any) => Promise<any>;
@@ -62,14 +59,15 @@ type WrappedExecute = (inputData: any, context: any) => Promise<any>;
  * There are two no-card surfaces:
  *
  * - Browser UI (`ui === 'true'`, `access.mode === 'user'`): the model controls
- *   the tool args, so wording in the prompt is not an execution guard. The
- *   outward/destructive tools in `UI_APPROVAL_TOOL_IDS` are parked on their
- *   first call (Redis, 15 min, keyed by an unguessable confirmation id) and the
- *   tool returns a non-executing draft. The frontend confirmation card approves
- *   out-of-band via `POST /copilot/confirmations/:id`; only that endpoint
- *   carries the consumed pending action back into `executeConfirmed`. There is
- *   deliberately no model-settable bypass — the acting LLM cannot mint a
- *   confirmation id or reach the endpoint's org/user-scoped consume path.
+ *   the tool args, so wording in the prompt is not an execution guard. Every
+ *   wrapped tool except the typed-draft ids in `UI_TYPED_DRAFT_TOOL_IDS` is
+ *   parked on its first call (Redis, 15 min, keyed by an unguessable
+ *   confirmation id) and the tool returns a non-executing draft. The frontend
+ *   confirmation card approves out-of-band via `POST /copilot/confirmations/:id`;
+ *   only that endpoint carries the consumed pending action back into
+ *   `executeConfirmed`. There is deliberately no model-settable bypass — the
+ *   acting LLM cannot mint a confirmation id or reach the endpoint's
+ *   org/user-scoped consume path.
  * - Chat apps (`access.mode === 'comms'`): there is no card at all, so every
  *   non-read-only tool is parked (Redis, 15 min, one per thread) and the model
  *   gets a summary to relay. The user's literal YES/NO is handled in code by
@@ -119,12 +117,20 @@ export class CommsConfirmationGate {
         return original(inputData, context);
       }
 
-      // Browser/agent-UI session: only the declared outward/destructive tools
-      // are parked. Their typed frontend cards (comment reply, paid media) and
-      // read-only tools keep their existing path.
+      // Browser/agent-UI session: fail closed. Only tools that own a typed
+      // frontend draft (comment reply, paid media) keep their existing path;
+      // every other wrapped tool is parked, including future write tools.
       if (isUiSession) {
-        if (!UI_APPROVAL_TOOL_IDS.has(toolId)) {
+        if (UI_TYPED_DRAFT_TOOL_IDS.has(toolId)) {
           return original(inputData, context);
+        }
+
+        // KAN-1159 (#1617) adds `requireToolPermission`. Call it when present so
+        // this branch stays RBAC-correct whichever PR lands second; on this
+        // branch the export does not exist yet, so the check is a no-op.
+        const requireToolPermission = (toolHelpers as any).requireToolPermission;
+        if (typeof requireToolPermission === 'function') {
+          requireToolPermission(context, name, inputData);
         }
 
         // A consumed confirmation id carried back by the approve endpoint
@@ -132,7 +138,9 @@ export class CommsConfirmationGate {
         // so this branch is never reached by a confirmed action. Reaching it
         // again means a fresh, model-initiated call — always park it.
         const confirmationId = randomBytes(6).toString('hex');
-        const summary = summarizeToolCall(toolId, inputData);
+        // Full, untruncated summary: the browser card is the human's only view
+        // of what will run, so it must not hide a long post body's tail.
+        const summary = summarizeToolCall(toolId, inputData, { full: true });
         const now = Date.now();
         const action: PendingAction = {
           confirmationId,

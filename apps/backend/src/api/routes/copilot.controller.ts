@@ -11,6 +11,7 @@ import {
   HttpStatus,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import {
   CopilotRuntime,
@@ -31,6 +32,7 @@ import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/au
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
 
 export type AgentRequestContext = {
@@ -48,6 +50,7 @@ export class CopilotController {
     private _mastraService: MastraService,
     private _aiModelProvider: AIModelProvider,
     private _featureFlagsService: FeatureFlagsService,
+    private _rolesService: RolesService,
     private _confirmationGate: CommsConfirmationGate,
   ) {}
 
@@ -234,6 +237,20 @@ export class CopilotController {
       throw new NotFoundException('Confirmation not found or expired');
     }
 
+    // Resolve the approving member's CURRENT effective permissions before
+    // consuming the one-shot record. The re-run must carry the same access
+    // snapshot `/copilot/agent` would have given it (KAN-1159 #1617), otherwise
+    // the per-tool RBAC guard denies every approval except super-admins.
+    const effective = user.isSuperAdmin
+      ? { role: 'super-admin', permissions: [] as string[] }
+      : await this._rolesService.getEffectivePermissions(
+          organization.id,
+          user.id,
+        );
+    if (!effective) {
+      throw new ForbiddenException('Not a member of this organization');
+    }
+
     // A pending record can outlive a process restart, so make sure the wrapped
     // tool registry the gate re-invokes through is populated BEFORE consuming
     // the one-shot record.
@@ -255,7 +272,13 @@ export class CopilotController {
     requestContext.set('ui', 'false');
     requestContext.set(
       'access',
-      JSON.stringify({ mode: 'user', confirmed: pending.confirmationId }),
+      JSON.stringify({
+        mode: 'user',
+        confirmed: pending.confirmationId,
+        role: effective.role,
+        permissions: effective.permissions,
+        ...(user.isSuperAdmin ? { superAdmin: true } : {}),
+      }),
     );
 
     try {

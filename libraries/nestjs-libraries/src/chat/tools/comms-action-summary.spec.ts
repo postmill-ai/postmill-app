@@ -27,9 +27,19 @@ describe('summarizeToolCall', () => {
     expect(summarizeToolCall('schedulePostTool', { socialPost: [{ ...base, type: 'draft' }] })).toContain('Save as draft');
   });
 
-  it('truncates long previews', () => {
+  it('truncates long previews by default', () => {
     const text = summarizeToolCall('commentReply', { postId: 'p', message: 'x'.repeat(200) });
     expect(text).toContain(`"${'x'.repeat(140)}…"`);
+  });
+
+  it('can return the full, untruncated preview for the browser approval card', () => {
+    const text = summarizeToolCall(
+      'commentReply',
+      { postId: 'p', message: `${'x'.repeat(200)} TAIL` },
+      { full: true },
+    );
+    expect(text).toContain('TAIL');
+    expect(text).not.toContain('…');
   });
 
   it.each([
