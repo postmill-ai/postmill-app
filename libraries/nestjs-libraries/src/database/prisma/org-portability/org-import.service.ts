@@ -597,20 +597,28 @@ export class OrgImportService {
           maps.ids.StorageProviderConfig.set(source.id, maps.defaultLocalProviderId);
           continue;
         }
-        if (model === 'File' && extraction.manifest.assets[source.id]?.missing) {
-          maps.ids.File.set(source.id, null);
-          maps.paths.set(source.path, null);
+        if (model === 'File') {
+          const asset = extraction.manifest.assets[source.id];
+          // Archives written before the export-side File filter can contain rows that were
+          // deliberately left out of the asset inventory (trash and Template Store submission
+          // renders). Treat an absent manifest entry like an explicitly missing asset so those
+          // rows are skipped instead of failing the whole import.
+          if (!asset || asset.missing) {
+            maps.ids.File.set(source.id, null);
+            maps.paths.set(source.path, null);
+            continue;
+          }
+          const stage = assets[source.id];
+          if (!stage) throw new BadRequestException('Archive file bytes are missing.');
+          const id = randomUUID();
+          maps.ids.File.set(source.id, id);
+          maps.files.set(source.id, { id, path: stage.path });
+          maps.paths.set(source.path, stage.path);
+          if (source.type === 'video' || stage.mime.startsWith('video/')) maps.videoFileIds.push(id);
           continue;
         }
         const id = randomUUID();
         maps.ids[model].set(source.id, id);
-        if (model === 'File') {
-          const stage = assets[source.id];
-          if (!stage) throw new BadRequestException('Archive file bytes are missing.');
-          maps.files.set(source.id, { id, path: stage.path });
-          maps.paths.set(source.path, stage.path);
-          if (source.type === 'video' || stage.mime.startsWith('video/')) maps.videoFileIds.push(id);
-        }
       }
     }
     for (const asset of Object.values(extraction.manifest.assets)) {
@@ -754,7 +762,19 @@ export class OrgImportService {
             continue;
           }
           const mapped = maps.ids[relation.type]?.get(old);
-          if (mapped === undefined) throw new BadRequestException(`Could not remap ${model}.${field}.`);
+          if (mapped === undefined) {
+            // File rows excluded from the archive (trash, Template Store submissions) have no
+            // mapping at all. Optional references are cleared instead of aborting the import;
+            // the required FileUsageEvent.fileId case is filtered out in _importModel.
+            if (relation.type === 'File') {
+              if (definition.fields.find((candidate) => candidate.name === field)?.isRequired) {
+                throw new BadRequestException(`Required asset for ${model}.${field} is missing.`);
+              }
+              row[field] = null;
+              continue;
+            }
+            throw new BadRequestException(`Could not remap ${model}.${field}.`);
+          }
           if (mapped === null && definition.fields.find((candidate) => candidate.name === field)?.isRequired) {
             throw new BadRequestException(`Required asset for ${model}.${field} is missing.`);
           }
@@ -869,7 +889,11 @@ export class OrgImportService {
   ): Promise<void> {
     const mappedRows: Record<string, unknown>[] = [];
     for (const source of this._dependencyRows(model, await readOrgDomainRows(extraction, model))) {
-      if (model === 'File' && extraction.manifest.assets[source.id]?.missing) continue;
+      if (model === 'File' && !maps.files.has(source.id)) continue;
+      // A usage event is historical detail; its File may be missing bytes, trash, or a Template
+      // Store submission render that was excluded from the archive. Required fileId rows cannot
+      // be imported without that File, so drop the event rather than failing the whole import.
+      if (model === 'FileUsageEvent' && !maps.files.has(source.fileId)) continue;
       if (model === 'StorageProviderConfig' && source.type === 'LOCAL' && maps.defaultLocalProviderId) continue;
       const row = this._mapRow(model, source, maps, secrets);
       if (model === 'File') {

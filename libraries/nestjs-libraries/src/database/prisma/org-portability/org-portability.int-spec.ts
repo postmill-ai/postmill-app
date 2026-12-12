@@ -189,6 +189,35 @@ describe('organization portability across two deployments', () => {
           metadata: { mime: 'image/png' },
         },
       });
+      const trashedFile = await source.file.create({
+        data: {
+          organizationId: sourceOrg.id,
+          folderId: folder.id,
+          name: 'trashed.png',
+          path: path.join(sourceStorage, 'trashed.png'),
+          fileSize: 10,
+          metadata: { mime: 'image/png' },
+          deletedAt: new Date(),
+        },
+      });
+      const submissionFile = await source.file.create({
+        data: {
+          organizationId: sourceOrg.id,
+          folderId: folder.id,
+          name: 'submission-render.mp4',
+          path: path.join(sourceStorage, 'submission-render.mp4'),
+          fileSize: 10,
+          metadata: { mime: 'video/mp4', internal: 'design-submission' },
+        },
+      });
+      await source.fileUsageEvent.createMany({
+        data: [
+          { organizationId: sourceOrg.id, fileId: presentFile.id, action: 'insert', actionId: 'usage-present' },
+          { organizationId: sourceOrg.id, fileId: missingFile.id, action: 'insert', actionId: 'usage-missing' },
+          { organizationId: sourceOrg.id, fileId: trashedFile.id, action: 'insert', actionId: 'usage-trashed' },
+          { organizationId: sourceOrg.id, fileId: submissionFile.id, action: 'insert', actionId: 'usage-submission' },
+        ],
+      });
       const sourceFont = path.join(sourceStorage, 'brand-font.ttf');
       const sourceFontUrl = 'https://cdn.example.test/brand-font.ttf?signature=secret';
       const missingFont = path.join(sourceStorage, 'missing-font.ttf');
@@ -209,7 +238,7 @@ describe('organization portability across two deployments', () => {
         data: {
           organizationId: sourceOrg.id,
           createdById: formerMember.id,
-          previewFileId: missingFile.id,
+          previewFileId: trashedFile.id,
           name: 'Portable design',
           doc: {
             outputs: [{
@@ -335,6 +364,10 @@ describe('organization portability across two deployments', () => {
       const validated = await importer.getJob(destinationOrg.id, destinationOwner.id, upload.id);
       expect(validated.status).toBe('ready');
       expect(validated.progress.missingAssets).toBe(2);
+      // Trash and Template Store submission renders are excluded from both the File domain and
+      // the asset inventory; only the present and byte-less live files remain.
+      expect(validated.progress.counts.File).toBe(2);
+      expect(validated.progress.counts.FileUsageEvent).toBe(2);
       const validationEventIds = inngest.send.mock.calls
         .map(([event]) => event)
         .filter((event) => event.name === 'org/portability.import')
@@ -378,6 +411,11 @@ describe('organization portability across two deployments', () => {
       expect(importedWebhook.integrations.map((row: any) => row.id)).toEqual([importedIntegration.id]);
 
       expect(await destination.file.count({ where: { organizationId: destinationOrg.id } })).toBe(1);
+      const importedUsage = await destination.fileUsageEvent.findMany({
+        where: { organizationId: destinationOrg.id },
+      });
+      expect(importedUsage).toHaveLength(1);
+      expect(importedUsage[0]).toMatchObject({ fileId: expect.any(String), actionId: 'usage-present' });
       const importedFile = await destination.file.findFirst({ where: { organizationId: destinationOrg.id } });
       expect(importedFile.path.startsWith(destinationStorage)).toBe(true);
       expect(importedFile.thumbnail).toBeNull();
