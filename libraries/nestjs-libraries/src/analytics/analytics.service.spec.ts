@@ -820,6 +820,28 @@ describe('AnalyticsService', () => {
       );
     });
 
+    it('keeps a dip-and-recovery KPI equal to the signed daily series', async () => {
+      // Acceptance example: baseline 90, levels 100 → 80 → 100. The KPI is the
+      // net window delta 10, and the daily deltas 10, −20, 20 sum to the same
+      // 10 — a dip must not be silently dropped from the chart.
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: d(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 3), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'impressions', value: 90 },
+      ]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+
+      const r = await service.getOverview(mockOrg as any, from, to, [], false, { campaignIds: ['A'] });
+
+      const series = r.series.impressions.map((p: any) => p.value);
+      expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 10 });
+      expect(series).toEqual([10, -20, 20]);
+      expect(series.reduce((a, b) => a + b, 0)).toBe(r.kpis[0].total);
+    });
+
     it('leaves the unscoped overview output unchanged (no scope field)', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }, { date: d(2024, 1, 2) }, { date: d(2024, 1, 3) }]);

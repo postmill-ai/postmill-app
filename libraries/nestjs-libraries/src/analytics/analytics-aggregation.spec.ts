@@ -126,7 +126,7 @@ describe('computeStockGrowth', () => {
   });
 });
 
-describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
+describe('buildPostSnapshotSeries (per-day signed deltas of levels)', () => {
   const toArr = (m: Record<string, number>) => Object.values(m);
 
   it('(a) per-day deltas, first day off the baseline', () => {
@@ -142,7 +142,7 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
     expect(toArr(series)).toEqual([10, 50, 0, 70]);
   });
 
-  it('(e) day-2 delta clamps when the level dips', () => {
+  it('(e) day-2 delta is negative when the level dips', () => {
     const rows = rowsFor('p1', 'likes', '2026-01-01', [100, 80]);
     const series = buildPostSnapshotSeries(
       rows,
@@ -151,7 +151,26 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       new Date('2026-01-01T00:00:00.000Z'),
       new Date('2026-01-02T00:00:00.000Z')
     );
-    expect(toArr(series)).toEqual([100, 0]);
+    expect(toArr(series)).toEqual([100, -20]);
+  });
+
+  it('(f) dip and recovery deltas sum to the net window KPI', () => {
+    // Acceptance example: baseline 90, daily levels 100, 80, 100.
+    // KPI = 100 − 90 = 10. Signed daily deltas are 10, −20, 20 → sum 10.
+    const rows = rowsFor('p1', 'likes', '2026-01-01', [100, 80, 100]);
+    const baselines = new Map([['p1', 90]]);
+    const series = buildPostSnapshotSeries(
+      rows,
+      baselines,
+      'likes',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-03T00:00:00.000Z')
+    );
+    const points = toArr(series);
+    expect(points).toEqual([10, -20, 20]);
+    expect(points.reduce((a, b) => a + b, 0)).toBe(
+      aggregatePostSnapshotTotal(rows, baselines, 'likes')
+    );
   });
 
   it('(d) percent series = per-day average of carried levels', () => {
