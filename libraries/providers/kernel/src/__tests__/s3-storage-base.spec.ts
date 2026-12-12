@@ -40,6 +40,7 @@ import {
   PlatformS3StorageBase,
   S3StorageBase,
   makeS3StorageModule,
+  storedArtifactFile,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
 
@@ -213,6 +214,68 @@ describe('S3StorageBase', () => {
         `https://nyc3.digitaloceanspaces.com/my-bucket/${cmd.config.Key}`,
       );
       expect(url).not.toContain('amazonaws.com');
+    });
+
+    it.each([
+      ['text/markdown', 'md', '# Title\n\nBody\n'],
+      ['text/csv', 'csv', 'name,value\none,1\n'],
+      ['text/tab-separated-values', 'tsv', 'name\tvalue\none\t1\n'],
+      ['application/json', 'json', '{"ok":true}\n'],
+    ])(
+      'allows an uploaded %s document and keeps its extension',
+      async (mime, ext, body) => {
+        s3ClientMock.send.mockResolvedValue({});
+        const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+        await adapter.writeBuffer(Buffer.from(body), mime);
+
+        const cmd = s3ClientMock.send.mock.calls[0][0];
+        expect(cmd.config.ContentType).toBe(mime);
+        expect(cmd.config.Key).toMatch(new RegExp(`\\.${ext}$`));
+      },
+    );
+
+    it('allows an uploaded PDF detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(
+        Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'),
+      );
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+    });
+
+    it('ignores a category such as document instead of rejecting the text payload', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('# Title\n'), 'document');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('text/plain');
+      expect(cmd.config.Key).toMatch(/\.txt$/);
+    });
+  });
+
+  describe('storedArtifactFile', () => {
+    it('recovers a markdown MIME from the filename when there is no magic type', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 's3-artifact-md-'));
+      try {
+        const source = join(dir, 'notes.md');
+        writeFileSync(source, '# Title\n\nBody\n');
+
+        const artifact = await storedArtifactFile(source);
+
+        expect(artifact.mime).toBe('text/markdown');
+        expect(artifact.ext).toBe('md');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
     });
   });
 
