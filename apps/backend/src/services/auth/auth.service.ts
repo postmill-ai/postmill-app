@@ -6,6 +6,7 @@ import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/user
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
+import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot-return.password.dto';
@@ -252,6 +253,32 @@ export class AuthService {
     }
   }
 
+  /**
+   * Atomically consume a single-use provider credential (Wallet challenge)
+   * right before this exchange issues a session. Optional on the adapter: OAuth
+   * access tokens are reusable, so most providers omit it.
+   * A failed consumption means the payload was already redeemed — never mint a
+   * session for a replay.
+   */
+  private async _consumeProviderToken(
+    providerInstance: AuthProviderAbstract,
+    providerToken: string
+  ) {
+    try {
+      await providerInstance.consumeToken?.(providerToken);
+    } catch (error) {
+      Logger.warn(
+        `Provider credential consumption failed: ${
+          (error as Error)?.message ?? String(error)
+        }`,
+        AuthService.name
+      );
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -265,6 +292,11 @@ export class AuthService {
     if (!providerUser) {
       throw new Error('Invalid provider token');
     }
+
+    // The signed payload is the credential, so burn it before touching the
+    // account: a replay must fail even if the first exchange stopped at the
+    // register screen. (checkExists leaves the token intact for this hop.)
+    await this._consumeProviderToken(providerInstance, body.providerToken);
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
@@ -512,6 +544,12 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      // Single-use credentials are burned here — before the session JWT is
+      // minted — so replaying the same callback payload cannot mint a second
+      // session while the provider-side TTL is still running. The no-account
+      // branch below returns the token for the /auth/register hop, which
+      // consumes it when it creates the account.
+      await this._consumeProviderToken(providerInstance, token);
       const jwt = await this.jwt(checkExists);
       return { jwt, userId: checkExists.id };
     }

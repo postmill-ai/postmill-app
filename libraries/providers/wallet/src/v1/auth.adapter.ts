@@ -15,12 +15,31 @@ import { metadata as providerMetadata } from './metadata';
 interface RedisLike {
   set(key: string, value: string, mode: 'EX', ttl: number): Promise<unknown>;
   get(key: string): Promise<string | null>;
+  // Redis GETDEL (>= 6.2): returns the value and removes the key atomically.
+  // Consuming a challenge with this is what makes wallet login single-use.
+  getdel(key: string): Promise<string | null>;
 }
 
 // Self-contained kernel auth module for Solana wallet login. Mirrors the legacy
 // apps/backend wallet.provider.ts (challenge/response signature verification);
 // the legacy class is kept for the PROVIDER_KERNEL=legacy decorator path. Wallet
 // has no AuthProviderConfig row, so there is no DB/env credential resolution.
+
+const WALLET_CHALLENGE_TTL_SECONDS = 60;
+
+function walletChallengeKey(publicKey: string): string {
+  return `wallet:${publicKey}`;
+}
+
+interface WalletPayload {
+  publicKey: string;
+  challenge: string;
+  signature: string;
+}
+
+function parsePayload(code: string): WalletPayload {
+  return JSON.parse(Buffer.from(code, 'base64').toString());
+}
 
 function hexToUint8Array(hex: string): Uint8Array {
   if (hex.startsWith('0x')) {
@@ -45,20 +64,23 @@ class WalletAuthCapability implements AuthCapability {
       return '';
     }
     const challenge = randomBytes(32).toString('hex');
-    await this._redis.set(`wallet:${params.publicKey}`, challenge, 'EX', 60);
+    await this._redis.set(
+      walletChallengeKey(params.publicKey),
+      challenge,
+      'EX',
+      WALLET_CHALLENGE_TTL_SECONDS,
+    );
     return challenge;
   }
 
   async getToken(code: string): Promise<string> {
-    const { publicKey, challenge, signature } = JSON.parse(
-      Buffer.from(code, 'base64').toString(),
-    );
+    const { publicKey, challenge, signature } = parsePayload(code);
 
     if (!publicKey || !challenge || !signature) {
       return '';
     }
 
-    const redisGet = await this._redis.get(`wallet:${publicKey}`);
+    const redisGet = await this._redis.get(walletChallengeKey(publicKey));
     if (redisGet !== challenge) {
       return '';
     }
@@ -79,14 +101,34 @@ class WalletAuthCapability implements AuthCapability {
     return code;
   }
 
+  /**
+   * One-time use: consume the stored challenge atomically (GETDEL). A second
+   * exchange of the same signed payload finds no challenge and throws, so a
+   * callback URL lifted from history/logs cannot mint another session before
+   * the 60-second TTL expires.
+   *
+   * Called by AuthService only when this exchange actually authenticates (and
+   * before the session JWT is minted), not on the intermediate
+   * checkExists → register hop.
+   */
+  async consumeToken(providerToken: string): Promise<void> {
+    const { publicKey, challenge } = parsePayload(providerToken);
+    if (!publicKey || !challenge) {
+      throw new Error('Invalid wallet login payload');
+    }
+
+    const stored = await this._redis.getdel(walletChallengeKey(publicKey));
+    if (stored !== challenge) {
+      throw new Error('Wallet login challenge was already used or expired');
+    }
+  }
+
   async getUser(providerToken: string): Promise<AuthUserInfo> {
     if ((await this.getToken(providerToken)) === '') {
       return { id: '', email: '' };
     }
 
-    const { publicKey } = JSON.parse(
-      Buffer.from(providerToken, 'base64').toString(),
-    );
+    const { publicKey } = parsePayload(providerToken);
 
     return {
       id: String(`wallet_${publicKey}`),
