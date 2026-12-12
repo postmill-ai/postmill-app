@@ -41,6 +41,7 @@ export default defineConfig({
       'src/components/ui/**/*.spec.{ts,tsx}',
       'src/components/guided-tour/**/*.spec.{ts,tsx}',
       'src/components/launches/post-detail/*.spec.{ts,tsx}',
+      'src/components/launches/add.provider.component.spec.{ts,tsx}',
       'src/components/launches/general.preview.component.spec.{ts,tsx}',
       'src/components/launches/calendar.spec.{ts,tsx}',
       'src/components/launches/calendar.context.spec.{ts,tsx}',
