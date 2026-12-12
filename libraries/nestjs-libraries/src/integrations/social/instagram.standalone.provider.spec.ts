@@ -57,7 +57,7 @@ describe('Instagram Standalone - comment capabilities', () => {
         nextCursor: 'cursor-123',
       });
       const result = await provider.fetchComments('ig-1', 'tok', 'media-1', 'cursor-123', mockIntegration);
-      expect(mockIgbProvider.fetchComments).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'cursor-123', mockIntegration);
+      expect(mockIgbProvider.fetchComments).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'cursor-123', mockIntegration, undefined, 'graph.instagram.com');
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0].platformCommentId).toBe('comment-1');
     });
@@ -84,7 +84,7 @@ describe('Instagram Standalone - comment capabilities', () => {
         author: { name: 'Test User' },
       });
       const result = await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(mockIgbProvider.replyToComment).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
+      expect(mockIgbProvider.replyToComment).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration, undefined, 'graph.instagram.com');
       expect(result.platformCommentId).toBe('reply-123');
       expect(result.content).toBe('Thanks!');
     });
@@ -105,7 +105,7 @@ describe('Instagram Standalone - comment capabilities', () => {
     it('delegates to InstagramProvider.likeComment', async () => {
       mockIgbProvider.likeComment.mockResolvedValueOnce({ liked: true });
       const result = await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration);
-      expect(mockIgbProvider.likeComment).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration);
+      expect(mockIgbProvider.likeComment).toHaveBeenCalledWith('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration, undefined, 'graph.instagram.com');
       expect(result).toEqual({ liked: true });
     });
 
