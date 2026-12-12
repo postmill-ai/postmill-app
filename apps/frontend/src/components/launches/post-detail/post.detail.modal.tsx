@@ -1682,16 +1682,18 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           </div>
           {isPublished && (
             <>
-              <PostMetadataEditor
-                key={activePost.id}
-                postId={activePost.id}
-                campaignId={activePost.campaignId}
-                initialTags={(activePost.tags || []).map((wrapper: any) => ({
-                  value: wrapper.tag?.name,
-                  label: wrapper.tag?.name,
-                }))}
-                onSaved={refreshActivePost}
-              />
+              {canUpdate && (
+                <PostMetadataEditor
+                  key={activePost.id}
+                  postId={activePost.id}
+                  campaignId={activePost.campaignId}
+                  initialTags={(activePost.tags || []).map((wrapper: any) => ({
+                    value: wrapper.tag?.name,
+                    label: wrapper.tag?.name,
+                  }))}
+                  onSaved={refreshActivePost}
+                />
+              )}
               <PostNotes key={`notes-${activePost.id}`} postId={activePost.id} />
             </>
           )}
