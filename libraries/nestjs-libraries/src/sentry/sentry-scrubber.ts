@@ -67,7 +67,7 @@ const CREDENTIAL_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   // Per-config comms webhook: /webhooks/comms/<identifier>/<token>.
   /(\/webhooks\/comms\/[^/?#\s]+)\/[^/?#\s]+/gi,
   // Public share/report links: /public/<kind>/<token>[/…].
-  /(\/public\/(?:campaign-report|analytics-report|design-share))\/[^/?#\s]+/gi,
+  /(\/public\/(?:campaign-report|analytics-report|calendar-share|design-share))\/[^/?#\s]+/gi,
   // Meta data-deletion status code: /integrations/meta/data-deletion/<code>.
   /(\/integrations\/meta\/data-deletion)\/[^/?#\s]+/gi,
 ];

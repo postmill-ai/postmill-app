@@ -263,6 +263,10 @@ describe('credential path segments', () => {
     ['/public/campaign-report/report-token', '/public/campaign-report/[REDACTED]'],
     ['/public/analytics-report/report-token', '/public/analytics-report/[REDACTED]'],
     [
+      '/public/calendar-share/share-token/posts/ref/approve',
+      '/public/calendar-share/[REDACTED]/posts/ref/approve',
+    ],
+    [
       '/integrations/meta/data-deletion/confirmation-code',
       '/integrations/meta/data-deletion/[REDACTED]',
     ],
