@@ -120,7 +120,11 @@ import {
   nearestSnap,
   movingNodesForSnap,
 } from './canvas-snap';
-import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  effectivelyLockedIds,
+  isEffectivelyLocked,
+  selectionLeafIds,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
@@ -888,9 +892,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           .filter((ref) => !videoOutput?.tracks.find((track) => track.id === ref.trackId)?.locked)
           .map((ref) => ref.clipId)
       : selectedIds;
+    const activeChildren = (pageOutput as DesignerOutput | undefined)?.children || [];
     const nodeIds = isVideo
       ? ids
-      : selectionLeafIds((pageOutput as DesignerOutput | undefined)?.children || [], ids);
+      : (() => {
+          // Lock is inherited. A selected group expands to its leaves, but a
+          // leaf inside a locked group must not get transform handles — the
+          // Layers panel already shows it as locked, and resizing here would
+          // write geometry the lock is supposed to protect.
+          const lockedIds = effectivelyLockedIds(activeChildren);
+          return selectionLeafIds(activeChildren, ids).filter((id) => !lockedIds.has(id));
+        })();
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
@@ -1561,6 +1573,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         (store.getState().doc.outputs[store.getState().currentOutput] as
           | DesignerOutput
           | undefined)?.children || [];
+      // Same inherited-lock rule as the Transformer binding. The handles are
+      // already filtered, but a stale gesture or a programmatic transform end
+      // must still not bake geometry for a locked layer.
+      const lockedIds = effectivelyLockedIds(
+        (pageOutput as DesignerOutput | undefined)?.children || children
+      );
 
       const patches: { id: string; patch: ReturnType<typeof buildResizePatch> }[] = [];
       if (transformOriginalsRef.current.size === 0) {
@@ -1572,7 +1590,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       }
       nodes.forEach((node) => {
         const id = node.id();
-        if (!id) return;
+        if (!id || lockedIds.has(id)) return;
         const el = children.find((c) => c.id === id);
         if (!el) return;
         // Konva's `Line` overrides `width()` to return the bbox of its POINTS,
@@ -1609,7 +1627,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       });
       return patches;
     },
-    [store]
+    [store, pageOutput]
   );
 
   const handleTransform = useCallback(
@@ -2029,10 +2047,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return;
         }
         if (selectedIds.length === 0) return;
+        const children = (pageOutput as DesignerOutput | undefined)?.children || [];
         let moved = false;
         selectedIds.forEach((id) => {
-          const el = ((pageOutput as any)?.children || []).find((c: any) => c.id === id);
-          if (!el || el.locked || el.hidden) return;
+          const el = children.find((c) => c.id === id);
+          if (!el || el.hidden || isEffectivelyLocked(children, el)) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
         if (moved) pushHistory('nudge_layers');

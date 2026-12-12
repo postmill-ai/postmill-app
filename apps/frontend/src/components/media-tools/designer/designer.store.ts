@@ -63,7 +63,12 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  moveLayers,
+  descendantIds,
+  effectivelyLockedIds,
+  isEffectivelyLocked,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -1044,9 +1049,19 @@ export const createDesignerStore = (
         const { doc, currentOutput, currentPage } = get();
         const out = doc.outputs[currentOutput] as DesignerOutput | undefined;
         if (!out || !('children' in out)) return false;
-        const byId = new Map(patches.map(({ id, updates }) => [id, updates]));
+        const source = pageChildren(out, currentPage);
+        // Inherited locks apply to gesture frames too. Blocking only the final
+        // commit would still let a locked member move and mark the doc dirty
+        // while the drag is in flight.
+        const lockedIds = effectivelyLockedIds(source);
+        const byId = new Map(
+          patches
+            .filter(({ id }) => !lockedIds.has(id))
+            .map(({ id, updates }) => [id, updates])
+        );
+        if (!byId.size) return false;
         let changed = false;
-        const children = pageChildren(out, currentPage).map((el) => {
+        const children = source.map((el) => {
           const updates = byId.get(el.id);
           if (!updates) return el;
           changed = true;
@@ -1085,8 +1100,16 @@ export const createDesignerStore = (
         if (isVideoMode() || !patches.length || isOutputFrozen(activeImage())) return;
         const state = get();
         const { doc, currentOutput, currentPage, editFormatOnly } = state;
+        // A locked layer — or one whose parent group is locked — must not
+        // accept a gesture commit. Filter here as the final gate: the canvas
+        // already excludes it from drag/transform, but a mixed selection or a
+        // stale Transformer binding must still leave its geometry, dirty state
+        // and history untouched.
+        const lockedIds = effectivelyLockedIds(activePageChildren());
+        const allowedPatches = patches.filter(({ id }) => !lockedIds.has(id));
+        if (!allowedPatches.length) return;
         if (currentPage > 0) {
-          const byId = new Map(patches.map(({ id, updates }) => [id, updates]));
+          const byId = new Map(allowedPatches.map(({ id, updates }) => [id, updates]));
           const accepted = mutate({
             doc: {
               ...doc,
@@ -1104,7 +1127,7 @@ export const createDesignerStore = (
         }
         let nextDoc = doc;
         const affected = new Set<number>();
-        for (const { id, updates } of patches) {
+        for (const { id, updates } of allowedPatches) {
           const result = applyLinked(
             nextDoc,
             currentOutput,

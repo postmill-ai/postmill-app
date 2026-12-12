@@ -483,6 +483,21 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(store.getState().doc).toBe(before);
   });
 
+  it('does not bind Transformer handles to members of a locked group', async () => {
+    const store = groupedStore();
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { locked: true });
+    const stage = await renderCanvas(store);
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    expect(transformer.nodes()).toEqual([]);
+
+    // Unlocking the parent restores the normal leaf binding.
+    await act(async () => {
+      store.getState().updateElement(group.id, { locked: false });
+    });
+    expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
+  });
+
   it('does not snap a selected group to its own members or containers', async () => {
     const store = groupedStore();
     const stage = await renderCanvas(store);

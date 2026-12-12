@@ -66,7 +66,9 @@ export const LayerGroup: FC<{
   children: ReactNode;
   /** Bumped by callers when contents change, to re-cache. */
   cacheKey?: string | number;
-}> = ({ element, children, cacheKey }) => {
+  /** True when the group is locked itself or inherits a locked parent group. */
+  locked?: boolean;
+}> = ({ element, children, cacheKey, locked }) => {
   const ref = useRef<Konva.Group>(null);
   const needsBuffer =
     (element.opacity ?? 1) < 1 || !isNativeBlend(element.blendMode);
@@ -97,7 +99,7 @@ export const LayerGroup: FC<{
           ? (canvasCompositeFor(element.blendMode) as never)
           : undefined
       }
-      listening={!element.locked}
+      listening={!(locked ?? element.locked)}
     >
       {children}
     </Group>
