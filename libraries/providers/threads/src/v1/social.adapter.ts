@@ -24,6 +24,11 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for the published-post import: a cursor that never runs out must not
+// keep paging forever.
+const THREADS_IMPORT_MAX_PAGES = 100;
+
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
   name = 'Threads';
@@ -692,19 +697,58 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     limit: number
   ): Promise<SocialPublishedPost[]> {
     const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
-    const response = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
-      )
-    ).json() as any;
-    const posts = (response?.data || [])
-      .filter((post: any) => {
-        const publishedAt = dayjs(post.timestamp);
-        return post.id && post.permalink && !post.reply_to && publishedAt.isValid() && !publishedAt.isBefore(dayjs(since));
-      })
-      .slice(0, limit);
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    const sinceDate = dayjs(since);
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
+    let pages = 0;
 
-    return Promise.all(posts.map(async (post: any) => {
+    while (
+      posts.length < limit &&
+      !reachedDateBoundary &&
+      pages < THREADS_IMPORT_MAX_PAGES
+    ) {
+      pages += 1;
+      const params = new URLSearchParams({
+        fields,
+        limit: String(Math.min(limit, 100)),
+        access_token: accessToken,
+      });
+      if (cursor) params.set('after', cursor);
+
+      const response = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?${params.toString()}`
+        )
+      ).json() as any;
+
+      for (const post of response?.data || []) {
+        const publishedAt = dayjs(post.timestamp);
+        if (publishedAt.isValid() && publishedAt.isBefore(sinceDate)) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (
+          !post.id ||
+          !post.permalink ||
+          post.reply_to ||
+          !publishedAt.isValid()
+        ) {
+          continue;
+        }
+        posts.push(post);
+        if (posts.length >= limit) break;
+      }
+
+      const nextCursor: string | undefined =
+        response?.paging?.cursors?.after;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return Promise.all(posts.slice(0, limit).map(async (post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL') {
         const children = await (

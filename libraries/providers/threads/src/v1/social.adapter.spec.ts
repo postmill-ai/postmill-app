@@ -157,6 +157,155 @@ describe('ThreadsProvider.listPublishedPosts', () => {
       50
     )).resolves.toEqual([]);
   });
+
+  it('follows paging cursors past reply-heavy pages until root posts are collected', async () => {
+    const replies = Array.from({ length: 50 }, (_, index) => ({
+      id: `reply-${index}`,
+      text: `reply ${index}`,
+      media_type: 'TEXT',
+      permalink: `https://threads.net/@user/post/reply-${index}`,
+      timestamp: '2026-02-15T12:00:00.000Z',
+      reply_to: 'parent-1',
+    }));
+    const fetchMock = vi.fn(async (url: string) => ({
+      json: async () => url.includes('after=page-2')
+        ? {
+            data: [
+              {
+                id: 'thread-1',
+                text: 'first root',
+                media_type: 'TEXT',
+                permalink: 'https://threads.net/@user/post/thread-1',
+                timestamp: '2026-02-14T12:00:00.000Z',
+              },
+              {
+                id: 'thread-2',
+                text: 'second root',
+                media_type: 'TEXT',
+                permalink: 'https://threads.net/@user/post/thread-2',
+                timestamp: '2026-02-13T12:00:00.000Z',
+              },
+            ],
+          }
+        : {
+            data: replies,
+            paging: { cursors: { after: 'page-2' } },
+          },
+    }));
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('after=page-2');
+    expect(result.map((post) => post.id)).toEqual(['thread-1', 'thread-2']);
+  });
+
+  it('stops paging after collecting the requested number of root posts', async () => {
+    const posts = Array.from({ length: 2 }, (_, index) => ({
+      id: `thread-${index}`,
+      text: `root ${index}`,
+      media_type: 'TEXT',
+      permalink: `https://threads.net/@user/post/thread-${index}`,
+      timestamp: '2026-02-15T12:00:00.000Z',
+    }));
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: posts,
+        paging: { cursors: { after: 'page-2' } },
+      }),
+    }));
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      2
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.map((post) => post.id)).toEqual(['thread-0', 'thread-1']);
+  });
+
+  it('stops paging once a page reaches the import window boundary', async () => {
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: [
+          {
+            id: 'thread-1',
+            text: 'recent root',
+            media_type: 'TEXT',
+            permalink: 'https://threads.net/@user/post/thread-1',
+            timestamp: '2026-02-15T12:00:00.000Z',
+          },
+          {
+            id: 'old-1',
+            text: 'old root',
+            media_type: 'TEXT',
+            permalink: 'https://threads.net/@user/post/old-1',
+            timestamp: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        paging: { cursors: { after: 'page-2' } },
+      }),
+    }));
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.map((post) => post.id)).toEqual(['thread-1']);
+  });
+});
+
+describe('ThreadsProvider.listPublishedPosts paging cap', () => {
+  it('stops paging after the hard page cap when every page has a new cursor', async () => {
+    let page = 0;
+    const fetchMock = vi.fn(async () => {
+      page += 1;
+      return {
+        json: async () => ({
+          data: [
+            {
+              id: `reply-${page}`,
+              text: `reply ${page}`,
+              media_type: 'TEXT',
+              permalink: `https://threads.net/@user/post/reply-${page}`,
+              timestamp: '2026-02-15T12:00:00.000Z',
+              reply_to: 'parent-1',
+            },
+          ],
+          paging: { cursors: { after: `cursor-${page}` } },
+        }),
+      };
+    });
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(100);
+    expect(result).toEqual([]);
+  });
 });
 
 describe('ThreadsProvider plug metadata', () => {
