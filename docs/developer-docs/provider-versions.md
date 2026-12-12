@@ -22,10 +22,10 @@ The table below shows each provider's registered domains. A provider that appear
 | Azure OpenAI | `azure` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 | Bitdeer AI | `bitdeer` | ai | action |
 | Cohere | `cohere` | ai | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point |
-| DeepInfra | `deepinfra` | ai, media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-music, text-to-speech, text-to-video |
+| DeepInfra | `deepinfra` | ai, media | hub; image-slide, image-to-video, text-to-image, text-to-music, text-to-speech, text-to-video |
 | DeepSeek | `deepseek` | ai | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point |
 | Demon Route | `demonroute` | ai | hub; low-reasoning, high-reasoning, workflow; OpenAI-compatible, Beta (built without a live key) |
-| Fireworks AI | `fireworks` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, text-to-image |
+| Fireworks AI | `fireworks` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 | GMI Cloud | `gmihub` | ai | action |
 | Google Gemini | `google` | ai, auth, media, payments | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point |
 | Google Vertex | `vertex` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image, text-to-video |
@@ -41,11 +41,11 @@ The table below shows each provider's registered domains. A provider that appear
 | OpenRouter | `openrouter` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-image, text-to-image |
 | Perplexity | `perplexity` | ai | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point |
 | Qwen | `qwen` | ai, media | direct; image-slide, image-to-video, text-to-image, text-to-video |
-| SiliconFlow | `siliconflow` | ai, media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
-| Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
-| Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-image, image-to-video, text-to-image, text-to-video |
+| SiliconFlow | `siliconflow` | ai, media | hub; image-slide, image-to-video, text-to-image, text-to-speech, text-to-video |
+| Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-video, text-to-image, text-to-speech, text-to-video |
+| Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-video, text-to-image, text-to-video |
 | Vultr Inference | `vultr` | ai, storage | action |
-| xAI Grok | `xai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, text-to-image |
+| xAI Grok | `xai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 | Z.AI GLM | `zai` | ai | direct; low-reasoning, high-reasoning, workflow, vision |
 
 ## Auth (`auth`) — 10 providers
@@ -103,9 +103,9 @@ The table below shows each provider's registered domains. A provider that appear
 | Black Forest Labs | `black-forest-labs` | media | direct; image-slide, text-to-image |
 | D-ID | `did` | media | action; image-to-video, text-to-video, video-avatar |
 | Deepgram | `deepgram` | media | action; video-caption |
-| DeepInfra | `deepinfra` | ai, media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-music, text-to-speech, text-to-video |
+| DeepInfra | `deepinfra` | ai, media | hub; image-slide, image-to-video, text-to-image, text-to-music, text-to-speech, text-to-video |
 | ElevenLabs | `elevenlabs` | media | direct; image-to-video, text-to-image, text-to-speech, text-to-video |
-| Fireworks AI | `fireworks` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, text-to-image |
+| Fireworks AI | `fireworks` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 | Genviral | `genviral` | media | hub; image-to-video, text-to-video |
 | Google AI Studio | `google` | ai, auth, media, payments | direct; image-slide, text-to-image, text-to-video |
 | Google Vertex | `vertex` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image, text-to-video |
@@ -113,7 +113,7 @@ The table below shows each provider's registered domains. A provider that appear
 | Hedra | `hedra` | media | action; image-to-video, text-to-video, video-avatar |
 | HeyGen | `heygen` | media | direct; text-to-speech, video-avatar |
 | Higgsfield | `higgsfield` | media | direct; image-slide, image-to-video, text-to-image |
-| Ideogram | `ideogram` | media | action; image-slide, image-to-image, text-to-image |
+| Ideogram | `ideogram` | media | action; image-slide, text-to-image |
 | fal.ai | `fal` | media | direct; image-slide, image-to-video, text-to-image, text-to-music, text-to-video |
 | Kling AI | `kling` | media | direct; image-to-video, text-to-image, text-to-video |
 | Leonardo.ai | `leonardo` | media | direct; image-slide, text-to-image |
@@ -127,14 +127,14 @@ The table below shows each provider's registered domains. A provider that appear
 | Reel.Farm | `reelfarm` | media | action; image-to-video, text-to-video |
 | Replicate | `replicate` | media | direct; image-bg-remove, image-inpaint, image-outpaint, image-slide, image-to-image, image-to-video, image-upscale, text-to-image, text-to-music, text-to-video, video-background, video-to-video, video-upscale |
 | Runway | `runway` | media | direct; image-slide, image-to-video, text-to-image |
-| SiliconFlow | `siliconflow` | ai, media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
+| SiliconFlow | `siliconflow` | ai, media | hub; image-slide, image-to-video, text-to-image, text-to-speech, text-to-video |
 | Stability AI | `stability-ai` | media | direct; image-slide, text-to-image |
 | Suno | `suno` | media | direct; text-to-music |
 | Tavus | `tavus` | media | action; image-to-video, text-to-video, video-avatar |
-| Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
-| Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-image, image-to-video, text-to-image, text-to-video |
+| Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-video, text-to-image, text-to-speech, text-to-video |
+| Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-video, text-to-image, text-to-video |
 | Wan | `wan` | media | direct; image-slide, image-to-video, text-to-image, text-to-video |
-| xAI Grok | `xai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, text-to-image |
+| xAI Grok | `xai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 
 ## Payments (`payments`) — 4 providers
 

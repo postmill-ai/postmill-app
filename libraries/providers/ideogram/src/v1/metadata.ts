@@ -9,7 +9,6 @@ export const metadata: ProviderMetadata = {
   ],
   "mediaCategories": [
     "image-slide",
-    "image-to-image",
     "text-to-image"
   ],
   "hasModelList": false,
