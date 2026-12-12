@@ -443,6 +443,10 @@ export class AnalyticsRepository {
         integrationId: { in: integrationIds },
         metric,
         date: { gte: from, lte: to },
+        // Drill-down rows are clickable, and the post detail read filters
+        // deletedAt — keep soft-deleted posts out of the list instead of
+        // rendering links that 404. Also keeps the weekly digest top post clean.
+        post: { deletedAt: null },
       },
       include: {
         post: { select: { content: true, publishDate: true } },
@@ -484,6 +488,9 @@ export class AnalyticsRepository {
         integrationId: { in: integrationIds },
         metric,
         date: { gte: dateStart, lte: dateEnd },
+        // Same rule as the metric drill-down: never surface a soft-deleted
+        // post in the day panel (its detail read returns 404).
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
@@ -507,6 +514,8 @@ export class AnalyticsRepository {
           integrationId: g.integrationId,
           metric: g.metric,
         })),
+        // Anomaly root causes must not attribute a spike to a soft-deleted post.
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });

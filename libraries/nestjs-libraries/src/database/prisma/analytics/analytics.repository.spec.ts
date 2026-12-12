@@ -487,6 +487,113 @@ describe('AnalyticsRepository — channel synchronization times', () => {
   });
 });
 
+describe('AnalyticsRepository — soft-deleted post exclusion', () => {
+  const date = new Date('2026-01-02');
+  // The deleted post would win every list on value alone; only the live post
+  // may come back. The mock applies the `post.deletedAt` predicate the real
+  // query emits, so the assertions prove the rows (not just the WHERE shape).
+  const rows = [
+    {
+      id: 'live',
+      postId: 'p-live',
+      integrationId: 'i1',
+      metric: 'impressions',
+      value: 10,
+      date,
+      post: { content: 'live', publishDate: date },
+    },
+    {
+      id: 'gone',
+      postId: 'p-gone',
+      integrationId: 'i1',
+      metric: 'impressions',
+      value: 999,
+      date,
+      post: { content: 'soft-deleted', publishDate: date },
+    },
+  ];
+  const deletedAt = new Map<string, Date | null>([
+    ['p-live', null],
+    ['p-gone', new Date('2026-01-03')],
+  ]);
+
+  const makeRepo = () => {
+    const findMany = vi.fn(async (args: any) => {
+      const postFilter = args.where.post as
+        | { deletedAt?: null }
+        | undefined;
+      const groups = args.where.OR as
+        | { integrationId: string; metric: string }[]
+        | undefined;
+      return rows
+        .filter(
+          (row) =>
+            postFilter?.deletedAt !== null ||
+            deletedAt.get(row.postId) === null
+        )
+        .filter(
+          (row) =>
+            !groups ||
+            groups.some(
+              (g) =>
+                g.integrationId === row.integrationId &&
+                g.metric === row.metric
+            )
+        )
+        .sort((a, b) => b.value - a.value);
+    });
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+    return { repo, findMany };
+  };
+
+  it('getMetricDetailTopPosts excludes a soft-deleted post with snapshots', async () => {
+    const { repo, findMany } = makeRepo();
+
+    const result = await repo.getMetricDetailTopPosts(
+      'org1',
+      ['i1'],
+      'impressions',
+      new Date('2026-01-01'),
+      new Date('2026-01-07')
+    );
+
+    expect(result.map((r) => r.postId)).toEqual(['p-live']);
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+
+  it('getDayPostSnapshots excludes a soft-deleted post with snapshots', async () => {
+    const { repo, findMany } = makeRepo();
+
+    const result = await repo.getDayPostSnapshots(
+      'org1',
+      ['i1'],
+      'impressions',
+      new Date('2026-01-02'),
+      new Date('2026-01-02')
+    );
+
+    expect(result.map((r) => r.postId)).toEqual(['p-live']);
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+
+  it('getDayPostSnapshotsForGroups excludes a soft-deleted post with snapshots', async () => {
+    const { repo, findMany } = makeRepo();
+
+    const result = await repo.getDayPostSnapshotsForGroups(
+      'org1',
+      [{ integrationId: 'i1', metric: 'impressions' }],
+      new Date('2026-01-02'),
+      new Date('2026-01-02')
+    );
+
+    expect(result.map((r) => r.postId)).toEqual(['p-live']);
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+});
+
 describe('AnalyticsRepository — best-time post eligibility', () => {
   it('queries only published posts up to now', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
