@@ -464,6 +464,16 @@ export class MediaJobLifecycleService {
           provider: metadata?.provider || current.provider,
           mime,
           source: metadata?.source || 'ai-media',
+          // Crash-recovery: the poster choice is decided before the render and
+          // must survive a crash between storing this artifact and
+          // saveRenderedVideoPoster. `posterTimestamp` also marks that this job
+          // used the designer poster path (0 is a valid timestamp).
+          ...(options?.poster
+            ? {
+                posterCustomPath: options.poster.customPath ?? null,
+                posterTimestamp: options.poster.timestamp,
+              }
+            : {}),
         },
       });
 
@@ -825,8 +835,10 @@ export class MediaJobLifecycleService {
    * §3.1 crash-recovery: resume one job the previous worker claimed into `landing`.
    * Whatever its completion already persisted is authoritative:
    *  - a stored artifact → finalize the job from it (reuse, never re-render/re-download);
-   *  - no artifact + a local render → reset to `pending` so the render sweep re-enqueues
-   *    it from its Redis payload (a provider poller cannot drive local compute);
+   *  - no artifact + a design render → reset to `pending` so the render sweep re-enqueues
+   *    it; its re-dispatch can break the crashed runner's stale claim;
+   *  - no artifact + a merge render → fail: the merge payload is consumed by GETDEL at
+   *    claim time, so there is nothing left to re-render from;
    *  - no artifact + a provider job → `processing` for the normal poll path.
    */
   private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
@@ -851,6 +863,24 @@ export class MediaJobLifecycleService {
       return true;
     }
 
+    if (job.model === 'local/ffmpeg-merge') {
+      const error = 'The merge was interrupted while saving; run it again.';
+      const failed = await this._aiSettings.failMediaJobFromStatuses(
+        job.organizationId,
+        job.id,
+        ['landing'],
+        error,
+      );
+      if (failed !== 1) return false;
+      await this._notify(
+        job,
+        'fail',
+        `AI ${job.operation} failed`,
+        `Your ${job.operation} generation with ${job.provider} failed: ${error}`,
+      );
+      return true;
+    }
+
     const target = isLocalRenderJob(job) ? 'pending' : 'processing';
     return (
       (await this._aiSettings.claimMediaJobStatus(
@@ -863,10 +893,10 @@ export class MediaJobLifecycleService {
   }
 
   /**
-   * Finish a recovered artifact's ancillary state: link an already-stored thumbnail (or
-   * generate one for video) and send the success notification the crashed completion
-   * never got to send. Internal previews/submissions stay silent, matching their
-   * `notify: false` completion.
+   * Finish a recovered artifact's ancillary state: re-apply the stored poster/thumbnail
+   * choice (or generate a frame for video) and send the success notification the crashed
+   * completion never got to send. Internal previews/submissions stay silent, matching
+   * their `notify: false` completion.
    */
   private async _reconcileRecoveredArtifact(
     job: AIMediaJob,
@@ -885,12 +915,42 @@ export class MediaJobLifecycleService {
           job.id,
           'ai-media-thumbnail',
         );
+        // `posterTimestamp` marks a Designer export that went through
+        // saveRenderedVideoPoster. Reproduce that split on recovery: the stored
+        // thumbnail is the generated selected frame; the user's custom poster (if
+        // any) stays the effective thumbnail.
+        const hasPoster = typeof metadata.posterTimestamp === 'number';
+        const posterTimestamp = hasPoster ? (metadata.posterTimestamp as number) : 0;
+        const customPosterPath =
+          typeof metadata.posterCustomPath === 'string' && metadata.posterCustomPath.length > 0
+            ? metadata.posterCustomPath
+            : undefined;
+
         if (thumbnail) {
+          if (hasPoster) {
+            await this._fileService.saveRenderedVideoPoster(job.organizationId, {
+              id: artifact.id,
+              generatedPosterUrl: thumbnail.path,
+              thumbnail: customPosterPath || thumbnail.path,
+              thumbnailTimestamp: posterTimestamp,
+              alt: '',
+            });
+          } else {
+            await this._fileService.saveMediaInformation(job.organizationId, {
+              id: artifact.id,
+              thumbnail: thumbnail.path,
+              alt: '',
+              thumbnailTimestamp: 0,
+            });
+          }
+        } else if (customPosterPath) {
+          // The generated thumbnail was never written, but the user's chosen
+          // poster is still authoritative — never replace it with a fresh frame.
           await this._fileService.saveMediaInformation(job.organizationId, {
             id: artifact.id,
-            thumbnail: thumbnail.path,
+            thumbnail: customPosterPath,
             alt: '',
-            thumbnailTimestamp: 0,
+            thumbnailTimestamp: posterTimestamp,
           });
         } else {
           this._videoThumbnailService.enqueueGenerate(job.organizationId, artifact.id);

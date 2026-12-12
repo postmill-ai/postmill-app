@@ -102,6 +102,8 @@ function makeService() {
     getStaleLandingJobs: vi.fn().mockResolvedValue([]),
     // Atomic completion from a persisted artifact (stale-landing recovery).
     completeMediaJobFromArtifact: vi.fn().mockResolvedValue(1),
+    // Atomic failure of an unrecoverable landing row (e.g. a merge whose payload is gone).
+    failMediaJobFromStatuses: vi.fn().mockResolvedValue(1),
   };
 
   const pollJob = vi.fn();
@@ -1245,6 +1247,129 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('fails a stale merge landing job with no artifact instead of resetting it to pending', async () => {
+      const { service, aiSettings, mediaRepository, notificationService } = makeService();
+      const job = makeJob({
+        id: 'merge-1',
+        provider: 'replicate',
+        model: 'local/ffmpeg-merge',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue(null);
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      // The merge payload was consumed by GETDEL at claim time — a pending reset
+      // cannot re-render it, so fail it atomically with an actionable message.
+      expect(aiSettings.failMediaJobFromStatuses).toHaveBeenCalledWith(
+        'org-1',
+        'merge-1',
+        ['landing'],
+        expect.stringContaining('interrupted while saving'),
+      );
+      expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI video failed' }),
+      );
+    });
+
+    it('keeps the chosen poster on a recovered Designer export', async () => {
+      const { service, aiSettings, mediaRepository, videoThumbnailService, notificationService } =
+        makeService();
+      const job = makeJob({
+        id: 'render-4',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) => {
+          if (source === 'ai-media') {
+            return {
+              id: 'media-1',
+              path: '/uploads/org-1/render.mp4',
+              type: 'video',
+              metadata: {
+                source: 'ai-media',
+                posterCustomPath: '/uploads/org-1/custom.jpg',
+                posterTimestamp: 1250,
+              },
+            };
+          }
+          if (source === 'ai-media-thumbnail') {
+            return {
+              id: 'thumb-1',
+              path: '/uploads/org-1/generated-frame.jpg',
+              type: 'image',
+              metadata: { source: 'ai-media-thumbnail' },
+            };
+          }
+          return null;
+        },
+      );
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      expect(mediaRepository.saveRenderedVideoPoster).toHaveBeenCalledWith('org-1', {
+        id: 'media-1',
+        generatedPosterUrl: '/uploads/org-1/generated-frame.jpg',
+        thumbnail: '/uploads/org-1/custom.jpg',
+        thumbnailTimestamp: 1250,
+        alt: '',
+      });
+      expect(mediaRepository.saveMediaInformation).not.toHaveBeenCalled();
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+      expect(notificationService.notify).toHaveBeenCalled();
+    });
+
+    it('preserves a custom poster even when the generated thumbnail was never written', async () => {
+      const { service, aiSettings, mediaRepository, videoThumbnailService } = makeService();
+      const job = makeJob({
+        id: 'render-5',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) =>
+          source === 'ai-media'
+            ? {
+                id: 'media-1',
+                path: '/uploads/org-1/render.mp4',
+                type: 'video',
+                metadata: {
+                  source: 'ai-media',
+                  posterCustomPath: '/uploads/org-1/custom.jpg',
+                  posterTimestamp: 900,
+                },
+              }
+            : null,
+      );
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      expect(mediaRepository.saveMediaInformation).toHaveBeenCalledWith('org-1', {
+        id: 'media-1',
+        thumbnail: '/uploads/org-1/custom.jpg',
+        alt: '',
+        thumbnailTimestamp: 900,
+      });
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+    });
+
     it('leaves a row another sweeper already resumed untouched', async () => {
       const { service, aiSettings, mediaRepository, jobs } = makeService();
       const job = makeJob({ id: 'render-3', provider: 'chromium-ffmpeg', status: 'landing' });
@@ -1376,6 +1501,17 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         thumbnailTimestamp: 1250,
         alt: '',
       });
+      // The poster choice is persisted on the artifact so crash recovery can
+      // re-apply it even if the process dies before saveRenderedVideoPoster.
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            posterCustomPath: '/uploads/org-1/custom.jpg',
+            posterTimestamp: 1250,
+          }),
+        }),
+      );
       expect(notificationService.notify).toHaveBeenCalled();
     });
 

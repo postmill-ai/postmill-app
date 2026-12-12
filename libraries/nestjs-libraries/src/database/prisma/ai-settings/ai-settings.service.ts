@@ -666,6 +666,16 @@ export class AiSettingsService {
     return this._repository.completeMediaJobFromArtifact(organizationId, id, from, artifactUrl);
   }
 
+  // §3.1 crash-recovery: atomically fail a stale landing row that cannot be resumed.
+  failMediaJobFromStatuses(
+    organizationId: string,
+    id: string,
+    from: string[],
+    error: string,
+  ) {
+    return this._repository.failMediaJobFromStatuses(organizationId, id, from, error);
+  }
+
   // ── AIPromptLibraryItem ──
 
   getPromptLibraryItems(organizationId: string) {

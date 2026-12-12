@@ -397,8 +397,6 @@ export class VideoRenderService {
     let claimed = false;
 
     try {
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
-
       // Read the payload WITHOUT deleting it: the render-frame route serves this
       // key to headless Chromium (possibly repeatedly) while the encode runs, so a
       // GETDEL here 404s the frame page and the render times out waiting for
@@ -442,6 +440,11 @@ export class VideoRenderService {
         await this.dispatch(jobId, 'design');
         return;
       }
+      // Write `processing` only after the payload exists and this runner owns the
+      // claim. Writing it first made the duplicate check above read the runner's
+      // own write, so a lost payload looked like a live duplicate and the job was
+      // left stuck in `processing` instead of failing with the clear message.
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
       // Re-store the payload for the render's duration: the headless page loads
       // the composition from `GET /media/designs/render-frame/:jobId` (token-
       // gated), which reads this same key — GETDEL alone left it 404ing. The

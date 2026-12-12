@@ -399,9 +399,13 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    with a per-job timeout. Before the sweep it reclaims rows stranded in the transient
    `landing` completion state: if the interrupted completion already wrote a File (looked
    up by its `mediaJobId` metadata), the job is finalized from that artifact instead of
-   re-rendering; a local render with no stored artifact is reset to `pending` so it is
-   re-enqueued from its Redis payload; other providers return to `processing` for the
-   poll path. Local renders stuck in `processing` (a crashed runner never
+   re-rendering, and a Designer export's stored poster choice (custom path + timestamp)
+   is re-applied; a design render with no stored artifact is reset to `pending` so it is
+   re-enqueued from its Redis payload, whose re-dispatch breaks the crashed runner's stale
+   claim; a merge render with no stored artifact is failed with a clear "interrupted while
+   saving" message because its payload was consumed by GETDEL and cannot be re-rendered;
+   other providers return to `processing` for the poll path. Local renders stuck in
+   `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting

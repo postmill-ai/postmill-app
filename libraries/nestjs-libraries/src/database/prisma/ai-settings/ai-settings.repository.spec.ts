@@ -555,6 +555,35 @@ describe('AiSettingsRepository', () => {
     });
   });
 
+  describe('failMediaJobFromStatuses (§3.1 crash-recovery)', () => {
+    it('atomically fails a stale landing row with the actionable error', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.failMediaJobFromStatuses(
+        'org-1',
+        'mj1',
+        ['landing'],
+        'The merge was interrupted while saving; run it again.',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: {
+          status: 'failed',
+          error: 'The merge was interrupted while saving; run it again.',
+        },
+      });
+      expect(count).toBe(1);
+    });
+
+    it('returns 0 when another sweeper already resumed or failed the row', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+      expect(
+        await repository.failMediaJobFromStatuses('org-1', 'mj1', ['landing'], 'x'),
+      ).toBe(0);
+    });
+  });
+
   describe('getPendingMediaJobs (fair sweep §6.2)', () => {
     it('over-fetches oldest-first (limit*3) and passes through when the pool fits', async () => {
       mockMediaJob.findMany.mockResolvedValue([{ id: 'a', organizationId: 'o1' }]);
