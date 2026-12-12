@@ -8,6 +8,10 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { ManageModal } from '@postmill-ai/frontend/components/composer/manage.modal';
 import { ComposerProps } from '@postmill-ai/frontend/components/composer/composer.types';
+import {
+  resolveTemplateContent,
+  type TemplateValue,
+} from '@postmill-ai/frontend/components/composer/template.content';
 import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
@@ -86,6 +90,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
   const {
     addOrRemoveSelectedIntegration,
     addInternalValue,
+    addRemoveInternal,
+    setInternalValue,
     selectedIntegrations,
     integrations,
     setCurrent,
@@ -95,6 +101,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       selectedIntegrations: state.selectedIntegrations,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
       addInternalValue: state.addInternalValue,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
     }))
   );
@@ -121,6 +129,21 @@ const ComposerInner: FC<ComposerProps> = (props) => {
             addOrRemoveSelectedIntegration(integration, post.settings);
           }
         }
+      }
+
+      // Templates store the shared draft and per-channel overrides separately.
+      // Restore each saved override so a customized channel's caption, thread,
+      // delays and media never fall back to (or become) the shared draft.
+      const plan = resolveTemplateContent(JSON.stringify(props.set));
+      const selectedIds = new Set(
+        useLaunchStore
+          .getState()
+          .selectedIntegrations.map((item) => item.integration.id)
+      );
+      for (const entry of plan.internal) {
+        if (!selectedIds.has(entry.integrationId)) continue;
+        addRemoveInternal(entry.integrationId);
+        setInternalValue(entry.integrationId, entry.values);
       }
     }
 
@@ -161,12 +184,14 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     }
   }, [
     integrations,
-    props.set?.posts,
+    props.set,
     props.selectedChannels,
     existingData.integration,
     existingData.posts,
     existingData.settings,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     addInternalValue,
     setCurrent,
   ]);
@@ -291,23 +316,21 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .map((line: string) => `<p>${line}</p>`)
                       .join(''),
               id: makeId(10),
+              delay: 0,
               media: p.image || [],
             }))
           : props.set?.posts?.length
-          ? props.set.posts[0].value.map((p: any) => ({
-              id: makeId(10),
-              content:
-                p.content.indexOf('<p>') > -1
-                  ? p.content
-                  : p.content
-                      .split('\n')
-                      .map((line: string) => `<p>${line}</p>`)
-                      .join(''),
-              // Set content historically stored `image`; older variants may
-              // use `media`. Accept either for a robust round-trip.
-              // @ts-ignore
-              media: p.image || p.media || [],
-            }))
+          ? ((): TemplateValue[] => {
+              // Restore only the shared draft. Per-channel overrides are
+              // seeded by ComposerInner; using posts[0].value here would
+              // publish the first channel's customization to every channel.
+              const { global } = resolveTemplateContent(
+                JSON.stringify(props.set)
+              );
+              return global.length
+                ? global
+                : [{ content: '', id: makeId(10), delay: 0, media: [] }];
+            })()
           : existingData.group && !existingData.integration
           ? existingData.posts.map((post) => ({
               content:
@@ -325,6 +348,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               {
                 content: '',
                 id: makeId(10),
+                delay: 0,
                 media: [],
               },
             ]
