@@ -702,7 +702,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     while (pages < maxPageDepth) {
       const tweets = await client.v2.userTimeline(id, {
-        'tweet.fields': ['id'],
+        'tweet.fields': ['id', 'created_at'],
         'user.fields': [],
         'poll.fields': [],
         'place.fields': [],
@@ -846,50 +846,49 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       const data = await client.v2.tweets(
         tweets.map((p) => p.id),
         {
-          'tweet.fields': ['public_metrics'],
+          'tweet.fields': ['public_metrics', 'created_at'],
         }
       );
 
-      const metrics = data.data.reduce(
-        (all, current) => {
-          all.impression_count =
-            (all.impression_count || 0) +
-            +current.public_metrics.impression_count;
-          all.bookmark_count =
-            (all.bookmark_count || 0) + +current.public_metrics.bookmark_count;
-          all.like_count =
-            (all.like_count || 0) + +current.public_metrics.like_count;
-          all.quote_count =
-            (all.quote_count || 0) + +current.public_metrics.quote_count;
-          all.reply_count =
-            (all.reply_count || 0) + +current.public_metrics.reply_count;
-          all.retweet_count =
-            (all.retweet_count || 0) + +current.public_metrics.retweet_count;
-
-          return all;
-        },
-        {
-          impression_count: 0,
-          bookmark_count: 0,
-          like_count: 0,
-          quote_count: 0,
-          reply_count: 0,
-          retweet_count: 0,
-        }
+      // X public_metrics are lifetime totals per tweet, not a window total.
+      // Attribute each tweet's current lifetime values to the day it was
+      // published so a later sweep replaces that day instead of adding the
+      // same lifetime counters again at `until`.
+      const createdAtById = new Map(
+        tweets.map((tweet) => [tweet.id, tweet.created_at])
       );
+      const counters = [
+        'impression_count',
+        'bookmark_count',
+        'like_count',
+        'quote_count',
+        'reply_count',
+        'retweet_count',
+      ] as const;
+      const byDate = new Map<string, Record<string, number>>();
 
-      return Object.entries(metrics).map(([key, value]) => ({
+      for (const current of data.data || []) {
+        const createdAt = current.created_at || createdAtById.get(current.id);
+        if (!createdAt) continue;
+
+        const date = dayjs(createdAt).format('YYYY-MM-DD');
+        const totals =
+          byDate.get(date) ||
+          Object.fromEntries(counters.map((key) => [key, 0]));
+        for (const key of counters) {
+          totals[key] += +(current.public_metrics?.[key] || 0);
+        }
+        byDate.set(date, totals);
+      }
+
+      return counters.map((key) => ({
         label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
-        data: [
-          {
-            total: String(0),
-            date: since.format('YYYY-MM-DD'),
-          },
-          {
-            total: String(value),
-            date: until.format('YYYY-MM-DD'),
-          },
-        ],
+        data: Array.from(byDate.keys())
+          .sort()
+          .map((date) => ({
+            total: String(byDate.get(date)![key]),
+            date,
+          })),
       }));
     } catch (err) {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);

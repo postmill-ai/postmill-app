@@ -594,26 +594,49 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     date: number
   ): Promise<AnalyticsData[]> {
-    const until = dayjs().endOf('day').unix();
-    const since = dayjs().subtract(date, 'day').unix();
+    // views is a daily series, but likes/replies/reposts/quotes are total_value
+    // metrics: a multi-day request returns ONE aggregate for the whole range.
+    // Ask for a one-day window per day instead, so each stored point is the
+    // activity for that day rather than the range total re-stamped on today.
+    const byLabel = new Map<string, AnalyticsData>();
+    let cursor = dayjs().subtract(date, 'day').startOf('day');
+    const end = dayjs().startOf('day');
 
-    const { data, ...all } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      const { data, ...all } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${cursor
+            .startOf('day')
+            .unix()}&until=${cursor.endOf('day').unix()}`
+        )
+      ).json();
 
-    return (
-      data?.map((d: any) => ({
-        label: capitalize(d.name),
-        data: d.total_value
-          ? [{ total: d.total_value.value, date: dayjs().format('YYYY-MM-DD') }]
-          : d.values.map((v: any) => ({
-              total: v.value,
-              date: dayjs(v.end_time).format('YYYY-MM-DD'),
-            })),
-      })) || []
-    );
+      const day = cursor.format('YYYY-MM-DD');
+      for (const d of data || []) {
+        const label = capitalize(d.name);
+        const entry = byLabel.get(label) || { label, data: [] };
+
+        if (d.total_value) {
+          entry.data.push({
+            total: String(d.total_value.value),
+            date: day,
+          });
+        } else {
+          for (const value of d.values || []) {
+            entry.data.push({
+              total: String(value.value),
+              date: dayjs(value.end_time).format('YYYY-MM-DD'),
+            });
+          }
+        }
+
+        byLabel.set(label, entry);
+      }
+
+      cursor = cursor.add(1, 'day');
+    }
+
+    return Array.from(byLabel.values());
   }
 
   @Plug({

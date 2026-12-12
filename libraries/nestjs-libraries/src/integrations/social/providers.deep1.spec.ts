@@ -646,9 +646,13 @@ describe('instagram deep', () => {
   });
 
   it('analytics fetches insights', async () => {
-    globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }, { name: 'reach', values: [{ value: 500, end_time: '2024-01-02T00:00:00+0000' }] }] })))
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'likes', total_value: { value: 50 } }, { name: 'views', total_value: { value: 200 } }] })));
+    globalThis.fetch = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('metric=follower_count,reach')
+          ? resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }, { name: 'reach', values: [{ value: 500, end_time: '2024-01-02T00:00:00+0000' }] }] })
+          : resp({ data: [{ name: 'likes', total_value: { value: 50 } }, { name: 'views', total_value: { value: 200 } }] })
+      )
+    );
     const r = await provider.analytics('ig-123', 'tok___userTok', 7);
     expect(r.length).toBeGreaterThan(0);
   });
@@ -781,9 +785,13 @@ describe('instagram-standalone deep', () => {
   });
 
   it('analytics delegates to instagram provider', async () => {
-    globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }] })))
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'likes', total_value: { value: 50 } }] })));
+    globalThis.fetch = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('metric=follower_count,reach')
+          ? resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }] })
+          : resp({ data: [{ name: 'likes', total_value: { value: 50 } }] })
+      )
+    );
     const r = await provider.analytics('ig-123', 'tok', 7);
     expect(r.length).toBeGreaterThan(0);
   });
@@ -1093,9 +1101,10 @@ describe('tiktok deep', () => {
   });
 
   it('analytics fetches user stats and video metrics', async () => {
+    const createdAt = String(Math.floor(Date.now() / 1000) - 3600);
     const userStatsResponse = { data: { user: { follower_count: 100, following_count: 50, likes_count: 500, video_count: 20 } } };
-    const videoListResponse = { data: { videos: [{ id: 'v1' }, { id: 'v2' }] } };
-    const videoQueryResponse = { data: { videos: [{ id: 'v1', like_count: 10, comment_count: 5, share_count: 2, view_count: 100 }, { id: 'v2', like_count: 20, comment_count: 3, share_count: 1, view_count: 200 }] } };
+    const videoListResponse = { data: { videos: [{ id: 'v1', create_time: createdAt }, { id: 'v2', create_time: createdAt }] } };
+    const videoQueryResponse = { data: { videos: [{ id: 'v1', create_time: createdAt, like_count: 10, comment_count: 5, share_count: 2, view_count: 100 }, { id: 'v2', create_time: createdAt, like_count: 20, comment_count: 3, share_count: 1, view_count: 200 }] } };
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp(userStatsResponse)))
       .mockImplementationOnce(() => Promise.resolve(resp(videoListResponse)))

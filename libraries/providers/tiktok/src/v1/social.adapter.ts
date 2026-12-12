@@ -822,76 +822,138 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
         }
       }
 
-      // Get recent videos and aggregate their stats
-      const videoListResponse = await this.fetch(
-        'https://open.tiktokapis.com/v2/video/list/?fields=id',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({ max_count: 20 }),
-        }
-      );
+      // TikTok exposes lifetime counters per video. Attribute each video's
+      // current counters to its creation day, and page through every video in
+      // the requested window: the list endpoint caps a page at 20 videos, so
+      // stopping after the first page silently dropped the rest.
+      const sinceDate = dayjs().subtract(date, 'day').startOf('day');
+      type VideoTotals = {
+        views: number;
+        likes: number;
+        comments: number;
+        shares: number;
+      };
+      const totalsByDate = new Map<string, VideoTotals>();
+      const MAX_VIDEO_LIST_PAGES = 50;
+      let cursor: unknown;
+      let page = 0;
 
-      const videoListData = await videoListResponse.json();
-      const videos = videoListData?.data?.videos;
+      while (page < MAX_VIDEO_LIST_PAGES) {
+        const listBody: Record<string, unknown> = { max_count: 20 };
+        if (cursor !== undefined) listBody.cursor = cursor;
 
-      if (videos && videos.length > 0) {
-        const videoIds = videos.map((v: { id: string }) => v.id);
-
-        // Query video details to get engagement metrics
-        const videoQueryResponse = await this.fetch(
-          'https://open.tiktokapis.com/v2/video/query/?fields=id,like_count,comment_count,share_count,view_count',
+        const videoListResponse = await this.fetch(
+          'https://open.tiktokapis.com/v2/video/list/?fields=id,create_time',
           {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
-            body: JSON.stringify({
-              filters: { video_ids: videoIds },
-            }),
+            body: JSON.stringify(listBody),
           }
         );
 
-        const videoQueryData = await videoQueryResponse.json();
-        const videoDetails = videoQueryData?.data?.videos;
+        const videoListData = await videoListResponse.json();
+        const videos = Array.isArray(videoListData?.data?.videos)
+          ? videoListData.data.videos
+          : [];
+        if (videos.length === 0) break;
 
-        if (videoDetails && videoDetails.length > 0) {
-          let totalViews = 0;
-          let totalLikes = 0;
-          let totalComments = 0;
-          let totalShares = 0;
+        const createdAtById = new Map<string, string | number>(
+          videos.map(
+            (video: { id: string; create_time?: string | number }) => [
+              String(video.id),
+              video.create_time as string | number,
+            ]
+          )
+        );
+        const videoIds = videos
+          .filter(
+            (video: { create_time?: string | number }) =>
+              !video.create_time ||
+              !dayjs.unix(Number(video.create_time)).isBefore(sinceDate)
+          )
+          .map((video: { id: string }) => video.id);
+
+        if (videoIds.length > 0) {
+          // Query video details to get engagement metrics and the creation day.
+          const videoQueryResponse = await this.fetch(
+            'https://open.tiktokapis.com/v2/video/query/?fields=id,create_time,like_count,comment_count,share_count,view_count',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+              },
+              body: JSON.stringify({
+                filters: { video_ids: videoIds },
+              }),
+            }
+          );
+
+          const videoQueryData = await videoQueryResponse.json();
+          const videoDetails = Array.isArray(videoQueryData?.data?.videos)
+            ? videoQueryData.data.videos
+            : [];
 
           for (const video of videoDetails) {
-            totalViews += video.view_count || 0;
-            totalLikes += video.like_count || 0;
-            totalComments += video.comment_count || 0;
-            totalShares += video.share_count || 0;
+            const createTime =
+              video.create_time ?? createdAtById.get(String(video.id));
+            if (!createTime) continue;
+
+            const createdAt = dayjs.unix(Number(createTime));
+            if (createdAt.isBefore(sinceDate)) continue;
+
+            const dateKey = createdAt.format('YYYY-MM-DD');
+            const totals = totalsByDate.get(dateKey) || {
+              views: 0,
+              likes: 0,
+              comments: 0,
+              shares: 0,
+            };
+            totals.views += video.view_count || 0;
+            totals.likes += video.like_count || 0;
+            totals.comments += video.comment_count || 0;
+            totals.shares += video.share_count || 0;
+            totalsByDate.set(dateKey, totals);
           }
-
-          result.push({
-            label: 'Views',
-            data: [{ total: String(totalViews), date: today }],
-          });
-
-          result.push({
-            label: 'Recent Likes',
-            data: [{ total: String(totalLikes), date: today }],
-          });
-
-          result.push({
-            label: 'Recent Comments',
-            data: [{ total: String(totalComments), date: today }],
-          });
-
-          result.push({
-            label: 'Recent Shares',
-            data: [{ total: String(totalShares), date: today }],
-          });
         }
+
+        page++;
+        const hasOlder = videos.some(
+          (video: { create_time?: string | number }) =>
+            video.create_time &&
+            dayjs.unix(Number(video.create_time)).isBefore(sinceDate)
+        );
+        if (
+          !videoListData?.data?.has_more ||
+          videoListData?.data?.cursor === undefined ||
+          hasOlder
+        ) {
+          break;
+        }
+        cursor = videoListData.data.cursor;
+      }
+
+      if (page >= MAX_VIDEO_LIST_PAGES) {
+        console.warn(
+          `TikTok analytics stopped after ${MAX_VIDEO_LIST_PAGES} video-list pages for user ${id}; results may be incomplete.`
+        );
+      }
+
+      if (totalsByDate.size > 0) {
+        const dates = Array.from(totalsByDate.keys()).sort();
+        const points = (key: keyof VideoTotals) =>
+          dates.map((date) => ({
+            total: String(totalsByDate.get(date)![key]),
+            date,
+          }));
+
+        result.push({ label: 'Views', data: points('views') });
+        result.push({ label: 'Recent Likes', data: points('likes') });
+        result.push({ label: 'Recent Comments', data: points('comments') });
+        result.push({ label: 'Recent Shares', data: points('shares') });
       }
 
       return result;

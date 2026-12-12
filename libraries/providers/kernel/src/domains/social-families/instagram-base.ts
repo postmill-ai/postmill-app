@@ -1002,11 +1002,6 @@ export class InstagramProvider
       )
     ).json();
 
-    const { data: data2, ...all2 } = await (
-      await this.fetch(
-        `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
     const analytics = [];
 
     analytics.push(
@@ -1019,17 +1014,41 @@ export class InstagramProvider
       })) || [])
     );
 
-    analytics.push(
-      ...data2.map((d: any) => ({
-        label: this.setTitle(d.name),
-        data: [
-          {
-            total: d.total_value.value,
-            date: dayjs().format('YYYY-MM-DD'),
-          },
-        ],
-      }))
-    );
+    // likes/views/comments/shares/saves/replies are total_value-only metrics
+    // on this endpoint: a multi-day request returns ONE aggregate for the whole
+    // range. Ask for a one-day window per day instead, so each stored point is
+    // the activity for that day rather than the whole range re-stamped on today.
+    const dailyTotals = new Map<
+      string,
+      { label: string; data: { total: string; date: string }[] }
+    >();
+    let cursor = dayjs().subtract(date, 'day').startOf('day');
+    const end = dayjs().startOf('day');
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      const { data: totals } = await (
+        await this.fetch(
+          `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
+            .startOf('day')
+            .unix()}&until=${cursor.endOf('day').unix()}`
+        )
+      ).json();
+
+      const day = cursor.format('YYYY-MM-DD');
+      for (const d of totals || []) {
+        const label = this.setTitle(d.name);
+        if (!label || d.total_value?.value === undefined) continue;
+        const entry = dailyTotals.get(label) || { label, data: [] };
+        entry.data.push({
+          total: String(d.total_value.value),
+          date: day,
+        });
+        dailyTotals.set(label, entry);
+      }
+
+      cursor = cursor.add(1, 'day');
+    }
+
+    analytics.push(...dailyTotals.values());
 
     return analytics;
   }
