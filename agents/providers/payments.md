@@ -171,6 +171,9 @@ env table and `docs/operations-guide/subscriptions.md`.
   (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
   replayed older receipt must not restore a tier, period, expiry, or pending schedule the store
   has since changed.
+- `finishTrial` is idempotent: when the customer has no trialing base subscription (the trial ended
+  at the vendor before the webhook cleared the org's trial flag), the adapter no-ops. A repeated
+  `/billing/finish-trial` must never 500.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
