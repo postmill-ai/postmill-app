@@ -8,8 +8,13 @@ import { SubscriptionRepository } from './subscription.repository';
  * despite the grant. Vendor events keep their own grace handling in
  * PaymentsService.applyEvent, which deliberately preserves the marker on unpaid
  * states, so the clear is scoped to manual grants.
+ *
+ * KAN-1413: the same grant must also clear a deferred downgrade left by the
+ * lapsed vendor row. Otherwise Settings keeps offering "Switches to {tier}…"
+ * with an Undo button for a plan the org is no longer on, and the next renewal
+ * would apply a tier the operator already replaced.
  */
-describe('SubscriptionRepository.createOrUpdateSubscription grace marker', () => {
+describe('SubscriptionRepository.createOrUpdateSubscription manual-grant markers', () => {
   const makeRepo = () => {
     const upsert = vi.fn().mockResolvedValue({});
     const update = vi.fn().mockResolvedValue({});
@@ -47,11 +52,27 @@ describe('SubscriptionRepository.createOrUpdateSubscription grace marker', () =>
     expect(upsert.mock.calls[0][0].update.gracePeriodEnd).toBeNull();
   });
 
+  it('clears a stale pendingTier on a manual grant', async () => {
+    const { repo, upsert } = makeRepo();
+
+    await grant(repo, 'manual');
+
+    expect(upsert.mock.calls[0][0].update.pendingTier).toBeNull();
+  });
+
   it('leaves vendor-event grace handling to PaymentsService.applyEvent', async () => {
     const { repo, upsert } = makeRepo();
 
     await grant(repo, 'stripe');
 
     expect(upsert.mock.calls[0][0].update).not.toHaveProperty('gracePeriodEnd');
+  });
+
+  it('leaves vendor-event pendingTier handling to PaymentsService.applyEvent', async () => {
+    const { repo, upsert } = makeRepo();
+
+    await grant(repo, 'stripe');
+
+    expect(upsert.mock.calls[0][0].update).not.toHaveProperty('pendingTier');
   });
 });

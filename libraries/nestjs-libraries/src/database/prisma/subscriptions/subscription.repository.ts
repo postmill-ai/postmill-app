@@ -152,13 +152,19 @@ export class SubscriptionRepository {
         cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
         deletedAt: null,
         provider,
-        // A manual/lifetime grant is a fresh entitlement: clear a stale dunning
-        // marker left by an earlier vendor row, or `isSubscriptionLive` keeps
-        // the org on STARTER limits (and public credentials 401) despite the
-        // grant (KAN-1354). Vendor events keep their own grace handling in
-        // PaymentsService.applyEvent, which deliberately preserves the marker
-        // on unpaid states, so only manual grants clear it here.
-        ...(provider === MANUAL_PROVIDER_ID ? { gracePeriodEnd: null } : {}),
+        // A manual/lifetime grant is a fresh entitlement: clear the stale
+        // markers left by an earlier vendor row in the same write as the plan
+        // binding. `gracePeriodEnd` otherwise keeps `isSubscriptionLive` on
+        // STARTER limits (and public credentials 401) despite the grant
+        // (KAN-1354); `pendingTier` otherwise keeps Settings offering a
+        // deferred downgrade the operator already replaced, and applies that
+        // tier at the next renewal (KAN-1413). Vendor events keep their own
+        // handling in PaymentsService.applyEvent, which deliberately preserves
+        // these markers on unpaid states (and sets `pendingTier` after the
+        // upsert), so only manual grants clear them here.
+        ...(provider === MANUAL_PROVIDER_ID
+          ? { gracePeriodEnd: null, pendingTier: null }
+          : {}),
         ...(schedule
           ? {
               trialEndsAt: schedule.trialEndsAt,

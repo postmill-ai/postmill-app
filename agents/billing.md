@@ -73,6 +73,13 @@ immediate teardown; `getPackageOptions` treats a lapsed grace window as no subsc
 or lifetime grant (`provider: 'manual'`) clears it in
 `SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it.
 
+**Deferred downgrade:** `Subscription.pendingTier` is set by a vendor downgrade and applied at
+the renewal `payment.succeeded`. A manual or lifetime grant (`provider: 'manual'`) clears it in
+the same `SubscriptionRepository.createOrUpdateSubscription` write that rebinds the plan, so a
+grant on an org whose old vendor row still had a scheduled downgrade drops the stale
+"Switches to {tier}" banner and does not apply that tier at renewal. Vendor upserts never touch
+it — `PaymentsService.applyEvent` sets it after the upsert.
+
 ## Super-admin scope
 
 `User.isSuperAdmin` bypasses **RBAC only** (`org-rbac.guard.ts` line ~75). It does **not**
