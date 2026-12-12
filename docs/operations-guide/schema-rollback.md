@@ -63,10 +63,11 @@ independently safe and each can be rolled back by rolling forward:
 
 The contract step is the only destructive one, and it is gated: the diff must pass
 `tools/db/schema-destructive-guard.mjs` (run via `pnpm run prisma-schema-check`), which **rejects**
-`DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT` and `ADD COLUMN … NOT NULL` without a `DEFAULT` unless
-explicitly acknowledged with `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `NOT NULL` check reads each
-`ADD COLUMN` clause on its own, so an `ALTER COLUMN … DROP NOT NULL` in the same `ALTER TABLE` does
-not make a nullable added column fail. CI runs the same guard against
+`DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, `ADD COLUMN … NOT NULL` without a `DEFAULT`, and
+`ALTER COLUMN … SET NOT NULL` (making an existing column required fails on existing `NULL` rows)
+unless explicitly acknowledged with `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `NOT NULL` checks read
+each clause on its own, so an `ALTER COLUMN … DROP NOT NULL`/`SET NOT NULL` in the same `ALTER TABLE`
+neither makes a nullable added column fail nor escapes its own finding. CI runs the same guard against
 `origin/main` on every PR. See the
 [Schema-Change Workflow](../developer-docs/database.md#schema-change-workflow) for the full sequence.
 
