@@ -1,4 +1,5 @@
 import type {
+  AuditExportConfig,
   AuthConfig,
   AuthContext,
   AuthMiddleware,
@@ -60,6 +61,20 @@ export const MEDIA_MCP_RBAC_CONFIG: AuthConfig = { requireAuth: false };
 export const MEDIA_MCP_RATE_LIMIT: RateLimitConfig = {
   clientRequestsPerMinute: 30,
   clientBurstSize: 30,
+};
+
+/**
+ * The old call passed `{ exporters: [...] }`, which the pinned
+ * `AuditExportConfig` does not have. `bufferSize` and `flushInterval` were
+ * therefore `undefined`: `log()`'s `buffer.length >= bufferSize` check was
+ * always false and no flush timer was created, so no event was ever written
+ * anywhere. The pinned package has no configurable file path — it writes to
+ * `<cwd>/logs/audit/audit-<date>.jsonl`.
+ */
+export const MEDIA_MCP_AUDIT_CONFIG: AuditExportConfig = {
+  retentionDays: 30,
+  bufferSize: 100,
+  flushInterval: 10_000,
 };
 
 /**

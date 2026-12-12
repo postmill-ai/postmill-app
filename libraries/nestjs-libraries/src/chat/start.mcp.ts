@@ -16,8 +16,10 @@ import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
 import {
+  MEDIA_MCP_AUDIT_CONFIG,
   MEDIA_MCP_RATE_LIMIT,
   MEDIA_MCP_RBAC_CONFIG,
+  MEDIA_MCP_REQUIRED_PERMISSION,
   authorizeMediaMcpRequest,
 } from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
@@ -972,9 +974,7 @@ export const startMcp = async (app: INestApplication) => {
           // media-mcp-security.ts (KAN-1165).
           const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
           const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
-          const auditLogger = createAuditLogger({
-            exporters: [{ type: 'file', config: { path: process.env.MEDIA_MCP_AUDIT_LOG_PATH || '/tmp/media-mcp-audit.log' } }],
-          });
+          const auditLogger = createAuditLogger(MEDIA_MCP_AUDIT_CONFIG);
 
           app.use('/media-mcp', async (req: Request, res: Response) => {
             setCorsHeaders(res, req);
@@ -982,6 +982,8 @@ export const startMcp = async (app: INestApplication) => {
               res.sendStatus(200);
               return;
             }
+
+            const clientIp = resolveClientIp(req.headers['x-forwarded-for'], req.ip ?? 'unknown');
 
             // Auth check via API key (same as /mcp/:id)
             const authHeader = req.headers.authorization;
@@ -1012,23 +1014,28 @@ export const startMcp = async (app: INestApplication) => {
 
               const resolved = await resolveAuth(token);
               if (!resolved) {
+                auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
                 res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
                 return;
               }
               (req as any).auth = resolved;
 
+              const principalId = resolved.userId ?? resolved.org.id;
               const authorization = authorizeMediaMcpRequest(rbac, {
-                userId: resolved.userId ?? resolved.org.id,
+                userId: principalId,
                 organizationId: resolved.org.id,
                 role: resolved.role,
               });
               if (!authorization.authorized) {
+                auditLogger.logAuthorizationFailure(principalId, 'media-mcp', MEDIA_MCP_REQUIRED_PERMISSION);
                 res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
                 return;
               }
+              auditLogger.logAuthentication(principalId, `${principalId}@postmill.local`, true, clientIp);
 
               const rateResult = rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
               if (!rateResult.allowed) {
+                auditLogger.logRateLimitExceeded(resolved.org.id, 'media-mcp');
                 res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
                 return;
               }
@@ -1043,6 +1050,7 @@ export const startMcp = async (app: INestApplication) => {
                 return;
               }
             } else {
+              auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
               res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
               return;
             }

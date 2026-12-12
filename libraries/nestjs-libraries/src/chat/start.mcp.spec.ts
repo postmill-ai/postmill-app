@@ -31,7 +31,12 @@ vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
       context.permissions.includes(permission),
   }),
   createRateLimiter: () => ({ checkLimit: () => ({ allowed: true, remaining: 30 }) }),
-  createAuditLogger: () => ({ log: vi.fn() }),
+  createAuditLogger: () => ({
+    log: vi.fn(),
+    logAuthentication: vi.fn(),
+    logAuthorizationFailure: vi.fn(),
+    logRateLimitExceeded: vi.fn(),
+  }),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({

@@ -210,7 +210,6 @@ Every entrypoint stamps an **access mode** into the tool request context, and ea
 | `AGENT_DIGEST_ENABLED` | unset (off) | Weekly headless AI digest per org (requires `USE_INNGEST=true` + a member opting into the `agent` notification category). Skips cleanly for orgs with no active AI provider. |
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Overall wall-clock deadline for a `runContentPipeline` run (checked between stages). |
 | `BACKEND_URL` | falls back to `NEXT_PUBLIC_BACKEND_URL` | Server-side backend URL for the MCP surface; `start.mcp.ts` fails fast at boot if neither is set. |
-| `MEDIA_MCP_AUDIT_LOG_PATH` | `/tmp/media-mcp-audit.log` | File path for the media-MCP audit logger. |
 | `DEV_DISABLE_AGENT` | unset | When set, `/copilot/agent` and `/copilot/chat` return 422/empty and MCP skips the agent surface. |
 
 > **Content-pipeline timeout is a caller-wait bound, not a hard cancel.** The `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` `Promise.race` bounds only how long the caller **waits**; it does not abort in-flight agent-mesh work or its spend (no `AbortSignal` reaches `dispatchToAgent`). The deadline is re-checked **between** stages, so a stage already dispatched runs to completion even past the deadline — the run just rejects before starting the next one. Plumbing a real `AbortSignal` through agent-mesh is a tracked follow-up.
