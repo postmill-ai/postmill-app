@@ -520,6 +520,34 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
     }
 
+    if (request.direction === 'undo') {
+      // Cancelling a scheduled downgrade: the earlier downgrade swapped the
+      // renewal price immediately with no proration, so restore the current
+      // tier's price with no proration too. Unset `pendingTier` (an empty string
+      // deletes the key) so a later snapshot cannot resurrect the downgrade.
+      const baseSub = await this._getBaseSubscription(customer);
+      if (!baseSub) {
+        throw new Error('No active base subscription to undo');
+      }
+      const period: PaymentsPeriod =
+        baseSub.items.data[0]?.price?.recurring?.interval === 'year' ? 'YEARLY' : 'MONTHLY';
+      const currentPrice = await this._getOrCreatePrice(request.plan, period);
+      await this.stripe.subscriptions.update(baseSub.id, {
+        cancel_at_period_end: false,
+        proration_behavior: 'none',
+        items: [{ id: baseSub.items.data[0].id, price: currentPrice.id, quantity: 1 }],
+        metadata: {
+          ...(baseSub.metadata || {}),
+          service: SERVICE_TAG,
+          billing: request.plan.tier,
+          period,
+          uniqueId: baseSub.metadata?.uniqueId || request.identifier,
+          pendingTier: '',
+        },
+      });
+      return { kind: 'applied' };
+    }
+
     // Downgrade: swap the price now (no proration) and tag the pending tier so
     // the next `customer.subscription.updated` keeps the current entitlements
     // until the renewal invoice applies the lower tier.

@@ -397,6 +397,24 @@ describe('plan changes', () => {
     });
   });
 
+  it('undo restores the current tier with no proration and deletes pendingTier', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'TEAM' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_team_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: 'PRO' } }],
+    });
+    const r = await adapter.changePlan({ customerRef: 'cus_1', currentTier: 'TEAM', plan: { ...PLAN, tier: 'TEAM' }, period: 'MONTHLY', direction: 'undo', identifier: 'id-1', userId: 'u', metadata: {} });
+    expect(r).toEqual({ kind: 'applied' });
+    // The earlier downgrade was applied without proration; undo must not invoice
+    // a difference. '' is Stripe's documented metadata-key delete.
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', {
+      cancel_at_period_end: false,
+      proration_behavior: 'none',
+      items: [{ id: 'si_1', price: 'price_team_y', quantity: 1 }],
+      metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: '' },
+    });
+  });
+
   it('commitPendingTier rewrites metadata.billing on the given subscription', async () => {
     mockStripe.subscriptions.retrieve.mockResolvedValue({ id: 'sub_1', metadata: { billing: 'TEAM', pendingTier: 'PRO' } });
     await adapter.commitPendingTier('cus_1', 'PRO', 'sub_1');

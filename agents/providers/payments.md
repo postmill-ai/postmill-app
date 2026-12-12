@@ -58,7 +58,7 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `promoCodes` | `checkDiscount`, `applyDiscount` | `/billing/check-discount` → `offerCoupon: false` |
 | `trials` | `finishTrial` (web providers) | `/billing/finish-trial` no-op |
 | `cardCheck` | `verifyPaymentMethod` | no authorise-and-void on trial activation |
-| `planChange` | `changePlan`, optionally `commitPendingTier` | `/billing/change-plan` → 400 |
+| `planChange` | `changePlan` (upgrade / downgrade / undo), optionally `commitPendingTier` | `/billing/change-plan` → 400 |
 | `periodEndCancel` | (semantics of `setCancelAtPeriodEnd`) | the adapter cancels at the vendor **now** and returns the period end as `cancelAt`; the orchestrator keeps the row and the `payments-expire-canceled` cron tears it down after `cancelAt` (+1 day slack) |
 
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
@@ -146,3 +146,7 @@ env table and `docs/operations-guide/subscriptions.md`.
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
   expiry cron acts on it, and only for providers that need it.
+- Undoing a scheduled downgrade sends `changePlan` with `direction: 'undo'` and the current
+  tier as `plan`. The adapter must restore renewal at that tier **without proration** and
+  delete its pending marker; only an `applied` result lets the orchestrator clear the local
+  `pendingTier` (a redirect/portal leaves it in place until the customer approves).
