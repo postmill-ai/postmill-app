@@ -91,6 +91,21 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(screen.getByText('45.7%')).toBeTruthy();
   });
 
+  it('renders a 0–100 upvote ratio without scaling it again', () => {
+    render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          metric: 'upvote_ratio',
+          label: 'Upvote Ratio',
+          format: 'percent',
+          total: 95,
+        }}
+      />
+    );
+    expect(screen.getByText('95.0%')).toBeTruthy();
+  });
+
   it('renders currency format correctly', () => {
     render(<StatTile kpi={{ ...baseKpi, format: 'currency', total: 5000 }} />);
     const value = screen.getByText('$5.0K');
