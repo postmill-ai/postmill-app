@@ -85,6 +85,7 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { AnalyticsDetailService } from '@postmill-ai/nestjs-libraries/analytics/analytics-detail.service';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
@@ -133,6 +134,7 @@ describe('AnalyticsActivity', () => {
       }),
       getSnapshots: vi.fn().mockResolvedValue([]),
       getMetricDetailTopPosts: vi.fn().mockResolvedValue([]),
+      getLatestPostSnapshotsBeforeByIntegrations: vi.fn().mockResolvedValue([]),
       listAnomalies: vi.fn().mockResolvedValue([]),
       getEnabledAlertRules: vi.fn().mockResolvedValue([]),
       updateAlertRule: vi.fn().mockResolvedValue({ count: 1 }),
@@ -179,7 +181,9 @@ describe('AnalyticsActivity', () => {
         getActiveProvider: vi.fn().mockResolvedValue(null),
       } as unknown as OrgShortLinkSettingsService,
       {} as any,
-      {} as any,
+      new AnalyticsDetailService(analyticsRepository as any, {
+        applyLiveFallbackIfNeeded: vi.fn().mockResolvedValue([]),
+      } as any),
       {} as any,
       {} as any,
       {} as any,
@@ -1938,8 +1942,30 @@ describe('AnalyticsActivity', () => {
           snap('i1', 'impressions', 60),
           snap('i2', 'impressions', 40),
         ]);
-      analyticsRepository.getMetricDetailTopPosts.mockResolvedValue([
-        { postId: 'p-top', value: 120, post: { content: '<p>Launch week!</p>' } },
+      // Post snapshots are lifetime levels: the old post has the larger raw
+      // value (1,001 vs 500) but only grew by 1 this week. The weekly digest
+      // must highlight the post that actually drove the week.
+      const weekDate = new Date();
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-old',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 1001,
+          date: weekDate,
+          post: { content: '<p>Old evergreen post</p>' },
+        },
+        {
+          postId: 'p-new',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 500,
+          date: weekDate,
+          post: { content: '<p>Launch week!</p>' },
+        },
+      ]);
+      analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations.mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
       ]);
 
       const summary = await activity.buildWeeklySummary('org-1');
@@ -1954,8 +1980,8 @@ describe('AnalyticsActivity', () => {
       // best channel = i1 (150 vs i2's 40)
       expect(summary!.bestChannel).toMatchObject({ integrationId: 'i1', name: 'Instagram', total: 150 });
 
-      // top post derived from the headline metric
-      expect(summary!.topPost).toMatchObject({ postId: 'p-top', metric: 'impressions', value: 120 });
+      // top post ranked by this week's contribution (500), not lifetime (1001)
+      expect(summary!.topPost).toMatchObject({ postId: 'p-new', metric: 'impressions', value: 500 });
       expect(summary!.topPost!.title).toContain('Launch week!');
 
       expect(summary!.hasData).toBe(true);

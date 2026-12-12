@@ -24,6 +24,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getPostSnapshots = mkMock();
       getPostSnapshotsByCampaigns = mkMock();
       getLatestPostSnapshotsBeforeByCampaigns = mkMock();
+      getLatestPostSnapshotsBeforeByIntegrations = mkMock();
       getPostsByCampaigns = mkMock();
       countPostsByCampaigns = (() => { const fn = vi.fn(); fn.mockResolvedValue(0); return fn; })();
       getIntegrations = mkMock();
@@ -1367,6 +1368,27 @@ describe('AnalyticsService', () => {
         { postId: 'p1', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'Top post', publishDate: d(2024, 1, 2) } },
       ]);
       expect((await service.getMetricDetail(mockOrg as any, 'impressions', from, to, ['i1'], false)).topPosts).toHaveLength(1);
+    });
+
+    it('getTopPostContributions ranks posts by in-window delta, not lifetime level', async () => {
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([
+        { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: d(2024, 1, 3), post: { content: 'Old', publishDate: d(2023, 1, 1) } },
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: d(2024, 1, 3), post: { content: 'New', publishDate: d(2024, 1, 2) } },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any).mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
+      ]);
+
+      const topPosts = await service.getTopPostContributions(
+        'org1', ['i1'], 'impressions', d(2024, 1, 1), d(2024, 1, 7)
+      );
+
+      expect(topPosts.map((p) => p.postId)).toEqual(['p-new', 'p-old']);
+      expect(topPosts[0]).toMatchObject({ postId: 'p-new', value: 500 });
+      expect(topPosts[1]).toMatchObject({ postId: 'p-old', value: 1 });
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date)
+      );
     });
 
     it('uses live fallback when coverage < threshold', async () => {

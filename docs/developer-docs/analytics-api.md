@@ -189,6 +189,8 @@ Campaign scoping runs only over `PostAnalyticsSnapshot` rows for posts belonging
 
 Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, campaign totals are computed as `lastLevelInWindow − baseline(post)` per post, summed across posts. Series are per-day deltas. This makes a campaign KPI equal to the window delta, not the running total.
 
+The weekly analytics digest applies the same level semantics to its top-post selection: distinct posts are ranked by their contribution during the summarized week (`lastLevelInWindow − preWindowLevel`, clamped at zero), so a long-lived post with a high lifetime total cannot outrank the post that actually drove the week.
+
 ## Collection and anomaly pipeline
 
 Analytics are collected by the Inngest `analytics-collection` cron function (`apps/backend/src/inngest/functions/analytics-collection.ts`, daily 02:00 UTC — requires `USE_INNGEST=true`). Each sweep runs snapshot collection, prune/rollup, and anomaly detection.

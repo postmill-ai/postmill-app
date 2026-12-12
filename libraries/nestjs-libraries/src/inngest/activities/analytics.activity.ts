@@ -508,18 +508,21 @@ export class AnalyticsActivity {
         }
       }
 
-      // Top post on the headline metric (largest this-week total).
+      // Top post by its contribution to the headline metric during this week.
+      // Post snapshots are cumulative lifetime levels, so rank by the week's
+      // delta (pre-window level as baseline) rather than the raw lifetime value.
       let topPost: WeeklyAnalyticsSummary['topPost'] = null;
       const headline = metrics[0]?.metric;
       if (headline) {
         try {
           const topPosts =
-            await this._analyticsService.getMetricDetailTopPosts(
+            await this._analyticsService.getTopPostContributions(
               orgId,
               integrationIds,
               headline,
               thisFrom,
-              thisTo
+              thisTo,
+              1
             );
           const top = topPosts[0];
           if (top) {
