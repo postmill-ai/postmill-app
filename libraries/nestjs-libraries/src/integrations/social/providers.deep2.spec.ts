@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import EventEmitter from 'events';
+import { setCredentials } from '@postmill-ai/provider-kernel';
 
 vi.mock('sharp', () => ({ default: vi.fn(function() {
   return {
@@ -328,10 +329,33 @@ describe('discord deep', () => {
     expect(r[0].postId).toBe('comment-media-123');
   });
 
-  it('changeNickname patches nickname', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue(resp({}));
-    const r = await provider.changeNickname('guild-123', 'tok', 'New Nick');
+  it('changeNickname authenticates with the org bot token and accepts a 204 response', async () => {
+    const json = vi.fn().mockRejectedValue(new SyntaxError('Unexpected end of JSON input'));
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 204,
+      ok: true,
+      json,
+      text: vi.fn().mockResolvedValue(''),
+      headers: new Map(),
+    } as any);
+    const integration = { organizationId: 'org-1' } as any;
+    setCredentials('org-1', 'discord', { token: 'org-bot-token' });
+
+    const r = await provider.changeNickname('guild-123', 'tok', 'New Nick', integration);
+
     expect(r.name).toBe('New Nick');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-123/members/@me',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({
+          Authorization: 'Bot org-bot-token',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ nick: 'New Nick' }),
+      })
+    );
+    expect(json).not.toHaveBeenCalled();
   });
 
   it('mention searches roles and members', async () => {

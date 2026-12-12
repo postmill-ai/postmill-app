@@ -1,3 +1,5 @@
+import { Integration } from '@prisma/client';
+
 export interface SocialClientInformation {
   client_id: string;
   client_secret: string;
@@ -121,7 +123,12 @@ export interface SocialAuthenticator {
   generateAuthUrl(clientInformation?: SocialClientInformation): Promise<SocialGenerateAuthUrlResponse>;
   analytics?(id: string, accessToken: string, date: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
   postAnalytics?(integrationId: string, accessToken: string, postId: string, fromDate: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
-  changeNickname?(id: string, accessToken: string, name: string): Promise<{ name: string }>;
+  changeNickname?(
+    id: string,
+    accessToken: string,
+    name: string,
+    integration?: Integration
+  ): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
   listPublishedPosts?(id: string, accessToken: string, since: Date, limit: number, integration: any, clientInformation?: SocialClientInformation): Promise<SocialPublishedPost[]>;

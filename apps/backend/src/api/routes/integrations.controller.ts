@@ -160,7 +160,8 @@ export class IntegrationsController {
       ? await manager.changeNickname(
           integration.internalId,
           integration.token,
-          body.name
+          body.name,
+          integration
         )
       : { name: '' };
 
