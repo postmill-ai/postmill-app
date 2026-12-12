@@ -30,6 +30,24 @@ type StorageConfigRow = {
   updatedAt: Date;
 };
 
+/**
+ * Everything needed to rebuild an adapter after the owning organization (and its
+ * StorageProviderConfig row) has been deleted. `credentials` stays encrypted.
+ * A `baseStorage` snapshot rebuilds the deployment's platform/base adapter for
+ * `organizationId` instead of using the config fields.
+ */
+export type StorageObjectSnapshot = {
+  organizationId: string;
+  baseStorage: boolean;
+  type: StorageProviderType;
+  version: string;
+  credentials: string | null;
+  region: string | null;
+  bucket: string | null;
+  endpoint: string | null;
+  publicUrl: string | null;
+};
+
 @Injectable()
 export class StorageService {
   private readonly _logger = new Logger(StorageService.name);
@@ -417,6 +435,95 @@ export class StorageService {
   async getAdapter(id: string, orgId: string): Promise<IStorageAdapter> {
     const config = await this.#getOrgScopedConfig(id, orgId);
     return this.#buildAdapter(config);
+  }
+
+  #snapshotOfConfig(config: StorageConfigRow): StorageObjectSnapshot {
+    return {
+      organizationId: config.organizationId,
+      baseStorage: false,
+      type: config.type,
+      version: config.version ?? 'v1',
+      credentials: config.credentials,
+      region: config.region,
+      bucket: config.bucket,
+      endpoint: config.endpoint,
+      publicUrl: config.publicUrl,
+    };
+  }
+
+  #snapshotOfBase(orgId: string): StorageObjectSnapshot {
+    const platform = getPlatformStorageConfig();
+    return {
+      organizationId: orgId,
+      baseStorage: true,
+      type:
+        platform.provider === 's3'
+          ? StorageProviderType.S3
+          : StorageProviderType.LOCAL,
+      version: 'v1',
+      credentials: null,
+      region: null,
+      bucket: null,
+      endpoint: null,
+      publicUrl: null,
+    };
+  }
+
+  /**
+   * Snapshot the adapter that currently owns an org file/folder path. The
+   * folder chain is walked exactly like resolveAdapterForFolder so a mount-root
+   * provider is captured before erasure deletes both the folder and config rows.
+   */
+  async snapshotForFolder(
+    folderId: string | null | undefined,
+    orgId: string
+  ): Promise<StorageObjectSnapshot> {
+    const { configId } = await this.resolveAdapterForFolderWithConfigId(folderId, orgId);
+    if (!configId) return this.#snapshotOfBase(orgId);
+    const config = await this._storageRepository.findById(orgId, configId);
+    if (!config) {
+      throw new NotFoundException('Storage config not found');
+    }
+    return this.#snapshotOfConfig(config as StorageConfigRow);
+  }
+
+  async snapshotForConfig(providerId: string, orgId: string): Promise<StorageObjectSnapshot> {
+    const config = await this.#getOrgScopedConfig(providerId, orgId);
+    return this.#snapshotOfConfig(config);
+  }
+
+  snapshotForBase(orgId: string): StorageObjectSnapshot {
+    return this.#snapshotOfBase(orgId);
+  }
+
+  /**
+   * Remove one object using a previously captured snapshot. Used by the
+   * erasure path (before rows are torn down) and by the durable retry sweep
+   * (after the org and provider config no longer exist).
+   */
+  async removeObjectForSnapshot(
+    snapshot: StorageObjectSnapshot,
+    path: string
+  ): Promise<void> {
+    const adapter = snapshot.baseStorage
+      ? await this.getBaseAdapterForOrg(snapshot.organizationId)
+      : this.#buildAdapter({
+          id: '__snapshot__',
+          organizationId: snapshot.organizationId,
+          type: snapshot.type,
+          version: snapshot.version,
+          name: 'snapshot',
+          credentials: snapshot.credentials,
+          region: snapshot.region,
+          bucket: snapshot.bucket,
+          endpoint: snapshot.endpoint,
+          publicUrl: snapshot.publicUrl,
+          mounted: false,
+          quotaBytes: null,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+    await adapter.removeFile(path);
   }
 
   async getBaseAdapterForOrg(orgId: string, createIfMissing = false): Promise<IStorageAdapter> {

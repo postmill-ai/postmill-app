@@ -19,6 +19,11 @@ function makeRepository() {
   } as unknown as RetentionRepository;
 }
 
+const makeStorageCleanup = () =>
+  ({
+    processPending: vi.fn().mockResolvedValue({ removed: 2, remaining: 0 }),
+  }) as any;
+
 describe('RetentionActivity', () => {
   beforeEach(() => {
     delete process.env.ERRORS_RETENTION_DAYS;
@@ -27,7 +32,8 @@ describe('RetentionActivity', () => {
 
   it('runs every prune and reports counts', async () => {
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const storageCleanup = makeStorageCleanup();
+    const activity = new RetentionActivity(repository, storageCleanup);
 
     const counts = await activity.runRetention();
 
@@ -39,6 +45,8 @@ describe('RetentionActivity', () => {
     expect(counts.fileUsageEvents).toBe(2);
     expect(repository.nullUserIpAgentOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.nullSessionIpAgentOlderThan).toHaveBeenCalledTimes(1);
+    expect(storageCleanup.processPending).toHaveBeenCalledTimes(1);
+    expect(counts.storageCleanup).toBe(2);
     expect(counts.errors).toBe(2);
     expect(counts.userIpAgent).toBe(2);
     expect(counts.aiDesignerSessions).toBe(2);
@@ -53,7 +61,7 @@ describe('RetentionActivity', () => {
   it('is non-fatal: one prune throwing does not abort the rest', async () => {
     const repository = makeRepository();
     vi.mocked(repository.deleteErrorsOlderThan).mockRejectedValue(new Error('boom'));
-    const activity = new RetentionActivity(repository);
+    const activity = new RetentionActivity(repository, makeStorageCleanup());
 
     const counts = await activity.runRetention();
 
@@ -64,7 +72,7 @@ describe('RetentionActivity', () => {
 
   it('only nulls multipart stragglers (state != completed)', async () => {
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository);
+    const activity = new RetentionActivity(repository, makeStorageCleanup());
     await activity.runRetention();
 
     const [cutoff] = vi.mocked(repository.deleteIncompleteMultipartUploadsOlderThan).mock.calls[0];
