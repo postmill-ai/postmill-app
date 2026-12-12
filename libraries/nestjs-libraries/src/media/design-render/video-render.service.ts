@@ -639,15 +639,16 @@ export class VideoRenderService {
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
-        // claim marker. Never touch these keys when we lost the claim race: they
-        // belong to the winning runner, which may still be rendering.
+        // claim marker. Never touch these keys or the shared workdir when we lost
+        // the claim race: they belong to the winning runner, which may still be
+        // rendering.
         await this.releasePayload(jobId);
+        this.cleanupWorkDir(workDir);
+        // The pre-downloaded assets dir (render-assets.ts) is separate from the
+        // encoder tmpdir on the in-process path; it is the same dir as workDir on
+        // the podman path (cleanup is force:true — a second removal is a no-op).
+        this.cleanupWorkDir(renderWorkDir(jobId));
       }
-      this.cleanupWorkDir(workDir);
-      // The pre-downloaded assets dir (render-assets.ts) is separate from the
-      // encoder tmpdir on the in-process path; it is the same dir as workDir on
-      // the podman path (cleanup is force:true — a second removal is a no-op).
-      this.cleanupWorkDir(renderWorkDir(jobId));
     }
   }
 
@@ -660,6 +661,7 @@ export class VideoRenderService {
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
+    let claimed = false;
 
     try {
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
@@ -676,6 +678,7 @@ export class VideoRenderService {
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
+      claimed = true;
       const input = JSON.parse(raw) as {
         clips: Array<{ trimStart?: number; trimEnd?: number }>;
         transitions: Array<{ type: string; duration?: number }>;
@@ -726,7 +729,11 @@ export class VideoRenderService {
         error: (err as Error).message.slice(0, 1000),
       });
     } finally {
-      this.cleanupWorkDir(workDir);
+      // A GETDEL loser must not delete the winner's shared workdir (raw clips,
+      // trim temps, and output all live there).
+      if (claimed) {
+        this.cleanupWorkDir(workDir);
+      }
     }
   }
 
