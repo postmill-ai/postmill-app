@@ -246,7 +246,11 @@ export class SubscriptionService {
     code?: string,
     org?: string,
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     if (!code) {
       // Prune to the new plan BEFORE the upsert, and let every failure escape.

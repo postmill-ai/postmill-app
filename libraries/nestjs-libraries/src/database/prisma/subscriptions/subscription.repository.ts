@@ -137,7 +137,11 @@ export class SubscriptionRepository {
     code?: string,
     org?: { id: string },
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -186,6 +190,10 @@ export class SubscriptionRepository {
             ...(provider === MANUAL_PROVIDER_ID
               ? { gracePeriodEnd: null, pendingTier: null }
               : {}),
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -203,6 +211,9 @@ export class SubscriptionRepository {
             identifier,
             deletedAt: null,
             provider,
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
