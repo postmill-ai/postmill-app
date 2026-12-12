@@ -87,7 +87,10 @@ describe('SocialAbstract.fetch', () => {
       new TestProvider().fetch('https://api.example.com/x', {
         timeoutMs: 20,
       } as any)
-    ).rejects.toThrow('timed out after 20ms');
+    ).rejects.toMatchObject({
+      name: 'TimeoutError',
+      message: 'Outbound request to https://api.example.com/x timed out after 20ms',
+    });
   });
 
   it('strips the transport-only timeoutMs from the request init', async () => {

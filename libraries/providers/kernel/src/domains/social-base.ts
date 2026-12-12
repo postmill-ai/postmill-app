@@ -460,7 +460,11 @@ export abstract class SocialAbstract {
       }
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw new Error(`Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`);
+        const timeoutError = new Error(
+          `Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`
+        );
+        timeoutError.name = 'TimeoutError';
+        throw timeoutError;
       }
       throw err;
     }

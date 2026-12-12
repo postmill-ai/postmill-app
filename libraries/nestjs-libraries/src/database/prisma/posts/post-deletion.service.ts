@@ -85,6 +85,45 @@ const ERROR_MESSAGES: Record<RemoteDeletionErrorCode, string> = {
   unknown: 'The platform deletion could not be completed',
 };
 
+const TIMEOUT_ERROR_NAMES = new Set([
+  'TimeoutError',
+  'AbortError',
+  'ConnectTimeoutError',
+  'HeadersTimeoutError',
+  'BodyTimeoutError',
+]);
+
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+const TIMED_OUT_MESSAGE = /\btimed out after \d+\s?ms\b/i;
+
+// Provider SDKs and transports do not agree on how a timeout is reported:
+// native aborts are named TimeoutError/AbortError, undici uses timeout codes,
+// and SocialAbstract.fetchRaw rethrows the abort as a plain Error whose message
+// says it timed out. Treat all of them as a temporary provider outage.
+function isTransportTimeout(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  return (
+    (typeof candidate.name === 'string' &&
+      TIMEOUT_ERROR_NAMES.has(candidate.name)) ||
+    (typeof candidate.code === 'string' &&
+      TIMEOUT_ERROR_CODES.has(candidate.code)) ||
+    (typeof candidate.message === 'string' &&
+      TIMED_OUT_MESSAGE.test(candidate.message))
+  );
+}
+
 @Injectable()
 export class PostDeletionService {
   private readonly _logger = new Logger(PostDeletionService.name);
@@ -365,7 +404,7 @@ export class PostDeletionService {
       if (error.status && error.status >= 500) return 'provider_unavailable';
       return 'provider_rejected';
     }
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (isTransportTimeout(error)) {
       return 'provider_unavailable';
     }
     return 'unknown';
