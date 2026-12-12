@@ -15,7 +15,11 @@ vi.mock('@mastra/mcp', () => ({
 // the test on the Postmill-side guards (scope + RBAC), not the third-party API.
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {
-    startHTTP = mediaMcpMock.startHTTP;
+    // The mount guard checks the prototype, so this must be a method rather
+    // than an instance field.
+    startHTTP() {
+      return mediaMcpMock.startHTTP();
+    }
   },
   ProviderRegistry: class MockMediaProviderRegistry {},
   loadConfig: () => ({}),

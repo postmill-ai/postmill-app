@@ -912,7 +912,20 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      if (MediaMCPServer && MediaProviderRegistry) {
+      // The pinned @reaatech/media-pipeline-mcp-server (0.3.0/0.3.1 — latest)
+      // exposes start()/stop(), not startHTTP(); startHTTP belongs to the Mastra
+      // MCPServer that serves /mcp. Check the prototype before loadConfig() and
+      // the constructor run: loadConfig ignores its argument and the constructor
+      // allocates storage (creates ./artifacts, starts a cleanup timer), so
+      // failing closed here must not build anything. Registering a handler would
+      // throw `mediaServer.startHTTP is not a function` on every request
+      // (generic 500), so keep the route unmounted rather than shipping a
+      // surface that can never respond. See KAN-1437.
+      if (MediaMCPServer && typeof MediaMCPServer.prototype?.startHTTP !== 'function') {
+        logger.warn(
+          '[startMcp] Pinned media MCP server has no startHTTP() — /media-mcp not mounted (tracked in KAN-1437)',
+        );
+      } else if (MediaMCPServer && MediaProviderRegistry) {
         const mediaRegistry = new MediaProviderRegistry();
         const mediaServerConfig = loadConfig?.({
           port: 0,

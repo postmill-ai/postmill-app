@@ -173,7 +173,7 @@ The agent resolves its model per-call through `AIModelProvider.languageModel(...
 The same `LoadToolsService.loadTools()` output is used by:
 
 1. The `/agents` chat surface (via CopilotKit + Mastra).
-2. The MCP server (`/mcp`, `/mcp/:id`, `/mcp-oauth`, `/media-mcp`).
+2. The MCP server (`/mcp`, `/mcp/:id`, `/mcp-oauth`; `/media-mcp` is not currently mounted).
 
 `start.mcp.ts` builds the MCP tool union **directly from `LoadToolsService.loadTools()`** (the authoritative flat inventory), not by reflecting a private Mastra internal — so a Mastra rename can no longer silently collapse the exposed surface. A deterministic parity test (`__evals__/routing.eval.ts`) asserts that `SUPERVISOR_TOOL_NAMES ∪` the four specialist `*_TOOL_NAMES` equals `loadTools()` **exactly**; `pickTools` throws on an unresolvable name. Adding a tool to `tool.list.ts` and assigning it to a specialist surfaces it everywhere automatically; forgetting to assign it fails the parity test.
 
