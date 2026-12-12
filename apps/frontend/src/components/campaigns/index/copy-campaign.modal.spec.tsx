@@ -226,54 +226,44 @@ describe('CopyCampaignModal', () => {
   });
 
   it('warns when drafts were copied without media that no longer exists', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 2 }),
-    });
-
-    render(
-      <CopyCampaignModal
-        campaignId="campaign-1"
-        name="Launch"
-        onDone={vi.fn()}
-      />
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 2 }),
+      })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+    renderModal();
+    await clickCopy();
 
     await waitFor(() =>
-      expect(toastShow).toHaveBeenCalledWith(
+      expect(h.toasterShow).toHaveBeenCalledWith(
         '2 drafts were copied without images that no longer exist',
         'warning'
       )
     );
-    expect(toastShow).toHaveBeenCalledWith('Campaign copied', 'success');
-    expect(push).toHaveBeenCalledWith('/campaigns/copy-1');
-    expect(closeAll).toHaveBeenCalled();
+    expect(h.toasterShow).toHaveBeenCalledWith('Campaign copied', 'success');
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1');
+    expect(h.closeAll).toHaveBeenCalled();
   });
 
   it('reports drafts that could not be copied before the missing-media warning', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        id: 'copy-1',
-        draftsCopiedWithoutMedia: 1,
-        draftsFailedToCopy: 2,
-      }),
-    });
-
-    render(
-      <CopyCampaignModal
-        campaignId="campaign-1"
-        name="Launch"
-        onDone={vi.fn()}
-      />
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({
+          id: 'copy-1',
+          draftsCopiedWithoutMedia: 1,
+          draftsFailedToCopy: 2,
+        }),
+      })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+    renderModal();
+    await clickCopy();
 
     await waitFor(() =>
-      expect(toastShow).toHaveBeenCalledWith(
+      expect(h.toasterShow).toHaveBeenCalledWith(
         '2 drafts could not be copied. 1 drafts were copied without images that no longer exist',
         'warning'
       )
@@ -281,25 +271,20 @@ describe('CopyCampaignModal', () => {
   });
 
   it('does not warn when every draft kept its media', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 0 }),
-    });
-
-    render(
-      <CopyCampaignModal
-        campaignId="campaign-1"
-        name="Launch"
-        onDone={vi.fn()}
-      />
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 0 }),
+      })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Campaign' }));
+    renderModal();
+    await clickCopy();
 
     await waitFor(() =>
-      expect(push).toHaveBeenCalledWith('/campaigns/copy-1')
+      expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1')
     );
-    expect(toastShow).not.toHaveBeenCalledWith(
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
       expect.stringContaining('copied without images'),
       'warning'
     );
