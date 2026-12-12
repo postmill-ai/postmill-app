@@ -3,7 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { CapabilityNotAvailable } from './errors';
+import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
 
@@ -25,11 +25,13 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-model.provider', () => ({
 }));
 
 const mockCreateMediaJob = vi.fn().mockResolvedValue({ id: 'job-1' });
+const mockUpdateMediaJob = vi.fn().mockResolvedValue({ id: 'job-1' });
 const mockCreateSpendLog = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service', () => ({
   AiSettingsService: class MockAiSettings {
     createMediaJob = mockCreateMediaJob;
+    updateMediaJob = mockUpdateMediaJob;
     createSpendLog = mockCreateSpendLog;
   },
 }));
@@ -543,6 +545,68 @@ describe('AiMediaService', () => {
       const { service } = setup([failing]);
 
       await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow('down');
+    });
+
+    it('charges only the provider that accepts the job when an earlier candidate fails', async () => {
+      const failing = makeAdapter('heygen', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('heygen down')),
+      });
+      const working = makeAdapter('luma', { video: true });
+      const { service } = setup([failing, working]);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1', userId: 'u-1' });
+
+      // One accepted submission -> exactly one ledger charge and one spend row.
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        tenantId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+      });
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend.mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-1',
+        provider: 'luma',
+        scope: 'media',
+      });
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', {
+        costUsd: 0.5,
+      });
+    });
+
+    it('does not charge when every candidate rejects the submission', async () => {
+      const first = makeAdapter('heygen', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('heygen down')),
+      });
+      const second = makeAdapter('luma', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('luma down')),
+      });
+      const { service, lifecycle } = setup([first, second]);
+
+      await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow('luma down');
+
+      expect(lifecycle.failJob).toHaveBeenCalledTimes(2);
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
+      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('still blocks before submitting when the remaining budget headroom is exhausted', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      mockCheckBudget.mockResolvedValueOnce({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow(
+        BudgetExceeded,
+      );
+
+      expect(adapter.generateVideo).not.toHaveBeenCalled();
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
     });
 
     it('throws CapabilityNotAvailable when there is no org context', async () => {

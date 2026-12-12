@@ -27,6 +27,7 @@ import {
   MediaProviderAdapter,
   MediaProviderCapabilities,
   MediaGenerationResult,
+  MediaJobSubmission,
 } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
 import type { MediaGenerateOptions, OutpaintMode } from '@postmill-ai/provider-kernel';
 import { buildOutpaintPrompt } from '@postmill-ai/provider-kernel';
@@ -1299,25 +1300,18 @@ export class AiMediaService {
 
         // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
         if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost(
-            operation,
-            candidate.adapter.identifier,
-            candidate.adapter.identifier,
-            options.orgId,
-            reservationId,
-          );
           const job = await this._lifecycle.createPendingJob({
             organizationId: options.orgId,
             userId: options.userId,
             provider: candidate.adapter.identifier,
             operation,
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE[operation],
             version: candidate.version ?? 'v1',
           });
 
+          let submission: MediaJobSubmission;
           try {
-            const submission = await method(prompt, {
+            submission = await method(prompt, {
               credentials: candidate.credentials,
               model: candidate.model,
               input: candidate.settings as MediaGenerateOptions['input'],
@@ -1325,24 +1319,36 @@ export class AiMediaService {
               voice: options?.voice,
               webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
             });
-
-            if (submission.artifactUrl) {
-              // Synchronous provider — complete immediately (download + store + notify).
-              await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-              const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-              return finished?.artifactUrl || job.id;
-            }
-
-            await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-            return job.id;
           } catch (err) {
             lastError = err as Error;
             this._logger.warn(
               `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
             );
             await this._lifecycle.failJob(job, lastError.message, { notify: false });
+            continue;
           }
-          continue;
+
+          // The provider has accepted the submission — only now charge. Charging before
+          // the call debited every failed fallback candidate, and all-failed runs left the
+          // org paying for a job that produced nothing.
+          const costUsd = await this._chargeCost(
+            operation,
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            options.orgId,
+            reservationId,
+          );
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+
+          if (submission.artifactUrl) {
+            // Synchronous provider — complete immediately (download + store + notify).
+            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            return finished?.artifactUrl || job.id;
+          }
+
+          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          return job.id;
         }
 
         // Untracked path (no org context) — submit and return the provider's raw job id.
