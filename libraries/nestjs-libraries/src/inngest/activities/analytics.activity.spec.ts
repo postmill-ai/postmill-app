@@ -1966,10 +1966,12 @@ describe('AnalyticsActivity', () => {
     });
 
     it('compares only complete days, excluding the partial current day', async () => {
-      // Monday 02:00 UTC — the moment the weekly sweep fires. Today's rows are
-      // only ~2 hours old, so both windows must end yesterday.
+      // Monday 02:00 — the local moment the weekly sweep fires. Today's rows
+      // are only ~2 hours old, so both windows must end yesterday. Construct
+      // the dates in local time: the activity builds local-day bounds, so UTC
+      // literals would fail west of UTC.
       vi.useFakeTimers();
-      vi.setSystemTime(new Date('2026-06-15T02:00:00.000Z'));
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 0, 0, 0));
       try {
         analyticsRepository.getSnapshots
           .mockResolvedValueOnce([]) // this week
@@ -1980,13 +1982,13 @@ describe('AnalyticsActivity', () => {
         const [thisCall, lastCall] =
           analyticsRepository.getSnapshots.mock.calls;
         // Two adjacent, equal 7-day windows, both of complete days.
-        expect(thisCall[2]).toEqual(new Date('2026-06-08T00:00:00.000Z'));
-        expect(thisCall[3]).toEqual(new Date('2026-06-14T23:59:59.999Z'));
-        expect(lastCall[2]).toEqual(new Date('2026-06-01T00:00:00.000Z'));
-        expect(lastCall[3]).toEqual(new Date('2026-06-07T23:59:59.999Z'));
+        expect(thisCall[2]).toEqual(new Date(2026, 5, 8));
+        expect(thisCall[3]).toEqual(new Date(2026, 5, 14, 23, 59, 59, 999));
+        expect(lastCall[2]).toEqual(new Date(2026, 5, 1));
+        expect(lastCall[3]).toEqual(new Date(2026, 5, 7, 23, 59, 59, 999));
         // The current day (00:00 Monday onward) is never included.
         expect(thisCall[3].getTime()).toBeLessThan(
-          new Date('2026-06-15T00:00:00.000Z').getTime()
+          new Date(2026, 5, 15).getTime()
         );
       } finally {
         vi.useRealTimers();
@@ -2018,6 +2020,32 @@ describe('AnalyticsActivity', () => {
       expect(summary!.anomalyRecap).toBe('2 analytics alerts flagged this week');
       const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
       expect(payload.anomalyRecap).toBe('2 analytics alerts flagged this week');
+    });
+
+    it("counts only this window's alerts in the anomaly recap", async () => {
+      // Monday 02:30 local — the weekly sweep. The daily sweep flagged the
+      // June 8 alert on June 9, so it belongs to last week's digest and must
+      // not be counted again now that thisFrom starts on June 8.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 30));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+        analyticsRepository.listAnomalies.mockResolvedValue([
+          { id: 'a1', createdAt: new Date(2026, 5, 15, 2, 10) },
+          { id: 'a2', createdAt: new Date(2026, 5, 14, 2, 10) },
+          { id: 'a3', createdAt: new Date(2026, 5, 8, 2, 10) },
+        ]);
+
+        const summary = await activity.buildWeeklySummary('org-1');
+
+        expect(summary!.anomalyRecap).toBe(
+          '2 analytics alerts flagged this week'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('returns null and does NOT notify when the org has no integrations', async () => {

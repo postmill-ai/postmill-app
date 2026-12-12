@@ -546,8 +546,14 @@ export class AnalyticsActivity {
         const anomalies = await this._analyticsService.listAnomalies(orgId, {
           limit: 5,
         });
+        // The daily sweep flags each day's alerts on the previous complete day,
+        // so the alert raised on this window's first day (last Monday) is about
+        // the Sunday before it and was already counted in last week's digest.
+        // Start the recap after that sweep so a shift in the window does not
+        // double-count it.
+        const flaggedFrom = dayjs(thisFrom).add(1, 'day');
         const weekAnoms = anomalies.filter((a: any) =>
-          dayjs(a.createdAt).isAfter(dayjs(thisFrom))
+          dayjs(a.createdAt).isAfter(flaggedFrom)
         );
         if (weekAnoms.length > 0) {
           anomalyRecap = `${weekAnoms.length} analytics alert${
