@@ -2502,6 +2502,24 @@ describe('track lock / hide, markers, and timeline view prefs', () => {
     expect(vo(store).tracks[0].clips[0]).toMatchObject({ x: 40, opacity: 0.5 });
   });
 
+  it('does not propagate an Inspector edit to a linked clip on a locked track of another format', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 0, endMs: 4000, src: 'v.mp4', opacity: 1,
+    } as never);
+    store.getState().addOutput({ formatId: 'short', name: 'Short', width: 1080, height: 1920 });
+    const linkedOutput = () =>
+      store.getState().doc.outputs[1] as import('./designer.store').VideoOutput;
+    store.getState().setTrackLocked(1, linkedOutput().tracks[0].id, true);
+    store.getState().setCurrentOutput(0);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { opacity: 0.3 })).toBe(true);
+
+    expect(vo(store).tracks[0].clips[0].opacity).toBe(0.3);
+    expect(linkedOutput().tracks[0].clips[0].opacity).toBe(1);
+  });
+
   it('applyMagicGrabClip refuses to split a clip on a locked track', () => {
     const store = videoStore();
     const trackId = vo(store).tracks[0].id;

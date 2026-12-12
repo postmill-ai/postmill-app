@@ -75,8 +75,8 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      `locked` refuses clip drag/trim/split/delete and every Clip Inspector write
      (gesture guards in the timeline, store guards in
      `updateClipSilent`/`removeClips`/`rippleDeleteClip(s)`/`splitClip`; the
-     Inspector stays readable but its write wrappers and history commits no-op);
-     `hidden`
+     Inspector stays readable but its write wrappers and history commits no-op;
+     linked content propagation skips locked tracks on other formats); `hidden`
      excludes the track from EVERY renderer — `composeClipsAtPlayhead` in both the
      preview and the injected frame script, and the FFmpeg mixer treats a hidden
      track exactly like a muted one (it also feeds no ducking sidechain).
