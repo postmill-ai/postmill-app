@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Partially mock the kernel so `safeFetch` is a spy while SocialAbstract / the
 // BadBody Proxy / setSocialFetchPorts (all needed to construct + throw) stay real.
@@ -296,6 +296,12 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
     });
   });
 
+  // Two tests below stub PINTEREST_API_BASE. Restore it after every test so a
+  // later spec in this file does not silently run against the sandbox base URL.
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('defaults data endpoints to the production API', async () => {
     await provider.boards('token');
     expect((provider as any).fetch).toHaveBeenCalledWith(
@@ -336,6 +342,22 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
     const urls = (provider as any).fetch.mock.calls.map((c: any[]) => c[0]);
     expect(urls[0]).toBe('https://api.pinterest.com/v5/oauth/token');
     expect(urls[1]).toBe('https://api.pinterest.com/v5/user_account');
+  });
+});
+
+describe('PinterestProvider — env isolation after sandbox override (KAN-1474)', () => {
+  it('does not leak PINTEREST_API_BASE into later specs', async () => {
+    const provider = new PinterestProvider();
+    vi.spyOn(provider as any, 'fetch').mockResolvedValue({
+      json: async () => ({}),
+    });
+
+    await provider.boards('token');
+
+    expect((provider as any).fetch).toHaveBeenCalledWith(
+      'https://api.pinterest.com/v5/boards?page_size=250',
+      expect.anything(),
+    );
   });
 });
 
