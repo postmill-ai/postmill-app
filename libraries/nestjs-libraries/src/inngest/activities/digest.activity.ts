@@ -38,23 +38,37 @@ export class DigestActivity {
   async sendOneDigest(target: DigestTarget): Promise<{ sent: boolean }> {
     const { userId, email, organizationId, frequency } = target;
 
-    const pending = await this._digestService.getPendingForUser(userId, organizationId);
+    const pending = await this._digestService.claimPendingForUser(userId, organizationId);
     if (pending.length === 0) {
       return { sent: false };
     }
 
-    const body = pending
-      .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
-      .join('');
+    const deliveryId = pending[0].deliveryId;
+    if (!deliveryId) {
+      throw new Error('Claimed digest batch is missing its delivery id');
+    }
 
-    await this._emailService.sendEmail(
-      email,
-      `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`,
-      body,
-      'top'
-    );
+    // A retry after enqueueing only needs to finish finding/deleting the
+    // batch. Re-enqueueing would duplicate the email once the minute-bucketed
+    // default event id no longer matches, so only the first attempt sends.
+    if (!pending[0].deliveryEnqueuedAt) {
+      const body = pending
+        .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
+        .join('');
 
-    await this._digestService.deleteByIds(pending.map((p) => p.id));
+      await this._emailService.sendEmail(
+        email,
+        `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`,
+        body,
+        'top',
+        undefined,
+        `digest_delivery_${deliveryId}`
+      );
+
+      await this._digestService.markDeliveryEnqueued(deliveryId);
+    }
+
+    await this._digestService.deleteByDeliveryId(deliveryId);
     return { sent: true };
   }
 

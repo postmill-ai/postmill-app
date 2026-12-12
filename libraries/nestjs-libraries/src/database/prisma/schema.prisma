@@ -756,19 +756,27 @@ model NotificationPreference {
 }
 
 model NotificationDigestQueue {
-  id             String   @id @default(uuid())
-  userId         String
-  organizationId String
-  title          String
-  message        String
-  html           String?
-  category       String
-  createdAt      DateTime @default(now())
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id                  String    @id @default(uuid())
+  userId              String
+  organizationId      String
+  title               String
+  message             String
+  html                String?
+  category            String
+  createdAt           DateTime  @default(now())
+  // Non-null while a digest batch owns this row. A retry reuses the same
+  // deliveryId (and therefore the same email event id) instead of enqueueing
+  // the consumed batch again.
+  deliveryId          String?
+  // Set once the email/send event for this delivery was accepted. Retries that
+  // only need to finish cleanup must not enqueue another event.
+  deliveryEnqueuedAt  DateTime?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([deliveryId])
 }
 
 model PushToken {

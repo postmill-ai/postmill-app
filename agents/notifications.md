@@ -111,7 +111,12 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
   `TZ=America/New_York 0 9 * * *`) and `digest-email-weekly.ts` fetch targets
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
-  `DigestActivity.sendOneDigest` sends and clears the queue.
+  `DigestActivity.sendOneDigest` claims the user/org's unclaimed rows as one durable
+  delivery (`NotificationDigestQueue.deliveryId`), enqueues `email/send` with the
+  stable event id `digest_delivery_{deliveryId}`, marks `deliveryEnqueuedAt`, then
+  deletes that batch. A retry reuses the claimed batch; once enqueueing succeeded it
+  only finishes cleanup, so a delete failure across a minute boundary cannot enqueue
+  the same digest again. Rows queued after the claim belong to the next delivery.
 
 ## Email delivery path
 
