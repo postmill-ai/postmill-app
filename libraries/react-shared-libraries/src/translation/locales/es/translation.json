@@ -6836,6 +6836,7 @@
   "remote_delete_error_rate_limited": "Se alcanzó el límite de tasa de la plataforma; inténtelo más tarde",
   "remote_delete_error_provider_unavailable": "La plataforma no está disponible temporalmente; inténtelo más tarde",
   "remote_delete_error_provider_rejected": "La plataforma rechazó la solicitud de eliminación",
+  "remote_delete_error_manual_cleanup_required": "Se publicaron historias anteriores de esta publicación antes de que Postmill guardara sus ID. Elimínalas en Facebook.",
   "remote_delete_error_unknown": "No se pudo completar la eliminación en la plataforma",
   "supported_status": "Admitido",
   "deleted": "Eliminado",

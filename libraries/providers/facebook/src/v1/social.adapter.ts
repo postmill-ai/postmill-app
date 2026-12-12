@@ -5,6 +5,7 @@ import {
   ClientInformation,
   DeletePostDetails,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialCommentDTO,
   SocialProvider,
@@ -555,8 +556,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     let finalId = '';
     let finalUrl = '';
+    let additionalReleases: PostRelease[] | undefined;
     if (isStory) {
-      let lastPostId = '';
+      const storyReleases: PostRelease[] = [];
       for (const media of firstPost?.media || []) {
         const isVideoStory = hasExtension(media.path, 'mp4');
         if (isVideoStory) {
@@ -612,7 +614,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             )
           ).json();
 
-          lastPostId = storyPostId;
+          storyReleases.push({
+            postId: storyPostId,
+            releaseURL: `https://www.facebook.com/stories/${storyPostId}`,
+          });
         } else {
           const { id: photoId } = await (
             await this.fetch(
@@ -641,12 +646,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             )
           ).json();
 
-          lastPostId = storyPostId;
+          storyReleases.push({
+            postId: storyPostId,
+            releaseURL: `https://www.facebook.com/stories/${storyPostId}`,
+          });
         }
       }
 
-      finalId = lastPostId;
-      finalUrl = `https://www.facebook.com/stories/${lastPostId}`;
+      const finalRelease = storyReleases[storyReleases.length - 1];
+      finalId = finalRelease?.postId ?? '';
+      finalUrl = finalRelease?.releaseURL ?? '';
+      additionalReleases = storyReleases.slice(0, -1);
     } else if (hasExtension(firstPost?.media?.[0]?.path, 'mp4')) {
       const {
         id: videoId,
@@ -733,6 +743,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         postId: finalId,
         releaseURL: finalUrl,
         status: 'success',
+        ...(additionalReleases?.length ? { additionalReleases } : {}),
       },
     ];
   }

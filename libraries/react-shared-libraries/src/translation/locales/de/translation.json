@@ -6831,6 +6831,7 @@
   "remote_delete_error_rate_limited": "Plattform-Ratenlimit erreicht; später erneut versuchen",
   "remote_delete_error_provider_unavailable": "Plattform vorübergehend nicht verfügbar; später erneut versuchen",
   "remote_delete_error_provider_rejected": "Plattform hat Löschanfrage abgelehnt",
+  "remote_delete_error_manual_cleanup_required": "Frühere Storys dieses Beitrags wurden veröffentlicht, bevor Postmill ihre IDs gespeichert hat. Entferne sie in Facebook.",
   "remote_delete_error_unknown": "Plattform-Löschung konnte nicht abgeschlossen werden",
   "supported_status": "Unterstützt",
   "deleted": "Gelöscht",

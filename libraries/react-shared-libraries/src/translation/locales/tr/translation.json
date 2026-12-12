@@ -6831,6 +6831,7 @@
   "remote_delete_error_rate_limited": "Platform hız sınırına ulaşıldı; daha sonra tekrar deneyin",
   "remote_delete_error_provider_unavailable": "Platform geçici olarak kullanılamıyor; daha sonra tekrar deneyin",
   "remote_delete_error_provider_rejected": "Platform silme isteğini reddetti",
+  "remote_delete_error_manual_cleanup_required": "Bu gönderinin önceki hikâyeleri, Postmill kimliklerini saklamadan önce yayımlandı. Bunları Facebook'ta kaldırın.",
   "remote_delete_error_unknown": "Platform silme işlemi tamamlanamadı",
   "supported_status": "Destekleniyor",
   "deleted": "Silindi",
