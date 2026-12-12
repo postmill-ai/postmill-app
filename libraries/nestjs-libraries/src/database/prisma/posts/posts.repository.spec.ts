@@ -566,16 +566,51 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     );
   });
 
-  it('getCampaignDrafts loads child rows too so thread follow-ups can be copied', async () => {
+  it('getCampaignDrafts loads follow-ups by thread group, not campaignId', async () => {
+    const root = {
+      id: 'root-1',
+      group: 'group-1',
+      parentPostId: null,
+      campaignId: 'campaign-1',
+    };
+    const followUp = {
+      id: 'child-1',
+      group: 'group-1',
+      parentPostId: 'root-1',
+      campaignId: null,
+    };
+    const findMany = vi.fn().mockResolvedValueOnce([root]).mockResolvedValueOnce([followUp]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    const result = await repository.getCampaignDrafts('campaign-1', 'org-1');
+
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({
+        campaignId: 'campaign-1',
+        organizationId: 'org-1',
+        parentPostId: null,
+      })
+    );
+    expect(findMany.mock.calls[1][0].where).toEqual({
+      organizationId: 'org-1',
+      deletedAt: null,
+      parentPostId: { not: null },
+      group: { in: ['group-1'] },
+    });
+    expect(findMany.mock.calls[1][0].where).not.toHaveProperty('campaignId');
+    expect(result).toEqual([root, followUp]);
+  });
+
+  it('getCampaignDrafts stops after the roots query when there are no roots', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
     (repository as any)._post = { model: { post: { findMany } } };
 
     await repository.getCampaignDrafts('campaign-1', 'org-1');
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.where).not.toHaveProperty('parentPostId');
-    expect(args.orderBy).toEqual([{ publishDate: 'asc' }, { createdAt: 'asc' }]);
+    expect(findMany).toHaveBeenCalledTimes(1);
   });
 
   it('getPostsList keeps drafts visible after their publish date', async () => {

@@ -1849,27 +1849,42 @@ export class PostsRepository {
     });
   }
 
-  getCampaignDrafts(campaignId: string, orgId: string) {
-    // Return every row in each draft thread, not just the roots: campaign copy
-    // rebuilds a thread from the parentPostId chain, and omitting the children
-    // here silently cloned only the first message. PostsService groups these
-    // rows back into root drafts for the read endpoint.
-    return this._post.model.post.findMany({
+  async getCampaignDrafts(campaignId: string, orgId: string) {
+    const include = {
+      integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
+    };
+    // Roots are the drafts attached to the campaign. Follow-ups must be loaded
+    // by thread `group`, not by `campaignId`: editing a campaign draft from the
+    // calendar or attaching a draft via `setPostCampaign` stores the campaign
+    // on the root row only, so child rows can have `campaignId: null`.
+    const roots = await this._post.model.post.findMany({
       where: {
         campaignId,
         organizationId: orgId,
         state: State.DRAFT,
         deletedAt: null,
+        parentPostId: null,
         OR: [
           { integrationId: null },
           { integration: { deletedAt: null, organizationId: orgId } },
         ],
       },
-      orderBy: [{ publishDate: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
-      },
+      orderBy: { publishDate: 'asc' },
+      include,
     });
+    if (!roots.length) return roots;
+
+    const followUps = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: { not: null },
+        group: { in: [...new Set(roots.map((root) => root.group))] },
+      },
+      orderBy: { createdAt: 'asc' },
+      include,
+    });
+    return [...roots, ...followUps];
   }
 
   getCampaignPosts(campaignId: string, orgId: string) {
