@@ -14,17 +14,21 @@ describe('GenerateImageTool', () => {
   const user = makeUser();
   let aiDefaults: { textToImage: ReturnType<typeof vi.fn> };
   let fileService: { saveFile: ReturnType<typeof vi.fn> };
-  let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
+  let storageService: {
+    assertWithinQuota: ReturnType<typeof vi.fn>;
+    getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
+  };
+  let writeBuffer: ReturnType<typeof vi.fn>;
   let tool: GenerateImageTool;
 
   beforeEach(() => {
     safeFetchMock.mockReset();
     aiDefaults = { textToImage: vi.fn().mockResolvedValue('https://cdn/img.png') };
     fileService = { saveFile: vi.fn().mockResolvedValue({ id: 'file-1', path: '/uploads/x.png' }) };
+    writeBuffer = vi.fn().mockResolvedValue('/uploads/x.png');
     storageService = {
-      getLocalAdapterForOrg: vi
-        .fn()
-        .mockResolvedValue({ writeBuffer: vi.fn().mockResolvedValue('/uploads/x.png') }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
     };
     tool = new GenerateImageTool(aiDefaults as any, fileService as any, storageService as any);
   });
@@ -92,5 +96,24 @@ describe('GenerateImageTool', () => {
         access: { mode: 'user' },
       })
     ).rejects.toThrow('exceeds the 512 MB limit');
+  });
+
+  it('rejects an over-quota image before writing or saving it', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    storageService.assertWithinQuota.mockRejectedValueOnce(
+      Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a cat' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
   });
 });
