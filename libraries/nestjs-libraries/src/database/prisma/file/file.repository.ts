@@ -321,10 +321,13 @@ export class FileRepository {
             ],
           },
         ],
+        // Page by id, not cursor+skip: a successful update writes the metadata
+        // this filter is looking for, so the row leaves the result set. A
+        // cursor anchor that is gone would make skip: 1 drop the next row.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       orderBy: { id: 'asc' },
       take: limit,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       select: {
         id: true,
         path: true,
