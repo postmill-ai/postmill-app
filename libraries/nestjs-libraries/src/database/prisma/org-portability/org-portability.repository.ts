@@ -146,6 +146,30 @@ export class OrgPortabilityRepository {
     return expired;
   }
 
+  // Expired rows keep their spoolPath until an unlink succeeds, so a filesystem
+  // failure, a crash between the status write and the unlink, or a lost Inngest
+  // retry still leaves a durable pointer for the next sweep to act on.
+  expiredArchives() {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  clearExpiredArchive(id: string, spoolPath: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { spoolPath: null, error: null },
+    });
+  }
+
+  recordExpiredArchiveFailure(id: string, spoolPath: string, error: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { error },
+    });
+  }
+
   organization(orgId: string) {
     return this._prisma.organization.findUnique({
       where: { id: orgId },
