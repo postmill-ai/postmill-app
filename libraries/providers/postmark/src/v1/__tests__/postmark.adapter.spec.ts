@@ -281,6 +281,49 @@ describe('PostmarkAdapter', () => {
     expect(events[0].occurredAt).toEqual(new Date('2024-01-15T13:00:00Z'));
   });
 
+  it('reads the bounce recipient and time from Email/BouncedAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'Bounce',
+        Type: 'HardBounce',
+        MessageID: 'msg-bad',
+        Email: 'bad@example.com',
+        BouncedAt: '2024-01-15T10:00:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-bad',
+        recipient: 'bad@example.com',
+        status: 'bounced',
+        occurredAt: new Date('2024-01-15T10:00:00Z'),
+      },
+    ]);
+  });
+
+  it('reads the complaint recipient and time from Email/BouncedAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'SpamComplaint',
+        MessageID: 'msg-spam',
+        Email: 'spam@example.com',
+        BouncedAt: '2024-01-15T10:05:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-spam',
+        recipient: 'spam@example.com',
+        status: 'complained',
+        occurredAt: new Date('2024-01-15T10:05:00Z'),
+      },
+    ]);
+  });
+
   it('returns empty array for unknown RecordType', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
