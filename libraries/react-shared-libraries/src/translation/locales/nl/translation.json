@@ -6982,6 +6982,8 @@
   "api_key_warning": "Je kunt deze sleutel niet opnieuw bekijken. Kopieer hem nu, anders moet je een nieuwe aanmaken.",
   "api_keys": "API-sleutels",
   "api_keys_description": "Beheer API-sleutels voor programmatische toegang tot Postmill.",
+  "failed_to_load_api_keys": "API-sleutels laden mislukt",
+  "failed_to_load_api_keys_description": "Controleer je verbinding en probeer het opnieuw.",
   "app_icon": "App-pictogram",
   "app_name": "App-naam",
   "applies_all_channels": "Geldt voor alle kanalen",

@@ -7166,6 +7166,8 @@
   "api_key_warning": "لن تتمكن من رؤية هذا المفتاح مرة أخرى. انسخه الآن وإلا ستحتاج إلى إنشاء مفتاح جديد.",
   "api_keys": "مفاتيح API",
   "api_keys_description": "إدارة مفاتيح API للوصول البرمجي إلى Postmill.",
+  "failed_to_load_api_keys": "تعذر تحميل مفاتيح API",
+  "failed_to_load_api_keys_description": "تحقق من اتصالك وحاول مرة أخرى.",
   "app_icon": "أيقونة التطبيق",
   "app_name": "اسم التطبيق",
   "applies_all_channels": "ينطبق على جميع القنوات",

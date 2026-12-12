@@ -6982,6 +6982,8 @@
   "api_key_warning": "このキーは二度と表示されません。今すぐコピーするか、新しいキーを作成する必要があります。",
   "api_keys": "APIキー",
   "api_keys_description": "Postmillへのプログラムアクセス用のAPIキーを管理します。",
+  "failed_to_load_api_keys": "APIキーの読み込みに失敗しました",
+  "failed_to_load_api_keys_description": "接続を確認して、もう一度お試しください。",
   "app_icon": "アプリアイコン",
   "app_name": "アプリ名",
   "applies_all_channels": "すべてのチャンネルに適用",

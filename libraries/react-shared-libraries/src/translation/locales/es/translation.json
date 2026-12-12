@@ -6987,6 +6987,8 @@
   "api_key_warning": "No podrás volver a ver esta clave. Cópiala ahora o tendrás que crear otra.",
   "api_keys": "Claves de API",
   "api_keys_description": "Gestiona claves de API para acceder a Postmill mediante programación.",
+  "failed_to_load_api_keys": "No se pudieron cargar las claves de API",
+  "failed_to_load_api_keys_description": "Comprueba tu conexión e inténtalo de nuevo.",
   "app_icon": "Icono de la app",
   "app_name": "Nombre de la app",
   "applies_all_channels": "Se aplica a todos los canales",

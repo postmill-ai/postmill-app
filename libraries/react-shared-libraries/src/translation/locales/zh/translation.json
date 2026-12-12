@@ -6982,6 +6982,8 @@
   "api_key_warning": "您将无法再次看到此密钥。请立即复制，否则只能创建新的密钥。",
   "api_keys": "API 密钥",
   "api_keys_description": "管理用于以程序化方式访问 Postmill 的 API 密钥。",
+  "failed_to_load_api_keys": "无法加载 API 密钥",
+  "failed_to_load_api_keys_description": "请检查您的连接并重试。",
   "app_icon": "应用图标",
   "app_name": "应用名称",
   "applies_all_channels": "适用于所有频道",
