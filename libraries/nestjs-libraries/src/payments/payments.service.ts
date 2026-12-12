@@ -759,10 +759,25 @@ export class PaymentsService {
         // recovery — never on unpaid/canceled, which would grant permanent access.
         // A re-bind (a lapsed org's fresh purchase) upserts the SAME row, whose
         // lapsed grace marker and deferred downgrade would otherwise survive and
-        // keep the newly paying org downgraded.
+        // keep the newly paying org downgraded. A vendor can redeliver an older
+        // active snapshot after a newer failure, so the payload alone is not a
+        // recovery: confirm the live subscription is still paid first.
         const paid = state.status === 'active' || state.status === 'trialing';
         if (paid && (event.type === 'subscription.updated' || rebound)) {
-          await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
+          const graceMarker = await this._paymentEventRepository.getGracePeriod(
+            event.customerRef,
+            providerId
+          );
+          if (
+            graceMarker &&
+            (await this._liveSubscriptionIsPaid(
+              cap,
+              event.customerRef,
+              state.providerSubscriptionRef
+            ))
+          ) {
+            await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
+          }
         }
         // An adapter echoing pendingTier === tier is "no downgrade pending"; a
         // re-bound zombie row must not keep its old deferred downgrade either way.
@@ -1149,6 +1164,27 @@ export class PaymentsService {
         `Failed to send cancellation notification: ${(error as Error)?.message || String(error)}`
       );
     }
+  }
+
+  /**
+   * True only when the vendor's LIVE subscription is still paid. Webhook events
+   * are unordered snapshots, so an older `active` update can arrive after a
+   * newer failure; clearing grace from it would restore access while the vendor
+   * still reports `past_due`/`canceled`. A lookup rejection propagates so the
+   * webhook stays retryable instead of recording a recovery we could not verify.
+   */
+  private async _liveSubscriptionIsPaid(
+    cap: PaymentsCapability,
+    customerRef: string,
+    providerSubscriptionRef: string
+  ): Promise<boolean> {
+    if (!cap.fetchSubscriptionState) {
+      // No live hook: the vendor's signed event is the only signal (historical
+      // contract; every shipped payments provider implements the hook).
+      return true;
+    }
+    const live = await cap.fetchSubscriptionState({ customerRef, providerSubscriptionRef });
+    return live?.status === 'active' || live?.status === 'trialing';
   }
 
   // Dunning (C2): a past-due subscription enters a grace window + notifies the org
