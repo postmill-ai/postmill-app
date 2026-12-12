@@ -166,6 +166,85 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
     expect(toArr(series)).toEqual([0.9, 0.97]);
   });
 
+  it('(d2) seeds percent levels from the pre-window baseline on gap days', () => {
+    // Pre-window upvote_ratio 0.90, no first-day row, 0.95 on day two — the
+    // series must carry 0.90 instead of reporting a false 0.
+    const rows: PostSnapshotLike[] = [
+      {
+        postId: 'p1',
+        integrationId: 'int1',
+        metric: 'upvote_ratio',
+        value: 0.95,
+        date: new Date('2026-01-02T00:00:00.000Z'),
+      },
+    ];
+    const series = buildPostSnapshotSeries(
+      rows,
+      new Map([['p1', 0.9]]),
+      'upvote_ratio',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-02T00:00:00.000Z')
+    );
+    expect(toArr(series)).toEqual([0.9, 0.95]);
+  });
+
+  it('(d3) averages baseline-seeded and in-window levels per day', () => {
+    const rows: PostSnapshotLike[] = [
+      // p1 has no first-day row, so day one is its 0.90 baseline.
+      {
+        postId: 'p1',
+        integrationId: 'int1',
+        metric: 'upvote_ratio',
+        value: 0.95,
+        date: new Date('2026-01-02T00:00:00.000Z'),
+      },
+      ...rowsFor('p2', 'upvote_ratio', '2026-01-01', [0.8, 0.7]),
+    ];
+    const series = buildPostSnapshotSeries(
+      rows,
+      new Map([
+        ['p1', 0.9],
+        ['p2', 0.75],
+      ]),
+      'upvote_ratio',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-02T00:00:00.000Z')
+    );
+    // day1: avg(0.90 seeded, 0.80 in-window) ; day2: avg(0.95, 0.70)
+    expect(toArr(series)[0]).toBeCloseTo(0.85, 10);
+    expect(toArr(series)[1]).toBeCloseTo(0.825, 10);
+  });
+
+  it('(d4) leaves posts without a baseline out until their first snapshot', () => {
+    const rows: PostSnapshotLike[] = [
+      {
+        postId: 'p1',
+        integrationId: 'int1',
+        metric: 'upvote_ratio',
+        value: 0.95,
+        date: new Date('2026-01-02T00:00:00.000Z'),
+      },
+      // p2 has no pre-window snapshot, so it must not fabricate a level.
+      {
+        postId: 'p2',
+        integrationId: 'int1',
+        metric: 'upvote_ratio',
+        value: 0.7,
+        date: new Date('2026-01-02T00:00:00.000Z'),
+      },
+    ];
+    const series = buildPostSnapshotSeries(
+      rows,
+      new Map([['p1', 0.9]]),
+      'upvote_ratio',
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-02T00:00:00.000Z')
+    );
+    // day1: only p1's baseline ; day2: avg(0.95, 0.70)
+    expect(toArr(series)[0]).toBeCloseTo(0.9, 10);
+    expect(toArr(series)[1]).toBeCloseTo(0.825, 10);
+  });
+
   it('(b) two posts summed per day', () => {
     const rows = [
       ...rowsFor('p1', 'likes', '2026-01-01', [100, 150]),

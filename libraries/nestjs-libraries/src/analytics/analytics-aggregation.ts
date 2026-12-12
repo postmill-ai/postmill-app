@@ -477,7 +477,9 @@ export function aggregatePostSnapshotTotal(
 // value = Σ over posts of clamped `(levelOnDay − previousKnownLevel)`, carrying
 // the previous known level forward across gap days (previous level seeds from
 // the post's baseline). Percent metrics: per-day AVERAGE of that day's carried
-// levels. Returns the same zero-filled YYYY-MM-DD → value day-map that
+// levels, each post seeded from its baseline so initial gap days keep the last
+// known percentage instead of reporting 0. Returns the same zero-filled
+// YYYY-MM-DD → value day-map that
 // buildFilledDayMap emits (with the same `dateOffset` shifting for prev-window
 // alignment), so it drops into the sparkline/series/prev-map wiring unchanged.
 export function buildPostSnapshotSeries(
@@ -503,7 +505,14 @@ export function buildPostSnapshotSeries(
   const end = dayjs(to);
 
   if (def.format === 'percent') {
+    // Seed the carried level from each in-window post's pre-window baseline so
+    // a post with no first-day row still contributes its last known percentage
+    // instead of being absent (which the day average would report as 0).
     const lastLevel: Record<string, number> = {};
+    for (const postId of Object.keys(perPost)) {
+      const baseline = baselines.get(postId);
+      if (baseline !== undefined) lastLevel[postId] = baseline;
+    }
     let cursor = dayjs(from);
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const rawKey = cursor.format('YYYY-MM-DD');
