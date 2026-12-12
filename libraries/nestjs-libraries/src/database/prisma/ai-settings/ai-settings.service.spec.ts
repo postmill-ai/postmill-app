@@ -508,6 +508,102 @@ describe('AiSettingsService', () => {
       ]);
     });
 
+    it('lists enabled non-active providers with spend or a cap and their remaining budget', async () => {
+      const spendRows = [
+        { _sum: { costUsd: 2 }, scope: 'generator', provider: 'openai' },
+        { _sum: { costUsd: 5 }, scope: 'generator', provider: 'anthropic' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'google' },
+        { _sum: { costUsd: 2 }, scope: 'generator', provider: 'cohere' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'legacy' },
+      ];
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 1 }, scope: 'generator', provider: 'anthropic' },
+          { _sum: { costUsd: 0.25 }, scope: 'generator', provider: 'google' },
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'cohere' },
+          { _sum: { costUsd: 0.25 }, scope: 'generator', provider: 'legacy' },
+        ]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, enabled: true },
+        {
+          identifier: 'anthropic',
+          isActive: false,
+          enabled: true,
+          budgetMonthlyCap: 10,
+          budgetDailyCap: 2,
+        },
+        { identifier: 'google', isActive: false, enabled: true },
+        {
+          identifier: 'cohere',
+          isActive: false,
+          enabled: false,
+          budgetMonthlyCap: 10,
+          budgetDailyCap: 2,
+        },
+        {
+          identifier: 'mistral',
+          isActive: false,
+          enabled: true,
+          budgetMonthlyCap: 4,
+          budgetDailyCap: null,
+        },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.byProvider).toEqual([
+        {
+          provider: 'openai',
+          monthlySpendUsd: 2,
+          dailySpendUsd: 0.5,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: 'anthropic',
+          monthlySpendUsd: 5,
+          dailySpendUsd: 1,
+          monthlyCap: 10,
+          dailyCap: 2,
+          remainingMonthly: 5,
+          remainingDaily: 1,
+        },
+        {
+          provider: 'google',
+          monthlySpendUsd: 1,
+          dailySpendUsd: 0.25,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: 'mistral',
+          monthlySpendUsd: 0,
+          dailySpendUsd: 0,
+          monthlyCap: 4,
+          dailyCap: null,
+          remainingMonthly: 4,
+          remainingDaily: null,
+        },
+        {
+          provider: '__other__',
+          monthlySpendUsd: 3,
+          dailySpendUsd: 0.75,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+      ]);
+    });
+
     it('reconciles scope and provider rows to the monthly total at cent precision', async () => {
       mockRepo.getSpendSummary
         .mockResolvedValueOnce([])
