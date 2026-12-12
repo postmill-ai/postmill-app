@@ -47,24 +47,25 @@ export class DeletionService {
     await this._prisma.$transaction(async (tx) => {
       await this._teardownOrg(tx, orgId);
       await tx.organization.delete({ where: { id: orgId } });
-    }, DeletionService.TX_OPTIONS);
 
-    // Audit is best-effort and written AFTER the transaction (the org's own
-    // AuditLog rows were just deleted; this row records the erasure itself).
-    try {
-      await this._audit.create({
-        organizationId: orgId,
+      // Write the erasure tombstone inside the same transaction, after the org
+      // row is gone. `organizationId` is null (the FK is nullable) and the
+      // erased organization id is kept in `entityId`/`details`, so this never
+      // attempts to reference a deleted organization. If the audit write fails
+      // the whole erasure rolls back: a successful deletion must never be
+      // missing its audit record.
+      await this._audit.createInTransaction(tx, {
+        organizationId: null,
         userId: actor?.userId,
         action: 'organization.delete',
         entity: 'organization',
         entityId: orgId,
-        details: JSON.stringify({ actorUserId: actor?.userId ?? null }),
+        details: JSON.stringify({
+          actorUserId: actor?.userId ?? null,
+          deletedOrganizationId: orgId,
+        }),
       });
-    } catch (err) {
-      this._logger.warn(
-        `Failed to audit organization deletion ${orgId}: ${(err as Error)?.message}`
-      );
-    }
+    }, DeletionService.TX_OPTIONS);
 
     this._logger.log(`Deleted organization ${orgId} and all owned children`);
     return { id: orgId };

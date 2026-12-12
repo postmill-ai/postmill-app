@@ -127,6 +127,11 @@ transition. Nullable `Post.pausedAt` is a durable hold on missed work: the recov
 atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history is
 in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically.
 
+`AuditLog.organizationId` is nullable so the `organization.delete` tombstone can be written after
+the organization row is gone; the deleted id stays in `entityId`/`details`. `DeletionService`
+still erases ordinary org-scoped audit rows and writes the tombstone inside the deletion
+transaction, so a successful erasure can never be missing its audit event.
+
 ## Checklist
 
 - [ ] Schema edit accompanied by a committed migration from `pnpm run prisma-migrate-dev` (same commit).
