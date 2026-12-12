@@ -95,11 +95,13 @@ export class PinterestProvider
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    // Classify by file extension with the same helper `post()` uses. A
+    // case-sensitive substring test here disagreed with the publish path (an
+    // upper-case `.MP4` was validated as an image, and a name merely containing
+    // "mp4" was validated as a video). See KAN-1455.
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     const isPicture = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) === -1
+      (item) => !hasExtension(item?.path, 'mp4')
     );
     if ((firstItem?.length ?? 0) === 0) {
       return 'Requires at least one media';
@@ -107,16 +109,18 @@ export class PinterestProvider
     if ((firstItem?.length ?? 0) > 5) {
       return 'You can only have up to 5 media items';
     }
-    if (isMp4 && firstItem?.length !== 2 && !isPicture) {
-      return 'If posting a video you have to also include a cover image as second media';
-    }
     if (isMp4 && (firstItem?.length ?? 0) > 2) {
       return 'If posting a video you can only have two media items';
+    }
+    // A video needs exactly one cover image next to it — this also rejects two
+    // videos, which previously passed and silently dropped the second one.
+    if (isMp4 && ((firstItem?.length ?? 0) !== 2 || !isPicture)) {
+      return 'If posting a video you have to also include a cover image as second media';
     }
 
     if (
       (firstItem?.length ?? 0) > 1 &&
-      firstItem?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)
+      firstItem?.every((p) => !hasExtension(p?.path, 'mp4'))
     ) {
       const loadAll = await Promise.all(
         firstItem?.map((p) => this.getImageDimensions(p?.path)) ?? []

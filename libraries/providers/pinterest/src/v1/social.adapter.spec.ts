@@ -284,6 +284,95 @@ describe('PinterestProvider.post — video status polling (POLL-05)', () => {
   });
 });
 
+describe('PinterestProvider.checkValidity — media classification (KAN-1455)', () => {
+  let provider: PinterestProvider;
+  let sharpSpy: any;
+
+  const media = (...paths: string[]) => [paths.map((path) => ({ path }))];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sharpSpy = vi.fn(() => ({
+      metadata: async () => ({ width: 100, height: 100 }),
+    }));
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: sharpSpy as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response()) as any,
+    } as any);
+    provider = new PinterestProvider();
+  });
+
+  it.each([
+    ['lower-case', 'https://cdn.example.com/movie.mp4'],
+    ['upper-case', 'https://cdn.example.com/MOVIE.MP4'],
+  ])('accepts a %s MP4 with one cover in either order', async (_label, video) => {
+    const cover = 'https://cdn.example.com/cover.jpg';
+
+    await expect(provider.checkValidity(media(video, cover))).resolves.toBe(
+      true,
+    );
+    await expect(provider.checkValidity(media(cover, video))).resolves.toBe(
+      true,
+    );
+    // The video is never handed to sharp for image dimensions.
+    expect(sharpSpy).not.toHaveBeenCalled();
+  });
+
+  it('classifies by extension, not by "mp4" appearing in the filename', async () => {
+    const result = await provider.checkValidity(
+      media(
+        'https://cdn.example.com/mp4-thumbnail.jpg',
+        'https://cdn.example.com/cover.jpg',
+      ),
+    );
+
+    expect(result).toBe(true);
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects two videos', async () => {
+    const result = await provider.checkValidity(
+      media('https://cdn.example.com/a.mp4', 'https://cdn.example.com/b.mp4'),
+    );
+
+    expect(result).toBe(
+      'If posting a video you have to also include a cover image as second media',
+    );
+  });
+
+  it('rejects a video with more than one image', async () => {
+    const result = await provider.checkValidity(
+      media(
+        'https://cdn.example.com/a.mp4',
+        'https://cdn.example.com/cover.jpg',
+        'https://cdn.example.com/extra.jpg',
+      ),
+    );
+
+    expect(result).toBe(
+      'If posting a video you can only have two media items',
+    );
+  });
+
+  it('rejects a video without a cover', async () => {
+    const result = await provider.checkValidity(
+      media('https://cdn.example.com/a.mp4'),
+    );
+
+    expect(result).toBe(
+      'If posting a video you have to also include a cover image as second media',
+    );
+  });
+});
+
 describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
   let provider: PinterestProvider;
 
