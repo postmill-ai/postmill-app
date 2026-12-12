@@ -217,6 +217,7 @@ export class FederationAuthorizedController {
         codeChallengeMethod: body.code_challenge_method,
         nonce: body.nonce,
         scope: body.scope,
+        isSuperAdmin: user.isSuperAdmin,
       }
     );
 

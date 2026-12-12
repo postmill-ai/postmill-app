@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Template Store installs respect RBAC:** granting or using `templates:install` now requires the member's current `media:create`/`media:manage`. Read-only members cannot authorize an install, and a role downgrade or removed/disabled membership invalidates existing grants before any design or asset is created.
-
 ## [1.7.0] - 2026-12-09
 
 ### Added

@@ -231,11 +231,17 @@ export class FederationService {
    * resolution path as `OrgRbacGuard` and the AI Designer gateway. Checked at
    * consent and again on every install, so a role downgrade, a disabled
    * membership, or removal from the org closes existing grants immediately.
+   * Platform super-admins bypass org-scoped RBAC (`User.isSuperAdmin`), same
+   * as `OrgRbacGuard` and `AiDesignerGateway._authorize`.
    */
   private async assertTemplateInstallPermission(
     organizationId: string,
-    userId: string
+    userId: string,
+    isSuperAdmin: boolean
   ) {
+    if (isSuperAdmin) {
+      return;
+    }
     const effective = await this._rolesService.getEffectivePermissions(
       organizationId,
       userId
@@ -267,6 +273,7 @@ export class FederationService {
       codeChallengeMethod?: string;
       nonce?: string;
       scope?: string;
+      isSuperAdmin?: boolean;
     }
   ) {
     this.validateAuthorizeRequest(options.redirectUri);
@@ -285,7 +292,11 @@ export class FederationService {
 
     const scopes = this.sanitizeScope(options.scope);
     if (scopes.includes('templates:install')) {
-      await this.assertTemplateInstallPermission(organizationId, userId);
+      await this.assertTemplateInstallPermission(
+        organizationId,
+        userId,
+        options.isSuperAdmin === true
+      );
     }
     const scope = scopes.join(' ');
     const code = makeId(32);
@@ -509,7 +520,11 @@ export class FederationService {
       );
     }
 
-    await this.assertTemplateInstallPermission(grant.organizationId, grant.userId);
+    await this.assertTemplateInstallPermission(
+      grant.organizationId,
+      grant.userId,
+      grant.user?.isSuperAdmin === true
+    );
 
     const design = await this._designService.importDesign(
       grant.organizationId,

@@ -315,6 +315,25 @@ describe('FederationService (Postmill ID)', () => {
       );
     });
 
+    it('lets a platform super-admin consent to templates:install without an org media permission', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile templates:install',
+        isSuperAdmin: true,
+        ...pkce,
+      });
+
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(repository.upsertGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'profile templates:install' })
+      );
+    });
+
     it('does not require media permissions for identity-only consent', async () => {
       roles.getEffectivePermissions.mockResolvedValue(null);
 
@@ -606,6 +625,22 @@ describe('FederationService (Postmill ID)', () => {
       const out = await service.installTemplate('posf_valid', file);
 
       expect(out.designId).toBe('design-1');
+      expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
+    });
+
+    it('lets a platform super-admin install without an org media permission', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({
+          scope: 'profile email org templates:install',
+          user: { ...makeGrant().user, isSuperAdmin: true },
+        })
+      );
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      const out = await service.installTemplate('posf_valid', file);
+
+      expect(out.designId).toBe('design-1');
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
       expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
     });
 
