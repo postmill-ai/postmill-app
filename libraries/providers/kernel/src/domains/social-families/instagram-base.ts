@@ -1184,7 +1184,11 @@ export class InstagramProvider
     const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
-      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      // Instagram comments expose the IG Comment shape, not the Facebook
+      // Comment shape: text/timestamp/from{id,username}/replies. Requesting
+      // Facebook-only fields (message, created_time, reply_count, user_likes)
+      // makes Graph reject the whole request with error #100.
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,text,timestamp,like_count,replies,from{id,username}&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1218,23 +1222,29 @@ export class InstagramProvider
 
       const data = json.data;
 
-      const comments: SocialCommentDTO[] = data.map((item: any) => ({
-        platformCommentId: item.id,
-        parentPlatformCommentId: undefined as string | undefined,
-        author: {
-          id: item.from?.id || '',
-          name: item.from?.name || '',
-          picture: item.from?.picture?.data?.url,
-          profileUrl: item.from?.id
-            ? `https://www.instagram.com/${item.from.id}`
-            : undefined,
-        },
-        content: item.message || '',
-        createdAt: item.created_time || '',
-        likeCount: item.like_count || 0,
-        replyCount: item.reply_count || 0,
-        likedByMe: !!item.user_likes,
-      }));
+      const comments: SocialCommentDTO[] = data.map((item: any) => {
+        const username = item.from?.username || '';
+        const replies = Array.isArray(item.replies)
+          ? item.replies
+          : item.replies?.data;
+
+        return {
+          platformCommentId: item.id,
+          parentPlatformCommentId: undefined as string | undefined,
+          author: {
+            id: item.from?.id || '',
+            name: username,
+            username: username || undefined,
+            profileUrl: username
+              ? `https://www.instagram.com/${username}`
+              : undefined,
+          },
+          content: item.text || '',
+          createdAt: item.timestamp || '',
+          likeCount: item.like_count || 0,
+          replyCount: replies?.length ?? 0,
+        };
+      });
 
       const nextCursor = json?.paging?.cursors?.after;
 
