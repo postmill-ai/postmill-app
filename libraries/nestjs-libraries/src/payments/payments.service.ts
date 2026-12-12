@@ -781,8 +781,9 @@ export class PaymentsService {
     if (live && (live.status === 'active' || live.status === 'trialing')) {
       return live;
     }
-    // An unknown live state on activation keeps the historical snapshot path;
-    // an explicit canceled/incomplete/past_due state is a stale replay.
+    // On activation, a vendor that reports no state (`null`) keeps the
+    // historical snapshot path; an explicit canceled/incomplete/past_due state
+    // is a stale replay.
     return type === 'subscription.activated' && !live ? state : null;
   }
 
