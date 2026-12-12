@@ -145,6 +145,238 @@ describe('IntegrationSchedulePostTool', () => {
     expect(postsService.createPost).toHaveBeenCalledTimes(1);
   });
 
+  it('KAN-1113 — applies purchased extraPosts instead of the raw plan cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'STARTER',
+            totalChannels: 3,
+            extraStorageGb: 0,
+            extraVideoExports: 0,
+            extraChannels: 0,
+            extraTeamMembers: 0,
+            extraPosts: 500,
+            extraBrandKits: 0,
+            extraWebhooks: 0,
+            extraCompetitors: 0,
+            limitOverrides: null,
+            createdAt: new Date(),
+          }),
+        },
+        // 400 used: above the raw STARTER cap (100), below 100 + 500.
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(400) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result.output).toBeTruthy();
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-1113 — honors a manual posts_per_month limit override', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'STARTER',
+            totalChannels: 3,
+            extraStorageGb: 0,
+            extraVideoExports: 0,
+            extraChannels: 0,
+            extraTeamMembers: 0,
+            extraPosts: 0,
+            extraBrandKits: 0,
+            extraWebhooks: 0,
+            extraCompetitors: 0,
+            limitOverrides: { posts_per_month: 500 },
+            createdAt: new Date(),
+          }),
+        },
+        // 400 used: above the raw STARTER cap (100), below the 500 override.
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(400) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result.output).toBeTruthy();
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-1113 — still rejects at the overridden cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'STARTER',
+            totalChannels: 3,
+            extraStorageGb: 0,
+            extraVideoExports: 0,
+            extraChannels: 0,
+            extraTeamMembers: 0,
+            extraPosts: 500,
+            extraBrandKits: 0,
+            extraWebhooks: 0,
+            extraCompetitors: 0,
+            limitOverrides: { posts_per_month: 42 },
+            createdAt: new Date(),
+          }),
+        },
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(42) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(JSON.stringify(result)).toMatch(/Monthly post limit/i);
+    expect(postsService.createPost).not.toHaveBeenCalled();
+  });
+
+  it('KAN-1113 — falls back to the STARTER cap when the org has no subscription', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+        },
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(5) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result.output).toBeTruthy();
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-1113 — a lapsed dunning grace window downgrades to the STARTER cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'TEAM',
+            totalChannels: 30,
+            extraStorageGb: 0,
+            extraVideoExports: 0,
+            extraChannels: 0,
+            extraTeamMembers: 0,
+            extraPosts: 0,
+            extraBrandKits: 0,
+            extraWebhooks: 0,
+            extraCompetitors: 0,
+            limitOverrides: null,
+            gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+            createdAt: new Date(),
+          }),
+        },
+        // 150 used: allowed by raw TEAM (unlimited), blocked by STARTER (100).
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(150) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(JSON.stringify(result)).toMatch(/Monthly post limit/i);
+    expect(postsService.createPost).not.toHaveBeenCalled();
+  });
+
+  it('KAN-1113 — keeps the paid cap while the grace window is still open', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const { postsService, integrationService, guardrailService, subscriptionService } =
+      makeServices({
+        subscription: {
+          getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
+            subscriptionTier: 'TEAM',
+            totalChannels: 30,
+            extraStorageGb: 0,
+            extraVideoExports: 0,
+            extraChannels: 0,
+            extraTeamMembers: 0,
+            extraPosts: 0,
+            extraBrandKits: 0,
+            extraWebhooks: 0,
+            extraCompetitors: 0,
+            limitOverrides: null,
+            gracePeriodEnd: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            createdAt: new Date(),
+          }),
+        },
+        posts: { countPostsFromDay: vi.fn().mockResolvedValue(150) },
+      });
+    const tool = new IntegrationSchedulePostTool(
+      postsService as any,
+      integrationService as any,
+      guardrailService as any,
+      subscriptionService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: makeOrganization(),
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result.output).toBeTruthy();
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+  });
+
   it('4.2d — refuses to schedule onto a disabled/refresh-needed channel', async () => {
     const { postsService, integrationService, guardrailService, subscriptionService } =
       makeServices({

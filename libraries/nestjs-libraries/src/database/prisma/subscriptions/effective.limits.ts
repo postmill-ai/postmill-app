@@ -1,4 +1,4 @@
-import { ADDONS, PlanInterface } from './pricing';
+import { ADDONS, PlanInterface, pricing, SELF_HOST_PLAN } from './pricing';
 
 /**
  * Numeric PlanInterface limits a super-admin may override via
@@ -30,6 +30,45 @@ export interface SubscriptionLimitColumns {
   extraWebhooks: number;
   extraCompetitors: number;
   limitOverrides?: unknown;
+}
+
+/** The Subscription columns that decide which base plan is entitled right now. */
+export interface PlanEntitlementColumns {
+  subscriptionTier?: string | null;
+  gracePeriodEnd?: Date | null;
+}
+
+/**
+ * Resolve the base plan a subscription entitles its org to right now, applying
+ * the dunning-grace downgrade and the hosted/self-hosted fallback tier.
+ *
+ * Returns the package shape `PermissionsService.getPackageOptions` exposes
+ * (base plan + the `-10` channel sentinel while subscribed). Callers must apply
+ * add-ons and manual overrides through {@link mergeEffectiveLimits} — never use
+ * the raw plan directly.
+ */
+export function resolvePlanEntitlement<T extends PlanEntitlementColumns>(
+  subscription: T | null | undefined,
+  options: { billingEnabled: boolean; selfHostPlan?: string; now?: Date }
+): { subscription: T | null; tier: string; options: PlanInterface } {
+  const now = options.now ?? new Date();
+  const graceLapsed =
+    !!subscription?.gracePeriodEnd &&
+    subscription.gracePeriodEnd.getTime() < now.getTime();
+  const effectiveSubscription = graceLapsed ? null : subscription ?? null;
+  const tier =
+    effectiveSubscription?.subscriptionTier ||
+    (!options.billingEnabled ? options.selfHostPlan ?? SELF_HOST_PLAN : 'STARTER');
+  const { channel, ...all } = pricing[tier] ?? pricing.STARTER;
+
+  return {
+    subscription: effectiveSubscription,
+    tier,
+    options: {
+      ...all,
+      channel: effectiveSubscription ? -10 : channel,
+    },
+  };
 }
 
 /**

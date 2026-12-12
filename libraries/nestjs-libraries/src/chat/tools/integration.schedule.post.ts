@@ -5,7 +5,10 @@ import { Injectable } from '@nestjs/common';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import {
+  mergeEffectiveLimits,
+  resolvePlanEntitlement,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AllProvidersSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/all.providers.settings';
@@ -67,14 +70,22 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
       await this._subscriptionService.getSubscriptionByOrganizationId(
         organizationId
       );
-    const tier = subscription?.subscriptionTier || 'FREE';
-    const limit = pricing[tier]?.posts_per_month ?? 0;
+
+    // Same base-plan resolution (dunning-grace downgrade included) and the same
+    // effective merge the HTTP billing guard uses: plan + add-on packs + manual
+    // overrides. Reading `pricing[tier].posts_per_month` directly would reject
+    // quota the org has actually bought or been granted.
+    const { subscription: effectiveSubscription, options } =
+      resolvePlanEntitlement(subscription, {
+        billingEnabled: billingEnabled(),
+      });
+    const limit = mergeEffectiveLimits(
+      options,
+      effectiveSubscription
+    ).posts_per_month;
 
     const createdAt =
-      (await this._subscriptionService.getSubscription(organizationId))
-        ?.createdAt ||
-      orgCreatedAt ||
-      new Date();
+      effectiveSubscription?.createdAt || orgCreatedAt || new Date();
     const totalMonthPast = Math.abs(dayjs(createdAt).diff(dayjs(), 'month'));
     const checkFrom = dayjs(createdAt).add(totalMonthPast, 'month');
     const count = await this._postsService.countPostsFromDay(
