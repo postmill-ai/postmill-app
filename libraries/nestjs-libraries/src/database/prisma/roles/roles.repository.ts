@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -8,6 +11,7 @@ export class RolesRepository {
     private _permission: PrismaRepository<'permission'>,
     private _appRolePermission: PrismaRepository<'appRolePermission'>,
     private _userOrganization: PrismaRepository<'userOrganization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getRoles(orgId: string) {
@@ -48,26 +52,39 @@ export class RolesRepository {
     orgId: string,
     data: { key: string; name: string; description?: string; permissionIds: string[] },
   ) {
-    const role = await this._appRole.model.appRole.create({
-      data: {
-        organizationId: orgId,
-        key: data.key,
-        name: data.name,
-        description: data.description,
-        isSystem: false,
-      },
+    // De-duplicate here as well as in the service so a repeated id can never
+    // trip the (roleId, permissionId) primary key, even for direct repository
+    // callers.
+    const permissionIds = [...new Set(data.permissionIds)];
+
+    // Create the role and its grants in one transaction: if the grant insert
+    // fails, the role insert must roll back instead of leaving a
+    // permission-less role behind.
+    const roleId = await this._transaction.model.$transaction(async (tx) => {
+      const role = await tx.appRole.create({
+        data: {
+          organizationId: orgId,
+          key: data.key,
+          name: data.name,
+          description: data.description,
+          isSystem: false,
+        },
+      });
+
+      if (permissionIds.length > 0) {
+        await tx.appRolePermission.createMany({
+          data: permissionIds.map((permissionId) => ({
+            roleId: role.id,
+            permissionId,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      return role.id;
     });
 
-    if (data.permissionIds.length > 0) {
-      await this._appRolePermission.model.appRolePermission.createMany({
-        data: data.permissionIds.map((permissionId) => ({
-          roleId: role.id,
-          permissionId,
-        })),
-      });
-    }
-
-    return this.getRole(orgId, role.id);
+    return this.getRole(orgId, roleId);
   }
 
   async updateRole(

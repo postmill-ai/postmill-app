@@ -52,9 +52,14 @@ export class RolesService {
       throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
     }
 
+    // Repeated ids are valid client input for the same grant; normalize them
+    // before validation and persistence instead of failing on the join-table
+    // primary key.
+    const permissionIds = [...new Set(data.permissionIds)];
+
     const permissions = await this._repository.getPermissions();
     const validIds = new Set(permissions.map((p) => p.id));
-    const invalidIds = data.permissionIds.filter((id) => !validIds.has(id));
+    const invalidIds = permissionIds.filter((id) => !validIds.has(id));
     if (invalidIds.length > 0) {
       throw new HttpException(
         `Invalid permission IDs: ${invalidIds.join(', ')}`,
@@ -62,14 +67,17 @@ export class RolesService {
       );
     }
 
-    const created = await this._repository.createRole(orgId, data);
+    const created = await this._repository.createRole(orgId, {
+      ...data,
+      permissionIds,
+    });
     await this._audited({
       organizationId: orgId,
       action: 'role.create',
       entity: 'role',
       entityId: created?.id,
       entityName: data.name,
-      details: JSON.stringify({ key: data.key, permissionIds: data.permissionIds }),
+      details: JSON.stringify({ key: data.key, permissionIds }),
     });
     return created;
   }
