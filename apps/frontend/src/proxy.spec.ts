@@ -157,19 +157,73 @@ describe('proxy template-store callback', () => {
     expect(location.searchParams.has('returnUrl')).toBe(false);
   });
 
-  it('remembers a signed-out visit to the settings page itself', async () => {
+  it('remembers a signed-out visit to the settings page itself without a login provider', async () => {
     const response = await proxy(
       new NextRequest('https://app.example.com/settings')
     );
     const location = new URL(response.headers.get('location')!);
 
     expect(location.pathname).toBe('/auth');
-    expect(location.searchParams.get('provider')).toBe('GITHUB');
+    expect(location.searchParams.get('provider')).toBeNull();
     expect(location.searchParams.get('returnUrl')).toBe('/settings');
   });
+
+  it('remembers a signed-out settings deep link without a login provider', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/settings/subscription')
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBeNull();
+    expect(location.searchParams.get('returnUrl')).toBe('/settings/subscription');
+  });
+
+  it('keeps the login provider for a real GitHub callback without parking the code', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/settings?code=github-code&state=login'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GITHUB');
+    expect(location.searchParams.has('returnUrl')).toBe(false);
+  });
+
+  it.each([
+    ['/settings', 'GITHUB'],
+    ['/integrations/social/youtube', 'GOOGLE'],
+  ])(
+    'keeps the login provider for a denied %s callback',
+    async (pathname, provider) => {
+      const response = await proxy(
+        new NextRequest(
+          `https://app.example.com${pathname}?error=access_denied&state=login`
+        )
+      );
+      const location = new URL(response.headers.get('location')!);
+
+      expect(location.pathname).toBe('/auth');
+      expect(location.searchParams.get('provider')).toBe(provider);
+      expect(location.searchParams.has('returnUrl')).toBe(false);
+    }
+  );
 });
 
 describe('proxy logout redirect', () => {
+  it('does not treat a query value that mentions /auth/logout as a logout request', async () => {
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?href=/auth/logout'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
   it('carries the expired page into the login redirect and clears the cookie', async () => {
     const response = await proxy(
       new NextRequest(

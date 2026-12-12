@@ -79,12 +79,13 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
-  // If the URL is logout, delete the cookie and redirect to login. A session
-  // that expired on a protected page arrives here with that page as
-  // `returnUrl` (see LayoutContext): carry it into the login redirect so the
-  // visitor resumes where they were after re-authenticating. Only a
-  // same-origin destination is ever forwarded.
-  if (nextUrl.href.indexOf('/auth/logout') > -1) {
+  // If the route is logout, delete the cookie and redirect to login. Match the
+  // path, not the whole URL: a query value that merely mentions `/auth/logout`
+  // must not be able to force a sign-out. A session that expired on a protected
+  // page arrives here with that page as `returnUrl` (see LayoutContext): carry
+  // it into the login redirect so the visitor resumes where they were after
+  // re-authenticating. Only a same-origin destination is ever forwarded.
+  if (nextUrl.pathname.startsWith('/auth/logout')) {
     const loginUrl = new URL('/auth/login', nextUrl.href);
     const returnUrl = safeReturnUrl(nextUrl.searchParams);
     if (returnUrl) {
@@ -122,11 +123,12 @@ export async function proxy(request: NextRequest) {
   const url = new URL(nextUrl).search;
 
   // Postmill ID federation: the consent screen is the one authenticated page an
-  // external relying party links a COLD browser to. The generic branch below
-  // rewrites to `/auth${search}` and so discards the pathname, which strands the
-  // visitor on the dashboard after sign-in — the store then waits for a callback
-  // that never comes and cannot tell that apart from a crash. Carry the intended
-  // destination as returnUrl instead: ReturnUrlComponent (mounted for every
+  // external relying party links a COLD browser to. It keeps its explicit branch
+  // even though the generic branch now preserves deep links: this branch sends
+  // the visitor straight to `/auth/login`, and `/settings/templates/callback`
+  // (handled below) needs its own branch because its `code` would look like a
+  // GitHub callback to the generic branch and would not be parked. Carry the
+  // intended destination as returnUrl: ReturnUrlComponent (mounted for every
   // /auth* page) parks it in localStorage, keyed by the authentication attempt,
   // and navigateAfterAuth restores it, which every sign-in path already reaches
   // via layout.context's reload header.
@@ -158,6 +160,10 @@ export async function proxy(request: NextRequest) {
       '/integrations/social/x': 'X',
       '/integrations/social/linkedin': 'LINKEDIN',
     };
+    const isOAuthCallback =
+      (nextUrl.pathname.startsWith('/settings') ||
+        nextUrl.pathname.startsWith('/integrations/social/')) &&
+      (nextUrl.searchParams.has('code') || nextUrl.searchParams.has('error'));
     const provider = nextUrl.pathname.startsWith('/settings')
       ? process.env.POSTMILL_GENERIC_OAUTH === 'true'
         ? 'GENERIC'
@@ -169,10 +175,6 @@ export async function proxy(request: NextRequest) {
     // replaying the URL afterwards would fail, while the real destination (if
     // any) is already parked from the page that started the sign-in. Invite
     // links (`?org=`) keep their own join flow and are not preserved.
-    const isOAuthCallback =
-      (nextUrl.pathname.startsWith('/settings') ||
-        nextUrl.pathname.startsWith('/integrations/social/')) &&
-      (nextUrl.searchParams.has('code') || nextUrl.searchParams.has('error'));
     const destination = isOAuthCallback || nextUrl.searchParams.has('org')
       ? null
       : safeDestination(`${nextUrl.pathname}${nextUrl.search}`);
@@ -183,7 +185,12 @@ export async function proxy(request: NextRequest) {
     if (returnUrl) {
       params.set(RETURN_URL_PARAM, returnUrl);
     }
-    if (provider) {
+    // Only a real OAuth callback may pick a login provider. Sending one for a
+    // plain `/settings*` deep link leaves Register with a provider but no code:
+    // it never starts the exchange and renders the loading state forever, and
+    // under DISABLE_REGISTRATION it also skips the "registration disabled"
+    // screen.
+    if (provider && isOAuthCallback) {
       params.set('provider', provider);
     }
     const query = params.toString();

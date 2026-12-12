@@ -62,7 +62,8 @@ What the fetch wrapper does automatically:
 - CSRF: on mutating verbs (`POST`/`PUT`/`PATCH`/`DELETE`) without an explicit `auth` header, reads the
   `csrf_token` cookie and sends `x-csrf-token`.
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
-  redirect `/auth/logout`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
+  redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
+  same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
   **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
