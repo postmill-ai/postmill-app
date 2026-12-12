@@ -4,7 +4,7 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
@@ -50,7 +50,7 @@ const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
 export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = [] }) => {
   const t = useT();
   const router = useRouter();
-  const { data: schedule, isLoading } = useSchedule(7);
+  const { data: schedule, error, isLoading, mutate } = useSchedule(7);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollBounds, setScrollBounds] = useState({ previous: false, next: false });
 
@@ -109,10 +109,14 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
     return <TabSkeleton variant="list" />;
   }
 
+  if (error && !schedule) {
+    return <ErrorState onRetry={() => mutate()} />;
+  }
+
   if (
-    schedule &&
-    (!schedule.days.length ||
-      (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0))
+    !schedule ||
+    !schedule.days.length ||
+    (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0)
   ) {
     return (
       <OnboardingEmptyState
@@ -123,8 +127,6 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
       />
     );
   }
-
-  if (!schedule) return null;
 
   return (
     <div>
