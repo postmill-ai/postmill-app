@@ -127,8 +127,9 @@ export async function proxy(request: NextRequest) {
   // visitor on the dashboard after sign-in — the store then waits for a callback
   // that never comes and cannot tell that apart from a crash. Carry the intended
   // destination as returnUrl instead: ReturnUrlComponent (mounted for every
-  // /auth* page) parks it in localStorage and navigateAfterAuth restores it,
-  // which every sign-in path already reaches via layout.context's reload header.
+  // /auth* page) parks it in localStorage, keyed by the authentication attempt,
+  // and navigateAfterAuth restores it, which every sign-in path already reaches
+  // via layout.context's reload header.
   if (nextUrl.pathname === '/oauth/authorize' && !authCookie) {
     // Keep this relative: ReturnUrlComponent and navigateAfterAuth resolve it
     // against the browser's public origin. nextUrl.origin can be the internal
