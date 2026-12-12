@@ -244,6 +244,36 @@ export const CustomVariables: FC<{
           `/integrations/social/${identifier}${query ? `?${query}` : ''}`
         );
         url = await readChannelInitiationUrl(response);
+        if (!url) {
+          throw new Error('Could not start the connection');
+        }
+
+        // Credentials travel in this POST body, never in a URL. The server
+        // validates them against the provider descriptor and stores them under
+        // the opaque state; the callback page only carries that state.
+        const prepared = await fetch(
+          `/integrations/social/${identifier}/credentials`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ state: url, credentials: data }),
+          }
+        );
+        if (!prepared.ok) {
+          throw new Error('Could not prepare the connection');
+        }
+
+        const params = new URLSearchParams({ state: url, code: url });
+        if (onboarding) {
+          params.set('onboarding', 'true');
+        }
+        // Reconnects must carry the integration ID so the callback page knows
+        // to update the existing channel instead of adding a new one.
+        if (integrationId) {
+          params.set('refresh', integrationId);
+        }
+
+        modals.closeAll();
+        gotoUrl(`/integrations/social/${identifier}?${params.toString()}`);
       } catch {
         url = undefined;
       }
@@ -254,16 +284,6 @@ export const CustomVariables: FC<{
         );
         return;
       }
-      modals.closeAll();
-      gotoUrl(
-        `/integrations/social/${identifier}?state=${url}&code=${btoa(
-          JSON.stringify(data)
-        )}${onboarding ? '&onboarding=true' : ''}${
-          integrationId
-            ? `&refresh=${encodeURIComponent(integrationId)}`
-            : ''
-        }`
-      );
     },
     [variables, onboarding, config, campaign, integrationId, gotoUrl, identifier, fetch, modals, toaster]
   );
@@ -782,6 +802,25 @@ export const AddProviderComponent: FC<{
             try {
               const response = await fetch(socialUrl());
               url = await readChannelInitiationUrl(response);
+              if (!url) {
+                throw new Error('Could not start the connection');
+              }
+
+              // Cookies travel in this POST body, never in a URL. The server
+              // stores them under the opaque state for the callback.
+              const prepared = await fetch(
+                `/integrations/social/${identifier}/credentials`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    state: url,
+                    credentials: cookieResponse.cookies,
+                  }),
+                }
+              );
+              if (!prepared.ok) {
+                throw new Error('Could not prepare the connection');
+              }
             } catch {
               url = undefined;
             }
@@ -792,10 +831,12 @@ export const AddProviderComponent: FC<{
               );
               return;
             }
+            const params = new URLSearchParams({ state: url, code: url });
+            if (onboarding) {
+              params.set('onboarding', 'true');
+            }
             modal.closeAll();
-            window.location.href = `/integrations/social/${identifier}?state=${url}&code=${btoa(
-              JSON.stringify(cookieResponse.cookies)
-            )}${onboarding ? '&onboarding=true' : ''}`;
+            window.location.href = `/integrations/social/${identifier}?${params.toString()}`;
           } catch {
             toaster.show(
               t(
