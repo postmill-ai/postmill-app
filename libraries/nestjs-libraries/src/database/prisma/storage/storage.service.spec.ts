@@ -295,6 +295,34 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
   });
 
+  it('passes the stored document MIME rather than the File.type category', async () => {
+    const repo = repoForMigrate([
+      {
+        id: 'm1',
+        name: 'a1b2.md',
+        originalName: 'notes.md',
+        path: 'p1',
+        type: 'document',
+        fileSize: 9,
+        metadata: { mimeType: 'application/octet-stream' },
+      },
+    ]);
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.from('# Title\n'))
+      .mockResolvedValueOnce(Buffer.from('# Title\n'));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(adapterMock.writeBuffer).toHaveBeenCalledWith(
+      Buffer.from('# Title\n'),
+      'text/markdown'
+    );
+  });
+
   it('keeps the source when target verification fails (size mismatch)', async () => {
     const repo = repoForMigrate([
       { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },

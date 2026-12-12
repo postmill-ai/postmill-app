@@ -61,8 +61,11 @@ settings UI lists.
    - Optional icon: `apps/frontend/src/components/shared/provider-icon.tsx`
      (`ICONS`/`FALLBACK_COLORS`/`LABEL_MAP`); otherwise a 2-letter fallback tile renders.
 7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes
-   (`ALLOWED_MIME_TYPES`, `storage-helpers.ts:84`); `writeBuffer` uses
-   `STORED_ARTIFACT_ALLOWED_MIME` (line 108). Bespoke adapters must preserve equivalent gating.
+   plus PDF and the five text-document types (`ALLOWED_MIME_TYPES`); `writeBuffer` uses
+   `STORED_ARTIFACT_ALLOWED_MIME` (webm, PDF, text documents, JSON, fonts, zip). Use the
+   shared `resolveStoredArtifactType` helper so category hints such as `document` are
+   ignored and text documents keep their MIME/extension. Bespoke adapters must preserve
+   equivalent gating.
 8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` calling
    `runDomainConformance('storage', mod, { requiredMethods: [...all 10...] })` — copy
    `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`. The repo-wide

@@ -45,7 +45,9 @@ const MIME_MAP: Record<string, string> = {
   '.tar': 'application/x-tar',
   '.gz': 'application/gzip',
   '.txt': 'text/plain',
+  '.md': 'text/markdown',
   '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
 };
 
@@ -55,6 +57,38 @@ const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 function mimeFromName(name: string): string {
   const ext = extname(name).toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+/**
+ * Recover the best-known MIME for a stored file. Uploads persist the sniffed
+ * MIME in `metadata.mimeType`; older rows and generated media may only have the
+ * extension in `name`/`originalName`. Category values (`File.type`) are not
+ * MIMEs and must never be returned here.
+ */
+export function mimeFromStoredFile(file: {
+  name?: string | null;
+  originalName?: string | null;
+  metadata?: unknown;
+}): string | undefined {
+  const metadata =
+    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+      ? (file.metadata as Record<string, unknown>)
+      : {};
+  const stored =
+    typeof metadata.mimeType === 'string'
+      ? metadata.mimeType
+      : typeof metadata.mime === 'string'
+        ? metadata.mime
+        : undefined;
+  if (stored?.includes('/') && stored !== 'application/octet-stream') {
+    return stored;
+  }
+  for (const candidate of [file.name, file.originalName]) {
+    if (!candidate) continue;
+    const mime = mimeFromName(candidate);
+    if (mime !== 'application/octet-stream') return mime;
+  }
+  return undefined;
 }
 
 /** The bare category stored in `File.type`, derived from a full MIME type. */

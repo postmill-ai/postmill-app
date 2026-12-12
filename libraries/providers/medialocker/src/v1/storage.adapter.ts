@@ -15,6 +15,7 @@ import {
   fromBuffer,
   fromFile,
   storedArtifactFile,
+  resolveStoredArtifactType,
   DetectedFileType,
   detectTextDocument,
   UploadValidationError,
@@ -423,9 +424,7 @@ export class MediaLockerStorage implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
-    const ext = detected?.ext || 'bin';
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
     const id = randomBytes(8).toString('hex');
     const key = `${id}.${ext}`;
 

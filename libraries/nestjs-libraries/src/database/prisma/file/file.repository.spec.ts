@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { FileRepository } from './file.repository';
+import { FileRepository, mimeFromStoredFile } from './file.repository';
 
 function makeModel() {
   return {
@@ -201,6 +201,35 @@ describe('FileRepository — metadata storage', () => {
       select: { id: true, path: true },
       orderBy: { createdAt: 'asc' },
     });
+  });
+});
+
+describe('mimeFromStoredFile', () => {
+  it('prefers the saved MIME metadata', () => {
+    expect(
+      mimeFromStoredFile({
+        name: 'a1b2.bin',
+        metadata: { mimeType: 'text/markdown' },
+      }),
+    ).toBe('text/markdown');
+  });
+
+  it('recovers document MIMEs from the stored filename when metadata is generic', () => {
+    expect(
+      mimeFromStoredFile({
+        name: 'a1b2.csv',
+        metadata: { mimeType: 'application/octet-stream' },
+      }),
+    ).toBe('text/csv');
+    expect(mimeFromStoredFile({ name: 'a1b2.tsv' })).toBe(
+      'text/tab-separated-values',
+    );
+  });
+
+  it('ignores category values and unknown extensions', () => {
+    expect(
+      mimeFromStoredFile({ name: 'a1b2', metadata: { mimeType: 'document' } }),
+    ).toBeUndefined();
   });
 });
 
