@@ -85,11 +85,18 @@ slot:
   direct create and an invite acceptance cannot both take the last seat (KAN-1035).
 - `POST /integrations/enable` takes the **channels** lock and recounts enabled, non-deleted
   channels before flipping `disabled` (`integration.repository.ts` `enableChannel`).
+- Connecting a channel — the OAuth callback upsert (`createOrUpdateIntegration`) and the
+  page-selection save (`updateIntegration`, which can revive a deleted row) — takes the same
+  **channels** lock. It counts live, non-`refreshNeeded` rows before and after the write and rolls
+  back with 402 if the write increases the count past the effective cap. Reconnecting a live row —
+  including one flagged `refreshNeeded` — is not a new channel and is not admission-checked; only a
+  fresh insert or a soft-deleted revival is (KAN-1396). The effective cap follows
+  `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
   before inserting the pending `AIMediaJob`. That pending row is the reservation.
 
-All three throw the shared `QuotaExceededException` (HTTP 402, body `{section, action}`)
+Every admission path throws the shared `QuotaExceededException` (HTTP 402, body `{section, action}`)
 when the re-check loses, so the client contract matches the guard. Billing-disabled
 self-host deployments skip the lock and the cap.
 
