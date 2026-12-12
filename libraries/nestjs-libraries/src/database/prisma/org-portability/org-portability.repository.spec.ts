@@ -24,6 +24,27 @@ describe('OrgPortabilityRepository export claims', () => {
     expect(staleBefore.getTime()).toBeLessThanOrEqual(Date.now() - 3_600_000);
     expect(staleBefore.getTime()).toBeGreaterThan(Date.now() - 3_601_000);
   });
+
+  it('finds interrupted processing exports whose claim is stale and still has a key', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+    const staleBefore = new Date('2026-12-12T10:00:00.000Z');
+
+    await repository.staleExportJobs(staleBefore);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+      },
+      select: { id: true, updatedAt: true, expiresAt: true },
+      orderBy: { id: 'asc' },
+    });
+  });
 });
 
 describe('OrgPortabilityRepository expiry', () => {

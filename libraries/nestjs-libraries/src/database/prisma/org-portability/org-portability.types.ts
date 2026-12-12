@@ -4,6 +4,8 @@ export const ORG_EXPORT_SCHEMAS = new Set<string>([ORG_EXPORT_SCHEMA_V1, ORG_EXP
 export const ORG_PORTABILITY_EXPORT_EVENT = 'org/portability.export';
 export const ORG_PORTABILITY_IMPORT_EVENT = 'org/portability.import';
 export const ORG_PORTABILITY_JOB_TTL_HOURS = 24;
+// A processing claim older than this may be taken over by a retry or the recovery sweep.
+export const ORG_PORTABILITY_CLAIM_STALE_MS = 3_600_000;
 export const ORG_PORTABILITY_BATCH_SIZE = 250;
 export const ORG_PORTABILITY_MAX_ARCHIVE_BYTES = 4n * 1024n * 1024n * 1024n - 1024n * 1024n;
 export const ORG_PORTABILITY_MAX_ASSET_BYTES = 2n * 1024n * 1024n * 1024n - 1n;
