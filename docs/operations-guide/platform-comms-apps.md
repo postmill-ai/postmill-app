@@ -128,7 +128,9 @@ platform URL when an org connects.
 **Org flow:** the org member clicks **Use the Postmill app**, copies their
 one-time connect code from **Settings → Comms**, and sends it to the bot in a
 DM. Postmill links that Telegram user to the org member; agent chat and
-notifications land in the DM.
+notifications land in the DM. The bot only reads private chats: messages in
+groups, supergroups and channels — including connect codes posted there — are
+ignored.
 
 ## LINE
 

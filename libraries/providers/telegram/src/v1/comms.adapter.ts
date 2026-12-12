@@ -81,17 +81,33 @@ export class TelegramCommsAdapter implements CommsCapability {
       return [{ kind: 'ignore' }];
     }
     const message = update?.message;
-    if (!message || message.from?.is_bot || !message.text || !message.chat?.id) {
+    if (
+      !message ||
+      message.from?.is_bot ||
+      !message.from?.id ||
+      !message.text ||
+      !message.chat?.id
+    ) {
       return [{ kind: 'ignore' }];
     }
-    const chatId = String(message.chat.id);
+    // A Telegram bot can be added to groups, supergroups and channels, where
+    // `chat.id` identifies the group — not the sender. Linking or running the
+    // agent against that id would let every member act as whoever claimed a
+    // connect code in the group. Only a private chat is a user-to-bot DM; drop
+    // everything else before it can reach link resolution or the agent.
+    if (message.chat.type !== 'private') {
+      return [{ kind: 'ignore' }];
+    }
+    // Identity is the sender, never the chat: a private chat id equals the
+    // user id, and this stays true if the payload ever carries another chat.
+    const userId = String(message.from.id);
     return [
       {
         kind: 'message',
-        externalUserId: chatId,
-        externalChannelId: chatId,
+        externalUserId: userId,
+        externalChannelId: String(message.chat.id),
         text: message.text,
-        messageId: `${chatId}:${message.message_id}`,
+        messageId: `${userId}:${message.message_id}`,
       },
     ];
   }
