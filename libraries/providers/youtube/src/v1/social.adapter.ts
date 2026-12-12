@@ -784,7 +784,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     cursor: string | undefined,
     _integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
       const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
@@ -793,33 +793,98 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const response = await youtubeClient.commentThreads.list({
         part: ['snippet', 'replies'],
         videoId: postId,
-        maxResults: 50,
+        maxResults: 100,
         pageToken: cursor,
       });
 
-      const comments: SocialCommentDTO[] = (response.data.items || []).map(
-        (item: any) => {
-          const snippet = item.snippet?.topLevelComment?.snippet;
-          return {
-            platformCommentId: item.id,
-            author: {
-              id: snippet?.authorChannelId?.value || '',
-              name: snippet?.authorDisplayName || '',
-              username: snippet?.authorChannelUrl || '',
-              picture: snippet?.authorProfileImageUrl || '',
-            },
-            content: snippet?.textOriginal || '',
-            createdAt: snippet?.publishedAt || '',
-            likeCount: snippet?.likeCount || 0,
-            replyCount: item.snippet?.totalReplyCount || 0,
-          };
+      const mapComment = (
+        comment: any,
+        parentPlatformCommentId?: string,
+        replyCount?: number
+      ): SocialCommentDTO => {
+        const snippet = comment?.snippet;
+        return {
+          platformCommentId: comment?.id || '',
+          parentPlatformCommentId,
+          author: {
+            id: snippet?.authorChannelId?.value || '',
+            name: snippet?.authorDisplayName || '',
+            username: snippet?.authorChannelUrl || '',
+            picture: snippet?.authorProfileImageUrl || '',
+          },
+          content: snippet?.textOriginal || '',
+          createdAt: snippet?.publishedAt || '',
+          likeCount: snippet?.likeCount || 0,
+          ...(replyCount !== undefined ? { replyCount } : {}),
+        };
+      };
+
+      const comments: SocialCommentDTO[] = [];
+      const seenIds = new Set<string>();
+      const pushComment = (comment: SocialCommentDTO) => {
+        if (!comment.platformCommentId || seenIds.has(comment.platformCommentId)) {
+          return;
         }
-      );
+        seenIds.add(comment.platformCommentId);
+        comments.push(comment);
+      };
+      let complete = true;
+      // commentThreads.list embeds at most five replies per thread. The rest
+      // must be paged through comments.list(parentId) or they vanish from the
+      // authoritative set and get soft-deleted by reconciliation. The request
+      // budget is per fetchComments call so one large thread cannot consume the
+      // shared YouTube quota for every thread on the page.
+      const MAX_REPLY_REQUESTS = 20;
+      const REPLY_PAGE_SIZE = 100;
+      let replyRequests = 0;
 
-      const nextCursor =
-        response.data.nextPageToken || undefined;
+      for (const item of response.data.items || []) {
+        const topLevel = item.snippet?.topLevelComment;
+        const topLevelId = topLevel?.id || item.id || '';
+        if (!topLevelId) continue;
 
-      return { comments, nextCursor };
+        const totalReplies = Number(item.snippet?.totalReplyCount || 0);
+        pushComment(
+          mapComment({ ...topLevel, id: topLevelId }, undefined, totalReplies)
+        );
+
+        const inlineReplies: any[] = Array.isArray(item.replies?.comments)
+          ? item.replies.comments
+          : [];
+        for (const reply of inlineReplies) {
+          pushComment(mapComment(reply, topLevelId));
+        }
+
+        if (inlineReplies.length < totalReplies) {
+          let replyPageToken: string | undefined;
+          do {
+            if (replyRequests >= MAX_REPLY_REQUESTS) {
+              // The page is not a complete thread set, so reconciliation must
+              // be skipped rather than deleting replies we never fetched.
+              complete = false;
+              break;
+            }
+            replyRequests += 1;
+
+            const repliesResponse = await youtubeClient.comments.list({
+              part: ['snippet'],
+              parentId: topLevelId,
+              maxResults: REPLY_PAGE_SIZE,
+              pageToken: replyPageToken,
+            });
+
+            for (const reply of repliesResponse.data.items || []) {
+              pushComment(mapComment(reply, topLevelId));
+            }
+
+            replyPageToken = repliesResponse.data.nextPageToken || undefined;
+          } while (replyPageToken);
+        }
+      }
+
+      const nextCursor = response.data.nextPageToken || undefined;
+
+      return { comments, nextCursor, complete };
     } catch (err) {
       throw err;
     }
