@@ -3,7 +3,9 @@ import { RolesRepository } from './roles.repository';
 
 describe('RolesRepository.createRole', () => {
   let appRoleModel: Record<string, ReturnType<typeof vi.fn>>;
+  let txAppRoleCreate: ReturnType<typeof vi.fn>;
   let createMany: ReturnType<typeof vi.fn>;
+  let baseCreateMany: ReturnType<typeof vi.fn>;
   let transaction: ReturnType<typeof vi.fn>;
   let repository: RolesRepository;
 
@@ -13,10 +15,14 @@ describe('RolesRepository.createRole', () => {
       create: vi.fn().mockResolvedValue({ id: 'r1' }),
       findFirst: vi.fn().mockResolvedValue({ id: 'r1', permissions: [] }),
     };
+    // The transaction client is a separate object from the base models, so a
+    // write issued outside the transaction is visible as a base-model call.
+    txAppRoleCreate = vi.fn().mockResolvedValue({ id: 'r1' });
     createMany = vi.fn().mockResolvedValue({ count: 1 });
+    baseCreateMany = vi.fn().mockResolvedValue({ count: 1 });
     transaction = vi.fn(async (callback: (tx: unknown) => unknown) =>
       callback({
-        appRole: appRoleModel,
+        appRole: { create: txAppRoleCreate },
         appRolePermission: { createMany },
       })
     );
@@ -24,7 +30,7 @@ describe('RolesRepository.createRole', () => {
     repository = new RolesRepository(
       { model: { appRole: appRoleModel } } as never,
       { model: { permission: {} } } as never,
-      { model: { appRolePermission: { createMany } } } as never,
+      { model: { appRolePermission: { createMany: baseCreateMany } } } as never,
       { model: { userOrganization: {} } } as never,
       { model: { $transaction: transaction } } as never
     );
@@ -38,7 +44,9 @@ describe('RolesRepository.createRole', () => {
     });
 
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(appRoleModel.create).toHaveBeenCalledWith({
+    expect(appRoleModel.create).not.toHaveBeenCalled();
+    expect(baseCreateMany).not.toHaveBeenCalled();
+    expect(txAppRoleCreate).toHaveBeenCalledWith({
       data: {
         organizationId: 'o1',
         key: 'content-lead',
@@ -80,6 +88,9 @@ describe('RolesRepository.createRole', () => {
     ).rejects.toThrow('insert failed');
 
     expect(transaction).toHaveBeenCalledTimes(1);
+    // The role insert ran on the transaction client, so it rolls back too.
+    expect(txAppRoleCreate).toHaveBeenCalledTimes(1);
+    expect(appRoleModel.create).not.toHaveBeenCalled();
     // The post-write read only runs after the transaction commits, so a
     // rolled-back role is never reported as successfully created.
     expect(appRoleModel.findFirst).not.toHaveBeenCalled();

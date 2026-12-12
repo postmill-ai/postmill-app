@@ -195,7 +195,7 @@ describe('RolesService', () => {
           name: 'n',
           permissionIds: ['bogus', 'bogus'],
         })
-      ).rejects.toThrow('Invalid permission IDs: bogus');
+      ).rejects.toThrow(/^Invalid permission IDs: bogus$/);
     });
   });
 
