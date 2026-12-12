@@ -346,6 +346,12 @@ export class AuthService {
       provider
     );
     if (user) {
+      // Match LOCAL login: a disabled account must not be signed back in by
+      // an otherwise-valid provider token. The auth middleware would reject
+      // the JWT later, but signing it (and opening a session) must not happen.
+      if (!user.activated) {
+        throw new Error('User is not activated');
+      }
       return { user, addedOrg: false as const };
     }
 
@@ -635,6 +641,12 @@ export class AuthService {
       // branch below returns the token for the /auth/register hop, which
       // consumes it when it creates the account.
       await this._consumeProviderToken(providerInstance, token);
+      // Same rule as loginOrRegisterProvider: do not mint a callback session
+      // for a deactivated account. BadRequestException keeps the OAuth
+      // callback a recoverable 400 rather than a 500.
+      if (!checkExists.activated) {
+        throw new BadRequestException('User is not activated');
+      }
       let addedOrg: UserOrganization | false = false;
       if (addToOrg && typeof addToOrg !== 'boolean') {
         // A stale invite (deleted role or org) must not block a normal sign-in.

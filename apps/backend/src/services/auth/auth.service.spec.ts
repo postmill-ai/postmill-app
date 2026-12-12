@@ -790,7 +790,7 @@ describe('AuthService (backend)', () => {
   describe('routeAuth — provider login/registration', () => {
     it('returns the existing user for a known provider id', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       const result = await service.routeAuth(
         Provider.GITHUB,
@@ -808,6 +808,25 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-1');
     });
 
+    it('rejects an existing provider user that is deactivated', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: 'token-1' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('User is not activated');
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
     it('existing provider user with invite joins via addUserToOrg', async () => {
       const invite = {
         orgId: 'org-9',
@@ -816,7 +835,7 @@ describe('AuthService (backend)', () => {
         roleId: 'role-admin',
       };
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockResolvedValue({
         id: 'uo-1',
         organizationId: 'org-9',
@@ -857,7 +876,10 @@ describe('AuthService (backend)', () => {
 
     it('consumes a single-use provider credential before resolving the account', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
 
       await service.routeAuth(
         Provider.WALLET,
@@ -873,7 +895,10 @@ describe('AuthService (backend)', () => {
 
     it('rejects a replayed provider credential without opening a session', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
       providerInstance.consumeToken.mockRejectedValueOnce(
         new Error('Wallet login challenge was already used or expired')
       );
@@ -893,7 +918,10 @@ describe('AuthService (backend)', () => {
     it('does not require consumeToken for reuse-based providers', async () => {
       delete (providerInstance as any).consumeToken;
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
 
       const result = await service.routeAuth(
         Provider.GITHUB,
@@ -1151,7 +1179,7 @@ describe('AuthService (backend)', () => {
     it('sends neither email when the provider user already exists', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       await service.routeAuth(
         Provider.GITHUB,
@@ -1748,7 +1776,7 @@ describe('AuthService (backend)', () => {
     it('checkExists returns a jwt for an existing account', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       const result = await service.checkExists('GITHUB', 'code');
       expect(result).toMatchObject({
@@ -1758,10 +1786,25 @@ describe('AuthService (backend)', () => {
       });
     });
 
+    it('checkExists rejects a deactivated existing account', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+
+      await expect(service.checkExists('GITHUB', 'code')).rejects.toMatchObject({
+        message: 'User is not activated',
+      });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
     it('checkExists joins the inviting org for an existing invited account', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockResolvedValue({
         organizationId: 'org-1',
       });
@@ -1798,7 +1841,7 @@ describe('AuthService (backend)', () => {
     it('checkExists still signs in when the invite join throws', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockRejectedValue(
         new BadRequestException('Role not found in organization')
       );
@@ -1828,7 +1871,10 @@ describe('AuthService (backend)', () => {
     it('checkExists consumes a single-use credential before signing the session', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
 
       await service.checkExists('WALLET', 'code');
 
@@ -1841,7 +1887,10 @@ describe('AuthService (backend)', () => {
     it('checkExists rejects a replayed wallet payload with a recoverable 400 and no jwt', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
       providerInstance.consumeToken.mockRejectedValueOnce(
         new Error('Wallet login challenge was already used or expired')
       );
@@ -1901,7 +1950,7 @@ describe('AuthService (backend)', () => {
     it('checkExists passes the callback state through to getToken (X binds its PKCE verifier to it)', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'x-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       await service.checkExists('X', 'code', undefined, 'login.nonce-123');
 

@@ -561,7 +561,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const usersService = {
         getUserByProvider: vi
           .fn()
-          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com', activated: true }),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
@@ -633,7 +633,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const usersService = {
         getUserByProvider: vi
           .fn()
-          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com', activated: true }),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
