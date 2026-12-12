@@ -292,12 +292,23 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `NEXT_PUBLIC_EPURE_DSN` are public ingest keys, never PATs; unset/invalid means Sentry-only. Roll back
   by unsetting both and redeploying. The Epure origin is separately allowlisted in frontend CSP.
 - Capture is disabled at source where possible; the scrubber is the backstop:
-  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`).
-  Enforcement points: `SENSITIVE_FIELDS` set (:8-13) redacting headers/cookies/body
-  fields via `beforeSend` / `beforeSendTransaction` (:158-164) and `beforeBreadcrumb`
-  (:166-176); `user.email`/`user.username` always `[REDACTED]` (:95-100); Inngest
-  request bodies dropped (:89-92); `openAIIntegration({ recordInputs: false,
-  recordOutputs: false })` (:146-149).
+  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`)
+  delegates to `scrubEvent` / `scrubBreadcrumb`
+  (`libraries/nestjs-libraries/src/sentry/scrub.ts`). Enforcement points:
+  `SENSITIVE_FIELDS` redacting headers/cookies/body fields via
+  `beforeSend` / `beforeSendTransaction` and `beforeBreadcrumb`;
+  `user.email`/`user.username` always `[REDACTED]`; Inngest request bodies dropped;
+  exception values, request URLs, breadcrumb messages, `extra` strings, span data
+  and trace-context data have every embedded URL reduced to scheme + host, and
+  Sentry's split outgoing-fetch `http.query`/`http.fragment`/`url.query`/`url.fragment`
+  fields are dropped, so signed query credentials, userinfo, path and fragment
+  tokens never reach Sentry (KAN-1200); `openAIIntegration({
+  recordInputs: false, recordOutputs: false })`.
+- Render download failures keep the HTTP status and asset host/index but never the
+  source URL's userinfo, path, query or fragment in logs, Sentry events, or the stored
+  `MediaJob.error` (`media/design-render/render-assets.ts`,
+  `ffmpeg-video-encoder.service.ts`, `video-render.service.ts`; shared helper:
+  `utils/url-redaction.ts`).
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)

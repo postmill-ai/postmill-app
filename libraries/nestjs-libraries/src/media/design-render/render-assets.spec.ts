@@ -327,8 +327,10 @@ describe('preloadRenderMedia', () => {
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
-  it('fails the job fast on a download error instead of rendering black', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/gone.mp4' });
+  it('fails the job fast on a download error and redacts signed URL secrets', async () => {
+    const comp = compositionWith({
+      video: 'https://user:pass@cdn.example.com/gone.mp4?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+    });
     mockSafeFetch.mockResolvedValue({
       ok: false,
       status: 503,
@@ -336,14 +338,24 @@ describe('preloadRenderMedia', () => {
       arrayBuffer: async () => Buffer.alloc(0),
     });
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow('Render media download failed (503): https://cdn.example.com/gone.mp4');
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
+    );
+
+    expect(error.message).toBe(
+      'Render media download failed (503) for asset-0 from https://cdn.example.com',
+    );
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('X-Amz-Credential');
+    expect(error.message).not.toContain('user:pass');
+    expect(error.message).not.toContain('/gone.mp4');
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
   it('rejects a clip whose declared content-length exceeds the 500 MB cap before reading the body', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/huge.mp4' });
+    const comp = compositionWith({
+      video: 'https://user:pass@cdn.example.com/huge.mp4?X-Amz-Signature=secret',
+    });
     const arrayBuffer = vi.fn();
     mockSafeFetch.mockResolvedValue({
       ok: true,
@@ -357,24 +369,35 @@ describe('preloadRenderMedia', () => {
       arrayBuffer,
     });
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow(/500 MB per-clip limit/);
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
+    );
+
+    expect(error.message).toContain('500 MB per-clip limit');
+    expect(error.message).toContain('for asset-0 from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('user:pass');
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
   it('rejects a clip whose downloaded bytes exceed the 500 MB cap (lying content-length)', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/huge.mp4' });
+    const comp = compositionWith({
+      video: 'https://cdn.example.com/huge.mp4?X-Amz-Signature=secret',
+    });
     mockSafeFetch.mockResolvedValue(
       mockFetchOk(Buffer.alloc(RENDER_ASSET_MAX_BYTES + 1), 'video/mp4', {
         'content-length': '1024',
       }),
     );
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow(/500 MB per-clip limit/);
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
+    );
+
+    expect(error.message).toContain('500 MB per-clip limit');
+    expect(error.message).toContain('for asset-0 from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
