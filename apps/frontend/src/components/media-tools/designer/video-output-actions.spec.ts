@@ -501,6 +501,38 @@ describe('video output actions', () => {
     expect(output.tracks[0].clips[2]).toMatchObject({ startMs: 5000, endMs: 6000 });
   });
 
+  it('inserts the hold at the ticket cuts without inverting or truncating the resumed half', () => {
+    for (const cut of [1000, 3000]) {
+      const { store, trackId } = videoStore();
+      store.getState().setVideoDuration(0, 4000);
+      store.getState().setPlayhead(cut);
+      const original = { startMs: 0, endMs: 4000, trimInMs: 250 };
+
+      expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+      const output = store.getState().doc.outputs[0] as VideoOutput;
+      const [first, hold, resumed] = output.tracks[0].clips;
+      // The ticket's repro: [0,4000] cut at 3000 or 1000 must not produce an
+      // inverted resumed interval or drop the source between the cut and the end.
+      expect(first).toMatchObject({ startMs: 0, endMs: cut });
+      expect(hold).toMatchObject({
+        startMs: cut, endMs: cut + 2000, speed: 0, trimInMs: 250 + cut,
+      });
+      expect(resumed).toMatchObject({
+        startMs: cut + 2000, endMs: 6000, trimInMs: 250 + cut,
+      });
+      expect(resumed.endMs - resumed.startMs).toBe(4000 - cut);
+      expect(sourceTimeForClipTime(resumed, 0)).toBeCloseTo(
+        sourceTimeForClipTime(original, cut),
+        6
+      );
+      expect(sourceTimeForClipTime(resumed, resumed.endMs - resumed.startMs)).toBeCloseTo(
+        sourceTimeForClipTime(original, 4000),
+        6
+      );
+    }
+  });
+
   it('refuses a hold that would overflow the composition cap without editing the document', () => {
     const { store, trackId } = videoStore();
     store.getState().setVideoDuration(0, MAX_VIDEO_DURATION_MS);
