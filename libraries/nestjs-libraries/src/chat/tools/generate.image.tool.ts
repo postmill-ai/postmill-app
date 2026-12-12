@@ -13,20 +13,6 @@ import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-s
 const MAX_IMAGE_BYTES = 512 * 1024 * 1024;
 const MAX_IMAGE_ERROR = 'Generated image exceeds the 512 MB limit';
 
-// readResponseCapped() cancels an async-iterable body after stopping at the
-// cap. A WHATWG stream is already locked by its async iterator, so that
-// cancel() rejects (KAN-634 fixes the shared reader). Hide cancel here and let
-// the iterator's own return() cancel the transfer instead.
-function cancelSafeBody(body: unknown): unknown {
-  const iterable = body as AsyncIterable<Uint8Array> | undefined;
-  if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-    return body;
-  }
-  return {
-    [Symbol.asyncIterator]: () => iterable[Symbol.asyncIterator](),
-  };
-}
-
 @Injectable()
 export class GenerateImageTool implements AgentToolInterface {
   constructor(
@@ -75,10 +61,7 @@ export class GenerateImageTool implements AgentToolInterface {
           throw new Error(MAX_IMAGE_ERROR);
         }
         const buffer = await readResponseCapped(
-          {
-            body: cancelSafeBody(res.body),
-            arrayBuffer: () => res.arrayBuffer(),
-          },
+          res,
           MAX_IMAGE_BYTES,
           MAX_IMAGE_ERROR,
         );
