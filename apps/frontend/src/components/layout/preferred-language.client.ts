@@ -6,6 +6,7 @@ let saveQueue: Promise<unknown> = Promise.resolve();
 
 export const applyPreferredLanguage = (language: SupportedLanguage) => {
   document.cookie = `${cookieName}=${encodeURIComponent(language)};max-age=31536000;path=/`;
+  document.documentElement.setAttribute('lang', language);
   document.documentElement.setAttribute('dir', language === 'ar' ? 'rtl' : 'ltr');
   return i18next.changeLanguage(language);
 };
