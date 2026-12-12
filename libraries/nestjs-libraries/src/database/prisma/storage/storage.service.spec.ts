@@ -44,7 +44,8 @@ const mockFileRepository = {
 function makeStorageService(
   repo: any,
   auditService?: AuditService,
-  resolution?: ProviderResolutionService
+  resolution?: ProviderResolutionService,
+  mediaProviderSettingsRepository?: { clearStorageBindings: ReturnType<typeof vi.fn> }
 ) {
   return new StorageService(
     repo,
@@ -53,6 +54,9 @@ function makeStorageService(
     resolution ?? makeResolution(),
     mockSubscriptionService as any,
     mockFileRepository as any,
+    (mediaProviderSettingsRepository ?? {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }),
+    }) as any,
   );
 }
 
@@ -132,7 +136,10 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     ['another organization\'s configuration', { ...localConfig, organizationId: 'org-2' }],
   ])('returns 404 for %s without mutating it', async (_case, config) => {
     const repo = makeRepo({ findById: vi.fn().mockResolvedValue(config) });
-    const service = makeStorageService(repo);
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
 
     const error = await service
       .unmount('local-1', 'org-1')
@@ -142,6 +149,56 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     expect(error).toMatchObject({ status: 404 });
     expect(repo.removeEmptyMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+    expect(mediaProviderSettingsRepository.clearStorageBindings).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageService — unmount detaches media-provider bindings', () => {
+  const cloudConfig = {
+    id: 'r2-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    version: 'v1',
+    name: 'R2',
+    credentials: 'enc:{}',
+    region: 'auto',
+    bucket: 'bucket',
+    endpoint: 'https://example.r2.cloudflarestorage.com',
+    publicUrl: null,
+    mounted: true,
+    quotaBytes: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+
+  it('clears media provider bindings to the unmounted config', async () => {
+    const unmounted = { ...cloudConfig, mounted: false };
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(unmounted),
+      removeEmptyMountFolders: vi.fn().mockResolvedValue(undefined),
+      update: vi.fn().mockResolvedValue(unmounted),
+    });
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 2 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
+
+    await service.unmount('r2-1', 'org-1');
+
+    expect(mediaProviderSettingsRepository.clearStorageBindings).toHaveBeenCalledWith('org-1', 'r2-1');
+  });
+
+  it('does not clear bindings when the local provider cannot be unmounted', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(localConfig) });
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
+
+    await expect(service.unmount('local-1', 'org-1')).rejects.toThrow(
+      'Cannot unmount the local storage provider.'
+    );
+    expect(mediaProviderSettingsRepository.clearStorageBindings).not.toHaveBeenCalled();
   });
 });
 

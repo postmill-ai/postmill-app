@@ -8,6 +8,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { OrgMediaProviderSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
@@ -48,6 +49,11 @@ export class StorageService {
     // crashes Nest at boot. The repository is a pure leaf with no back-edge, so read it directly.
     private _subscriptionRepository: SubscriptionRepository,
     private _fileRepository: FileRepository,
+    // Leaf repository (no back-edge to StorageService), used to detach media
+    // providers when a storage config goes offline. Routing through
+    // OrgMediaProviderSettingsService would close the DI cycle
+    // StorageService → OrgMediaProviderSettingsService → StorageService.
+    private _mediaProviderSettingsRepository: OrgMediaProviderSettingsRepository,
   ) {}
 
   // Strip the (encrypted) credential blob from anything returned to a client (#54).
@@ -713,6 +719,16 @@ export class StorageService {
     // attached so files keep resolving to this provider's backend; the config
     // itself is never deleted while it still holds files (see deleteConfig).
     await this._storageRepository.removeEmptyMountFolders(orgId, id);
+
+    // A media provider bound to this config must not keep writing generated
+    // media into a bucket the org just detached. Drop the binding (and its
+    // storage root) so the next generation lands on the org's base storage.
+    const cleared = await this._mediaProviderSettingsRepository.clearStorageBindings(orgId, id);
+    if (cleared.count > 0) {
+      this._logger.log(
+        `storage.unmount org=${orgId} cleared ${cleared.count} media provider binding(s)`
+      );
+    }
 
     const updated = await this._storageRepository.update(orgId, id, { mounted: false });
     this.#audit('unmount', orgId, updated);
