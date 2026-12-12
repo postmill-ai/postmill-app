@@ -403,7 +403,7 @@ describe('catalog + checkout', () => {
   it('pages past the first 100 promotion codes to apply an auto-apply code on page 2 (KAN-909)', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({
-      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+      data: [{ id: 'price_1', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }],
     });
     mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
     const firstPage = Array.from({ length: 100 }, (_, i) => ({
@@ -454,7 +454,7 @@ describe('catalog + checkout', () => {
   it('stops paging promotion codes once a page holds a valid auto-apply code (KAN-909)', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({
-      data: [{ id: 'price_1', unit_amount: 2900, recurring: { interval: 'month' } }],
+      data: [{ id: 'price_1', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }],
     });
     mockStripe.checkout.sessions.create.mockResolvedValue({ client_secret: 'cs_1' });
     mockStripe.promotionCodes.list.mockImplementation(async (params: any) => {
@@ -494,7 +494,7 @@ describe('catalog + checkout', () => {
 
   it('reuses an existing price and returns a hosted redirect', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'pro' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', currency: 'usd', unit_amount: 29000, recurring: { interval: 'year' } }] });
     mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
 
     const r = await adapter.createCheckout({
@@ -517,6 +517,37 @@ describe('catalog + checkout', () => {
     );
   });
 
+  it('does not reuse a same-amount price in another currency for a plan', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_eur', currency: 'eur', unit_amount: 29000, recurring: { interval: 'year' } }],
+    });
+    mockStripe.prices.create.mockResolvedValue({ id: 'price_usd' });
+    mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
+
+    const r = await adapter.createCheckout({
+      customerRef: 'cus_1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      email: 'a@b.c',
+      plan: PLAN,
+      period: 'YEARLY',
+      allowTrial: false,
+      identifier: 'uid-1',
+      metadata: {},
+      returnUrls: { success: 's', cancel: 'c' },
+      mode: 'hosted',
+    });
+
+    expect(r).toEqual({ kind: 'redirect', url: 'https://checkout' });
+    expect(mockStripe.prices.create).toHaveBeenCalledWith(
+      expect.objectContaining({ currency: 'usd', unit_amount: 29000, recurring: { interval: 'year' } }),
+    );
+    expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ line_items: [{ price: 'price_usd', quantity: 1 }] }),
+    );
+  });
+
   it('pages past the first 10 products to reuse a plan product instead of duplicating it (KAN-895)', async () => {
     const firstPage = Array.from({ length: 10 }, (_, i) => ({
       id: `prod_${i}`,
@@ -528,7 +559,7 @@ describe('catalog + checkout', () => {
         : { data: firstPage, has_more: true },
     );
     mockStripe.prices.list.mockResolvedValue({
-      data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }],
+      data: [{ id: 'price_y', currency: 'usd', unit_amount: 29000, recurring: { interval: 'year' } }],
     });
     mockStripe.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout' });
 
@@ -569,7 +600,7 @@ describe('catalog + checkout', () => {
     mockStripe.prices.list.mockImplementation(async (params: any) =>
       params.starting_after
         ? {
-            data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }],
+            data: [{ id: 'price_y', currency: 'usd', unit_amount: 29000, recurring: { interval: 'year' } }],
             has_more: false,
           }
         : { data: firstPage, has_more: true },
@@ -613,7 +644,7 @@ describe('catalog + checkout', () => {
 describe('plan changes', () => {
   it('upgrade swaps the price with always_invoice and falls back to the portal on failure', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: {} }] });
 
     const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
@@ -626,7 +657,7 @@ describe('plan changes', () => {
 
   it('upgrades the base subscription when an add-on is listed first', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
@@ -644,7 +675,7 @@ describe('plan changes', () => {
 
   it('falls back to the portal without modifying an add-on when no base subscription exists', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } }],
     });
@@ -658,7 +689,7 @@ describe('plan changes', () => {
 
   it('previews proration against the base subscription when an add-on is listed first', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', currency: 'usd', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
@@ -678,7 +709,7 @@ describe('plan changes', () => {
 
   it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', currency: 'usd', unit_amount: 29000, recurring: { interval: 'year' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig' } }],
     });
@@ -891,6 +922,25 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.prices.create.mockResolvedValue({ id: 'price_addon' });
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
+  });
+
+  it('does not reuse a same-amount add-on price in another currency', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_addon', name: 'Postmill Extra Storage' }] });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [{ id: 'price_addon_eur', currency: 'eur', unit_amount: 1900, recurring: { interval: 'month' } }],
+    });
+    mockStripe.prices.create.mockResolvedValue({ id: 'price_addon_usd' });
+
+    await adapter.upsertAddon('cus_1', addon, 1);
+
+    expect(mockStripe.prices.create).toHaveBeenCalledWith(
+      expect.objectContaining({ currency: 'usd', unit_amount: 1900, recurring: { interval: 'month' } }),
+    );
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ items: [{ price: 'price_addon_usd', quantity: 1 }] }),
+    );
   });
 
   it('cancelAddons cancels active add-ons and skips terminal ones', async () => {
