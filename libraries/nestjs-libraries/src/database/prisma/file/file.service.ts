@@ -132,16 +132,21 @@ export class FileService {
       throw new HttpException('File not found', 404);
     }
 
-    // Defence in depth: never let a stored row point the adapter at another
-    // org's object, even if the row was created before save-media validated
-    // paths. The row is still removed; only the foreign object is untouched.
-    const ownsPath = await this._storageService.isOrgStoragePath(org, file.path);
-    if (ownsPath) {
-      const adapter = await this._storageService.resolveAdapterForFolder(
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
         file.folderId,
         org
       );
 
+    // Defence in depth: never let a stored row point the adapter at another
+    // org's object, even if the row was created before save-media validated
+    // paths. Only the shared platform base (no provider config, or LOCAL) can
+    // address another org's object; a BYO adapter only reaches the org's own
+    // bucket, so its legacy URLs without an org prefix stay removable.
+    const sharedBase = configId === null || adapter.type === 'LOCAL';
+    const ownsPath =
+      !sharedBase || (await this._storageService.isOrgStoragePath(org, file.path));
+    if (ownsPath) {
       try {
         await adapter.removeFile(file.path);
       } catch (err) {

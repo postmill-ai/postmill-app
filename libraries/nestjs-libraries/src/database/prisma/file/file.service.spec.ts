@@ -158,10 +158,72 @@ describe('FileService — org storage namespace', () => {
       id: 'file-foreign',
     });
 
+    expect(storageService.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(null, 'org-1');
     expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-foreign', organizationId: 'org-1' },
+    });
+  });
+
+  it('removes a legacy BYO-bucket object even when its URL has no org prefix', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-byo',
+      folderId: 'folder-wasabi',
+      path: 'https://media.s3.us-east-1.amazonaws.com/key.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-byo' });
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.type = 'WASABI' as never;
+    storageService.resolveAdapterForFolderWithConfigId.mockResolvedValue({
+      adapter,
+      configId: 'cfg-wasabi',
+    });
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-byo')).resolves.toEqual({ id: 'file-byo' });
+
+    expect(storageService.isOrgStoragePath).not.toHaveBeenCalled();
+    expect(adapter.removeFile).toHaveBeenCalledWith(
+      'https://media.s3.us-east-1.amazonaws.com/key.png',
+    );
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-byo', organizationId: 'org-1' },
+    });
+  });
+
+  it('skips a foreign path on a LOCAL adapter even when a config id is set', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-local-foreign',
+      folderId: 'folder-local',
+      path: 'https://app.example.com/uploads/org-2/secret.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-local-foreign' });
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.type = 'LOCAL' as never;
+    storageService.resolveAdapterForFolderWithConfigId.mockResolvedValue({
+      adapter,
+      configId: 'cfg-local',
+    });
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-local-foreign')).resolves.toEqual({
+      id: 'file-local-foreign',
+    });
+
+    expect(storageService.isOrgStoragePath).toHaveBeenCalledWith(
+      'org-1',
+      'https://app.example.com/uploads/org-2/secret.png',
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-local-foreign', organizationId: 'org-1' },
     });
   });
 
