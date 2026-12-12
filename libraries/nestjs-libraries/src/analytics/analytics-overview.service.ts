@@ -967,8 +967,20 @@ export class AnalyticsOverviewService {
     if (!post) throw new NotFoundException('Post not found');
 
     const daysBack = Math.max(1, Math.min(365, parseInt(date || '30', 10) || 30));
-    const toDate = dayjs().endOf('day').toDate();
-    const fromDate = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
+    // Snapshot reads are @db.Date (UTC calendar days).
+    const toDate = dayjs.utc().endOf('day').toDate();
+    const fromDate = dayjs
+      .utc()
+      .subtract(daysBack, 'day')
+      .startOf('day')
+      .toDate();
+    // Live provider data is date-only, so keep the calendar-day window KAN-802
+    // compares.
+    const liveToDate = dayjs().endOf('day').toDate();
+    const liveFromDate = dayjs()
+      .subtract(daysBack, 'day')
+      .startOf('day')
+      .toDate();
 
     let snapshots = await this.analyticsRepository.getPostDetailSnapshots(org.id, postId, fromDate, toDate);
 
@@ -993,8 +1005,8 @@ export class AnalyticsOverviewService {
             providerData,
             org.id,
             integrationMap,
-            fromDate,
-            toDate,
+            liveFromDate,
+            liveToDate,
           );
           if (liveRows.length > 0) {
             snapshots = liveRows.map((r) => ({
@@ -1107,11 +1119,12 @@ export class AnalyticsOverviewService {
       this.liveFallback.analyticsSupportingIds(integrations)
     );
 
-    const from = dayjs()
+    const from = dayjs
+      .utc()
       .subtract(HEALTH_WINDOW_DAYS - 1, 'day')
       .startOf('day')
       .toDate();
-    const to = dayjs().endOf('day').toDate();
+    const to = dayjs.utc().endOf('day').toDate();
     const ids = integrations.map((i) => i.id);
 
     const [coveragePairs, lastDates, lastSynced] = await Promise.all([
