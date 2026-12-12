@@ -17,6 +17,13 @@ function makeTx() {
   ) as any;
 }
 
+const makeStorageCleanup = () =>
+  ({
+    eraseOrganizationObjects: vi
+      .fn()
+      .mockResolvedValue({ removed: 0, pending: 0 }),
+  }) as any;
+
 describe('DeletionService', () => {
   it('deleteOrganization deletes the org row then writes the audit tombstone in the same transaction', async () => {
     const orgDelete = vi.fn().mockResolvedValue({ id: 'org-1' });
@@ -41,10 +48,12 @@ describe('DeletionService', () => {
     } as any;
     const audit = { createInTransaction: vi.fn().mockResolvedValue({}) } as any;
 
-    const service = new DeletionService(prisma, audit);
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
     const result = await service.deleteOrganization('org-1', { userId: 'u-1' });
 
     expect(result).toEqual({ id: 'org-1' });
+    expect(storageCleanup.eraseOrganizationObjects).toHaveBeenCalledWith('org-1');
     expect(orgDelete).toHaveBeenCalledWith({ where: { id: 'org-1' } });
     expect(audit.createInTransaction).toHaveBeenCalledWith(
       expect.anything(),
@@ -174,7 +183,8 @@ describe('DeletionService', () => {
     } as any;
     const audit = { create: vi.fn().mockResolvedValue({}) } as any;
 
-    const service = new DeletionService(prisma, audit);
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
     // Stub deleteOrganization to isolate the user path.
     const delOrg = vi
       .spyOn(service, 'deleteOrganization')
@@ -363,7 +373,11 @@ describe('DeletionService', () => {
         },
         $transaction: vi.fn(async (cb: any) => cb(tx)),
       } as any;
-      const service = new DeletionService(prisma, { create: vi.fn() } as any);
+      const service = new DeletionService(
+        prisma,
+        { create: vi.fn() } as any,
+        makeStorageCleanup()
+      );
       return { calls, done: service.deleteUser('u-1') };
     }
 

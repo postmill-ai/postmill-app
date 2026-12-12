@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 
 type DeletionMembership = {
   organizationId: string;
@@ -45,7 +46,8 @@ export class DeletionService {
 
   constructor(
     private readonly _prisma: PrismaService,
-    private readonly _audit: AuditService
+    private readonly _audit: AuditService,
+    private readonly _storageCleanup: StorageCleanupService
   ) {}
 
   /**
@@ -78,6 +80,11 @@ export class DeletionService {
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
     const spoolPaths: Array<string | null> = [];
+    // Remove the bytes first: the transaction below deletes every row that
+    // identifies them (File, TemplateStoreSubmission, storage configs). Failures
+    // are written to a durable StorageCleanupTask so they are retried after the
+    // org is gone instead of being silently orphaned.
+    const storage = await this._storageCleanup.eraseOrganizationObjects(orgId);
     await this._prisma.$transaction(async (tx) => {
       // Read the private spool paths before the job rows are removed. The
       // organization delete below cascades those rows; their ZIPs live on disk
@@ -110,7 +117,10 @@ export class DeletionService {
     }, DeletionService.TX_OPTIONS);
     this._removeSpoolArchives(spoolPaths);
 
-    this._logger.log(`Deleted organization ${orgId} and all owned children`);
+    this._logger.log(
+      `Deleted organization ${orgId} and all owned children ` +
+        `(storage objects removed: ${storage.removed}, queued: ${storage.pending})`
+    );
     return { id: orgId };
   }
 
