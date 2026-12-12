@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
+  pendingOperations: new Set<string>(),
   locked: false,
   toast: vi.fn(),
 }));
@@ -105,8 +106,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      beginPendingOperation: (operationId: string) => {
+        h.pendingOperations.add(operationId);
+        h.locked = true;
+      },
+      endPendingOperation: (operationId: string) => {
+        h.pendingOperations.delete(operationId);
+        h.locked = h.pendingOperations.size > 0;
       },
     }),
 }));
@@ -203,6 +209,7 @@ const useSaveMedia = (
 beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
+  h.pendingOperations.clear();
   h.locked = false;
   h.toast.mockReset();
   useSaveMedia(async ({ name }) =>

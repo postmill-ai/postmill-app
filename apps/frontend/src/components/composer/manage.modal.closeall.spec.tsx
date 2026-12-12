@@ -331,6 +331,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
       integrations: [{ id: 'int1', identifier: 'x-provider', name: 'X' }],
       setSelectedIntegrations: vi.fn(),
       locked: false,
+      hasPendingOperations: () => false,
       activateExitButton: false,
       setActivateExitButton: vi.fn(),
       setGlobalValueMedia: vi.fn(),
