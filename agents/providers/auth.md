@@ -27,6 +27,7 @@ export interface AuthCapability {
   generateLink(query?: unknown): Promise<string> | string;
   getToken(code: string, redirectUri?: string): Promise<string>;
   getUser(providerToken: string): Promise<AuthUserInfo | false> | false;
+  consumeToken?(providerToken: string): Promise<void>; // one-time credentials only
   postRegistration?(providerToken: string, orgId: string): Promise<void>;
 }
 ```
@@ -34,6 +35,7 @@ export interface AuthCapability {
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token. Return `''` when the credential cannot be verified (wallet signature failure, unapproved Farcaster signer); `AuthService.checkExists` turns that into a recoverable `400` before any account lookup.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`. **Fail closed:** when the adapter cannot verify the caller, return `false` — never a truthy object with an empty/whitespace `id`. `AuthService` rejects an empty `id` centrally as a backstop, but a shared empty-identity account is exactly the KAN-1332 login bypass.
+- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
 
 ### Admission: configured providers only
