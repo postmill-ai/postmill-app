@@ -18,6 +18,7 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
+import { Organization } from '@prisma/client';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -118,11 +119,13 @@ export class MediaJobsActivity {
 
   /**
    * Process one local render job (invoked by the concurrency-limited `media-render`
-   * Inngest function). No-ops unless the job is still pending.
+   * Inngest function). Renders only a `pending` job; a `completed` job that still
+   * carries `creditDueAt` is metered idempotently so a retry after a failed credit
+   * insert repairs the missing credit instead of returning at a pending-only guard.
    */
   async processRenderJob(jobId: string): Promise<void> {
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-    if (!job) return;
+    if (!job || !this.isLocalRender(job)) return;
 
     const org = await this._organizationService.getOrgById(job.organizationId);
     if (!org) {
@@ -130,14 +133,27 @@ export class MediaJobsActivity {
       return;
     }
 
-    // Idempotency guard (matches this method's contract): only the invocation that
-    // finds the job still `pending` performs the render and charges the export credit.
-    // A retried or re-dispatched already-terminal job (completed/processing/failed)
-    // no-ops here — otherwise `useCredit` would run, the inner render would no-op (it
-    // also gates on `pending`), the `after.status === 'completed'` check would pass on
-    // the PRIOR run's result, and a second `video_export` credit would be committed.
+    // A retried/re-dispatched job that already completed still needs to be metered:
+    // the completion write happens before the credit insert, so a failed insert (or
+    // a crash in that window) leaves the job `completed` with `creditDueAt` set. The
+    // insert is keyed by job id, so an already-metered job resolves to its existing
+    // credit row. Legacy jobs completed by an earlier build never carry the flag.
+    if (job.status === 'completed') {
+      await this.chargeCompletedRender(org, job);
+      return;
+    }
+
+    // A job that is processing (another runner owns it) or terminal-failed must not
+    // render or charge here.
     if (job.status !== 'pending') {
       return;
+    }
+
+    // Set the durable debt before the render can complete. If the credit insert then
+    // fails (or the process dies in that window), the job stays `completed` with the
+    // flag set, so a retry or the minutely sweep repairs the missing credit.
+    if (job.creditType !== NO_CREDIT) {
+      await this._aiSettings.markMediaJobCreditDue(jobId);
     }
 
     if (job.model === 'local/ffmpeg-merge') {
@@ -149,7 +165,7 @@ export class MediaJobsActivity {
     const after = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     // Already terminal-failed (the render recorded its own error): return
     // cleanly. Throwing here would burn every Inngest retry on a job whose
-    // retry no-ops at the pending guard and lands right back at this line.
+    // retry cannot render (the render gates on pending).
     if (after?.status === 'failed') {
       return;
     }
@@ -159,19 +175,32 @@ export class MediaJobsActivity {
       );
     }
 
-    // Charge one video_export credit AFTER a confirmed-completed render, as a plain insert.
-    // NOT the $transaction-wrapped useCredit: an interactive transaction's ~5s timeout would
-    // abort a multi-second/minute render and roll the charge back — the render would complete
-    // but never be metered (leaving the VIDEO_EXPORTS gate permanently bypassable). A failed
-    // render never reaches this line (we threw above), so there is nothing to roll back.
-    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, so a
-    // completed job is charged exactly once.
-    // `creditType: 'none'` (NO_CREDIT — template animated previews) is never charged. The
-    // sentinel exists because merge jobs run with a NULL creditType and ARE charged: a
-    // null-means-free rule would silently unmeter them.
-    if (after.creditType !== NO_CREDIT) {
-      await this._subscriptionService.recordCredit(org, 'video_export');
-    }
+    await this.chargeCompletedRender(org, after);
+  }
+
+  /**
+   * Charge one video_export credit for a confirmed-completed render, then clear the
+   * credit-due flag. The insert is a plain write (NOT the $transaction-wrapped
+   * useCredit: an interactive transaction's ~5s timeout would abort a multi-second/
+   * minute render and roll the charge back). Idempotency comes from the Credits
+   * `(jobId, type)` unique key: a retry that races or follows a committed insert
+   * returns the existing row instead of charging twice. Clearing after the insert
+   * keeps the reconciliation sweep selecting the job until the credit is durably
+   * present.
+   *
+   * A job without `creditDueAt` was already metered or was completed by a legacy
+   * build, so it is never charged retroactively. `creditType: 'none'` (NO_CREDIT —
+   * template animated previews) is never charged. The sentinel exists because merge
+   * jobs run with a NULL creditType and ARE charged: a null-means-free rule would
+   * silently unmeter them.
+   */
+  private async chargeCompletedRender(
+    org: Organization,
+    job: { id: string; creditType?: string | null; creditDueAt?: Date | null },
+  ): Promise<void> {
+    if (job.creditType === NO_CREDIT || !job.creditDueAt) return;
+    await this._subscriptionService.recordCredit(org, 'video_export', job.id);
+    await this._aiSettings.clearMediaJobCreditDue(org.id, job.id);
   }
 
   async processPendingMediaJobs(): Promise<{ processed: number; completed: number; failed: number }> {
@@ -346,6 +375,12 @@ export class MediaJobsActivity {
         }
       }
 
+      // Repair completed renders whose post-completion credit insert failed. This is
+      // the durable backstop for a retry whose event was lost/exhausted; the credit-due
+      // flag keeps only genuinely unmetered jobs in the set, and the per-job unique key
+      // makes the insert a no-op for an already-metered job.
+      await this.reconcileCompletedRenderMetering();
+
       if (this._templateStoreSubmissions) {
         await this._templateStoreSubmissions.processPending();
       }
@@ -360,6 +395,40 @@ export class MediaJobsActivity {
     }
 
     return result;
+  }
+
+  /**
+   * Charge completed chargeable renders that still carry `creditDueAt`. Never throws:
+   * a reconciliation failure must not crash the sweep, and the next minute retries.
+   */
+  private async reconcileCompletedRenderMetering(): Promise<void> {
+    let jobs: Array<{ id: string; organizationId: string }>;
+    try {
+      jobs = await this._aiSettings.getUnmeteredCompletedRenderJobs(100);
+    } catch (err) {
+      this.logger.warn(
+        `Unmetered completed render lookup failed: ${(err as Error).message}`,
+      );
+      return;
+    }
+
+    for (const job of jobs) {
+      try {
+        await this._subscriptionService.recordCredit(
+          job.organizationId,
+          'video_export',
+          job.id,
+        );
+        await this._aiSettings.clearMediaJobCreditDue(job.organizationId, job.id);
+        this.logger.warn(
+          `Recorded missing video_export credit for completed render ${job.id}`,
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Reconciling video_export credit for ${job.id} failed: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   private _withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {

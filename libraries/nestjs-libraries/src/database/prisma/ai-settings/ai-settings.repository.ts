@@ -251,6 +251,37 @@ export class AiSettingsRepository {
     });
   }
 
+  // Flag a pending chargeable render as owing a usage credit. `updateMany` makes
+  // this idempotent and a no-op when the job is no longer pending or is already
+  // flagged by a concurrent invocation.
+  markMediaJobCreditDue(id: string) {
+    return this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, status: 'pending', creditDueAt: null },
+      data: { creditDueAt: new Date() },
+    });
+  }
+
+  // Clear the credit-due flag once the usage credit is durably recorded.
+  clearMediaJobCreditDue(organizationId: string, id: string) {
+    return this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, creditDueAt: { not: null } },
+      data: { creditDueAt: null },
+    });
+  }
+
+  // Completed chargeable renders that still owe a usage credit. Only jobs that
+  // carried `creditDueAt` through a failed post-completion insert are selected;
+  // legacy and non-chargeable jobs never carry the flag. The sweep charges these
+  // idempotently (Credits.jobId is unique per type) and clears the flag, so a
+  // failed insert is repaired without re-rendering or double-charging.
+  getUnmeteredCompletedRenderJobs(limit = 100) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { status: 'completed', creditDueAt: { not: null } },
+      orderBy: { creditDueAt: 'asc' },
+      take: limit,
+    });
+  }
+
   async getMediaJobs(
     organizationId: string,
     limit = 50,

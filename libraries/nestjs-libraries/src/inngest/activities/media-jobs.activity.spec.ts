@@ -32,6 +32,15 @@ function makeActivity(opts: {
     getMediaJobById: vi.fn(async (_orgId: string, id: string) => opts.jobsById?.[id]),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => opts.jobsById?.[id]),
     updateMediaJob: vi.fn(async () => undefined),
+    getUnmeteredCompletedRenderJobs: vi.fn().mockResolvedValue([]),
+    markMediaJobCreditDue: vi.fn(async (id: string) => {
+      const job = opts.jobsById?.[id];
+      if (job?.status === 'pending') job.creditDueAt = new Date();
+    }),
+    clearMediaJobCreditDue: vi.fn(async (_orgId: string, id: string) => {
+      const job = opts.jobsById?.[id];
+      if (job) job.creditDueAt = null;
+    }),
   };
   const videoRender = {
     // A successful render transitions the job pending→completed (so the after-read passes).
@@ -44,7 +53,7 @@ function makeActivity(opts: {
     }),
   };
   const subscriptionService = {
-    recordCredit: vi.fn(async (_org: unknown, _type: string) => undefined),
+    recordCredit: vi.fn(async (_org: unknown, _type: string, _jobId?: string) => undefined),
   };
   const organizationService = {
     getOrgById: vi.fn(async (_orgId: string) => ({ id: _orgId, name: 'Test Org' })),
@@ -247,7 +256,7 @@ describe('MediaJobsActivity', () => {
   });
 
   it('processRenderJob dispatches design vs merge by job shape and charges one video_export credit', async () => {
-    const { activity, videoRender, subscriptionService } = makeActivity({
+    const { activity, videoRender, subscriptionService, aiSettings } = makeActivity({
       jobsById: {
         d1: { id: 'd1', provider: 'chromium-ffmpeg', model: null, organizationId: 'org-1', status: 'pending' },
         m1: { id: 'm1', provider: 'replicate', model: 'local/ffmpeg-merge', organizationId: 'org-1', status: 'pending' },
@@ -259,11 +268,35 @@ describe('MediaJobsActivity', () => {
 
     expect(videoRender.processVideoRender).toHaveBeenCalledWith('d1');
     expect(videoRender.processMergeRender).toHaveBeenCalledWith('m1');
+    expect(aiSettings.markMediaJobCreditDue).toHaveBeenCalledWith('d1');
+    expect(aiSettings.markMediaJobCreditDue).toHaveBeenCalledWith('m1');
     expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(2);
     expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'org-1' }),
       'video_export',
+      'd1',
     );
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'org-1' }),
+      'video_export',
+      'm1',
+    );
+  });
+
+  it('reconciles completed renders whose credit insert never committed', async () => {
+    const { activity, aiSettings, subscriptionService } = makeActivity({});
+    aiSettings.getUnmeteredCompletedRenderJobs.mockResolvedValue([
+      { id: 'lost', organizationId: 'org-1', creditDueAt: new Date() },
+    ]);
+
+    await activity.processPendingMediaJobs();
+
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+      'org-1',
+      'video_export',
+      'lost',
+    );
+    expect(aiSettings.clearMediaJobCreditDue).toHaveBeenCalledWith('org-1', 'lost');
   });
 
   it('processRenderJob does not charge when the render does not reach completed', async () => {
