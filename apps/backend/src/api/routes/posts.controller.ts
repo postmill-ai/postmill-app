@@ -504,7 +504,7 @@ export class PostsController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkCreatePostsDto,
   ) {
-    return this._postsService.bulkCreate(org.id, body);
+    return this._postsService.bulkCreate(org.id, body, org.createdAt);
   }
 
   @Post('/separate-posts')

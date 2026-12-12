@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import {
+  effectivePlanLimits,
+  entitledSubscription,
+  resolvePlanOptions,
+  type SubscriptionPlanColumns,
+} from './effective.limits';
+import { pricing, SELF_HOST_PLAN } from './pricing';
+
+const MINUTE = 60 * 1000;
+
+function subscription(
+  overrides: Partial<SubscriptionPlanColumns> = {}
+): SubscriptionPlanColumns {
+  return {
+    subscriptionTier: 'STARTER',
+    totalChannels: pricing.STARTER.channel,
+    extraStorageGb: 0,
+    extraVideoExports: 0,
+    extraChannels: 0,
+    extraTeamMembers: 0,
+    extraPosts: 0,
+    extraBrandKits: 0,
+    extraWebhooks: 0,
+    extraCompetitors: 0,
+    limitOverrides: null,
+    gracePeriodEnd: null,
+    createdAt: new Date(),
+    ...overrides,
+  };
+}
+
+describe('resolvePlanOptions', () => {
+  it('falls back to STARTER when billing is on and the org has no subscription', () => {
+    const { subscription: entitled, options } = resolvePlanOptions(
+      undefined,
+      true
+    );
+
+    expect(entitled).toBeNull();
+    expect(options.posts_per_month).toBe(pricing.STARTER.posts_per_month);
+    expect(options.channel).toBe(pricing.STARTER.channel);
+  });
+
+  it('uses the self-host plan when billing is disabled', () => {
+    const { options } = resolvePlanOptions(null, false);
+
+    expect(options.posts_per_month).toBe(
+      pricing[SELF_HOST_PLAN].posts_per_month
+    );
+  });
+
+  it('keeps the paid tier and the channel sentinel while grace is open', () => {
+    const { subscription: entitled, options } = resolvePlanOptions(
+      subscription({
+        subscriptionTier: 'TEAM',
+        gracePeriodEnd: new Date(Date.now() + MINUTE),
+      }),
+      true
+    );
+
+    expect(entitled).not.toBeNull();
+    expect(options.team_members).toBe(pricing.TEAM.team_members);
+    expect(options.channel).toBe(-10);
+  });
+
+  it('drops a lapsed subscription back to the STARTER baseline', () => {
+    const { subscription: entitled, options } = resolvePlanOptions(
+      subscription({
+        subscriptionTier: 'TEAM',
+        gracePeriodEnd: new Date(Date.now() - MINUTE),
+      }),
+      true
+    );
+
+    expect(entitled).toBeNull();
+    expect(options.team_members).toBe(pricing.STARTER.team_members);
+    expect(options.channel).toBe(pricing.STARTER.channel);
+  });
+
+  it('falls back to STARTER for an unrecognized tier instead of throwing', () => {
+    const { options } = resolvePlanOptions(
+      subscription({ subscriptionTier: 'FREE' }),
+      true
+    );
+
+    expect(options.posts_per_month).toBe(pricing.STARTER.posts_per_month);
+  });
+});
+
+describe('effectivePlanLimits', () => {
+  it('adds purchased extraPosts to the baseline cap', () => {
+    const { options } = effectivePlanLimits(
+      subscription({ extraPosts: 500 }),
+      true
+    );
+
+    expect(options.posts_per_month).toBe(
+      pricing.STARTER.posts_per_month + 500
+    );
+  });
+
+  it('lets a manual override replace base plus add-ons', () => {
+    const { options } = effectivePlanLimits(
+      subscription({
+        extraPosts: 500,
+        limitOverrides: { posts_per_month: 42 },
+      }),
+      true
+    );
+
+    expect(options.posts_per_month).toBe(42);
+  });
+
+  it('ignores add-ons and overrides once the grace window has lapsed', () => {
+    const { options } = effectivePlanLimits(
+      subscription({
+        subscriptionTier: 'TEAM',
+        extraPosts: 500,
+        limitOverrides: { posts_per_month: 4200 },
+        gracePeriodEnd: new Date(Date.now() - MINUTE),
+      }),
+      true
+    );
+
+    expect(options.posts_per_month).toBe(pricing.STARTER.posts_per_month);
+  });
+});
+
+describe('entitledSubscription', () => {
+  it('returns null for a missing row and the row itself while grace is open', () => {
+    expect(entitledSubscription(null)).toBeNull();
+
+    const live = subscription({
+      gracePeriodEnd: new Date(Date.now() + MINUTE),
+    });
+    expect(entitledSubscription(live)).toBe(live);
+  });
+});

@@ -42,23 +42,28 @@ Stripe adapter.
 | `SubscriptionException` | `apps/backend/src/services/auth/permissions/permission.exception.class.ts` | `HttpException` with `HttpStatus.PAYMENT_REQUIRED` (**402**), body `{section, action}` |
 | `Sections` enum (14) | same file | `CHANNEL`, `POSTS_PER_MONTH`, `TEAM_MEMBERS`, `BRANDS`, `CAMPAIGNS`, `API`, `MCP`, `COMPETITORS`, `ADMIN`, `WEBHOOKS`, `MEDIA`, `VIDEO_EXPORTS`, `STORAGE`, `BYO_STORAGE` |
 | `AuthorizationActions` enum | same file | `Create` / `Read` / `Update` / `Delete` |
-| `PermissionsService` | `apps/backend/src/services/auth/permissions/permissions.service.ts` | Builds the CASL ability per request: `getPackageOptions` (tier + grace-lapse downgrade) → `getEffectiveLimits` (merges add-on extras + `limitOverrides` via `mergeEffectiveLimits`, detects `byoStorageActive`) → per-section limit checks |
+| `PermissionsService` | `apps/backend/src/services/auth/permissions/permissions.service.ts` | Builds the CASL ability per request: `getPackageOptions` (delegates tier + grace-lapse downgrade to `resolvePlanOptions`) → `getEffectiveLimits` (merges add-on extras + `limitOverrides` via `mergeEffectiveLimits`, detects `byoStorageActive`) → per-section limit checks |
 
 Effective limits merge in exactly one place: **`mergeEffectiveLimits(base, subscription)`**
 (`libraries/nestjs-libraries/src/database/prisma/subscriptions/effective.limits.ts`) — base plan +
 each `ADDONS[type]` extra column + manual overrides (overrides win last, replacing base+add-ons).
 Channels are special: the persisted `totalChannels` column is the base, not `options.channel`.
-All four readers go through it: `PermissionsService` enforcement, the storage upload quota
+All five readers go through it: `PermissionsService` enforcement, the storage upload quota
 (`storage.service.ts` `assertWithinQuota`), the channel-enable gate
-(`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
-(`dashboard.service.ts`). Never re-implement the merge at a call site.
+(`integrations.controller.ts` `POST /integrations/enable`), the dashboard usage read
+(`dashboard.service.ts`), and bulk-create batch quota enforcement (`posts.service.ts`
+`_enforcePostsBudget`, via `effectivePlanLimits`). Never re-implement the merge or the
+STARTER/self-host baseline fallback at a call site — a batch must be judged against the same
+grace-aware effective cap the guard admitted it with.
 
 Per-section enforcement inside `check()`:
 
 - `CHANNEL` — count non-`refreshNeeded` integrations; a refresh (`?refresh=<id>` of an
   existing org channel) bypasses the limit.
 - `POSTS_PER_MONTH` — `PostsService.countPostsFromDay` from the billing-month anniversary
-  (`subscription.createdAt` else org `createdAt`).
+  (`subscription.createdAt` else org `createdAt`). Bulk create re-checks the whole batch
+  (rows × channels) against the same effective cap in `_enforcePostsBudget`, so one request
+  cannot blow past the monthly allowance.
 - `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.

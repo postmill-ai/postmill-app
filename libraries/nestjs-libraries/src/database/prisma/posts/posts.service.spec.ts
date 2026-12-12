@@ -1147,6 +1147,36 @@ describe('1.2 — changePostStatus approval gate', () => {
 
 describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
   const prev = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  // Complete Subscription shape so the effective-limit merge (add-ons +
+  // overrides) is exercised, not just the tier column.
+  const subscription = (overrides: Record<string, any> = {}) => ({
+    subscriptionTier: 'STARTER',
+    totalChannels: 3,
+    extraStorageGb: 0,
+    extraVideoExports: 0,
+    extraChannels: 0,
+    extraTeamMembers: 0,
+    extraPosts: 0,
+    extraBrandKits: 0,
+    extraWebhooks: 0,
+    extraCompetitors: 0,
+    limitOverrides: null,
+    gracePeriodEnd: null,
+    createdAt: new Date(),
+    ...overrides,
+  });
+
+  const bulkBody = (channels: number) => ({
+    rows: [
+      {
+        content: 'hello',
+        channels: Array.from({ length: channels }, (_, i) => `int-${i + 1}`),
+        scheduleAt: '2999-01-01T00:00:00.000Z',
+      } as any,
+    ],
+  });
+
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
@@ -1179,6 +1209,103 @@ describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
           } as any,
         ],
       } as any),
+    ).rejects.toMatchObject({ status: 402 });
+  });
+
+  it('uses the STARTER baseline when the org has no subscription', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(0) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(1) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('rejects an over-cap batch without a subscription with 402, not a crash', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(99) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).rejects.toMatchObject({ status: 402 });
+  });
+
+  it('counts purchased extraPosts toward the batch cap', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(subscription({ extraPosts: 500 })), // 600/mo
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(550) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('honors a posts_per_month limit override for the batch cap', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(
+            subscription({ limitOverrides: { posts_per_month: 500 } })
+          ),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(400) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('anchors the no-subscription cycle on the organization creation date', async () => {
+    const { service, postRepository } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(0) },
+    });
+    const orgCreatedAt = dayjs().subtract(20, 'day').toDate();
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(1) as any, orgCreatedAt),
+    ).resolves.toHaveProperty('rows');
+    expect(postRepository.countPostsFromDay).toHaveBeenCalledWith(
+      'org-1',
+      orgCreatedAt
+    );
+  });
+
+  it('falls back to STARTER when the dunning grace window has lapsed', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(
+            subscription({
+              subscriptionTier: 'TEAM',
+              extraPosts: 500,
+              gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+            })
+          ),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(150) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(1) as any),
     ).rejects.toMatchObject({ status: 402 });
   });
 });

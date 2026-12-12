@@ -24,7 +24,7 @@ import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { effectivePlanLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   Integration,
@@ -2437,25 +2437,38 @@ export class PostsService {
 
   /**
    * Enforce the remaining POSTS_PER_MONTH quota for a batch that creates
-   * `requestedCount` posts up front (e.g. bulk create), mirroring the
-   * PermissionsService POSTS_PER_MONTH computation — which only fires once per
-   * request, so a large batch would otherwise blow past the monthly cap.
-   * No-op when billing is disabled (no payment provider configured).
+   * `requestedCount` posts up front (e.g. bulk create). The PoliciesGuard only
+   * fires once per request, so a large batch would otherwise blow past the
+   * monthly cap.
+   *
+   * Uses the same grace-aware effective limits as the guard — baseline tier +
+   * add-on extras + manual overrides — so a batch the guard admitted is never
+   * rejected here against a raw plan cap (and a missing subscription falls back
+   * to STARTER instead of crashing). No-op when billing is disabled.
    */
-  private async _enforcePostsBudget(orgId: string, requestedCount: number) {
+  private async _enforcePostsBudget(
+    orgId: string,
+    requestedCount: number,
+    orgCreatedAt?: Date
+  ) {
     if (!billingEnabled() || requestedCount <= 0) {
       return;
     }
 
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
-    const tier = (subscription?.subscriptionTier ||
-      'FREE') as keyof typeof pricing;
-    const options = pricing[tier] || pricing.FREE;
+    const { subscription: entitled, options } = effectivePlanLimits(
+      subscription,
+      billingEnabled()
+    );
 
-    const anchor = subscription?.createdAt
-      ? dayjs(subscription.createdAt)
-      : dayjs().startOf('month');
+    // Same cycle anchor as the guard: the subscription's billing anniversary,
+    // else the organization's creation date (fallback: start of this month).
+    const anchor = entitled?.createdAt
+      ? dayjs(entitled.createdAt)
+      : orgCreatedAt
+        ? dayjs(orgCreatedAt)
+        : dayjs().startOf('month');
     const totalMonthPast = Math.abs(anchor.diff(dayjs(), 'month'));
     const checkFrom = anchor.add(totalMonthPast, 'month');
     const used = await this._postRepository.countPostsFromDay(
@@ -2488,6 +2501,7 @@ export class PostsService {
   async bulkCreate(
     orgId: string,
     body: BulkCreatePostsDto,
+    orgCreatedAt?: Date,
   ): Promise<{ rows: Array<{ index: number; success: boolean; postId?: string; error?: string; warnings?: string[] }> }> {
     const results: Array<{ index: number; success: boolean; postId?: string; error?: string; warnings?: string[] }> = [];
 
@@ -2497,7 +2511,7 @@ export class PostsService {
       (sum, r) => sum + (r.channels?.length || 0),
       0
     );
-    await this._enforcePostsBudget(orgId, requestedCount);
+    await this._enforcePostsBudget(orgId, requestedCount, orgCreatedAt);
 
     const integrations = await this._integrationService.getIntegrationsList(orgId);
     const activeIntegrations = integrations.filter((f) => !f.disabled && !f.deletedAt);

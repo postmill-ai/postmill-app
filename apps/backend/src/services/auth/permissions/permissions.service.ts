@@ -1,11 +1,10 @@
 import { Ability, AbilityBuilder, AbilityClass } from '@casl/ability';
 import { Injectable } from '@nestjs/common';
-import {
-  pricing,
-  SELF_HOST_PLAN,
-} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import {
+  mergeEffectiveLimits,
+  resolvePlanOptions,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import dayjs from 'dayjs';
@@ -61,26 +60,9 @@ export class PermissionsService {
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
 
-    // Dunning grace (F5): a grace window that has lapsed downgrades the org to
-    // baseline. Recovery clears the marker first (PaymentsService.applyEvent), so a stale
-    // timestamp from a since-recovered subscription can never wrongly downgrade.
-    const graceLapsed =
-      !!subscription?.gracePeriodEnd &&
-      dayjs(subscription.gracePeriodEnd).isBefore(dayjs());
-    const effectiveSubscription = graceLapsed ? null : subscription;
-
-    const tier =
-      effectiveSubscription?.subscriptionTier ||
-      (!billingEnabled() ? SELF_HOST_PLAN : 'STARTER');
-
-    const { channel, ...all } = pricing[tier] ?? pricing['STARTER'];
-    return {
-      subscription: effectiveSubscription,
-      options: {
-        ...all,
-        channel: effectiveSubscription ? -10 : channel,
-      },
-    };
+    // Tier + dunning grace live in the shared resolver so batch quota checks
+    // (e.g. bulk create) and this guard can never disagree on the baseline.
+    return resolvePlanOptions(subscription, billingEnabled());
   }
 
   async getEffectiveLimits(orgId: string) {
