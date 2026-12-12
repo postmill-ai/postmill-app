@@ -54,6 +54,18 @@ describe('stripLinks', () => {
     ).toBe('A , B ; C');
   });
 
+  it('stops at punctuation that separates adjacent text', () => {
+    expect(stripLinks('A https://example.com,https://example.org B')).toBe(
+      'A , B'
+    );
+    expect(stripLinks('A https://example.com;https://example.org B')).toBe(
+      'A ; B'
+    );
+    expect(stripLinks('Wow https://example.com!That is cool')).toBe(
+      'Wow !That is cool'
+    );
+  });
+
   it('removes URLs with long top-level domains', () => {
     expect(stripLinks('Read https://example.technology/path now')).toBe(
       'Read now'
@@ -72,6 +84,12 @@ describe('extractLinks', () => {
     expect(
       extractLinks('See https://en.wikipedia.org/wiki/Foo_(bar).')
     ).toEqual(['https://en.wikipedia.org/wiki/Foo_(bar)']);
+  });
+
+  it('splits adjacent URLs separated by a comma', () => {
+    expect(
+      extractLinks('A https://example.com,https://example.org B')
+    ).toEqual(['https://example.com', 'https://example.org']);
   });
 
   it('does not leak the global regex state between calls', () => {

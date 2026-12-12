@@ -1,13 +1,14 @@
 // Shared by the composer's link detection, the short-linking service, and the
 // post-publish text sanitizers so they all recognize the same destinations.
 //
-// The pattern deliberately matches greedily up to whitespace and then trims the
-// punctuation that belongs to the surrounding sentence. That keeps balanced
-// parentheses inside a URL (Wikipedia-style links) while leaving an unbalanced
-// closing bracket, full stop, comma, etc. in the text. It is also ReDoS-safe:
-// the only quantifier is a single greedy character class, and trimming is a
-// linear scan of the matched candidate.
-export const linkRegex = () => /https?:\/\/[^\s<>"']+/g;
+// The pattern deliberately stops at whitespace, quotes and the punctuation that
+// separates adjacent text (`,` `;` `!`), then trims the punctuation that belongs
+// to the surrounding sentence. That keeps balanced parentheses inside a URL
+// (Wikipedia-style links) while leaving an unbalanced closing bracket, full
+// stop, etc. in the text. It is also ReDoS-safe: the only quantifier is a single
+// greedy character class, and trimming is a linear scan of the matched
+// candidate.
+export const linkRegex = () => /https?:\/\/[^\s<>"',;!]+/g;
 
 const TRAILING_URL_PUNCTUATION = /[)\]}>.,;:!?'"<]$/;
 
