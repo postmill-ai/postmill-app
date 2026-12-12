@@ -65,6 +65,33 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   acceptance flow without permitting loopback redirects from a public store or relaxing any
   other `safeFetch` caller. The CIDR allowlist and DNS-pinned dispatcher still apply.
 
+## Media paths — owned rows or safeFetch, never raw user paths
+
+- **Never read a filesystem path straight from a request.** `MediaDto.path` accepts an
+  absolute `http(s)` URL or an uploaded file reference. `PostsService.createPost` resolves
+  every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
+  and persists the stored `File.path`; an id or path that does not belong to the caller's
+  organization is rejected with **400**. A relative `../` path has no `File` row and can
+  never reach a filesystem sink. Campaign copy is the one explicit exception: it passes
+  `onUnresolvedMedia` so a draft whose file was permanently deleted is still copied without
+  that item, and the copy response reports the affected drafts.
+- **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
+  It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
+  agent's `posts.get` tool. A File row deleted after scheduling must still let the user
+  open the post (writes were already gated by `createPost`).
+- **Local reads are confined to `UPLOAD_DIRECTORY`.** `readOrFetch`
+  (`libraries/helpers/src/utils/read.or.fetch.ts`) routes absolute `http(s)` URLs through
+  `safeFetch` and resolves every local path with
+  `resolveUploadPath` (`libraries/helpers/src/utils/media.path.ts`): NUL/`..` shape
+  checks, `path.resolve` + `path.relative` containment, then a canonical `realpath`
+  check so a symlink inside the upload root cannot escape it. Keep the return value as the
+  sink argument — never `readFileSync(userSuppliedPath)`.
+- **`ValidUrlPath` is an origin check, not a substring check.** When
+  `RESTRICT_UPLOAD_DOMAINS` is set, `MediaDto` parses the URL and compares `host`
+  (exact hostname, optional explicit port) against the comma-separated allowlist; traversal
+  segments and non-`http(s)` schemes are rejected even when the variable is unset. Do not
+  reintroduce `path.indexOf(domain) > -1`.
+
 ## Secrets at rest — EncryptionService
 
 - **Never store secrets plaintext.** Encrypt via `EncryptionService`
@@ -416,6 +443,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] No env AI-key read added anywhere; AI-off path still throws `AI_NOT_CONFIGURED_MESSAGE`.
 - [ ] Provider resolution goes through `ProviderResolutionService` — no legacy registry references.
 - [ ] New outbound HTTP to user-influenced URLs uses `safeFetch` (undici), not global `fetch`.
+- [ ] New media/file reads resolve to an org-owned `File` row and stay inside `UPLOAD_DIRECTORY` (no raw `readFileSync` on request paths).
 - [ ] New secrets encrypted via `EncryptionService` (`v2:` GCM); no plaintext secret columns.
 - [ ] No `BRPOP`/`BLPOP`/`BRPOPLPUSH` on shared `ioRedis` — used `ioRedis.duplicate()`.
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).

@@ -433,16 +433,29 @@ describe('PostsRepository', () => {
         model: { tagsPosts: { deleteMany: tagsDeleteMany } },
       };
       (repository as any)._tags = { model: { tags: { findMany: tagsFindMany } } };
+      (repository as any)._transaction = {
+        model: {
+          $transaction: vi.fn(async (cb: (tx: any) => Promise<unknown>) =>
+            cb({
+              post: (repository as any)._post.model.post,
+              tagsPosts: (repository as any)._tagsPosts.model.tagsPosts,
+              tags: (repository as any)._tags.model.tags,
+            })
+          ),
+        },
+      };
 
-      await repository.createOrUpdatePost(
+      await repository.createOrUpdatePosts(
         'schedule',
         'org-1',
         new Date().toISOString(),
-        {
-          integration: { id: 'int-1' },
-          settings: {},
-          value: [{ id: 'post-1', content: 'hello', image: [] }],
-        } as any,
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ id: 'post-1', content: 'hello', image: [] }],
+          } as any,
+        ],
         [{ value: 'launch', label: 'launch' }],
         'manual' as any
       );
@@ -801,16 +814,29 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       (repository as any)._tagsPosts = {
         model: { tagsPosts: { deleteMany: tagsDeleteMany } },
       };
+      (repository as any)._transaction = {
+        model: {
+          $transaction: vi.fn(async (cb: (tx: any) => Promise<unknown>) =>
+            cb({
+              post: (repository as any)._post.model.post,
+              tagsPosts: (repository as any)._tagsPosts.model.tagsPosts,
+              tags: {},
+            })
+          ),
+        },
+      };
 
-      await repository.createOrUpdatePost(
+      await repository.createOrUpdatePosts(
         'schedule',
         'org-1',
         '2026-08-28T16:00:00',
-        {
-          integration: { id: 'int-1' },
-          settings: {},
-          value: [{ content: 'hello', image: [] }],
-        } as any,
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'hello', image: [] }],
+          } as any,
+        ],
         [],
         'manual' as any
       );

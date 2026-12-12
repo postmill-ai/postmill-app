@@ -1,4 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  realpathSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
@@ -351,7 +360,12 @@ describe('PostsService.updateMedia', () => {
   let service: PostsService;
   let storageServiceMock: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
   let postRepositoryMock: { updateImages: ReturnType<typeof vi.fn> };
+  let fileServiceMock: {
+    getFileById: ReturnType<typeof vi.fn>;
+    getFileByPath: ReturnType<typeof vi.fn>;
+  };
   let mockAdapter: { uploadFile: ReturnType<typeof vi.fn> };
+  let uploadRoot: string;
 
   const pngImageItem = (overrides: Record<string, any> = {}) => ({
     path: '/local/images/test.png',
@@ -361,6 +375,14 @@ describe('PostsService.updateMedia', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
+
+    uploadRoot = realpathSync(
+      mkdtempSync(join(tmpdir(), 'postmill-posts-media-'))
+    );
+    mkdirSync(join(uploadRoot, 'local', 'images'), { recursive: true });
+    mkdirSync(join(uploadRoot, 'uploads'), { recursive: true });
+    writeFileSync(join(uploadRoot, 'local', 'images', 'test.png'), 'png');
+    writeFileSync(join(uploadRoot, 'uploads', 'test.jpg'), 'jpg');
 
     mockAdapter = {
       uploadFile: vi.fn().mockResolvedValue({
@@ -377,7 +399,12 @@ describe('PostsService.updateMedia', () => {
       updateImages: vi.fn().mockResolvedValue(undefined),
     };
 
-    process.env.UPLOAD_DIRECTORY = '/uploads';
+    fileServiceMock = {
+      getFileById: vi.fn().mockResolvedValue(null),
+      getFileByPath: vi.fn().mockResolvedValue(null),
+    };
+
+    process.env.UPLOAD_DIRECTORY = uploadRoot;
     process.env.FRONTEND_URL = 'http://localhost:4200';
     process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY = 'static';
 
@@ -389,7 +416,7 @@ describe('PostsService.updateMedia', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      fileServiceMock as any,
       {} as any,
       {} as any,
       {} as any,
@@ -402,9 +429,14 @@ describe('PostsService.updateMedia', () => {
     delete process.env.UPLOAD_DIRECTORY;
     delete process.env.FRONTEND_URL;
     delete process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY;
+    rmSync(uploadRoot, { recursive: true, force: true });
   });
 
   it('calls getLocalAdapterForOrg when orgId is provided and convertToJPEG is true for a PNG image', async () => {
+    fileServiceMock.getFileByPath.mockResolvedValue({
+      id: 'file-1',
+      path: '/local/images/test.png',
+    });
     const imagesList = [pngImageItem()];
 
     await service.updateMedia('post-123', imagesList, true, 'org-42');
@@ -415,11 +447,91 @@ describe('PostsService.updateMedia', () => {
   });
 
   it('does not call getLocalAdapterForOrg when convertToJPEG is false', async () => {
+    fileServiceMock.getFileByPath.mockResolvedValue({
+      id: 'file-1',
+      path: '/local/images/test.png',
+    });
     const imagesList = [pngImageItem()];
 
     await service.updateMedia('post-123', imagesList, false, 'org-42');
 
     expect(storageServiceMock.getLocalAdapterForOrg).not.toHaveBeenCalled();
+  });
+
+  it('never reads a stored traversal path', async () => {
+    const imagesList = [{ id: 'file-1', path: '/../../etc/passwd.png' }];
+
+    const result = await service.updateMedia(
+      'post-123',
+      imagesList,
+      true,
+      'org-42'
+    );
+
+    expect(readOrFetch).not.toHaveBeenCalled();
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(postRepositoryMock.updateImages).not.toHaveBeenCalled();
+    expect(result).toBe(imagesList);
+  });
+
+  it('keeps a stored own-storage item whose File row is gone', async () => {
+    fileServiceMock.getFileById.mockResolvedValue(null);
+    fileServiceMock.getFileByPath.mockResolvedValue(null);
+    const imagesList = [
+      { id: 'gone', path: 'http://localhost:4200/uploads/org/a.png' },
+    ];
+
+    const result = await service.updateMedia(
+      'post-123',
+      imagesList,
+      false,
+      'org-42'
+    );
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject(imagesList[0]);
+    expect(result[0].path).toBe('http://localhost:4200/uploads/org/a.png');
+  });
+
+  it('does not re-convert an item already converted to JPEG', async () => {
+    writeFileSync(join(uploadRoot, 'local', 'images', 'test.jpeg'), 'jpeg');
+    fileServiceMock.getFileById.mockResolvedValue({
+      id: 'file-1',
+      path: join(uploadRoot, 'local', 'images', 'test.png'),
+    });
+    vi.mocked(hasExtension).mockImplementation(
+      (path, ...extensions) =>
+        !!path &&
+        extensions.some((extension) =>
+          path.toLowerCase().endsWith(`.${extension.replace(/^\./, '')}`)
+        )
+    );
+
+    const result = await service.updateMedia(
+      'post-123',
+      [{ id: 'file-1', path: '/local/images/test.jpeg' }],
+      true,
+      'org-42'
+    );
+
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(result[0].path).toBe(
+      join(uploadRoot, 'local', 'images', 'test.jpeg')
+    );
+  });
+
+  it('accepts an absolute http(s) URL even without a Media row', async () => {
+    const result = await service.updateMedia(
+      'post-123',
+      [{ id: 'external', path: 'https://cdn.example.com/a.png' }],
+      false,
+      'org-42'
+    );
+
+    expect(result[0]).toMatchObject({
+      path: 'https://cdn.example.com/a.png',
+      url: 'https://cdn.example.com/a.png',
+    });
   });
 });
 
@@ -691,18 +803,29 @@ function makePostsService(overrides: Record<string, any> = {}) {
     changeState: vi.fn().mockResolvedValue(undefined),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
-    createOrUpdatePost: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
     getPostsCountsByDates: vi.fn().mockResolvedValue([]),
     getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
+    createOrUpdatePosts: vi.fn(async (...args: any[]) =>
+      (args[3] as any[]).map((_, i) => ({
+        posts: [
+          {
+            id: `post-${i + 1}`,
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      }))
+    ),
     ...overrides.postRepository,
   };
   const integrationManager = {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
     getSocialProviderName: vi.fn().mockReturnValue('X'),
+    ...overrides.integrationManager,
   };
   const ragService = { enqueueIndexJob: vi.fn() };
   const integrationService = {
@@ -726,6 +849,8 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const fileService = {
     importFromUrl: vi.fn(),
     deleteFile: vi.fn().mockResolvedValue(undefined),
+    getFileById: vi.fn().mockResolvedValue(null),
+    getFileByPath: vi.fn().mockResolvedValue(null),
     ...overrides.fileService,
   };
 
@@ -796,15 +921,17 @@ describe('connected channel provider resolution', () => {
       new Error('Integration not available: x')
     );
     integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
-    postRepository.createOrUpdatePost.mockResolvedValue({
-      posts: [
-        {
-          id: 'draft-1',
-          state: 'DRAFT',
-          integration: { providerVersion: 'v1' },
-        },
-      ],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'draft-1',
+            state: 'DRAFT',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
     vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
     const result = await service.createPost(
@@ -860,7 +987,7 @@ describe('connected channel provider resolution', () => {
 
       expect(integrationManager.getSocialIntegration).toHaveBeenCalledWith('x', 'org-1');
       expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
-      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
     }
   );
 });
@@ -886,6 +1013,260 @@ describe('internal post comments', () => {
       message: 'Post not found',
     });
     expect(postRepository.getComments).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPost — media ownership', () => {
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+  });
+
+  const body = (image: any[]) => ({
+    date: '2030-01-01T00:00:00.000Z',
+    order: 'order-1',
+    shortLink: false,
+    type: 'draft',
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        group: 'group-1',
+        settings: { __type: 'x' },
+        value: [{ id: 'value-1', content: 'hello', delay: 0, image }],
+      },
+    ],
+  });
+
+  it('rejects media that does not resolve to an owned File row', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+
+    await expect(
+      service.createPost(
+        'org-1',
+        body([{ id: 'other-org-file', path: '/../../etc/passwd.png' }]) as any,
+        'WEB'
+      )
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
+  });
+
+  it('drops media that no longer resolves when a copy opts in, keeping the draft', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+    const onUnresolvedMedia = vi.fn();
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'deleted-file', path: '/uploads/org1/gone.png' },
+        { id: 'external', path: 'https://cdn.example.com/a.png' },
+      ]) as any,
+      'WEB',
+      undefined,
+      { onUnresolvedMedia }
+    );
+
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
+    expect(stored.value[0].image).toEqual([
+      {
+        id: 'external',
+        path: 'https://cdn.example.com/a.png',
+        url: 'https://cdn.example.com/a.png',
+      },
+    ]);
+    expect(onUnresolvedMedia).toHaveBeenCalledTimes(1);
+    expect(onUnresolvedMedia).toHaveBeenCalledWith({
+      id: 'deleted-file',
+      path: '/uploads/org1/gone.png',
+    });
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects another organization's media id", async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    const savedFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+
+    try {
+      await expect(
+        service.createPost(
+          'org-1',
+          body([
+            {
+              id: 'other-org-file',
+              path: 'https://app.example.com/uploads/other-org/a.png',
+            },
+          ]) as any,
+          'WEB'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(fileService.getFileByPath).toHaveBeenCalledWith(
+        'org-1',
+        'https://app.example.com/uploads/other-org/a.png'
+      );
+      expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
+    } finally {
+      if (savedFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = savedFrontendUrl;
+    }
+  });
+
+  it('persists the stored path of an owned File row, not the client path', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn.example.com/uploads/a.png',
+    });
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'file-1', path: '/../../etc/passwd.png' }]) as any,
+      'WEB'
+    );
+
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
+    expect(stored.value[0].image[0]).toMatchObject({
+      id: 'file-1',
+      path: 'https://cdn.example.com/uploads/a.png',
+    });
+  });
+
+  it('keeps an absolute http(s) URL without requiring a File row', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'external', path: 'https://cdn.example.com/a.png' }]) as any,
+      'WEB'
+    );
+
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
+    expect(stored.value[0].image[0].path).toBe('https://cdn.example.com/a.png');
+  });
+});
+
+describe('KAN-1063 — createPost is all-or-nothing across selected channels', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  const makeBody = (channelIds: string[]) => ({
+    type: 'schedule',
+    date: '2999-01-01T00:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: channelIds.map((id) => ({
+      integration: { id },
+      settings: { __type: 'x' },
+      value: [{ content: `hello ${id}`, image: [] }],
+    })),
+  });
+
+  function setup() {
+    const ctx = makePostsService();
+    const getSocialIntegration = vi.fn().mockResolvedValue({
+      stripLinks: () => false,
+    });
+    (ctx.service as any)._integrationManager.getSocialIntegration =
+      getSocialIntegration;
+    (ctx.service as any)._ragService = { enqueueIndexJob: vi.fn() };
+    return { ...ctx, getSocialIntegration };
+  }
+
+  it('prepares every channel before persisting any of them', async () => {
+    const { service, postRepository, getSocialIntegration } = setup();
+    getSocialIntegration
+      .mockResolvedValueOnce({ stripLinks: () => false })
+      .mockRejectedValueOnce(new Error('provider resolution failed'));
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).rejects.toThrow('provider resolution failed');
+
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('persists all channels in one batch and dispatches workflows only afterwards', async () => {
+    const { service, postRepository } = setup();
+    const order: string[] = [];
+    postRepository.createOrUpdatePosts.mockImplementation(async () => {
+      order.push('persist');
+      return [
+        { posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+        { posts: [{ id: 'post-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+      ];
+    });
+    const startSpy = vi
+      .spyOn(service, 'startWorkflow')
+      .mockImplementation(async () => {
+        order.push('workflow');
+      });
+
+    const result = await service.createPost(
+      'org-1',
+      makeBody(['int-1', 'int-2']) as any,
+      'WEB' as any,
+    );
+
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
+    const [, , , bodies] = postRepository.createOrUpdatePosts.mock.calls[0];
+    expect(bodies.map((b: any) => b.integration.id)).toEqual(['int-1', 'int-2']);
+    expect(order).toEqual(['persist', 'workflow', 'workflow']);
+    expect(startSpy).toHaveBeenNthCalledWith(1, 'x', 'post-1', 'org-1', 'QUEUE', 'v1');
+    expect(startSpy).toHaveBeenNthCalledWith(2, 'x', 'post-2', 'org-1', 'QUEUE', 'v1');
+    expect(result).toEqual([
+      { postId: 'post-1', integration: 'int-1' },
+      { postId: 'post-2', integration: 'int-2' },
+    ]);
+  });
+
+  it('does not dispatch any workflow when the persistence transaction fails', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePosts.mockRejectedValue(
+      new Error('channel B write failed'),
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).rejects.toThrow('channel B write failed');
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the committed posts and continues when a workflow dispatch fails', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      { posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+      { posts: [{ id: 'post-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+    ]);
+    const startSpy = vi
+      .spyOn(service, 'startWorkflow')
+      .mockRejectedValueOnce(new Error('dispatch down'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).resolves.toHaveLength(2);
+
+    expect(startSpy).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1022,9 +1403,9 @@ describe('draft completeness guards', () => {
 
   it('persists a channel-less draft without provider resolution or workflow dispatch', async () => {
     const { service, integrationManager, postRepository } = makePostsService();
-    postRepository.createOrUpdatePost.mockResolvedValue({
-      posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      { posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }] },
+    ]);
     const startSpy = vi.spyOn(service, 'startWorkflow');
 
     await service.createPost(
@@ -1045,11 +1426,11 @@ describe('draft completeness guards', () => {
     );
 
     expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledWith(
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledWith(
       'draft',
       'org-1',
       undefined,
-      expect.objectContaining({ type: 'draft' }),
+      [expect.objectContaining({ type: 'draft' })],
       [],
       'WEB',
       undefined,
