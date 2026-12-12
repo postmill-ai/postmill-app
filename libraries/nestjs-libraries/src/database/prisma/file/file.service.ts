@@ -738,16 +738,19 @@ export class FileService {
       folderId,
       orgId,
     );
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await adapter.readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
+    // Quota failures (402) are real billing responses, not missing objects — let
+    // them through unchanged instead of collapsing them into a 404.
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
+    return { buffer, fileSize: buffer.length };
   }
 
   // ── Import from URL ──────────────────────────────────────────

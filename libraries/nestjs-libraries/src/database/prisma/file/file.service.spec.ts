@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { FileService } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -727,5 +727,62 @@ describe('FileService — media reclassification', () => {
       mimeType: 'audio/webm',
       attribution: { author: 'Ada' },
     });
+  });
+});
+
+describe('FileService — importFromPath error mapping', () => {
+  const ownedPath = 'https://app.example.com/uploads/owned.png';
+
+  function makeImportService() {
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+    };
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storageService as any);
+    return { service, adapter, storageService };
+  }
+
+  it('maps only a read failure to 404', async () => {
+    const { service, adapter, storageService } = makeImportService();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('passes the quota 402 through unchanged', async () => {
+    const { service, storageService } = makeImportService();
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      ),
+    );
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+  });
+
+  it('returns the read buffer and its size when the object is within quota', async () => {
+    const { service, adapter, storageService } = makeImportService();
+
+    await expect(service.importFromPath('org-1', ownedPath)).resolves.toEqual({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+    });
+    expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 5);
   });
 });
