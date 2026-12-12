@@ -784,10 +784,15 @@ describe('FileService — importFromPath error mapping', () => {
   it('returns the read buffer and its size when the object is within quota', async () => {
     const { service, adapter, storageService } = makeImportService();
 
-    await expect(service.importFromPath('org-1', ownedPath)).resolves.toEqual({
+    const result = await service.importFromPath('org-1', ownedPath);
+    expect(result).toMatchObject({
       buffer: Buffer.from('bytes'),
       fileSize: 5,
     });
+    // #1643 adds the destination configId to the result; null for the platform.
+    expect(
+      (result as { configId?: string | null }).configId ?? null,
+    ).toBeNull();
     expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
     // Assert the quota call without pinning the argument count: release and
     // #1643 differ only by the trailing destination configId (null here).
