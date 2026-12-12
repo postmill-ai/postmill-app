@@ -800,18 +800,15 @@ export class AnalyticsActivity {
   async pruneShortLinkSnapshots(orgId: string): Promise<void> {
     const retentionDays = getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90);
 
-    const before = dayjs().subtract(retentionDays, 'day').startOf('day').toDate();
+    const before = dayjs()
+      .subtract(retentionDays * 24, 'hour')
+      .startOf('day')
+      .toDate();
     await this._shortLinkSettingsService.pruneSnapshots(orgId, before);
   }
 
   async pruneEmailLogs(): Promise<void> {
-    const days = (() => {
-      const raw = process.env.EMAIL_LOG_RETENTION_DAYS;
-      if (raw === undefined || raw === '') return 90;
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || parsed <= 0) return 90;
-      return Math.floor(parsed);
-    })();
+    const days = getRetentionDays('EMAIL_LOG_RETENTION_DAYS', 90);
     await this._emailLogService.prune(days);
   }
 }

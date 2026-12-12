@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
 
 /**
@@ -50,6 +51,12 @@ export class RetentionActivity {
       )
     );
 
+    await this._safe('fileUsageEvents', counts, async () =>
+      this._retentionRepository.deleteFileUsageEventsOlderThan(
+        before(this._days('FILE_USAGE_EVENT_RETENTION_DAYS', 30))
+      )
+    );
+
     await this._safe('softDeletedPosts', counts, async () =>
       this._retentionRepository.purgeSoftDeletedPosts(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))
@@ -97,16 +104,7 @@ export class RetentionActivity {
   }
 
   private _days(envKey: string, fallback: number): number {
-    const raw = process.env[envKey];
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      this._logger.warn(
-        `RetentionActivity: invalid ${envKey}="${raw}", falling back to ${fallback}`
-      );
-      return fallback;
-    }
-    return Math.floor(parsed);
+    return getRetentionDays(envKey, fallback);
   }
 
   private async _safe(

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
@@ -99,6 +99,7 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let emailLogService: { prune: ReturnType<typeof vi.fn>; recordSent: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -172,6 +173,10 @@ describe('AnalyticsActivity', () => {
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
       markProbeFailed: vi.fn().mockResolvedValue(undefined),
     };
+    emailLogService = {
+      prune: vi.fn().mockResolvedValue({ count: 0 }),
+      recordSent: vi.fn().mockResolvedValue(undefined),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -202,9 +207,7 @@ describe('AnalyticsActivity', () => {
       {
         resolveShortLink: vi.fn().mockReturnValue(null),
       } as unknown as ProviderResolutionService,
-      {
-        recordSent: vi.fn().mockResolvedValue(undefined),
-      } as unknown as EmailLogService,
+      emailLogService as unknown as EmailLogService,
       notificationService as any
     );
   });
@@ -1412,6 +1415,30 @@ describe('AnalyticsActivity', () => {
       }
     });
 
+    it('honours a fractional post-retention window in hours', async () => {
+      const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
+      const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+      const now = dayjs('2026-12-11T09:00:00');
+      vi.useFakeTimers();
+      vi.setSystemTime(now.toDate());
+
+      try {
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const postCutoff = dayjs(
+          (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
+        );
+        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
+          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        );
+      } finally {
+        vi.useRealTimers();
+        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+      }
+    });
+
     it('no-ops the rollup when there are no rows beyond daily retention', async () => {
       (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([]);
 
@@ -1699,6 +1726,14 @@ describe('AnalyticsActivity', () => {
         date: new Date(2024, 5, i + 1),
       }));
 
+    const changingLikes = (trailingValue: number) =>
+      Array.from({ length: 14 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: i < 7 ? 100 : trailingValue,
+        date: new Date(2024, 5, i + 1),
+      }));
+
     it('fires a gte rule once, writes an anomaly with ruleId, and stamps lastFiredAt', async () => {
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(
         flatFollowers(12000),
@@ -1732,6 +1767,14 @@ describe('AnalyticsActivity', () => {
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][3]
       ).toBeInstanceOf(Date);
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+      expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
+        comparator: 'gte',
+        threshold: 10000,
+        direction: 'up',
+        value: 12000,
+        baseline: 10000,
+        deviation: 0.2,
+      });
     });
 
     it('does NOT fire a gte rule that is within its lastFiredAt cooldown', async () => {
@@ -1781,6 +1824,71 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
     });
 
+    it('passes an lte rule threshold and latest value to the notification', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(flatFollowers(500));
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-lte',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'lte',
+          threshold: 1000,
+          direction: 'down',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+      expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0]).toMatchObject({
+        direction: 'drop',
+        value: 500,
+        rule: {
+          comparator: 'lte',
+          threshold: 1000,
+          direction: 'down',
+          value: 500,
+          baseline: 1000,
+          deviation: -0.5,
+        },
+      });
+    });
+
+    it.each([
+      { direction: 'up', trailingValue: 125, value: 875, deviation: 0.25 },
+      { direction: 'down', trailingValue: 70, value: 490, deviation: -0.3 },
+    ])('passes the actual $direction change_pct result to the notification', async (fixture) => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(
+        changingLikes(fixture.trailingValue)
+      );
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: `rule-change-${fixture.direction}`,
+          integrationId: null,
+          metric: 'likes',
+          comparator: 'change_pct',
+          threshold: 20,
+          direction: fixture.direction,
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+      expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
+        comparator: 'change_pct',
+        threshold: 20,
+        direction: fixture.direction,
+        value: fixture.value,
+        baseline: 700,
+        deviation: fixture.deviation,
+      });
+    });
+
     it('merges a rule firing onto a detector row sharing the same key (R4.3)', async () => {
       // Detector spikes on i1/impressions day-29; a user rule on the SAME
       // (integration, metric, day) also fires. Expect ONE persisted row carrying
@@ -1809,8 +1917,16 @@ describe('AnalyticsActivity', () => {
       // exactly one row for the shared key, and it carries the rule attribution
       expect(impressionRows).toHaveLength(1);
       expect(impressionRows[0].ruleId).toBe('rule-42');
-      // exactly one notification
+      // exactly one notification, carrying the rule result rather than the detector baseline
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+      expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
+        comparator: 'gte',
+        threshold: 500,
+        direction: 'up',
+        value: 900,
+        baseline: 500,
+        deviation: 0.8,
+      });
       // the rule still stamps lastFiredAt inside the same transaction call
       expect(
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
@@ -1921,6 +2037,28 @@ describe('AnalyticsActivity', () => {
 
       expect(summary!.hasData).toBe(false);
       expect(notificationService.notifyWeeklyAnalyticsSummary).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pruneEmailLogs', () => {
+    afterEach(() => {
+      delete process.env.EMAIL_LOG_RETENTION_DAYS;
+    });
+
+    it('passes a fractional retention window through instead of flooring it to zero', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.5';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(0.5);
+    });
+
+    it('falls back to 90 days for an unusable retention value', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.000000001';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(90);
     });
   });
 });

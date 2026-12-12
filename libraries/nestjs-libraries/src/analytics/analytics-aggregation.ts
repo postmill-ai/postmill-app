@@ -20,6 +20,9 @@ import {
 
 dayjs.extend(utc);
 
+const MS_PER_DAY = 86_400_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 export function getMetricDef(metric: string) {
   return (
     METRIC_REGISTRY[metric] || {
@@ -84,6 +87,24 @@ export function aggregateSnapshots(
     return allValues.reduce((a, b) => a + b, 0) / allValues.length;
   }
   return allValues.reduce((a, b) => a + b, 0);
+}
+
+export function computeStockGrowth(
+  snapshots: SnapshotLike[],
+  baselines: Map<string, number>,
+  integrationIds: string[]
+): number {
+  let total = 0;
+  for (const integrationId of new Set(integrationIds)) {
+    const rows = snapshots
+      .filter((row) => row.integrationId === integrationId)
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+    const latest = rows.at(-1);
+    if (!latest) continue;
+    const baseline = baselines.get(integrationId) ?? rows[0].value;
+    total += latest.value - baseline;
+  }
+  return Math.max(0, total);
 }
 
 export function buildFilledDayMap(
@@ -198,14 +219,23 @@ export function getRetentionDays(envKey: string, fallback: number): number {
   const raw = process.env[envKey];
   if (raw === undefined || raw === '') return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const windowMs = parsed * MS_PER_DAY;
+  if (
+    !Number.isFinite(parsed) ||
+    parsed <= 0 ||
+    !Number.isFinite(windowMs) ||
+    windowMs < 1 ||
+    windowMs > MAX_DATE_MS
+  ) {
     Logger.warn(
-      `AnalyticsAggregation: invalid ${envKey}="${raw}", falling back to ${fallback}`,
-      'AnalyticsAggregation'
+      `Invalid ${envKey}="${raw}", falling back to ${fallback}`,
+      'RetentionDays'
     );
     return fallback;
   }
-  return Math.floor(parsed);
+  // Keep fractional days (0.5 = 12h). Flooring here produced a zero-day
+  // window, which prunes/rolls up data from before today immediately.
+  return parsed;
 }
 
 // ── 6.1: campaign-series granularity labelling ──
@@ -223,7 +253,10 @@ export function tagSeriesGranularity(
   series: MetricSeries[],
   now: dayjs.Dayjs = dayjs()
 ): MetricSeries[] {
-  const cutoff = now.subtract(postSnapshotRetentionDays(), 'day').startOf('day');
+  // Hours subtract as exact milliseconds; `day` would round 0.5 to zero.
+  const cutoff = now
+    .subtract(postSnapshotRetentionDays() * 24, 'hour')
+    .startOf('day');
   for (const point of series) {
     point.granularity = dayjs(point.date).isBefore(cutoff) ? 'weekly' : 'daily';
   }
@@ -249,9 +282,12 @@ export function computeDerivedMetrics(snapshots: SnapshotLike[]): DerivedMetrics
 }
 
 // ── 6.4: sample-size confidence tier for a best-time slot ──
+export { MIN_BEST_TIME_POSTS } from './analytics-constants';
+import { MIN_BEST_TIME_POSTS } from './analytics-constants';
+
 export function bestTimeConfidence(postCount: number): BestTimeConfidence {
   if (postCount >= 10) return 'high';
-  if (postCount >= 4) return 'medium';
+  if (postCount >= MIN_BEST_TIME_POSTS) return 'medium';
   if (postCount >= 1) return 'low';
   return 'none';
 }

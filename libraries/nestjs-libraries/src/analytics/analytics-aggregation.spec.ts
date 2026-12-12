@@ -1,9 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import dayjs from 'dayjs';
 import {
   aggregatePostSnapshotTotal,
   buildPostSnapshotSeries,
+  computeStockGrowth,
+  getRetentionDays,
+  tagSeriesGranularity,
   PostSnapshotLike,
 } from './analytics-aggregation';
+import type { SnapshotLike } from './analytics.types';
 
 // Helper: build ascending daily post-snapshot rows for one post/metric from a
 // start date, one level per day.
@@ -76,6 +81,51 @@ describe('aggregatePostSnapshotTotal (level semantics)', () => {
     const rows = rowsFor('p1', 'likes', '2026-01-01', [100, 80]);
     const baselines = new Map([['p1', 200]]);
     expect(aggregatePostSnapshotTotal(rows, baselines, 'likes')).toBe(0);
+  });
+});
+
+describe('computeStockGrowth', () => {
+  const followerRow = (
+    integrationId: string,
+    date: string,
+    value: number,
+  ): SnapshotLike => ({
+    integrationId,
+    metric: 'followers',
+    value,
+    date: new Date(`${date}T00:00:00.000Z`),
+  });
+
+  it('subtracts pre-window baselines and sums multiple channels', () => {
+    const rows = [
+      followerRow('i1', '2026-01-02', 110),
+      followerRow('i1', '2026-01-05', 150),
+      followerRow('i2', '2026-01-03', 45),
+      followerRow('i2', '2026-01-06', 65),
+    ];
+    const baselines = new Map([
+      ['i1', 100],
+      ['i2', 40],
+    ]);
+    expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(75);
+  });
+
+  it('uses the first observed in-window level when no baseline exists', () => {
+    const rows = [
+      followerRow('i1', '2026-01-02', 110),
+      followerRow('i1', '2026-01-05', 150),
+    ];
+    expect(computeStockGrowth(rows, new Map(), ['i1'])).toBe(40);
+  });
+
+  it('clamps aggregate losses and ignores channels without observations', () => {
+    const rows = [followerRow('i1', '2026-01-02', 90)];
+    const baselines = new Map([
+      ['i1', 100],
+      ['i2', 50],
+    ]);
+    expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(0);
+    expect(computeStockGrowth([], new Map(), ['i1'])).toBe(0);
   });
 });
 
@@ -154,5 +204,45 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
     );
     // day1: 100-0=100 ; day2: gap → 0 ; day3: 130-100=30
     expect(toArr(series)).toEqual([100, 0, 30]);
+  });
+});
+
+describe('getRetentionDays', () => {
+  afterEach(() => {
+    delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+  });
+
+  it('preserves fractional days instead of flooring them to zero', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(0.5);
+  });
+
+  it('preserves fractional days above one day', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '1.5';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(1.5);
+  });
+
+  it('falls back when a positive value is too small to form a cutoff', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.000000001';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(90);
+  });
+});
+
+describe('tagSeriesGranularity', () => {
+  afterEach(() => {
+    delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+  });
+
+  it('labels points inside a fractional retention window as daily', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+    const now = dayjs('2026-12-11T09:00:00');
+    const series = [
+      { date: now.subtract(11, 'hour').toISOString(), value: 1 },
+      { date: now.subtract(34, 'hour').toISOString(), value: 2 },
+    ];
+
+    expect(
+      tagSeriesGranularity(series, now).map((point) => point.granularity)
+    ).toEqual(['daily', 'weekly']);
   });
 });

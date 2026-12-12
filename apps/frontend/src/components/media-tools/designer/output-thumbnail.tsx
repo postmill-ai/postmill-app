@@ -5,9 +5,11 @@ import { createRoot } from 'react-dom/client';
 import { Layer, Rect, Stage } from 'react-konva';
 import type Konva from 'konva';
 import type {
+  DesignerDoc,
   DesignerOutput,
   SymbolDefinition,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { CanvasElements, gradientFillProps } from './elements';
 import { ExportBackgroundImage, isRenderableImage, loadBackgroundImage } from './export-background';
 import { getThumbnailDataUrl } from './stage-thumbnail';
@@ -162,4 +164,20 @@ export const renderLibraryPreview = (
 ): Promise<string | undefined> => {
   const lifecycle = createLifecycle();
   return renderWithLifecycle(output, symbols, 300, undefined, lifecycle, true);
+};
+
+export const renderDesignLibraryPreview = async (
+  doc: DesignerDoc
+): Promise<string | undefined> => {
+  try {
+    const first = doc.outputs[0] as DesignerOutput | undefined;
+    return first && 'children' in first
+      ? await renderLibraryPreview(
+          { ...first, children: pageChildren(first, 0) },
+          doc.symbols
+        )
+      : undefined;
+  } catch {
+    return undefined;
+  }
 };

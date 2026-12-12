@@ -17,12 +17,18 @@ vi.mock(
       getInboxUnreadCount = vi.fn();
       updateCommentStatus = vi.fn();
       assignComment = vi.fn();
+      getSavedReplies = vi.fn();
+      createSavedReply = vi.fn();
+      updateSavedReply = vi.fn();
+      deleteSavedReply = vi.fn();
+      useSavedReply = vi.fn();
     },
   })
 );
 
 import { SocialCommentsController } from './social-comments.controller';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
 const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
 const mockUser = { id: 'user-1', name: 'Test User' } as any;
@@ -37,6 +43,25 @@ describe('SocialCommentsController', () => {
     controller = new SocialCommentsController(
       service as unknown as SocialCommentsService
     );
+  });
+
+  describe('read permission gates', () => {
+    const routes = [
+      'getInbox',
+      'getSavedReplies',
+      'getInboxUnreadCount',
+      'getComments',
+      'getUnreadCount',
+    ] as const;
+
+    it.each(routes)('%s requires comments:read', (route) => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRE_PERMISSION_KEY,
+          SocialCommentsController.prototype[route]
+        )
+      ).toEqual({ resource: 'comments', action: 'read' });
+    });
   });
 
   describe('GET /:id/social-comments', () => {
@@ -55,6 +80,7 @@ describe('SocialCommentsController', () => {
       const result = await controller.getComments(
         'post-1',
         'cursor-value',
+        'cursor-id',
         mockOrg,
         mockUser
       );
@@ -63,7 +89,8 @@ describe('SocialCommentsController', () => {
         'org-1',
         'user-1',
         'post-1',
-        'cursor-value'
+        'cursor-value',
+        'cursor-id'
       );
       expect(result).toEqual(mockResult);
     });
@@ -75,12 +102,13 @@ describe('SocialCommentsController', () => {
         unreadCount: 0,
       });
 
-      await controller.getComments('post-1', undefined, mockOrg, mockUser);
+      await controller.getComments('post-1', undefined, undefined, mockOrg, mockUser);
 
       expect(service.getComments).toHaveBeenCalledWith(
         'org-1',
         'user-1',
         'post-1',
+        undefined,
         undefined
       );
     });
@@ -235,10 +263,54 @@ describe('SocialCommentsController', () => {
     it('marks the given comments handled for the org', async () => {
       (service.bulkMarkRead as any).mockResolvedValue({ count: 2 });
 
-      const result = await controller.bulkMarkRead(mockOrg, { commentIds: ['c1', 'c2'] } as any);
+      const result = await controller.bulkMarkRead(
+        mockOrg,
+        mockUser,
+        { commentIds: ['c1', 'c2'] } as any
+      );
 
-      expect(service.bulkMarkRead).toHaveBeenCalledWith(['c1', 'c2'], 'org-1');
+      expect(service.bulkMarkRead).toHaveBeenCalledWith(
+        ['c1', 'c2'],
+        'org-1',
+        'user-1'
+      );
       expect(result).toEqual({ count: 2 });
+    });
+  });
+
+  describe('saved replies', () => {
+    it('lists saved replies, optionally filtered by brand', async () => {
+      (service.getSavedReplies as any).mockResolvedValue([{ id: 'sr-1' }]);
+
+      const result = await controller.getSavedReplies(mockOrg, 'brand-1');
+
+      expect(service.getSavedReplies).toHaveBeenCalledWith('org-1', 'brand-1');
+      expect(result).toEqual([{ id: 'sr-1' }]);
+    });
+
+    it('creates a saved reply for the current user', async () => {
+      (service.createSavedReply as any).mockResolvedValue({ id: 'sr-1' });
+      const body = { name: 'Shipping', content: 'Ships in 2 days' } as any;
+
+      const result = await controller.createSavedReply(mockOrg, mockUser, body);
+
+      expect(service.createSavedReply).toHaveBeenCalledWith('org-1', 'user-1', body);
+      expect(result).toEqual({ id: 'sr-1' });
+    });
+
+    it('updates, deletes and tracks usage of a saved reply', async () => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      (service.updateSavedReply as any).mockResolvedValue({ id });
+      (service.deleteSavedReply as any).mockResolvedValue({ id });
+      (service.useSavedReply as any).mockResolvedValue({ count: 1 });
+
+      await controller.updateSavedReply(id, mockOrg, { name: 'New name' } as any);
+      await controller.deleteSavedReply(id, mockOrg);
+      await controller.useSavedReply(id, mockOrg);
+
+      expect(service.updateSavedReply).toHaveBeenCalledWith('org-1', id, { name: 'New name' });
+      expect(service.deleteSavedReply).toHaveBeenCalledWith('org-1', id);
+      expect(service.useSavedReply).toHaveBeenCalledWith('org-1', id);
     });
   });
 

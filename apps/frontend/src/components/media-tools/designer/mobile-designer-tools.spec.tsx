@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MobileQuickActions, MobileToolsDialog, MobileToolsSheet, MobileWorkspaceSheet } from './mobile-designer-tools';
 import { createDesignerStore, type VideoOutput } from './designer.store';
+import { railMemoryKey } from './tools';
 
 const imageElement = {
   id: 'image-1', type: 'image' as const, x: 0, y: 0, width: 100, height: 100,
@@ -111,6 +112,48 @@ describe('MobileToolsSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Brand', exact: true }));
     expect(onOpenBrand).toHaveBeenCalledOnce();
   });
+
+  it('falls back to a working tool when Perspective Crop was remembered', () => {
+    render(
+      <MobileToolsSheet
+        activeTool="move"
+        lastToolPerGroup={{ [railMemoryKey('select')]: 'crop-perspective' }}
+        aiAvailable
+        onSelect={vi.fn()}
+        activeToolOptions={{}}
+        onToolOptionChange={vi.fn()}
+        onOpenBrand={vi.fn()}
+      />
+    );
+    // The remembered pending tool is skipped, so the group keeps its first
+    // working member as the collapsed choice.
+    expect(screen.getByRole('button', { name: 'Rectangular Marquee', exact: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show Select tools', exact: true }));
+    const pending = screen.getByRole('button', { name: /Perspective Crop/ });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: /^Crop\b/ }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('exposes non-default members with their own shortcuts and hints', () => {
+    const onSelect = vi.fn();
+    render(
+      <MobileToolsSheet
+        activeTool="move"
+        lastToolPerGroup={{}}
+        aiAvailable
+        onSelect={onSelect}
+        activeToolOptions={{}}
+        onToolOptionChange={vi.fn()}
+        onOpenBrand={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show Retouch tools', exact: true }));
+    const burn = screen.getByRole('button', { name: /Burn/ });
+    expect(burn.getAttribute('data-tooltip-content')).toContain('(O)');
+    expect(burn.getAttribute('data-tooltip-content')).toContain('darken pixels');
+    fireEvent.click(burn);
+    expect(onSelect).toHaveBeenCalledWith('burn');
+  });
 });
 
 describe('MobileToolsDialog', () => {
@@ -155,6 +198,8 @@ describe('MobileWorkspaceSheet', () => {
     );
     const sheet = screen.getByRole('region', { name: 'Inspector' });
     expect(sheet.className).toContain('h-[32dvh]');
+    expect(sheet.className).toContain('absolute');
+    expect(sheet.className).toContain('max-h-full');
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand', exact: true }));
@@ -321,5 +366,28 @@ describe('MobileWorkspaceSheet', () => {
         value: original,
       });
     }
+  });
+
+  it('supports a controlled Inspector snap and a Layers footer', () => {
+    const onSnapChange = vi.fn();
+    render(
+      <MobileWorkspaceSheet
+        open
+        title="Layers"
+        onClose={vi.fn()}
+        snap="expanded"
+        onSnapChange={onSnapChange}
+        footer={<button type="button">Add layer</button>}
+      >
+        <div>Layer list</div>
+      </MobileWorkspaceSheet>
+    );
+
+    const sheet = screen.getByRole('region', { name: 'Layers' });
+    expect(sheet.className).toContain('h-[65dvh]');
+    expect(screen.getByRole('button', { name: 'Add layer' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Half', exact: true }));
+    expect(onSnapChange).toHaveBeenCalledWith('half');
+    expect(sheet.className).toContain('h-[65dvh]');
   });
 });

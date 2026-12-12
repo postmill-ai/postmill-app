@@ -68,17 +68,29 @@ The billing interface (`/billing`) lets you:
 
 - View your current plan and its features.
 - Upgrade or downgrade between available plans.
-- Cancel your subscription.
+- Cancel your subscription. After you confirm, you can pick a reason and add details to help improve Postmill, or choose **Skip and cancel**.
 - Open your payment provider's customer portal (**Update Payment Method / Invoices History**) to
   manage payment methods and invoices, when the provider has one.
 
 Add-ons are managed from Settings → Subscription. Controls a provider does not support are hidden.
+
+When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subscription show a **Questions about your bill? Email …** link.
 
 ### Plan changes
 
 - **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
 - **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo.
 - **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
+
+### Billing emails
+
+Active organisation owners receive these emails regardless of their notification preferences:
+
+- **Cancellation confirmation** — sent once when a cancellation is scheduled, whether from Postmill or the provider's own portal. It states when paid access ends and links to an optional feedback form.
+- **Trial ending** — three days before a free trial ends, with the amount, date, and plan that will be charged.
+- **Annual renewal** — seven days before a yearly plan renews. Monthly renewals get no reminder.
+
+No reminders are sent for cancelled, manual, or lifetime subscriptions, or when billing is disabled.
 
 ### Payment providers
 
@@ -94,4 +106,4 @@ An organisation stays **locked to the provider it first subscribed through**, ev
 
 Card details are entered in the provider's own payment form (Stripe's embedded form, or PayPal's or the app store's checkout) and never touch Postmill's servers. With Stripe, the **Update Payment Method / Invoices History** button opens Stripe's customer portal, where you can add, update, or remove cards, set the default payment method, and download past invoices.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
