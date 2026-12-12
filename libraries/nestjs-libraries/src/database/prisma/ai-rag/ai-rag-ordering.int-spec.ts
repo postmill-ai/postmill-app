@@ -623,4 +623,89 @@ describe('AiRagRepository index ordering (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('does not recreate a deleted source when a queued or in-flight index job completes', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-order-org-${suffix}`;
+    const sourceType = 'text';
+    const sourceId = 'deleted-before-index-source';
+    const adapter = new RecordingVectorStoreAdapter();
+    const service = createExternalService(repository, adapter);
+    // The external removal job is #1520's concern; this case only exercises the
+    // local tombstone, so skip the Redis enqueue.
+    (service as any)._enqueueSourceRemoval = async () => undefined;
+
+    const countRows = () =>
+      prisma.aIContentIndex.count({ where: { organizationId, sourceType, sourceId } });
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'RAG ordering org' } });
+
+      // Queued job: the index route captured v1 but the worker has not run when
+      // the Knowledge item is deleted.
+      const queuedVersion = await repository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      );
+      await service.deleteItem(organizationId, sourceType, sourceId);
+      expect(await countRows()).toBe(0);
+
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Deleted content.'],
+        'deleted-hash',
+        queuedVersion,
+      );
+      expect(await countRows()).toBe(0);
+      await expect(repository.findContentHash(organizationId, sourceType, sourceId))
+        .resolves.toBeNull();
+
+      // In-flight job: v3 is committed, v4 is submitted and still processing,
+      // then the item is deleted (v5) before v4 completes.
+      const liveVersion = await repository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      );
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Live content.'],
+        'live-hash',
+        liveVersion,
+      );
+      expect(await countRows()).toBe(1);
+
+      const inFlightVersion = await repository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      );
+      await service.deleteItem(organizationId, sourceType, sourceId);
+      expect(await countRows()).toBe(0);
+
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Live content.'],
+        'live-hash',
+        inFlightVersion,
+      );
+      expect(await countRows()).toBe(0);
+      await expect(repository.textSearchTerms(organizationId, ['Live'], 5))
+        .resolves.toEqual([]);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
 });
