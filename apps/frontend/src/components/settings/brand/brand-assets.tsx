@@ -711,7 +711,12 @@ export const BrandAssets = ({
           <div className="text-[14px]">{t('brand_enforcement', 'Keep me on-brand')}</div>
           <div className="text-[12px] text-newTableText">{t('brand_enforcement_description_v2', "When on, you'll get a gentle heads-up before saving a design that uses colors or fonts outside your brand.")}</div>
         </div>
-        <Slider value={enforcementEnabled ? 'on' : 'off'} onChange={(value) => canEdit && setEnforcementEnabled(value === 'on')} fill={true} />
+        <Slider
+          value={enforcementEnabled ? 'on' : 'off'}
+          onChange={(value) => canEdit && setEnforcementEnabled(value === 'on')}
+          fill={true}
+          ariaLabel={t('brand_enforcement', 'Keep me on-brand')}
+        />
       </section>
 
       {canEdit && (

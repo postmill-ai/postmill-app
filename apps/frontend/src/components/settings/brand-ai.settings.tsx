@@ -227,6 +227,7 @@ export const BrandVoiceSection = () => {
           value={enabled ? 'on' : 'off'}
           onChange={(value) => setEnabled(value === 'on')}
           fill={true}
+          ariaLabel={t('enable_brand_profile', 'Enable Brand Profile')}
         />
       </div>
 

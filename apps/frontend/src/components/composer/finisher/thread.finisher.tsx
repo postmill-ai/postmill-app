@@ -46,6 +46,7 @@ export const ThreadFinisher = () => {
             value={slider ? 'on' : 'off'}
             onChange={(p) => setValue('active_thread_finisher', p === 'on')}
             fill={true}
+            ariaLabel={t('add_a_thread_finisher', 'Add a thread finisher')}
           />
         </div>
       </div>
