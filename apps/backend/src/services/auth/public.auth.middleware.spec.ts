@@ -440,6 +440,22 @@ describe('PublicAuthMiddleware', () => {
       expect(next).toHaveBeenCalled();
     });
 
+    it('rejects a Bearer session JWT even with a valid auth cookie', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(null);
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InUxIn0.sig';
+      const req = mockReq(`Bearer ${jwt}`, 'GET', { auth: jwt });
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // Stripping the scheme must never route a session token to the cookie path.
+      expect(authContextResolver.resolve).not.toHaveBeenCalled();
+      expect(oauthService.getOrgByOAuthToken).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+    });
+
     it('does not route a Bearer posf_ federation token to the OAuth resolver', async () => {
       apiKeysService.findActiveByHash.mockResolvedValue(null);
       const req = mockReq('Bearer posf_' + 'a'.repeat(40));
