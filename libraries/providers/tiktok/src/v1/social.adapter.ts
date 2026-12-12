@@ -1092,53 +1092,6 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  async createComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    message: string,
-    integration: Integration
-  ): Promise<SocialCommentDTO> {
-    try {
-      // TikTok has separate endpoints for root comments and replies.
-      const response = await this.fetch(
-        'https://open.tiktokapis.com/v2/video/comment/create/',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            video_id: postId,
-            text: message,
-          }),
-        }
-      );
-      const json = await response.json() as any;
-      const comment = json?.data?.comment;
-
-      return {
-        platformCommentId: comment?.id || '',
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    } catch (err) {
-      return {
-        platformCommentId: '',
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    }
-  }
-
   async replyToComment(
     id: string,
     accessToken: string,

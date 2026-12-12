@@ -417,6 +417,6 @@ describe('YoutubeProvider.createComment', () => {
     });
     expect(mockCommentInsert).not.toHaveBeenCalled();
     expect(result.platformCommentId).toBe('thread-1');
-    expect(result.parentPlatformCommentId).toBeUndefined();
+    expect(result).not.toHaveProperty('parentPlatformCommentId');
   });
 });

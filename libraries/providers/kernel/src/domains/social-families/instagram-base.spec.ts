@@ -382,5 +382,23 @@ describe('InstagramProvider', () => {
       expect(url).toContain('message=hello');
       expect(result.platformCommentId).toBe('comment-1');
     });
+
+    it('sends the page token, not the composite Facebook-login token', async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ id: 'comment-1' }));
+      (provider as any).fetch = fetchMock;
+
+      await provider.createComment(
+        'id',
+        'page-token___user-token',
+        'media-1',
+        'hello',
+        { internalId: 'i', name: 'N', profile: 'p' } as Integration,
+      );
+
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain('access_token=page-token');
+      expect(url).not.toContain('___');
+      expect(url).not.toContain('user-token');
+    });
   });
 });

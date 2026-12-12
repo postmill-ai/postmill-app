@@ -1170,12 +1170,17 @@ export class InstagramProvider
     type = 'graph.facebook.com'
   ) {
     try {
+      // Facebook-login tokens are stored as `pageToken___userToken`; the comment
+      // APIs need the page token. Standalone tokens have no delimiter and pass
+      // through unchanged.
+      const [pageAccessToken] = accessToken.split('___');
+
       // Root comments are created on the media object. The /{commentId}/replies
       // endpoint only accepts an actual comment id.
       const response = await this.fetch(
         `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
           message
-        )}&access_token=${accessToken}`,
+        )}&access_token=${pageAccessToken}`,
         {
           method: 'POST',
         }

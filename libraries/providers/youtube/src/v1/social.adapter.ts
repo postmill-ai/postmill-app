@@ -833,7 +833,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ) {
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
