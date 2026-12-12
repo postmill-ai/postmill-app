@@ -1022,7 +1022,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // fetchComments uses v2.search (Recent Search), which only returns posts
+    // from the last seven days. Older replies can therefore never be part of a
+    // response, so sync must not reconcile deletions from it.
+    return { read: true, reply: true, like: true, readWindowDays: 7 };
   }
 
   async fetchComments(

@@ -74,8 +74,13 @@ describe('X - comment capabilities', () => {
   });
 
   describe('commentsCapabilities', () => {
-    it('returns read, reply, and like as true', () => {
-      expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: true });
+    it('declares comment support and the seven-day Recent Search window', () => {
+      expect(provider.commentsCapabilities).toEqual({
+        read: true,
+        reply: true,
+        like: true,
+        readWindowDays: 7,
+      });
     });
   });
 
