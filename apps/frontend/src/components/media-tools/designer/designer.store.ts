@@ -46,6 +46,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
+import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -2590,7 +2591,14 @@ export const createDesignerStore = (
           // Same-type only — canDropClipOnTrack lives in clip-geometry.ts and
           // is inlined here to keep the store free of a module cycle.
           if (from.type !== to.type) return false;
-          if (m.startMs < 0 || m.endMs <= m.startMs || m.endMs > vo.durationMs) return false;
+          const freezeAtMs = Math.max(0, clip.freezeAtMs ?? 0);
+          if (
+            m.startMs < 0 ||
+            m.endMs <= m.startMs ||
+            m.endMs + freezeAtMs > vo.durationMs
+          ) {
+            return false;
+          }
           pending.push({ clip, from, to, startMs: m.startMs, endMs: m.endMs });
         }
 
@@ -2731,9 +2739,36 @@ export const createDesignerStore = (
         // (filters, scale, position…), or the whole inspector goes dead.
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
-        if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
-          const nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+        const timingEdited = updates.startMs !== undefined || updates.endMs !== undefined;
+        const freezeEdited = Object.prototype.hasOwnProperty.call(updates, 'freezeAtMs');
+        if (timingEdited) {
+          // A freeze written in the same update is the value the timing must
+          // reserve room for; otherwise the clip's current freeze still applies.
+          // An explicit `freezeAtMs: undefined` clears it before the base end is
+          // clamped, so clearing a freeze can also extend the clip in one edit.
+          const freezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
+          // The freeze tail is visible content: the BASE end must leave room
+          // for it inside the composition. A move that would overflow is
+          // shifted back as a whole (keeping its duration); an edge trim is
+          // clamped at the last base position the tail still fits.
+          const maxBaseEnd = vo.durationMs - freezeAtMs;
+          let nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
+          let nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          if (nextEnd > maxBaseEnd) {
+            const movesBaseInterval =
+              updates.startMs !== undefined &&
+              updates.endMs !== undefined &&
+              updates.endMs - updates.startMs === clip.endMs - clip.startMs;
+            if (movesBaseInterval) {
+              const baseDuration = clip.endMs - clip.startMs;
+              nextStart = Math.max(0, Math.min(nextStart, maxBaseEnd - baseDuration));
+              nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
+            } else {
+              nextEnd = maxBaseEnd;
+            }
+          }
           // A zero/negative-length clip is the one timing state still rejected.
           if (nextEnd <= nextStart) return false;
           // Both ends are written back clamped: editing the timing of a clip
@@ -2781,6 +2816,22 @@ export const createDesignerStore = (
               };
             }
           }
+        }
+        // Clamp only when the update writes the freeze field. Timeline drags
+        // edit start/end on every pointer move and resolve collisions at the
+        // drop, so re-clamping an existing freeze per tick would shrink and
+        // lose it mid-drag — a later position could not restore it.
+        if (freezeEdited) {
+          const boundedFreezeAtMs = clampFreezeAtMs(
+            Math.max(0, updates.freezeAtMs ?? 0),
+            { id: clip.id, endMs: patched.endMs ?? clip.endMs },
+            track.clips,
+            vo.durationMs
+          );
+          patched = {
+            ...patched,
+            freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+          };
         }
         // Linked-by-default across video variants: content/style updates
         // propagate to same-originId clips on the other outputs; geometry and

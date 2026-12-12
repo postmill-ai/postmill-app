@@ -1872,6 +1872,34 @@ describe('moveClips — cross-track drop', () => {
     expect(vo(store).tracks[1].clips).toHaveLength(0);
   });
 
+  it('refuses a move whose freeze tail would run past the output', () => {
+    const store = videoStore();
+    const source = vo(store).tracks[0].id;
+    store.getState().addTrack(0, 'video');
+    const target = vo(store).tracks[1].id;
+    store.getState().addClip(0, source, {
+      id: 'c1', startMs: 0, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    // The base end (10000) fits, but the visible tail reaches 12000.
+    expect(
+      store.getState().moveClips(0, [
+        { trackId: source, clipId: 'c1', toTrackId: target, startMs: 6000, endMs: 10000 },
+      ])
+    ).toBe(false);
+
+    // Last legal landing keeps the tail flush with the output end.
+    expect(
+      store.getState().moveClips(0, [
+        { trackId: source, clipId: 'c1', toTrackId: target, startMs: 4000, endMs: 8000 },
+      ])
+    ).toBe(true);
+    const landed = vo(store).tracks[1].clips[0];
+    expect(landed.startMs).toBe(4000);
+    expect(landed.endMs).toBe(8000);
+    expect(landed.freezeAtMs).toBe(2000);
+  });
+
   it('creates the target track when newTrackType is given, still one entry', () => {
     const store = videoStore();
     const source = vo(store).tracks[0].id;
@@ -3022,6 +3050,122 @@ describe('updateClipSilent timing rules', () => {
     const clip = vo(store).tracks[0].clips[0];
     expect(clip.startMs).toBe(500);
     expect(clip.endMs).toBe(2000);
+  });
+
+  it('shifts an overflowing move back so its freeze tail stays in bounds', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    // Requested [7000,10000] is visible through 12000 in a 10000ms output.
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { startMs: 7000, endMs: 10000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    // Shifted left as a whole: base duration (3000) and freeze tail preserved.
+    expect(clip.startMs).toBe(5000);
+    expect(clip.endMs).toBe(8000);
+    expect(clip.freezeAtMs).toBe(2000);
+  });
+
+  it('keeps the base duration when the requested move ends past the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { startMs: 8000, endMs: 11000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([5000, 8000, 2000]);
+  });
+
+  it('clamps an end trim at the last base end that still fits the freeze tail', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { endMs: 9000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect(clip.startMs).toBe(1000);
+    expect(clip.endMs).toBe(8000);
+    expect(clip.freezeAtMs).toBe(2000);
+  });
+
+  it('clamps a freeze that would overrun the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 8000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+  });
+
+  it('clamps a freeze that would run into the next clip on the track', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 9000, endMs: 10_000 } as never);
+
+    // 2000ms fits before the output end, but only 1000ms before clip b.
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(1000);
+  });
+
+  it('rejects a freeze when the next clip starts at the base end', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    // No room past the base end — the freeze is cleared rather than allowed
+    // to cover the next clip.
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('accepts a valid freeze and clears it with undefined', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 6000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 2000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: undefined })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('keeps the freeze when a move drag passes the next clip', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 0, endMs: 2000, freezeAtMs: 1000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 5000, endMs: 6000 } as never);
+    // per-tick silent writes, as handlePointerMove does
+    for (const s of [1000, 2500, 3000, 4000, 6500]) {
+      store.getState().updateClipSilent(0, trackId, 'a', { startMs: s, endMs: s + 2000 });
+    }
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([6500, 8500, 1000]);
+  });
+
+  it('keeps the freeze when an edge trim goes out and back', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 1000, endMs: 4000, freezeAtMs: 2000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 7000 });
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 4000 });
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([1000, 4000, 2000]);
   });
 
   it('still rejects a degenerate (zero-length) clip', () => {
