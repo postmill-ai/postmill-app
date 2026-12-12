@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { metadata as providerMetadata } from './metadata';
 import {
   ProviderModule,
@@ -5,6 +6,10 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import {
+  buildOAuthState,
+  oauthProviderFromState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for GitHub OAuth login.
 //
@@ -60,12 +65,31 @@ class GithubAuthCapability implements AuthCapability {
 
   async generateLink(): Promise<string> {
     const { clientId } = await resolveConfig(this.ctx);
-    return `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=user:email&redirect_uri=${encodeURIComponent(
+    // GitHub and generic OIDC share the /settings redirect URI, so the
+    // provider otherwise has to be inferred from env flags at the callback.
+    // Tag the state so the exchange always uses the provider the user chose.
+    const state = buildOAuthState(
+      'GITHUB',
+      randomBytes(16).toString('base64url')
+    );
+    return `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=user:email&state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(
       `${process.env.FRONTEND_URL}/settings`,
     )}`;
   }
 
-  async getToken(code: string): Promise<string> {
+  async getToken(
+    code: string,
+    _redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Defence in depth: never exchange a callback tagged for another provider.
+    // An untagged state is allowed for links minted before the tag existed.
+    const stateProvider = oauthProviderFromState(state);
+    if (stateProvider && stateProvider !== 'GITHUB') {
+      throw new Error(
+        'GitHub login state belongs to another provider — restart the login'
+      );
+    }
     const { clientId, clientSecret } = await resolveConfig(this.ctx);
     const { access_token } = await (
       await this.ctx.fetch('https://github.com/login/oauth/access_token', {

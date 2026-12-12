@@ -36,6 +36,42 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
+describe('genericAuthModule callback provider tag', () => {
+  it('tags the authorize state with GENERIC so the shared /settings callback can route it', async () => {
+    const link = await genericAuthModule.create(makeCtx()).generateLink();
+    const url = new URL(link);
+
+    expect(url.pathname).toBe('/authorize');
+    expect(url.searchParams.get('redirect_uri')).toBe(
+      'https://app.example.com/settings'
+    );
+    expect(url.searchParams.get('state')).toMatch(
+      /^postmill:generic:[A-Za-z0-9_-]+$/
+    );
+  });
+
+  it('rejects a code whose state was tagged for GitHub', async () => {
+    const ctx = makeCtx();
+    const capability = genericAuthModule.create(ctx);
+
+    await expect(
+      capability.getToken('code', undefined, 'postmill:github:nonce')
+    ).rejects.toThrow('belongs to another provider');
+    expect(ctx.fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts an untagged state from a link minted before the tag existed', async () => {
+    const ctx = makeCtx();
+    ctx.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ access_token: 'oidc-token' }),
+    });
+    const capability = genericAuthModule.create(ctx);
+
+    await expect(capability.getToken('code')).resolves.toBe('oidc-token');
+  });
+});
+
 describe('genericAuthModule env bootstrap scopes', () => {
   it('defaults to "openid profile email" when POSTMILL_OAUTH_SCOPE is unset', async () => {
     expect(await scopeOf()).toBe('openid profile email');

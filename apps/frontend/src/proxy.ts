@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import { internalFetch } from '@postmill-ai/helpers/utils/internal.fetch';
+import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -126,19 +127,31 @@ export async function proxy(request: NextRequest) {
   if (!nextUrl.pathname.startsWith('/auth') && !authCookie) {
     // Explicit pathname → login-provider map for OAuth callbacks carrying
     // state=login (channel-connect callbacks without state=login returned
-    // above and never reach this branch). /settings is the GitHub/Generic
-    // login callback; /integrations/social/* are the dual-use channel apps.
+    // above and never reach this branch). /integrations/social/* are the
+    // dual-use channel apps.
+    //
+    // /settings is shared by GitHub and generic OIDC, so its pathname alone
+    // cannot identify the provider. Both adapters tag the OAuth `state` with
+    // the provider that started the login; trust that tag so a DB-only OIDC
+    // config and a simultaneous GitHub config each exchange against the right
+    // adapter. The env fallback only covers untagged legacy links.
     const callbackProvider: Record<string, string> = {
       '/integrations/social/youtube': 'GOOGLE',
       '/integrations/social/facebook': 'FACEBOOK',
       '/integrations/social/x': 'X',
       '/integrations/social/linkedin': 'LINKEDIN',
     };
-    const provider = nextUrl.pathname.startsWith('/settings')
-      ? process.env.POSTMILL_GENERIC_OAUTH === 'true'
-        ? 'GENERIC'
-        : 'GITHUB'
-      : callbackProvider[nextUrl.pathname];
+    let provider = callbackProvider[nextUrl.pathname];
+    if (nextUrl.pathname.startsWith('/settings')) {
+      // /settings only ever carries the two shared-callback providers.
+      const tagged = oauthProviderFromState(nextUrl.searchParams.get('state'));
+      provider =
+        tagged === 'GITHUB' || tagged === 'GENERIC'
+          ? tagged
+          : process.env.POSTMILL_GENERIC_OAUTH === 'true'
+            ? 'GENERIC'
+            : 'GITHUB';
+    }
     const additional = !provider
       ? ''
       : (url.indexOf('?') > -1 ? '&' : '?') + `provider=${provider}`;

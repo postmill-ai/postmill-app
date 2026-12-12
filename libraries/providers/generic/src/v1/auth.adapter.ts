@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { metadata as providerMetadata } from './metadata';
 import {
   ProviderModule,
@@ -5,6 +6,10 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import {
+  buildOAuthState,
+  oauthProviderFromState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for the GENERIC / OIDC login provider.
 // Mirrors the legacy apps/backend oauth.provider.ts DB-first → env-fallback
@@ -123,12 +128,27 @@ class OidcAuthCapability implements AuthCapability {
       client_id: config.clientId,
       scope: config.scopes,
       response_type: 'code',
+      // GitHub and generic OIDC share the /settings redirect URI; the state
+      // carries the provider identity the callback exchange must use.
+      state: buildOAuthState('GENERIC', randomBytes(16).toString('base64url')),
       redirect_uri: `${config.frontendUrl}/settings`,
     });
     return `${config.authUrl}?${params.toString()}`;
   }
 
-  async getToken(code: string): Promise<string> {
+  async getToken(
+    code: string,
+    _redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Defence in depth: never exchange a callback tagged for another provider.
+    // An untagged state is allowed for links minted before the tag existed.
+    const stateProvider = oauthProviderFromState(state);
+    if (stateProvider && stateProvider !== 'GENERIC') {
+      throw new Error(
+        'OIDC login state belongs to another provider — restart the login'
+      );
+    }
     const config = await resolveConfig(this.ctx);
     const response = await this.ctx.fetch(`${config.tokenUrl}`, {
       method: 'POST',

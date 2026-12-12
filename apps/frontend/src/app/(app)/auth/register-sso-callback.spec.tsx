@@ -125,6 +125,17 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     await waitFor(() => expect(screen.getByPlaceholderText('Company')).toBeTruthy());
   });
 
+  it('derives the provider from a tagged state when ?provider is missing', async () => {
+    searchParams = new URLSearchParams('code=code-3&state=postmill:generic:nonce');
+    const fetchMock = mockFetch({ ok: true, json: async () => ({ token: 't' }) });
+
+    renderRegister();
+    await act(async () => {});
+
+    const [url] = fetchMock.mock.calls.find(([u]) => u.endsWith('/exists'))!;
+    expect(url).toBe('/auth/oauth/GENERIC/exists');
+  });
+
   it('omits state when the provider did not send one', async () => {
     searchParams = new URLSearchParams('provider=GITHUB&code=code-2');
     const fetchMock = mockFetch({ ok: true, json: async () => ({ token: 't' }) });
