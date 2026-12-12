@@ -700,6 +700,34 @@ describe('NotificationService', () => {
         })
       );
     });
+
+    it('A-06: forwards the chosen broadcast type as notification metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
+      });
+
+      await service.broadcast('org-1', {
+        title: 'Subject',
+        message: 'Message',
+        type: 'warning',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: { broadcastType: 'warning' } })
+      );
+    });
+
+    it('A-06: leaves metadata unset when no broadcast type is supplied', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
+      });
+
+      await service.broadcast('org-1', { title: 'Subject', message: 'Message' });
+
+      expect(notifySpy.mock.calls[0][0].metadata).toBeUndefined();
+    });
   });
 
   describe('comms delivery bucket', () => {
