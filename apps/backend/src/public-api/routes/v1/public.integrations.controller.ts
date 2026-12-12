@@ -333,6 +333,12 @@ export class PublicIntegrationsController {
     description:
       'Provider version (e.g. "v1"). Required — either pass the provider id qualified as "providerId@version" in the path, or send this query param. A bare, unversioned id 404s.',
   })
+  @ApiQuery({
+    name: 'refresh',
+    required: false,
+    description:
+      'Optional id of an existing channel to reconnect. Omit it for a fresh connection: no reconnect state is created, and a fresh connection never runs the reconnect flow.',
+  })
   @ApiResponse({
     status: 410,
     description:
@@ -340,7 +346,7 @@ export class PublicIntegrationsController {
   })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refresh: string,
+    @Query('refresh') refresh: string | undefined,
     @GetOrgFromRequest() org: Organization,
     @Query('version') version?: string
   ) {

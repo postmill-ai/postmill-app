@@ -10123,8 +10123,9 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: "Optional id of an existing channel to reconnect. Omit it for a fresh connection: no reconnect state is created, and a fresh connection never runs the reconnect flow."
           schema:
             type: string
         - name: version
