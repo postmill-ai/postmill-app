@@ -339,6 +339,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         }))
         .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
       await store.adapter.upsertBatch(organizationId, points);
+      // External stores do not know about the local delete above, so prune the
+      // previous generation's point ids once the new batch is safely written.
+      if (points.length > 0 && replacement.previousIds.length > 0 && store.adapter.removePoints) {
+        try {
+          await store.adapter.removePoints(replacement.previousIds);
+        } catch (err) {
+          this._logger.warn(
+            `Failed to prune stale vectors for ${sourceType}:${sourceId}: ${(err as Error).message}`,
+          );
+        }
+      }
     }
 
     this._logger.log(
@@ -1119,12 +1130,26 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     unassigned = false,
   ): Promise<void> {
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
+    const storedSourceId = this._storedSourceId(sourceId, brandProfileId);
     await this._aiRagRepository.deleteContentIndexEntries(
       organizationId,
       sourceType,
-      this._storedSourceId(sourceId, brandProfileId),
+      storedSourceId,
       brandProfileId,
       unassigned,
     );
+
+    // Best-effort: remove the source's points from an external vector store too.
+    // The local rows are already gone, so a store outage must not fail the delete.
+    try {
+      const store = await this._resolveStore();
+      if (store.kind === 'external') {
+        await store.adapter.removeSource(organizationId, sourceType, storedSourceId);
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Failed to remove external vectors for ${sourceType}:${storedSourceId}: ${(err as Error).message}`,
+      );
+    }
   }
 }

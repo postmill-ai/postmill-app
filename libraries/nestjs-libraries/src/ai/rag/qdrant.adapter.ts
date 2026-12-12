@@ -77,7 +77,22 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     );
   }
 
-  async removeSource(_organizationId: string, _sourceType: string, _sourceId: string): Promise<void> {
-    // Qdrant handles deletion via the parent deleteContentIndexEntries flow
+  async removePoints(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const client = await this._getClient();
+    await (client as any).client.delete(this._cfg.collectionName, { points: ids });
+  }
+
+  async removeSource(organizationId: string, sourceType: string, sourceId: string): Promise<void> {
+    const client = await this._getClient();
+    await (client as any).client.delete(this._cfg.collectionName, {
+      filter: {
+        must: [
+          { key: 'organizationId', match: { value: organizationId } },
+          { key: 'sourceType', match: { value: sourceType } },
+          { key: 'sourceId', match: { value: sourceId } },
+        ],
+      },
+    });
   }
 }

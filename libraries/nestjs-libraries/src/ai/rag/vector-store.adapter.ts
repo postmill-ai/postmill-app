@@ -19,6 +19,9 @@ export interface VectorStoreAdapter {
   probe(): Promise<boolean>;
   search(organizationId: string, vector: number[], limit: number, filter?: Record<string, any>): Promise<RagHit[]>;
   upsertBatch(organizationId: string, points: VectorStorePoint[]): Promise<void>;
+  // Removes an explicit set of point ids. Optional: used to prune the previous
+  // generation after a source is re-indexed without deleting the new batch.
+  removePoints?(ids: string[]): Promise<void>;
   removeSource(organizationId: string, sourceType: string, sourceId: string): Promise<void>;
   // Optional teardown for adapters that own a connection pool (remote pgvector).
   close?(): Promise<void>;

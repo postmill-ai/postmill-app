@@ -120,6 +120,11 @@ export class PineconeVectorStoreAdapter implements VectorStoreAdapter {
     });
   }
 
+  async removePoints(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this._dataFetch('/vectors/delete', { ids });
+  }
+
   async removeSource(
     organizationId: string,
     sourceType: string,

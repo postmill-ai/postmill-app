@@ -56,11 +56,13 @@ const mockAiSettings = {
 
 const mockQdrantSearch = vi.fn().mockResolvedValue([]);
 const mockQdrantUpsert = vi.fn().mockResolvedValue(undefined);
+const mockQdrantDelete = vi.fn().mockResolvedValue(undefined);
 const mockQdrantInit = vi.fn().mockResolvedValue(undefined);
 const mockQdrantHealth = vi.fn().mockResolvedValue(true);
 vi.mock('@reaatech/hybrid-rag-qdrant', () => ({
   QdrantClientWrapper: class MockQdrant {
     constructor(_cfg?: any) {}
+    client = { delete: mockQdrantDelete };
     initialize = mockQdrantInit;
     healthCheck = mockQdrantHealth;
     upsertBatch = mockQdrantUpsert;
@@ -127,6 +129,7 @@ function defaultReplace() {
         chunkIndex: i,
         chunk,
       })),
+      previousIds: [],
     };
   });
 }
@@ -175,6 +178,7 @@ describe('RagService', () => {
     mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [] });
     mockQdrantSearch.mockResolvedValue([]);
     mockQdrantUpsert.mockResolvedValue(undefined);
+    mockQdrantDelete.mockResolvedValue(undefined);
     mockQdrantInit.mockResolvedValue(undefined);
     mockQdrantHealth.mockResolvedValue(true);
     mockBm25Search.mockReturnValue([]);
@@ -1055,10 +1059,11 @@ describe('RagService', () => {
     it('does not upsert to Qdrant when the repository rejects a stale job', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
-      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [], previousIds: [] });
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'old-hash', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
     });
 
     it('upserts to Qdrant with org-scoped payload on index', async () => {
@@ -1070,6 +1075,40 @@ describe('RagService', () => {
       const points = mockQdrantUpsert.mock.calls[0][0];
       expect(points[0].payload.organizationId).toBe('org-1');
       expect(points[0].payload.brandProfileId).toBe('brand-1');
+    });
+
+    it('prunes the previous external generation after writing the new one', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({
+        applied: true,
+        rows: [{ id: 'new-1', chunkIndex: 0, chunk: 'only chunk.' }],
+        previousIds: ['old-1', 'old-2'],
+      });
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
+
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', { points: ['old-1', 'old-2'] });
+    });
+
+    it('removes a source from the external store when a Knowledge item is deleted', async () => {
+      enableQdrant();
+      const service = createService();
+      await service.deleteItem('org-1', 'text', 'source-1');
+
+      expect(mockRepo.deleteContentIndexEntries).toHaveBeenCalledWith(
+        'org-1', 'text', 'source-1', undefined, false,
+      );
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: {
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'text' } },
+            { key: 'sourceId', match: { value: 'source-1' } },
+          ],
+        },
+      });
     });
   });
 
