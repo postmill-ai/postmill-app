@@ -1,5 +1,9 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { BrandProfileWrite, pickBrandProfileWrite } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
 
 @Injectable()
@@ -7,6 +11,7 @@ export class BrandsRepository {
   constructor(
     private _aiBrandProfile: PrismaRepository<'aIBrandProfile'>,
     private _brandHashtagSet: PrismaRepository<'brandHashtagSet'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getBrands(organizationId: string) {
@@ -173,10 +178,49 @@ export class BrandsRepository {
     return this._brandHashtagSet.model.brandHashtagSet.delete({ where: { id } });
   }
 
-  private async _brandForFonts(organizationId: string, brandId?: string | null) {
-    if (brandId) return this.getBrand(organizationId, brandId);
+  private async _brandForFontsWith(
+    client: Pick<Prisma.TransactionClient, 'aIBrandProfile'>,
+    organizationId: string,
+    brandId?: string | null,
+  ) {
+    if (brandId) {
+      return client.aIBrandProfile.findFirst({
+        where: { id: brandId, organizationId },
+      });
+    }
     if (brandId === null) return null;
-    return (await this.getDefaultBrand(organizationId)) || (await this.getFirstBrand(organizationId));
+    return (
+      (await client.aIBrandProfile.findFirst({
+        where: { organizationId, isDefault: true },
+      })) ||
+      (await client.aIBrandProfile.findFirst({
+        where: { organizationId },
+        orderBy: { createdAt: 'asc' },
+      }))
+    );
+  }
+
+  private _brandForFonts(organizationId: string, brandId?: string | null) {
+    return this._brandForFontsWith(
+      this._aiBrandProfile.model,
+      organizationId,
+      brandId,
+    );
+  }
+
+  /**
+   * Font entries are a JSON array, so every add/remove is a read-modify-write.
+   * Serialize those writes through the organization row: two requests can
+   * otherwise persist arrays read before the other committed, dropping one
+   * font or restoring one that was just removed. The lock also covers the
+   * first-upload case where concurrent requests would each create a default
+   * brand and split the fonts across two profiles.
+   */
+  private async _lockFontWrites(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+  ) {
+    await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
   }
 
   async getCustomFonts(organizationId: string, brandId?: string | null) {
@@ -205,41 +249,47 @@ export class BrandsRepository {
     font: { family: string; fileId: string; path: string; weights: number[]; italic?: boolean; serverRender?: boolean },
     brandId?: string,
   ) {
-    let brand = await this._brandForFonts(organizationId, brandId);
-    if (!brand) {
-      if (brandId) throw new NotFoundException('Brand not found');
-      // Fonts live on the org's default profile — an org with zero profiles
-      // used to get a silent no-op here (the upload "succeeded" and vanished).
-      // Create the default profile, named like the AI-settings upsert does.
-      brand = await this._aiBrandProfile.model.aIBrandProfile.create({
-        data: { organizationId, name: 'Default Brand', isDefault: true },
+    return this._transaction.model.$transaction(async (tx) => {
+      await this._lockFontWrites(tx, organizationId);
+      let brand = await this._brandForFontsWith(tx, organizationId, brandId);
+      if (!brand) {
+        if (brandId) throw new NotFoundException('Brand not found');
+        // Fonts live on the org's default profile — an org with zero profiles
+        // used to get a silent no-op here (the upload "succeeded" and vanished).
+        // Create the default profile, named like the AI-settings upsert does.
+        brand = await tx.aIBrandProfile.create({
+          data: { organizationId, name: 'Default Brand', isDefault: true },
+        });
+      }
+      // Identity is (family, weight, italic), not the row. Re-uploading a weight
+      // used to append a second entry for it, and which of the two the renderers
+      // picked depended on iteration order — the new file replaces the old one.
+      const key = (f: { family?: string; weights?: number[]; italic?: boolean }) =>
+        `${(f.family || '').toLowerCase()}|${f.weights?.[0] ?? 400}|${f.italic ? 'i' : 'n'}`;
+      const existing = ((brand.customFonts as any[]) || []).filter(
+        (f: any) => key(f) !== key(font)
+      );
+      existing.push(font);
+      await tx.aIBrandProfile.update({
+        where: { id: brand.id, organizationId },
+        data: { customFonts: existing },
       });
-    }
-    // Identity is (family, weight, italic), not the row. Re-uploading a weight
-    // used to append a second entry for it, and which of the two the renderers
-    // picked depended on iteration order — the new file replaces the old one.
-    const key = (f: { family?: string; weights?: number[]; italic?: boolean }) =>
-      `${(f.family || '').toLowerCase()}|${f.weights?.[0] ?? 400}|${f.italic ? 'i' : 'n'}`;
-    const existing = ((brand.customFonts as any[]) || []).filter(
-      (f: any) => key(f) !== key(font)
-    );
-    existing.push(font);
-    await this._aiBrandProfile.model.aIBrandProfile.update({
-      where: { id: brand.id, organizationId },
-      data: { customFonts: existing },
+      return existing;
     });
-    return existing;
   }
 
   async removeCustomFont(organizationId: string, fileId: string, brandId?: string) {
-    const brand = await this._brandForFonts(organizationId, brandId);
-    if (!brand) return [];
-    const existing = (brand.customFonts as any[]) || [];
-    const next = existing.filter((f: any) => f.fileId !== fileId);
-    await this._aiBrandProfile.model.aIBrandProfile.update({
-      where: { id: brand.id, organizationId },
-      data: { customFonts: next },
+    return this._transaction.model.$transaction(async (tx) => {
+      await this._lockFontWrites(tx, organizationId);
+      const brand = await this._brandForFontsWith(tx, organizationId, brandId);
+      if (!brand) return [];
+      const existing = (brand.customFonts as any[]) || [];
+      const next = existing.filter((f: any) => f.fileId !== fileId);
+      await tx.aIBrandProfile.update({
+        where: { id: brand.id, organizationId },
+        data: { customFonts: next },
+      });
+      return next;
     });
-    return next;
   }
 }
