@@ -451,6 +451,23 @@ export class AiSettingsRepository {
     return res.count;
   }
 
+  // §3.1 crash-recovery: atomically fail a stale `landing` row that cannot be
+  // resumed (e.g. a local merge whose payload was consumed by GETDEL before the
+  // crash). The error text is written in the same conditional transition, so a
+  // concurrent sweeper that already resumed the row cannot be overwritten.
+  async failMediaJobFromStatuses(
+    organizationId: string,
+    id: string,
+    from: string[],
+    error: string,
+  ): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, status: { in: from } },
+      data: { status: 'failed', error },
+    });
+    return res.count;
+  }
+
   // Pending/processing async jobs across all orgs for the polling sweep (§11.2).
   // §6.2 sweep-starvation: apply the per-org cap to the WHOLE eligible queue, not to a
   // fixed oldest-first candidate window. A `take: limit * 3` candidate pool let a single
