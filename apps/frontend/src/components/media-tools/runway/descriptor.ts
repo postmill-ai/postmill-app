@@ -1,5 +1,17 @@
 import type { StudioDescriptor } from '@postmill-ai/frontend/components/media-tools/studio-kit/types';
 
+// gen3a_turbo predates the 720p ratio family and only accepts 1280:768 / 768:1280.
+const VIDEO_RATIOS = [
+  { value: '1280:720', label: 'Landscape 1280×720' },
+  { value: '720:1280', label: 'Portrait 720×1280' },
+  { value: '960:960', label: 'Square 960×960' },
+  { value: '1584:672', label: 'Wide 1584×672' },
+];
+const GEN3A_TURBO_RATIOS = [
+  { value: '1280:768', label: 'Landscape 1280×768' },
+  { value: '768:1280', label: 'Portrait 768×1280' },
+];
+
 // Runway (registry/config identifier `runway`). Field names are native Runway params;
 // `promptImage` is the i2v source image. Runway has no callback, so renders complete via
 // the poll cron / on-read poll.
@@ -56,12 +68,8 @@ export const runwayDescriptor: StudioDescriptor = {
           name: 'ratio',
           label: 'Ratio',
           default: '1280:720',
-          options: [
-            { value: '1280:720', label: 'Landscape 1280×720' },
-            { value: '720:1280', label: 'Portrait 720×1280' },
-            { value: '960:960', label: 'Square 960×960' },
-            { value: '1584:672', label: 'Wide 1584×672' },
-          ],
+          options: VIDEO_RATIOS,
+          optionRules: [{ when: { model: 'gen3a_turbo' }, options: GEN3A_TURBO_RATIOS }],
         },
         { type: 'number', name: 'seed', label: 'Seed (optional)' },
       ],
