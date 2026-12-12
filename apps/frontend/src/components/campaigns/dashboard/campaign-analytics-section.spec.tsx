@@ -31,6 +31,18 @@ describe('CampaignAnalyticsSection', () => {
     expect(screen.getByText('Post metrics · Jan 1 – Feb 1, 2024')).toBeTruthy();
   });
 
+  it('bounds an old campaign and explains the truncated window', () => {
+    render(<CampaignAnalyticsSection campaignId="c1" startDate="2020-01-01" endDate={null} />);
+    const [, from, to] = analyticsMock.mock.calls[0];
+    const expectedFrom = dayjs().subtract(400, 'day').format('YYYY-MM-DD');
+    expect(to).toBe(dayjs().format('YYYY-MM-DD'));
+    expect(from).toBe(expectedFrom);
+    const expected = `Post metrics · ${dayjs(from).format('MMM D')} – ${dayjs(to).format(
+      'MMM D, YYYY'
+    )} · limited to the last 400 days`;
+    expect(screen.getByText(expected)).toBeTruthy();
+  });
+
   it('labels the no-start-date fallback with the same 90-day request range', () => {
     render(<CampaignAnalyticsSection campaignId="c1" startDate={null} endDate={null} />);
     const [id, from, to] = analyticsMock.mock.calls[0];

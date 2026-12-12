@@ -99,15 +99,24 @@ export interface CampaignAnalytics {
 // window, not a hard floor clamp.
 export const CAMPAIGN_SNAPSHOT_WINDOW_DAYS = 90;
 
+// Mirrors MAX_RANGE_DAYS in
+// libraries/nestjs-libraries/src/analytics/date-range.validation.ts. The
+// campaign analytics route rejects a wider window with 400, so the client must
+// never ask for one — a campaign that started years ago is still usable.
+export const CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS = 400;
+
 // Default analytics range for a campaign:
 //   to   = min(endDate ?? today, today)   — never in the future
 //   from = startDate ?? to − 90d
 //   from = min(from, to)                  — never an inverted (empty) range,
-//          even for a campaign that ended more than 90 days ago.
+//          even for a campaign that ended more than 90 days ago
+//   from = max(from, to − 400d)           — bounded to the API's accepted window
+// `capped` is true when the campaign starts before the bounded window, so the
+// UI can explain that it is showing the most recent 400 days rather than failing.
 export const resolveCampaignAnalyticsRange = (
   startDate?: string | null,
   endDate?: string | null
-): { from: string; to: string } => {
+): { from: string; to: string; capped: boolean } => {
   const today = dayjs();
   const end = endDate ? dayjs(endDate) : today;
   const to = end.isAfter(today) ? today : end;
@@ -115,9 +124,13 @@ export const resolveCampaignAnalyticsRange = (
     ? dayjs(startDate)
     : to.subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day');
   if (from.isAfter(to)) from = to;
+  const earliestFrom = to.subtract(CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS, 'day');
+  const capped = from.isBefore(earliestFrom);
+  if (capped) from = earliestFrom;
   return {
     from: from.format('YYYY-MM-DD'),
     to: to.format('YYYY-MM-DD'),
+    capped,
   };
 };
 
