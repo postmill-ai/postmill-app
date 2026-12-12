@@ -45,6 +45,54 @@ const isStringLiteral = (node) =>
 
 const literalText = (node) => (isStringLiteral(node) ? node.text : null);
 
+const TRANSLATION_FACTORY_NAMES = new Set(['useT', 'getT', 'useTranslation']);
+
+const isTranslationFactoryCall = (node) =>
+  ts.isCallExpression(node) &&
+  ts.isIdentifier(node.expression) &&
+  TRANSLATION_FACTORY_NAMES.has(node.expression.text);
+
+/**
+ * Find local names bound to a translation function, e.g.
+ *   const translate = useT();
+ *   const translate = useTranslation().t;
+ *   const { t: translate } = useTranslation();
+ * `t` itself is handled separately so unbound `t(...)` calls keep working.
+ */
+function collectTranslationAliases(source) {
+  const aliases = new Set();
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      if (ts.isIdentifier(node.name)) {
+        const init = node.initializer;
+        const isFactoryAlias =
+          !!init &&
+          ((ts.isCallExpression(init) &&
+            ts.isIdentifier(init.expression) &&
+            (init.expression.text === 'useT' || init.expression.text === 'getT')) ||
+            (ts.isPropertyAccessExpression(init) &&
+              init.name.text === 't' &&
+              isTranslationFactoryCall(init.expression)));
+        if (isFactoryAlias) aliases.add(node.name.text);
+      } else if (
+        ts.isObjectBindingPattern(node.name) &&
+        isTranslationFactoryCall(node.initializer)
+      ) {
+        for (const element of node.name.elements) {
+          if (!ts.isIdentifier(element.name)) continue;
+          const prop = element.propertyName;
+          if (!prop || (ts.isIdentifier(prop) && prop.text === 't')) {
+            aliases.add(element.name.text);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return aliases;
+}
+
 function walk(dir, files) {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -66,7 +114,11 @@ function walk(dir, files) {
  *
  * Recognised call shapes:
  *   t('key', 'Fallback', params?)     (identifier bound to useT/getT)
+ *   translate('key', 'Fallback')      (any identifier bound to useT/getT,
+ *                                      useTranslation().t, or destructured
+ *                                      `const { t: translate } = useTranslation()`)
  *   i18next.t('key', { defaultValue })
+ *   useTranslation().t('key', 'Fallback')
  *   <Input translationKey="key" />
  *
  * Keys passed as variables/template literals with substitutions are skipped —
@@ -98,16 +150,22 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
       true,
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
+    const aliases = collectTranslationAliases(source);
     const visit = (node) => {
       if (ts.isCallExpression(node)) {
         const callee = node.expression;
         const isTranslationCall =
           !!callee &&
-          ((ts.isIdentifier(callee) && callee.text === 't') ||
+          ((ts.isIdentifier(callee) && (callee.text === 't' || aliases.has(callee.text))) ||
             (ts.isPropertyAccessExpression(callee) &&
               callee.name.text === 't' &&
-              ts.isIdentifier(callee.expression) &&
-              (callee.expression.text === 'i18next' || callee.expression.text === 'i18n')));
+              ((ts.isIdentifier(callee.expression) &&
+                (callee.expression.text === 'i18next' ||
+                  callee.expression.text === 'i18n' ||
+                  aliases.has(callee.expression.text))) ||
+                (ts.isCallExpression(callee.expression) &&
+                  isTranslationFactoryCall(callee.expression)))) ||
+            (ts.isCallExpression(callee) && isTranslationFactoryCall(callee)));
         if (isTranslationCall) {
           const key = literalText(node.arguments[0]);
           if (key) {
