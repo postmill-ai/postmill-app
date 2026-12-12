@@ -17,6 +17,14 @@ import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
 
+const readErrorMessage = async (res: Response, fallback: string) => {
+  const body = await res.json().catch(() => null);
+  const message = Array.isArray(body?.message)
+    ? body.message.join(', ')
+    : body?.message;
+  return typeof message === 'string' && message.trim() ? message : fallback;
+};
+
 interface SetMedia {
   id: string;
   path: string;
@@ -49,16 +57,29 @@ const parseSetContent = (
 const SaveSetModal: FC<{
   postData: any;
   initialValue?: string;
-  onSave: (name: string) => void;
+  onSave: (name: string) => Promise<void>;
   onCancel: () => void;
 }> = ({ postData, onSave, onCancel, initialValue }) => {
   const [name, setName] = useState(initialValue || '');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const t = useT();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (name.trim()) {
-      onSave(name.trim());
+    const trimmedName = name.trim();
+    if (!trimmedName || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(trimmedName);
+    } catch (err) {
+      setError(
+        (err as Error)?.message ||
+          t('template_save_failed', 'Failed to save template')
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -71,15 +92,16 @@ const SaveSetModal: FC<{
           name="setName"
           value={name}
           disableForm
+          error={error || undefined}
           onChange={(e) => setName(e.target.value)}
           placeholder={t('enter_a_name_for_this_set', 'Enter a name for this set')}
         />
       </div>
       <div className="flex gap-2 justify-end">
-        <Button type="button" secondary onClick={onCancel}>
+        <Button type="button" secondary onClick={onCancel} disabled={saving}>
           {t('cancel', 'Cancel')}
         </Button>
-        <Button type="submit" disabled={!name.trim()}>
+        <Button type="submit" disabled={!name.trim() || saving} loading={saving}>
           {t('save', 'Save')}
         </Button>
       </div>
@@ -153,8 +175,13 @@ export const Sets: FC = () => {
                   initialValue={params?.name || ''}
                   postData={data}
                   onSave={async (name: string) => {
+                    const failedMessage = t(
+                      'template_save_failed',
+                      'Failed to save template'
+                    );
+                    let res: Response;
                     try {
-                      await fetch('/sets', {
+                      res = await fetch('/sets', {
                         method: 'POST',
                         body: JSON.stringify({
                           ...(params?.id ? { id: params.id } : {}),
@@ -162,12 +189,17 @@ export const Sets: FC = () => {
                           content: JSON.stringify(data),
                         }),
                       });
-                      modal.closeAll();
-                      mutate();
-                      toaster.show(t('template_saved', 'Template saved successfully'), 'success');
                     } catch {
-                      toaster.show(t('template_save_failed', 'Failed to save template'), 'warning');
+                      throw new Error(failedMessage);
                     }
+                    if (!res.ok) {
+                      throw new Error(
+                        await readErrorMessage(res, failedMessage)
+                      );
+                    }
+                    modal.closeAll();
+                    mutate();
+                    toaster.show(t('template_saved', 'Template saved successfully'), 'success');
                   }}
                   onCancel={() => modal.closeAll()}
                 />
@@ -186,7 +218,21 @@ export const Sets: FC = () => {
 
   const deleteSet = useCallback((setData: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_set', 'Are you sure you want to delete this set?'))) {
-      await fetch(`/sets/${setData.id}`, { method: 'DELETE' });
+      const failedMessage = t(
+        'template_delete_failed',
+        'Failed to delete template'
+      );
+      let res: Response;
+      try {
+        res = await fetch(`/sets/${setData.id}`, { method: 'DELETE' });
+      } catch {
+        toaster.show(failedMessage, 'warning');
+        return;
+      }
+      if (!res.ok) {
+        toaster.show(await readErrorMessage(res, failedMessage), 'warning');
+        return;
+      }
       mutate();
       toaster.show(t('template_deleted', 'Template deleted successfully'), 'success');
     }
