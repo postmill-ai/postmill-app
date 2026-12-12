@@ -527,6 +527,38 @@ describe('runPostPublish handler', () => {
     expect(activity.updatePostSettings).not.toHaveBeenCalled();
   });
 
+  it('KAN-1087 — a retried recurring occurrence posts its first comment after an earlier occurrence marked it', async () => {
+    const earlierOccurrence = '2026-07-01T00:00:00.000Z';
+    // Retry re-queues the occurrence as a plain publish with a fresh publishDate.
+    const retryPublishDate = '2026-07-02T00:00:00.000Z';
+    const post = rootPost({
+      publishDate: retryPublishDate,
+      intervalInDays: 1,
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'PREVIOUS-COMMENT',
+        firstCommentReleaseURL: 'http://x/old-comment',
+        firstCommentPostedAt: '2026-07-01T12:00:00.000Z',
+        firstCommentOccurrenceDate: earlierOccurrence,
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    // A retried occurrence is a new occurrence even though it is not a repeat
+    // event, so the previous occurrence's marker must not suppress the comment.
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePostSettings).toHaveBeenCalledTimes(1);
+    const merged = JSON.parse(activity.updatePostSettings.mock.calls[0][1]);
+    expect(merged.firstCommentId).toBe('FC');
+    expect(merged.firstCommentOccurrenceDate).toBe(retryPublishDate);
+  });
+
   it('KAN-1087 — non-recurring posts still suppress an already-recorded first comment', async () => {
     const post = rootPost({
       publishDate: '2026-07-01T00:00:00.000Z',

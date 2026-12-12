@@ -383,20 +383,27 @@ const runPostPublish = (postActivity: PostActivity) =>
     // same root Post row (and therefore the same settings blob) for every
     // occurrence, so a plain `firstCommentPostedAt` marker from occurrence N
     // would suppress the comment on occurrence N+1. Repeat events carry the
-    // scheduled occurrence in `occurrenceDate`; the initial publish uses the
-    // post's publish date. Normalise it so retries compare the same instant.
+    // scheduled occurrence in `occurrenceDate`; a plain run (including a retry
+    // of a failed recurrence, which re-queues without `repeat`) uses the post's
+    // publish date. Normalise it so retries compare the same instant.
     const firstCommentOccurrence = dayjs(currentOccurrenceDate).toISOString();
+
+    // Every run of a recurring post is scoped per occurrence — not just repeat
+    // events. `PostsService.retryPost` re-sends a plain `post/publish` with a
+    // fresh `publishDate`, so a retried occurrence must not be suppressed by
+    // the marker left by the previous one.
+    const perOccurrence = !!(repeat || post.intervalInDays);
 
     const firstCommentPosted = await step.run(
       'post-first-comment',
       async () => {
         const parsedSettings = JSON.parse(post.settings || '{}');
         const firstComment = parsedSettings?.firstComment;
-        // Non-repeat posts keep the original "posted once per post row"
+        // Non-recurring posts keep the original "posted once per post row"
         // behaviour. Recurrences are idempotent per occurrence: a marker from
         // an earlier occurrence must not suppress this one, but a replay of
         // this exact occurrence must not comment twice.
-        const alreadyPosted = repeat
+        const alreadyPosted = perOccurrence
           ? parsedSettings?.firstCommentOccurrenceDate ===
             firstCommentOccurrence
           : parsedSettings?.firstCommentPostedAt ||
