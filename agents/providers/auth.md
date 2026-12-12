@@ -35,6 +35,7 @@ export interface AuthCapability {
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
+- **Deactivated accounts fail closed.** Both `AuthService.checkExists` and `AuthService.loginOrRegisterProvider` reject a matched provider identity whose `User.activated` is false before signing a JWT or opening a session, so a valid provider token cannot sign a disabled account back in (the same rule LOCAL login already applies).
 
 ### Missing-email providers (`emailRequired`)
 
