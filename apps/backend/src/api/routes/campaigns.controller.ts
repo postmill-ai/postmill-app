@@ -70,7 +70,7 @@ export class CampaignsController {
   // Reverse lookup for the per-entity Campaign selector. Declared before `/:id`
   // routes (different segment count, but keep it explicit).
   @Get('/for/:entityType/:entityId')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async campaignsForItem(
     @GetOrgFromRequest() org: Organization,
     @Param('entityType') entityType: string,
@@ -80,7 +80,7 @@ export class CampaignsController {
   }
 
   @Get('/')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async list(
     @GetOrgFromRequest() org: Organization,
     @Query('limit') limit?: string,
@@ -99,7 +99,7 @@ export class CampaignsController {
   }
 
   @Get('/:id')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async get(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -134,7 +134,7 @@ export class CampaignsController {
 
   @Put('/:id')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async update(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -165,7 +165,7 @@ export class CampaignsController {
   }
 
   @Get('/:id/engagement')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getEngagement(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -174,7 +174,7 @@ export class CampaignsController {
   }
 
   @Get('/:id/dashboard')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getDashboard(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -186,7 +186,7 @@ export class CampaignsController {
   // via controller composition — org-ownership check on CampaignsService, then
   // AnalyticsService scoped to this campaign's posts.
   @Get('/:id/analytics')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getAnalytics(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -221,7 +221,7 @@ export class CampaignsController {
   }
 
   @Get('/:id/files')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getCampaignFiles(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -230,7 +230,7 @@ export class CampaignsController {
   }
 
   @Get('/:id/report')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getReport(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -242,7 +242,7 @@ export class CampaignsController {
 
   @Post('/:id/copy')
   @RequirePermission('posts', 'create')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Create, Sections.CAMPAIGNS])
   async copy(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -253,7 +253,7 @@ export class CampaignsController {
   }
 
   @Get('/:id/drafts')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async getDrafts(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -263,7 +263,7 @@ export class CampaignsController {
 
   @Post('/:id/drafts')
   @RequirePermission('posts', 'create')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Create, Sections.CAMPAIGNS])
   async createDraft(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -281,7 +281,7 @@ export class CampaignsController {
 
   @Post('/:id/drafts/:postId/approve')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async approveDraft(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -297,7 +297,7 @@ export class CampaignsController {
 
   @Post('/:id/drafts/:postId/reject')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async rejectDraft(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -313,7 +313,13 @@ export class CampaignsController {
 
   @Post('/:id/promote')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  // Promotion is the one campaign action that consumes post allowance: it
+  // moves approved drafts into the scheduled queue. Everything else stays on
+  // the CAMPAIGNS entitlement only.
+  @CheckPolicies(
+    [AuthorizationActions.Update, Sections.CAMPAIGNS],
+    [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
+  )
   async promoteDrafts(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -326,7 +332,7 @@ export class CampaignsController {
 
   @Post('/:id/share')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async enableShare(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -336,7 +342,7 @@ export class CampaignsController {
 
   @Delete('/:id/share')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async disableShare(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -347,7 +353,7 @@ export class CampaignsController {
 
   @Delete('/:id')
   @RequirePermission('posts', 'delete')
-  @CheckPolicies([AuthorizationActions.Delete, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Delete, Sections.CAMPAIGNS])
   async delete(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -358,7 +364,7 @@ export class CampaignsController {
 
   // ── Tagging: associate any of the 9 entity types with a campaign ──
   @Get('/:id/items')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async listItems(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -368,7 +374,7 @@ export class CampaignsController {
 
   @Post('/:id/items')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async tagItem(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -380,7 +386,7 @@ export class CampaignsController {
 
   @Delete('/:id/items/:entityType/:entityId')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async untagItem(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -393,7 +399,7 @@ export class CampaignsController {
 
   // ── Discussion: internal Jira-style note thread on a campaign ──
   @Get('/:id/notes')
-  @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Read, Sections.CAMPAIGNS])
   async listNotes(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -404,7 +410,7 @@ export class CampaignsController {
 
   @Post('/:id/notes')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async createNote(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -423,7 +429,7 @@ export class CampaignsController {
 
   @Put('/:id/notes/:noteId')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async editNote(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -443,7 +449,7 @@ export class CampaignsController {
 
   @Delete('/:id/notes/:noteId')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async deleteNote(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -461,7 +467,7 @@ export class CampaignsController {
 
   @Post('/:id/notes/:noteId/pin')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async pinNote(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -473,7 +479,7 @@ export class CampaignsController {
 
   @Post('/:id/notes/:noteId/resolve')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async resolveNote(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -486,7 +492,7 @@ export class CampaignsController {
 
   @Post('/:id/notes/:noteId/reactions')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Update, Sections.CAMPAIGNS])
   async reactNote(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,

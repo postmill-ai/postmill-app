@@ -53,20 +53,21 @@ in the permission catalog.
 
 | Route | Gates | Notes |
 |---|---|---|
-| `GET /` | Read, `POSTS_PER_MONTH` | Offset paging: `?limit&cursor`, hard cap `CAMPAIGNS_MAX_LIMIT = 100` |
-| `GET /for/:entityType/:entityId` | Read, `POSTS_PER_MONTH` | Reverse lookup for per-entity campaign selector; declared **before** `/:id` |
-| `GET /:id` · `PUT /:id` · `DELETE /:id` | Read/Update/Delete | `PUT` requires `posts:update`; `DELETE` requires `posts:delete` |
-| `POST /` | `posts:create` + Create, **`CAMPAIGNS`** | Only route gated on the `CAMPAIGNS` billing section (plan flag: STARTER has `campaigns: false`) |
-| `GET /:id/engagement` · `/:id/dashboard` · `/:id/files` | Read | Dashboard aggregation in `CampaignsService.getDashboard` |
-| `GET /:id/analytics` | Read | Composes `CampaignsService.get` (ownership) + `AnalyticsService.getOverview({campaignIds:[id]})`; default window = last 90 days; `validateDateRange`/`validateToGteFrom`/`validateWindowCap` from `analytics/date-range.validation.ts` |
-| `GET /:id/report?format=json\|csv\|pdf` | Read | `CampaignReportService.dispatchReport` |
-| `POST /:id/copy` | `posts:create` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token |
-| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')` |
-| `POST /:id/drafts/:postId/approve` · `/reject` · `POST /:id/promote` | `posts:update` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
-| `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Mint/revoke the campaign analytics-report `shareToken` |
+| `GET /` | Read, `CAMPAIGNS` | Offset paging: `?limit&cursor`, hard cap `CAMPAIGNS_MAX_LIMIT = 100` |
+| `GET /for/:entityType/:entityId` | Read, `CAMPAIGNS` | Reverse lookup for per-entity campaign selector; declared **before** `/:id` |
+| `GET /:id` · `PUT /:id` · `DELETE /:id` | Read/Update/Delete, `CAMPAIGNS` | `PUT` requires `posts:update`; `DELETE` requires `posts:delete` |
+| `POST /` | `posts:create` + Create, **`CAMPAIGNS`** | Campaign creation is the plan flag (`STARTER` has `campaigns: false`) |
+| `GET /:id/engagement` · `/:id/dashboard` · `/:id/files` | Read, `CAMPAIGNS` | Dashboard aggregation in `CampaignsService.getDashboard` |
+| `GET /:id/analytics` | Read, `CAMPAIGNS` | Composes `CampaignsService.get` (ownership) + `AnalyticsService.getOverview({campaignIds:[id]})`; default window = last 90 days; `validateDateRange`/`validateToGteFrom`/`validateWindowCap` from `analytics/date-range.validation.ts` |
+| `GET /:id/report?format=json\|csv\|pdf` | Read, `CAMPAIGNS` | `CampaignReportService.dispatchReport` |
+| `POST /:id/copy` | `posts:create` + Create, `CAMPAIGNS` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token. Copied drafts do not consume post allowance until promoted |
+| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` + Create, `CAMPAIGNS` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')`. Drafts are not quota-counted |
+| `POST /:id/drafts/:postId/approve` · `/reject` | `posts:update` + Update, `CAMPAIGNS` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
+| `POST /:id/promote` | `posts:update` + Update, `CAMPAIGNS` + **Create, `POSTS_PER_MONTH`** | **Only campaign action that consumes post allowance** — it moves approved drafts into the scheduled queue |
+| `POST /:id/share` · `DELETE /:id/share` | `posts:update` + Update, `CAMPAIGNS` | Mint/revoke the campaign analytics-report `shareToken` |
 | `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
-| `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` | Tagging |
-| `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
+| `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update`, `CAMPAIGNS` | Tagging |
+| `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update`, `CAMPAIGNS` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
 
 Public client calendar (unauthenticated): `public.calendar-share.controller.ts` serves
 `GET /public/calendar-share/:token` plus token/opaque-reference approve and request-changes mutations.
@@ -144,9 +145,10 @@ Two unrelated "utm" codepaths — do not conflate:
 - Campaign logic belongs in `libraries/nestjs-libraries/src/database/prisma/campaigns/`;
   the controller composes services (`PostsService`, `AnalyticsService`,
   `CampaignReportService`) and stays thin. Repositories are the only Prisma touchpoints.
-- New campaign routes need **both** gates: `@CheckPolicies` (billing; use
-  `Sections.CAMPAIGNS` only for plan-flag-gated features, `POSTS_PER_MONTH` for ordinary
-  access) and `@RequirePermission('posts', ...)` for mutations.
+- New campaign routes need **both** gates: `@CheckPolicies` and
+  `@RequirePermission('posts', ...)` for mutations. Campaign management uses the
+  `Sections.CAMPAIGNS` plan flag, never `POSTS_PER_MONTH`; only draft promotion additionally
+  carries `POSTS_PER_MONTH` (as `Create`) because it moves drafts into the scheduled queue.
 - Every query path must filter `organizationId` (and `deletedAt: null` where applicable);
   the public share controller must never expose `shareToken`/`shareEnabled` or org
   internals — extend `CampaignReportService.toPublicJson`, not a new serializer.

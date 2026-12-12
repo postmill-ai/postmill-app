@@ -207,6 +207,14 @@ export class PermissionsService {
 
       // check for posts per month
       if (section === Sections.POSTS_PER_MONTH) {
+        // Only creating scheduled/published posts consumes the monthly
+        // allowance. Reads, edits, and deletions must stay available at the
+        // cap so an org can still inspect, manage, and clean up what it has
+        // already scheduled (e.g. campaigns). Mirrors TEAM_MEMBERS/BRANDS.
+        if (action !== AuthorizationActions.Create) {
+          can(action, section);
+          continue;
+        }
         const createdAt =
           subscription?.createdAt || created_at;
         const totalMonthPast = Math.abs(
