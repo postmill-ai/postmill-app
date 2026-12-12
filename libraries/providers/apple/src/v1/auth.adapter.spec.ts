@@ -377,6 +377,97 @@ describe('appleAuthModule', () => {
       expect(await appleAuthModule.create(ctx).getUser(noKid)).toBe(false);
     });
 
+    it('rejects an unsigned alg:none token', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const now = Math.floor(Date.now() / 1000);
+      const part = (o: object) =>
+        Buffer.from(JSON.stringify(o)).toString('base64url');
+      const unsigned = `${part({
+        alg: 'none',
+        typ: 'JWT',
+        kid: ID_TOKEN_KID,
+      })}.${part({
+        iss: 'https://appleid.apple.com',
+        aud: 'ai.postmill.app.auth',
+        sub: 'victim-apple-sub',
+        iat: now,
+        exp: now + 600,
+      })}.`;
+
+      expect(await appleAuthModule.create(ctx).getUser(unsigned)).toBe(false);
+    });
+
+    it('rejects a token whose kid is not in Apple JWKS', async () => {
+      const { privateKey: otherKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const unknownKid = signIdToken(
+        { sub: 'victim-apple-sub' },
+        {
+          key: otherKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+          kid: 'not-in-apple-jwks',
+        }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(unknownKid)).toBe(
+        false
+      );
+    });
+
+    it('refetches JWKS for an unknown kid at most once a minute and accepts a rotated key', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-12-11T10:00:00Z'));
+        const { privateKey: rotKey, publicKey: rotPub } =
+          generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const rotPem = rotKey
+          .export({ type: 'pkcs8', format: 'pem' })
+          .toString();
+        const rotJwk = {
+          ...(rotPub.export({ format: 'jwk' }) as Record<string, unknown>),
+          kid: 'rotated',
+          alg: 'RS256',
+          use: 'sig',
+        };
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(jwksResponse())
+          .mockResolvedValue(jwksResponse([idTokenJwk, rotJwk]));
+        const { ctx } = makeCtx({ fetch: fetchMock });
+        const rotated = () =>
+          signIdToken({ sub: '000123.abc' }, { key: rotPem, kid: 'rotated' });
+
+        expect(
+          await appleAuthModule
+            .create(ctx)
+            .getUser(signIdToken({ sub: '000123.abc' }))
+        ).not.toBe(false);
+        expect(await appleAuthModule.create(ctx).getUser(rotated())).toBe(
+          false
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(new Date('2026-12-11T10:01:30Z'));
+        expect(await appleAuthModule.create(ctx).getUser(rotated())).toEqual({
+          id: '000123.abc',
+          email: undefined,
+          name: '',
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(
+          await appleAuthModule
+            .create(ctx)
+            .getUser(signIdToken({ sub: 'x' }, { key: rotPem, kid: 'bogus' }))
+        ).toBe(false);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('fails closed and logs when Apple JWKS is unavailable', async () => {
       const fetchMock = vi.fn().mockRejectedValue(new Error('network down'));
       const { ctx } = makeCtx({ fetch: fetchMock });
