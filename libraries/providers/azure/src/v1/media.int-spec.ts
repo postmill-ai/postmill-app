@@ -26,6 +26,9 @@ describe('azure media adapter (AI-SDK delegation)', () => {
     expect(azureMediaModule.manifest.version).toBe('v1');
     expect(azureMediaModule.manifest.displayName).toBe('Azure OpenAI');
     expect(azureMediaModule.manifest.status).toBe('active');
+    expect(azureMediaModule.manifest.credentialFields.map((f) => f.key)).toContain(
+      'imageDeploymentName',
+    );
   });
 
   it('guards a missing model, delegates image generation through the AI registry (not ctx.fetch), and rejects unsupported operations', async () => {

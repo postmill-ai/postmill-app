@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createAzure } from '@ai-sdk/azure';
 
 vi.mock('@ai-sdk/azure', () => ({
   createAzure: vi.fn(() => ({
@@ -38,11 +39,14 @@ describe('AzureAdapter', () => {
       expect(adapter.type).toBe('hub');
     });
 
-    it('has credentialFields for apiKey, resourceName, and apiVersion', () => {
+    it('has credentialFields for apiKey, resourceName, apiVersion, and deployment names', () => {
       const keys = adapter.credentialFields.map((f) => f.key);
       expect(keys).toContain('apiKey');
       expect(keys).toContain('resourceName');
       expect(keys).toContain('apiVersion');
+      expect(keys).toContain('deploymentName');
+      expect(keys).toContain('imageDeploymentName');
+      expect(keys).toContain('embeddingDeploymentName');
 
       const apiKeyField = adapter.credentialFields.find((f) => f.key === 'apiKey');
       expect(apiKeyField?.required).toBe(true);
@@ -52,6 +56,10 @@ describe('AzureAdapter', () => {
 
       const versionField = adapter.credentialFields.find((f) => f.key === 'apiVersion');
       expect(versionField?.required).toBe(false);
+
+      for (const key of ['deploymentName', 'imageDeploymentName', 'embeddingDeploymentName']) {
+        expect(adapter.credentialFields.find((f) => f.key === key)?.required).toBe(false);
+      }
     });
 
     it('has capabilities (text, image, vision, embeddings, tools)', () => {
@@ -111,15 +119,128 @@ describe('AzureAdapter', () => {
       expect(result.ok).toBe(false);
       expect(result.error).toBe('Azure resource name is required');
     });
+
+    it('rejects a resourceName that is not a DNS label', async () => {
+      const result = await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'evil.com/x',
+      });
+      expect(result).toEqual({ ok: false, error: 'Azure resource name is invalid' });
+    });
+
+    it('cannot validate without an injected safe fetch', async () => {
+      const result = await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'my-resource',
+      });
+      expect(result).toEqual({ ok: false, error: 'cannot validate' });
+    });
+
+    it('uses the free authenticated model catalog instead of a paid deployment ping', async () => {
+      const safeFetch = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+      adapter.setSafeFetch(safeFetch as any);
+
+      const result = await adapter.validateCredentials({
+        apiKey: 'az-key',
+        resourceName: 'my-resource',
+        apiVersion: '2024-10-01-preview',
+      });
+
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/models?api-version=2024-10-01-preview',
+        { headers: { 'api-key': 'az-key' } },
+      );
+      // No SDK client is constructed, so no inference can be billed.
+      expect(createAzure).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the default API version when none is configured', async () => {
+      const safeFetch = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+      adapter.setSafeFetch(safeFetch as any);
+
+      await adapter.validateCredentials({
+        apiKey: 'az-key',
+        resourceName: 'my-resource',
+      });
+
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/models?api-version=2024-10-21',
+        { headers: { 'api-key': 'az-key' } },
+      );
+    });
+
+    it('maps 401 and 403 to Invalid API key', async () => {
+      const safeFetch = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 401 })
+        .mockResolvedValueOnce({ ok: false, status: 403 });
+      adapter.setSafeFetch(safeFetch as any);
+      const creds = { apiKey: 'bad', resourceName: 'my-resource' };
+
+      expect(await adapter.validateCredentials(creds)).toEqual({
+        ok: false,
+        error: 'Invalid API key',
+      });
+      expect(await adapter.validateCredentials(creds)).toEqual({
+        ok: false,
+        error: 'Invalid API key',
+      });
+    });
+
+    it('reports an unexpected status without reflecting the response body', async () => {
+      const safeFetch = vi.fn().mockResolvedValue({ ok: false, status: 500 });
+      adapter.setSafeFetch(safeFetch as any);
+
+      const result = await adapter.validateCredentials({
+        apiKey: 'az-key',
+        resourceName: 'my-resource',
+      });
+
+      expect(result).toEqual({ ok: false, error: 'Unexpected response: 500' });
+    });
+
+    it.each(['../models', 'prod/x', 'prod?x=1', 'prod#x', 'a'.repeat(65)])(
+      'rejects the invalid deployment name %s',
+      async (imageDeploymentName) => {
+        const result = await adapter.validateCredentials({
+          apiKey: 'test-key',
+          resourceName: 'my-resource',
+          imageDeploymentName,
+        });
+        expect(result).toEqual({
+          ok: false,
+          error: 'Azure imageDeploymentName is invalid',
+        });
+      },
+    );
   });
 
   describe('createLanguageModel', () => {
+    const lastProvider = () => vi.mocked(createAzure).mock.results.at(-1)?.value as any;
+
     it('returns a language model', () => {
       const model = adapter.createLanguageModel(
         { apiKey: 'test-key', resourceName: 'my-resource' },
         'gpt-4o',
       );
       expect(model).toBeDefined();
+    });
+
+    it('uses the configured chat deployment name instead of the model id', () => {
+      adapter.createLanguageModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', deploymentName: 'production' },
+        'gpt-4o',
+      );
+      expect(lastProvider().languageModel).toHaveBeenCalledWith('production');
+    });
+
+    it('falls back to the model id when no chat deployment is configured', () => {
+      adapter.createLanguageModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', deploymentName: '   ' },
+        'gpt-4o',
+      );
+      expect(lastProvider().languageModel).toHaveBeenCalledWith('gpt-4o');
     });
   });
 
@@ -155,9 +276,38 @@ describe('AzureAdapter', () => {
         expect.objectContaining({ azureOpenAIApiVersion: '2024-10-21' }),
       );
     });
+
+    it('uses the configured chat deployment name while keeping the catalog model', () => {
+      adapter.createLangchainModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', deploymentName: 'production' },
+        'gpt-4o',
+      );
+
+      expect(AzureChatOpenAI).toHaveBeenCalledWith(
+        expect.objectContaining({
+          azureOpenAIApiDeploymentName: 'production',
+          model: 'gpt-4o',
+        }),
+      );
+    });
+
+    it.each(['../models', 'prod/x', 'prod?x=1', 'prod#x', 'a'.repeat(65)])(
+      'refuses the invalid deployment name %s before building the client',
+      (deploymentName) => {
+        expect(() =>
+          adapter.createLangchainModel(
+            { apiKey: 'test-key', resourceName: 'my-resource', deploymentName },
+            'gpt-4o',
+          ),
+        ).toThrow('Azure deploymentName is invalid');
+        expect(AzureChatOpenAI).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('createImageModel', () => {
+    const lastProvider = () => vi.mocked(createAzure).mock.results.at(-1)?.value as any;
+
     it('returns an image model', () => {
       const model = adapter.createImageModel(
         { apiKey: 'test-key', resourceName: 'my-resource' },
@@ -165,15 +315,53 @@ describe('AzureAdapter', () => {
       );
       expect(model).toBeDefined();
     });
+
+    it('uses the configured image deployment name instead of the model id', () => {
+      adapter.createImageModel(
+        { apiKey: 'test-key', resourceName: 'my-resource', imageDeploymentName: 'studio-image' },
+        'dall-e-3',
+      );
+      expect(lastProvider().imageModel).toHaveBeenCalledWith('studio-image');
+    });
+
+    it('falls back to the model id when no image deployment is configured', () => {
+      adapter.createImageModel(
+        { apiKey: 'test-key', resourceName: 'my-resource' },
+        'dall-e-3',
+      );
+      expect(lastProvider().imageModel).toHaveBeenCalledWith('dall-e-3');
+    });
   });
 
   describe('createEmbeddingModel', () => {
+    const lastProvider = () => vi.mocked(createAzure).mock.results.at(-1)?.value as any;
+
     it('returns an embedding model', () => {
       const model = adapter.createEmbeddingModel(
         { apiKey: 'test-key', resourceName: 'my-resource' },
         'text-embedding-3-small',
       );
       expect(model).toBeDefined();
+    });
+
+    it('uses the configured embedding deployment name instead of the model id', () => {
+      adapter.createEmbeddingModel(
+        {
+          apiKey: 'test-key',
+          resourceName: 'my-resource',
+          embeddingDeploymentName: 'embeddings-prod',
+        },
+        'text-embedding-3-small',
+      );
+      expect(lastProvider().textEmbeddingModel).toHaveBeenCalledWith('embeddings-prod');
+    });
+
+    it('falls back to the model id when no embedding deployment is configured', () => {
+      adapter.createEmbeddingModel(
+        { apiKey: 'test-key', resourceName: 'my-resource' },
+        'text-embedding-3-small',
+      );
+      expect(lastProvider().textEmbeddingModel).toHaveBeenCalledWith('text-embedding-3-small');
     });
   });
 });

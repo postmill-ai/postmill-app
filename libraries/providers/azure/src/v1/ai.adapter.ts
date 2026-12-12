@@ -10,6 +10,7 @@ import {
   type AiCapabilities as AICapabilities,
   type AiModelOptions as AIModelOptions,
   type ProviderModule,
+  type SafeFetchPort,
 } from '@postmill-ai/provider-kernel';
 
 const AZURE_CAPABILITIES: AICapabilities = {
@@ -25,7 +26,28 @@ const AZURE_CREDENTIAL_FIELDS: CredentialField[] = [
   { key: 'apiKey', label: 'API Key', type: 'password', required: true, placeholder: '...' },
   { key: 'resourceName', label: 'Azure Resource Name', type: 'string', required: true, placeholder: 'my-openai-resource' },
   { key: 'apiVersion', label: 'API Version', type: 'string', required: false, placeholder: '2024-10-01-preview' },
+  // Azure routes inference by DEPLOYMENT name, not by the underlying model id. Deployments
+  // are tenant-defined, so a catalog entry such as `gpt-4o` is only the model identity —
+  // these optional fields carry the actual deployment name for each model kind. When empty
+  // we keep the historic behaviour of using the model id as the deployment name.
+  { key: 'deploymentName', label: 'Chat Deployment Name', type: 'string', required: false, placeholder: 'production (defaults to model ID)' },
+  { key: 'imageDeploymentName', label: 'Image Deployment Name', type: 'string', required: false, placeholder: 'dall-e-3 (defaults to model ID)' },
+  { key: 'embeddingDeploymentName', label: 'Embedding Deployment Name', type: 'string', required: false, placeholder: 'text-embedding-3-small (defaults to model ID)' },
 ];
+
+// The resource name becomes the request host for the validation probe — pin it to a DNS
+// label so a hostile value cannot steer the fetch at an arbitrary URL.
+const AZURE_RESOURCE_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+const AZURE_DEFAULT_API_VERSION = '2024-10-21';
+
+// Deployment names are interpolated into a URL path by the LangChain client, so constrain
+// them to Azure's deployment-name alphabet before they reach it.
+const AZURE_DEPLOYMENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const AZURE_DEPLOYMENT_KEYS = [
+  'deploymentName',
+  'imageDeploymentName',
+  'embeddingDeploymentName',
+] as const;
 
 // Only genuine image-generation deployments carry `image`/`kind: 'image'` — chat LLMs
 // flagged image-capable would surface in media image dropdowns and fail at imageModel().
@@ -52,12 +74,38 @@ export class AzureAdapter implements AIProviderAdapter {
     description: 'Azure OpenAI Service — OpenAI models via Microsoft Azure',
   };
 
+  // Authentication probing is a tenant-bound GET, so it goes over the injected SSRF-safe
+  // fetch (never the global fetch).
+  private _safeFetch?: SafeFetchPort;
+
+  setSafeFetch(fetch: SafeFetchPort): void {
+    this._safeFetch = fetch;
+  }
+
   private _buildProvider(creds: Record<string, string>) {
     return createAzure({
       apiKey: creds.apiKey,
       resourceName: creds.resourceName,
       apiVersion: creds.apiVersion || undefined,
     });
+  }
+
+  // The AI SDK's Azure model factories take a deployment name, which can differ from
+  // the underlying model id. An explicit per-kind deployment wins; otherwise fall back
+  // to the catalog id (the behaviour before deployment names were configurable).
+  private _deploymentName(
+    creds: Record<string, string>,
+    key: (typeof AZURE_DEPLOYMENT_KEYS)[number],
+    modelId: string,
+  ): string {
+    const configured = creds[key]?.trim();
+    if (!configured) return modelId;
+    // LangChain interpolates the deployment name into the URL path; reject path/query
+    // metacharacters and over-long names before they reach the client.
+    if (!AZURE_DEPLOYMENT_NAME_PATTERN.test(configured)) {
+      throw new Error(`Azure ${key} is invalid`);
+    }
+    return configured;
   }
 
   async listModels(_creds: Record<string, string>): Promise<ModelInfo[]> {
@@ -67,30 +115,49 @@ export class AzureAdapter implements AIProviderAdapter {
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
     if (!creds.resourceName) return { ok: false, error: 'Azure resource name is required' };
+    if (!AZURE_RESOURCE_NAME_PATTERN.test(creds.resourceName)) {
+      return { ok: false, error: 'Azure resource name is invalid' };
+    }
+    for (const key of AZURE_DEPLOYMENT_KEYS) {
+      const configured = creds[key]?.trim();
+      if (configured && !AZURE_DEPLOYMENT_NAME_PATTERN.test(configured)) {
+        return { ok: false, error: `Azure ${key} is invalid` };
+      }
+    }
+    if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
+
+    // Authenticated model-catalog read: it proves key/resource access without depending
+    // on a deployment that may not exist (the old probe hardcoded `gpt-4o-mini`) and
+    // without spending inference quota on every save.
+    const apiVersion = creds.apiVersion || AZURE_DEFAULT_API_VERSION;
     try {
-      const provider = this._buildProvider(creds);
-      const model = provider.languageModel('gpt-4o-mini');
-      await (model as any).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text' as const, text: 'ping' }] }],
-        maxOutputTokens: 1,
-      });
-      return { ok: true };
+      const response = await this._safeFetch(
+        `https://${creds.resourceName}.openai.azure.com/openai/models?api-version=${encodeURIComponent(apiVersion)}`,
+        { headers: { 'api-key': creds.apiKey } },
+      );
+      if (response.ok) return { ok: true };
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: 'Invalid API key' };
+      }
+      return { ok: false, error: `Unexpected response: ${response.status}` };
     } catch (err: any) {
       return { ok: false, error: err.message || 'Unknown error' };
     }
   }
 
   createLanguageModel(creds: Record<string, string>, modelId: string, _opts?: AIModelOptions): LanguageModelV2 {
-    return this._buildProvider(creds).languageModel(modelId);
+    return this._buildProvider(creds).languageModel(
+      this._deploymentName(creds, 'deploymentName', modelId),
+    );
   }
 
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new AzureChatOpenAI({
       azureOpenAIApiKey: creds.apiKey,
       azureOpenAIApiInstanceName: creds.resourceName,
-      azureOpenAIApiDeploymentName: modelId,
+      azureOpenAIApiDeploymentName: this._deploymentName(creds, 'deploymentName', modelId),
       azureOpenAIBasePath: `https://${creds.resourceName}.openai.azure.com/openai/deployments`,
-      azureOpenAIApiVersion: creds.apiVersion || '2024-10-21',
+      azureOpenAIApiVersion: creds.apiVersion || AZURE_DEFAULT_API_VERSION,
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,
@@ -99,11 +166,15 @@ export class AzureAdapter implements AIProviderAdapter {
   }
 
   createImageModel(creds: Record<string, string>, modelId: string): ImageModelV2 | undefined {
-    return this._buildProvider(creds).imageModel?.(modelId) as ImageModelV2 | undefined;
+    return this._buildProvider(creds).imageModel?.(
+      this._deploymentName(creds, 'imageDeploymentName', modelId),
+    ) as ImageModelV2 | undefined;
   }
 
   createEmbeddingModel(creds: Record<string, string>, modelId: string): EmbeddingModelV2<string> | undefined {
-    return this._buildProvider(creds).textEmbeddingModel?.(modelId) as EmbeddingModelV2<string> | undefined;
+    return this._buildProvider(creds).textEmbeddingModel?.(
+      this._deploymentName(creds, 'embeddingDeploymentName', modelId),
+    ) as EmbeddingModelV2<string> | undefined;
   }
 }
 
@@ -120,6 +191,12 @@ export const azureAiModule: ProviderModule<any, any> = {
     credentialFields: (adapter as any).credentialFields || [],
     capabilities: (adapter as any).capabilities,
   },
-  create: () => adapter as any,
-  validateCredentials: async (ctx) => adapter.validateCredentials(ctx.credentials),
+  create: (ctx) => {
+    adapter.setSafeFetch(ctx.fetch);
+    return adapter as any;
+  },
+  validateCredentials: async (ctx) => {
+    adapter.setSafeFetch(ctx.fetch);
+    return adapter.validateCredentials(ctx.credentials);
+  },
 };
