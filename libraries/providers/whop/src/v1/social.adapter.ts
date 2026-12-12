@@ -17,6 +17,11 @@ import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 export class WhopProvider extends SocialAbstract implements SocialProvider {
   identifier = 'whop';
   name = 'Whop';
@@ -210,6 +215,7 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
       const seenCursors = new Set<string>();
       const seenCompanyIds = new Set<string>();
       let after: string | undefined;
+      let pages = 0;
 
       do {
         const query = new URLSearchParams({ first: '50' });
@@ -232,6 +238,7 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
           seenCompanyIds.add(company.id);
           companies.push(company);
         }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
         const nextCursor = page_info?.has_next_page
           ? page_info.end_cursor || undefined
           : undefined;
@@ -262,6 +269,7 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
       const seenCursors = new Set<string>();
       const seenExperienceIds = new Set<string>();
       let after: string | undefined;
+      let pages = 0;
 
       do {
         const query = new URLSearchParams({
@@ -288,6 +296,7 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
           seenExperienceIds.add(key);
           experiences.push(forum);
         }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
         const nextCursor = page_info?.has_next_page
           ? page_info.end_cursor || undefined
           : undefined;

@@ -431,4 +431,27 @@ describe('YoutubeProvider.pages pagination', () => {
     // First page plus exactly one retry, then the repeated cursor stops it.
     expect(list).toHaveBeenCalledTimes(2);
   });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh tokens', async () => {
+    let call = 0;
+    const list = vi.fn().mockImplementation(async () => {
+      call += 1;
+      return {
+        data: {
+          items: [{ id: `c${call}`, snippet: { title: `Channel ${call}` } }],
+          nextPageToken: `page-${call}`,
+        },
+      };
+    });
+
+    (google.youtube as any).mockReturnValue({
+      channels: { list },
+    });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.pages('access-token');
+
+    expect(list).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
 });

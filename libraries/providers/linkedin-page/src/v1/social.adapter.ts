@@ -16,6 +16,11 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Rules } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
 )
@@ -173,6 +178,7 @@ export class LinkedinPageProvider
     const seenAcls = new Set<string>();
     const count = 100;
     let start = 0;
+    let pages = 0;
 
     while (true) {
       const response = await (
@@ -200,6 +206,7 @@ export class LinkedinPageProvider
 
       const total = response.paging?.total;
       if (!page.length || added === 0) break;
+      if (++pages >= MAX_SELECTOR_PAGES) break;
       if (
         typeof total === 'number' &&
         total > 0 &&

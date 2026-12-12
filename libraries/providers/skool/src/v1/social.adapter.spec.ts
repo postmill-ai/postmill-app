@@ -207,4 +207,30 @@ describe('SkoolProvider.groups pagination', () => {
     // Second page adds nothing, so the loop stops instead of spinning.
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('caps pagination at 100 pages when every page is full of new groups', async () => {
+    let call = 0;
+    const provider = new SkoolProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return mockResponse({
+          groups: Array.from({ length: 30 }, (_, index) => ({
+            id: `g${call}-${index}`,
+            metadata: { display_name: `Group ${call}-${index}` },
+          })),
+        });
+      });
+
+    const result = await provider.groups(
+      'access-token',
+      {},
+      'user-1',
+      integrationFor()
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(3000);
+  });
 });

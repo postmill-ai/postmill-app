@@ -142,6 +142,25 @@ describe('WhopProvider.companies pagination', () => {
     expect(result).toEqual([{ id: 'c1', name: 'One' }]);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh cursors', async () => {
+    let call = 0;
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          data: [{ id: `c${call}`, title: `Company ${call}` }],
+          page_info: { has_next_page: true, end_cursor: `cursor-${call}` },
+        });
+      });
+
+    const result = await provider.companies('access-token', {}, 'id');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
 });
 
 describe('WhopProvider.experiences pagination', () => {
@@ -184,5 +203,33 @@ describe('WhopProvider.experiences pagination', () => {
     expect(fetchSpy.mock.calls[1][0]).toBe(
       'https://api.whop.com/api/v1/forums?company_id=company-1&first=50&after=cursor-1'
     );
+  });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh cursors', async () => {
+    let call = 0;
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          data: [
+            {
+              id: `f${call}`,
+              experience: { id: `e${call}`, name: `Forum ${call}` },
+            },
+          ],
+          page_info: { has_next_page: true, end_cursor: `cursor-${call}` },
+        });
+      });
+
+    const result = await provider.experiences(
+      'access-token',
+      { id: 'company-1' },
+      'id'
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
   });
 });

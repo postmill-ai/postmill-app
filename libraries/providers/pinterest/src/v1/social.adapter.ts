@@ -24,6 +24,11 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 @Rules(
   'Pinterest requires at least one media, if posting a video, you must have two attachment, one for video, one for the cover picture, When posting a video, there can be only one, if posting images, there can be maximum 5'
 )
@@ -287,6 +292,7 @@ export class PinterestProvider
     const seenBookmarks = new Set<string>();
     const seenBoardIds = new Set<string>();
     let bookmark: string | undefined;
+    let pages = 0;
 
     do {
       const params = new URLSearchParams({ page_size: '250' });
@@ -306,6 +312,7 @@ export class PinterestProvider
         seenBoardIds.add(item.id);
         boards.push(item);
       }
+      if (++pages >= MAX_SELECTOR_PAGES) break;
       if (
         !nextBookmark ||
         nextBookmark === bookmark ||

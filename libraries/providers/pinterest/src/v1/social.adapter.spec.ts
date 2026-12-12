@@ -469,4 +469,23 @@ describe('PinterestProvider.boards pagination', () => {
     expect(boards).toEqual([{ id: 'b1', name: 'One' }]);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh bookmarks', async () => {
+    let call = 0;
+    const provider = new PinterestProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          items: [{ id: `b${call}`, name: `Board ${call}` }],
+          bookmark: `next-${call}`,
+        });
+      });
+
+    const boards = await provider.boards('access-token');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(boards).toHaveLength(100);
+  });
 });

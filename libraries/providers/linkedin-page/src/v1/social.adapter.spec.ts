@@ -85,6 +85,25 @@ describe('LinkedinPageProvider.companies pagination', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('caps pagination at 100 pages when fresh pages never report a total', async () => {
+    let call = 0;
+    const provider = new LinkedinPageProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          elements: [acl(`${call}`)],
+          paging: { start: call - 1, count: 1 },
+        });
+      });
+
+    const result = await provider.companies('access-token');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
+
   it('returns an empty list when LinkedIn returns no administered pages', async () => {
     const provider = new LinkedinPageProvider();
     vi.spyOn(provider as any, 'fetch').mockResolvedValueOnce(
