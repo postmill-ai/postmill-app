@@ -58,7 +58,7 @@ describe('MetaCallbacksService', () => {
       postAnalyticsSnapshot: { deleteMany: vi.fn((a) => ({ op: 'postAnalyticsSnapshot', ...a })) },
       analyticsSnapshot: { deleteMany: vi.fn((a) => ({ op: 'analyticsSnapshot', ...a })) },
       analyticsAnomaly: { deleteMany: vi.fn((a) => ({ op: 'analyticsAnomaly', ...a })) },
-      analyticsAlertRule: { updateMany: vi.fn((a) => ({ op: 'analyticsAlertRule', ...a })) },
+      analyticsAlertRule: { deleteMany: vi.fn((a) => ({ op: 'analyticsAlertRule', ...a })) },
       integration: { update: vi.fn((a) => ({ op: 'integration', ...a })) },
     };
     integrationRepository = { findByMetaUser: vi.fn().mockResolvedValue([]) };
@@ -179,7 +179,7 @@ describe('MetaCallbacksService', () => {
       ]);
       const where = { organizationId: 'org-1', integrationId: 'int-1' };
       expect(prisma.socialComment.deleteMany).toHaveBeenCalledWith({ where });
-      expect(prisma.analyticsAlertRule.updateMany).toHaveBeenCalledWith({ where, data: { integrationId: null } });
+      expect(prisma.analyticsAlertRule.deleteMany).toHaveBeenCalledWith({ where });
       expect(prisma.integration.update).toHaveBeenCalledWith({
         where: { id: 'int-1', organizationId: 'org-1' },
         data: expect.objectContaining({
@@ -203,6 +203,35 @@ describe('MetaCallbacksService', () => {
       );
       expect(result.status).toMatchObject({ status: 'completed', family: 'facebook', channels: 1, notes: [] });
       expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({ status: 'completed', channels: 1 });
+    });
+
+    it('deletes only rules scoped to the purged channel, leaving other channels and org-wide rules', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({ id: 'int-1' })]);
+      const rules = [
+        { id: 'scoped', organizationId: 'org-1', integrationId: 'int-1' },
+        { id: 'other-channel', organizationId: 'org-1', integrationId: 'int-2' },
+        { id: 'org-wide', organizationId: 'org-1', integrationId: null },
+        { id: 'other-org', organizationId: 'org-2', integrationId: 'int-1' },
+      ];
+      // Apply the deleteMany `where` to a rule table so the assertion covers
+      // the outcome, not just that the call was made.
+      prisma.analyticsAlertRule.deleteMany.mockImplementation(async ({ where }: any) => {
+        let count = 0;
+        for (let i = rules.length - 1; i >= 0; i--) {
+          if (
+            rules[i].organizationId === where.organizationId &&
+            rules[i].integrationId === where.integrationId
+          ) {
+            rules.splice(i, 1);
+            count++;
+          }
+        }
+        return { count };
+      });
+
+      await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(rules.map((rule) => rule.id)).toEqual(['other-channel', 'org-wide', 'other-org']);
     });
 
     it('still issues a completed status (0 channels) when nothing matches — Meta needs a code either way', async () => {
