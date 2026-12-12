@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { IntegrationListTool } from '../integration.list.tool';
 import { IntegrationValidationTool } from '../integration.validation.tool';
 import { IntegrationTriggerTool } from '../integration.trigger.tool';
@@ -271,6 +272,44 @@ describe('agent tool characterization', () => {
     expect(result).toMatchObject({ id: 'file-1', path: '/uploads/image.png' });
   });
 
+  it('GenerateImageTool rejects without writing when storage is over quota', async () => {
+    const aiDefaults = {
+      textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
+    };
+    const writeBuffer = vi.fn().mockResolvedValue('/uploads/image.png');
+    const storageService = {
+      assertWithinQuota: vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+        ),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+    };
+    const fileService = {
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        path: '/uploads/image.png',
+      }),
+    };
+    const tool = new GenerateImageTool(
+      aiDefaults as any,
+      fileService as any,
+      storageService as any
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a red apple' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+  });
+
   it('UploadFromUrlTool fetches a URL and returns a saved file', async () => {
     vi.mocked(fromBuffer).mockResolvedValue({ ext: 'png', mime: 'image/png' });
 
@@ -376,5 +415,54 @@ describe('agent tool characterization', () => {
       previewFileId: 'file-3',
       previewUrl: '/uploads/preview.png',
     });
+  });
+
+  it('DesignerDesignTool returns a quota error without writing when storage is over quota', async () => {
+    const designerDocService = new DesignerDocService();
+    const designService = {
+      instantiateTemplate: vi.fn(),
+      createDesign: vi.fn().mockResolvedValue({ id: 'design-1' }),
+      updateDesign: vi.fn(),
+    };
+    const designRenderService = {
+      renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
+    };
+    const writeBuffer = vi.fn().mockResolvedValue('/uploads/preview.png');
+    const storageService = {
+      assertWithinQuota: vi
+        .fn()
+        .mockRejectedValueOnce(new HttpException('Hosted storage limit reached', 402)),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+    };
+    const fileService = {
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-3',
+        path: '/uploads/preview.png',
+      }),
+    };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
+    const tool = new DesignerDesignTool(
+      designerDocService,
+      designService as any,
+      designRenderService as any,
+      previewService
+    );
+
+    const result = await executeTool(tool, {
+      inputData: { name: 'Too big' },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result).toMatchObject({ error: 'Hosted storage limit reached', code: 402 });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(designService.createDesign).not.toHaveBeenCalled();
   });
 });

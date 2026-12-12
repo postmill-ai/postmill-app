@@ -505,7 +505,7 @@ describe('DesignPreviewService', () => {
       await expect(service.savePreview('org-1', Buffer.from('png-bytes'))).rejects.toMatchObject({
         status: 402,
       });
-      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 10);
+      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 9);
       expect(adapter.writeBuffer).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
     });
