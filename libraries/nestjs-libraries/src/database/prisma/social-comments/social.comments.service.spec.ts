@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 
-const { mockRedisSet, mockRedisDel } = vi.hoisted(() => ({
+const { mockRedisSet, mockRedisDel, mockRedisGet } = vi.hoisted(() => ({
   mockRedisSet: vi.fn(),
   mockRedisDel: vi.fn(),
+  mockRedisGet: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
-  ioRedis: { set: mockRedisSet, del: mockRedisDel },
+  ioRedis: { set: mockRedisSet, del: mockRedisDel, get: mockRedisGet },
 }));
 
 import { SocialCommentsService } from './social.comments.service';
@@ -29,6 +30,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     vi.clearAllMocks();
     mockRedisSet.mockResolvedValue('OK');
     mockRedisDel.mockResolvedValue(1);
+    mockRedisGet.mockResolvedValue(null);
 
     guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
@@ -323,7 +325,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'org-1',
         'user-1',
         'post-1',
-        'hello'
+        'hello',
+        false,
+        expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'c1' });
     });
@@ -364,6 +368,75 @@ describe('SocialCommentsService — controller-moved logic', () => {
         service.addComment('org-1', 'user-1', 'post-1', 'hi', mockOrg, mockUser, 'idem-key')
       ).rejects.toThrow('provider down');
       expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:idem-key');
+    });
+
+    it('keeps the claim after the outward write succeeds even if persistence then fails', async () => {
+      (service as any).replyToPost = vi
+        .fn()
+        .mockImplementation(
+          async (
+            _orgId: string,
+            _userId: string,
+            _postId: string,
+            _message: string,
+            _retried: boolean,
+            onOutboundWritten: (result: unknown) => Promise<void>
+          ) => {
+            await onOutboundWritten({ platformCommentId: 'c1' });
+            throw new Error('db down');
+          }
+        );
+
+      await expect(
+        service.addComment('org-1', 'user-1', 'post-1', 'hi', mockOrg, mockUser, 'idem-key')
+      ).rejects.toThrow('db down');
+
+      // The public reply exists — releasing the key would let the retry re-post it.
+      expect(mockRedisDel).not.toHaveBeenCalled();
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'idem:org-1:idem-key',
+        JSON.stringify({ result: { platformCommentId: 'c1' } }),
+        'EX',
+        86400
+      );
+    });
+
+    it('replays the stored receipt on a same-key retry instead of dispatching again', async () => {
+      mockRedisSet.mockResolvedValueOnce(null);
+      mockRedisGet.mockResolvedValueOnce(
+        JSON.stringify({ result: { platformCommentId: 'c1' } })
+      );
+      (service as any).replyToPost = vi.fn();
+
+      const result = await service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        mockOrg,
+        mockUser,
+        'idem-key'
+      );
+
+      expect(result).toEqual({ platformCommentId: 'c1' });
+      expect((service as any).replyToPost).not.toHaveBeenCalled();
+    });
+
+    it('returns duplicate without a receipt when the key is claimed but still in flight', async () => {
+      mockRedisSet.mockResolvedValueOnce(null);
+      mockRedisGet.mockResolvedValueOnce('1');
+
+      const result = await service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        mockOrg,
+        mockUser,
+        'idem-key'
+      );
+
+      expect(result).toEqual({ duplicate: true });
     });
 
     it('fails open when Redis is unavailable', async () => {
@@ -411,7 +484,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'user-1',
         'post-1',
         'comment-1',
-        'reply text'
+        'reply text',
+        false,
+        expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'reply-1' });
     });

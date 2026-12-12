@@ -111,30 +111,42 @@ export class SocialCommentsService {
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch and RELEASED
-  // if the dispatch throws — so a definite failure (provider error) is retryable,
-  // while a *successful* dispatch keeps the key so an ambiguous
-  // client-timeout-after-success still dedups. Guardrail validation runs BEFORE the
-  // claim, so a blocked message never burns a slot. Best-effort throughout: a Redis
-  // outage fails OPEN (proceeds without dedup), matching the shared
-  // IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
+  // Contract: the key is claimed with SET NX right before dispatch. The claim is
+  // RELEASED only if something throws *before* the outward provider write
+  // succeeds, so a definite pre-dispatch failure (provider error, missing post,
+  // failed token refresh) stays retryable. Once the provider write succeeds the
+  // key is kept even if subsequent local persistence throws — the outward reply
+  // already exists, so a same-key retry must replay the stored receipt instead of
+  // publishing a duplicate. The receipt is written right after dispatch and
+  // upgrades the claim marker to the serialized result; if that write itself
+  // fails the `'1'` marker still blocks a second dispatch. Guardrail validation
+  // runs BEFORE the claim, so a blocked message never burns a slot. Best-effort
+  // throughout: a Redis outage fails OPEN (proceeds without dedup), matching the
+  // shared IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
-    dispatch: () => Promise<T>,
+    dispatch: (onOutboundWritten: (result: T) => Promise<void>) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
     if (!(await this._claimIdempotencyKey(orgId, key))) {
-      return { duplicate: true };
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
+      return (await this._readIdempotencyReceipt<T>(orgId, key)) ?? { duplicate: true };
     }
+    let outboundWritten = false;
+    const onOutboundWritten = async (result: T) => {
+      outboundWritten = true;
+      await this._recordIdempotencyReceipt(orgId, key, result);
+    };
     try {
-      return await dispatch();
+      return await dispatch(onOutboundWritten);
     } catch (e) {
-      // Dispatch failed → release the claim so a legitimate same-key retry can
-      // re-attempt instead of getting a false "duplicate" success. (Residual: a DB
-      // write failing right after a successful outward post could let one retry
-      // re-post — inherent to receipt-time dedup; the shared response-replay
-      // IdempotencyFactory is the fuller fix if this ever matters.)
-      await this._releaseIdempotencyKey(orgId, key);
+      // Only failures before the outward write are retryable. Keeping the claim
+      // after a provider success is what prevents a persistence failure from
+      // turning a normal retry into a duplicate public comment.
+      if (!outboundWritten) {
+        await this._releaseIdempotencyKey(orgId, key);
+      }
       throw e;
     }
   }
@@ -168,6 +180,45 @@ export class SocialCommentsService {
       await ioRedis.del(`idem:${orgId}:${key}`);
     } catch {
       // best-effort — a stale key just expires at the 24h TTL
+    }
+  }
+
+  // Persist the original provider response under the idempotency key so a
+  // same-key retry after a post-dispatch persistence failure can be answered
+  // without re-publishing. The claim marker ('1') is replaced string-for-string,
+  // so the key never lapses between the claim and the receipt.
+  private async _recordIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+    result: T,
+  ) {
+    if (!key) return;
+    try {
+      await ioRedis.set(
+        `idem:${orgId}:${key}`,
+        JSON.stringify({ result }),
+        'EX',
+        86400
+      );
+    } catch {
+      // best-effort — the '1' claim still blocks a second dispatch, the retry
+      // just cannot replay the original response.
+    }
+  }
+
+  private async _readIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+  ): Promise<T | undefined> {
+    if (!key) return undefined;
+    try {
+      const stored = await ioRedis.get(`idem:${orgId}:${key}`);
+      // The claim marker is '1'; only a JSON receipt is replayable.
+      if (!stored || !stored.startsWith('{')) return undefined;
+      const parsed = JSON.parse(stored) as { result?: T };
+      return parsed?.result;
+    } catch {
+      return undefined;
     }
   }
 
@@ -258,8 +309,8 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToPost(orgId, userId, postId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToPost(orgId, userId, postId, guarded, false, onOutboundWritten)
     );
   }
 
@@ -274,8 +325,16 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToComment(orgId, userId, postId, commentId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToComment(
+        orgId,
+        userId,
+        postId,
+        commentId,
+        guarded,
+        false,
+        onOutboundWritten
+      )
     );
   }
 
@@ -322,7 +381,7 @@ export class SocialCommentsService {
     return { comments: items, nextCursor, nextCursorId, unreadCount };
   }
 
-  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const comment = await this._socialCommentsRepository.getCommentById(commentId, orgId);
     if (!comment || comment.postId !== postId) {
       throw new BadRequestException('Comment not found');
@@ -367,6 +426,11 @@ export class SocialCommentsService {
         throw new BadRequestException('Failed to post reply — please try again');
       }
 
+      // The public reply now exists on the provider. Record the receipt before
+      // local persistence so a failure from here on cannot make a same-key retry
+      // publish it again.
+      await onOutboundWritten?.(result);
+
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
         postId,
@@ -389,7 +453,15 @@ export class SocialCommentsService {
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToComment(orgId, userId, postId, commentId, message, true);
+        return this.replyToComment(
+          orgId,
+          userId,
+          postId,
+          commentId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }
@@ -1014,7 +1086,7 @@ Return valid JSON matching the requested schema.`,
     return { unreadCount: count };
   }
 
-  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
@@ -1053,6 +1125,10 @@ Return valid JSON matching the requested schema.`,
         throw new BadRequestException('Failed to post reply — please try again');
       }
 
+      // See replyToComment: the outward write is done, so a same-key retry must
+      // replay this receipt rather than publish a duplicate.
+      await onOutboundWritten?.(result);
+
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
         postId,
@@ -1086,7 +1162,14 @@ Return valid JSON matching the requested schema.`,
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToPost(orgId, userId, postId, message, true);
+        return this.replyToPost(
+          orgId,
+          userId,
+          postId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }
