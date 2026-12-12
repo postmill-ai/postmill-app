@@ -236,7 +236,10 @@ Invariants:
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
   External vector stores persist and filter brand metadata natively. Brand backfills include only
-  posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
+  posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
+  submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
+  version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
+  a slower older batch. Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
   chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the

@@ -13,6 +13,7 @@ const repository = {
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn(),
   findContentHash: vi.fn(),
+  allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   ensurePgvectorTable: vi.fn(),
   textSearchTerms: vi.fn(),

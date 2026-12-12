@@ -45,6 +45,7 @@ describe('AiRagRepository Brand Kit filters', () => {
   it('stores the brand on replacement chunks and scopes deletion', async () => {
     await repository.replaceSourceChunks({
       organizationId: 'org-1', sourceType: 'text', sourceId: 'source-1', contentHash: 'hash',
+      indexVersion: 1n,
       chunks: ['Fact'], embeddings: [], pgvectorAvailable: false, brandProfileId: 'brand-1',
       formatVector: (values) => values.join(','),
     });

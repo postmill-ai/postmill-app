@@ -39,11 +39,20 @@ export class PgVectorStoreAdapter implements VectorStoreAdapter {
     const { pgvectorAvailable, dimension } = await this._ensureTable();
     if (!pgvectorAvailable) return;
 
+    const sourceType = points[0]?.sourceType || 'unknown';
+    const sourceId = points[0]?.sourceId || 'unknown';
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      sourceId,
+    );
+
     await this._aiRagRepository.replaceSourceChunks({
       organizationId,
-      sourceType: points[0]?.sourceType || 'unknown',
-      sourceId: points[0]?.sourceId || 'unknown',
+      sourceType,
+      sourceId,
       contentHash: '',
+      indexVersion,
       chunks: points.map((p) => p.text),
       embeddings: points.map((p) => p.vector),
       pgvectorAvailable,

@@ -34,6 +34,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
 const mockRepo = {
   ensurePgvectorTable: vi.fn().mockResolvedValue(undefined),
   findContentHash: vi.fn().mockResolvedValue(null),
+  allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
@@ -119,11 +120,14 @@ function defaultReplace() {
         if (emb && emb.length) params.formatVector(emb);
       }
     }
-    return params.chunks.map((chunk: string, i: number) => ({
-      id: `idx-${i}`,
-      chunkIndex: i,
-      chunk,
-    }));
+    return {
+      applied: true,
+      rows: params.chunks.map((chunk: string, i: number) => ({
+        id: `idx-${i}`,
+        chunkIndex: i,
+        chunk,
+      })),
+    };
   });
 }
 
@@ -152,6 +156,7 @@ describe('RagService', () => {
     redisList = [];
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
+    mockRepo.allocateSourceVersion.mockResolvedValue(1n);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
     mockRepo.textSearchRecent.mockResolvedValue([]);
@@ -254,6 +259,44 @@ describe('RagService', () => {
         }),
       ).resolves.toBeUndefined();
       expect(ioRedis.lpush).toHaveBeenCalled();
+    });
+
+    it('captures a submission-ordered version before queueing the job', async () => {
+      enableRag();
+      mockRepo.allocateSourceVersion.mockResolvedValue(42n);
+      const service = createService();
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content: 'Some test content here.',
+      });
+
+      expect(mockRepo.allocateSourceVersion).toHaveBeenCalledWith('org-1', 'post', 'post-1');
+      expect(JSON.parse(redisList[0]).indexVersion).toBe('42');
+    });
+
+    it('does not allocate a version when the content is unchanged', async () => {
+      enableRag();
+      const service = createService();
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content: 'Stable content here.',
+      });
+      const queued = JSON.parse(redisList[0]);
+      vi.clearAllMocks();
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: queued.contentHash });
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content: 'Stable content here.',
+      });
+
+      expect(mockRepo.allocateSourceVersion).not.toHaveBeenCalled();
     });
 
     it('skips re-index when content hash is unchanged', async () => {
@@ -502,7 +545,7 @@ describe('RagService', () => {
       });
       const service = createService();
       const chunks = ['chunk one.', 'chunk two.'];
-      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123');
+      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123', 1n);
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: 'org-1',
@@ -520,7 +563,7 @@ describe('RagService', () => {
       mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
       const service = createService();
       const chunks = ['chunk one.'];
-      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123');
+      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123', 1n);
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
         expect.objectContaining({ pgvectorAvailable: false }),
       );
@@ -532,7 +575,7 @@ describe('RagService', () => {
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [] });
       const service = createService();
       const chunks = ['chunk one.'];
-      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123');
+      await (service as any)._doIndex('org-1', 'post', 'post-1', chunks, 'hash-123', 1n);
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalled();
     });
   });
@@ -977,11 +1020,20 @@ describe('RagService', () => {
       expect(results[0].text).toBe('pg chunk');
     });
 
+    it('does not upsert to Qdrant when the repository rejects a stale job', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'old-hash', 1n, 'utility', undefined, 'brand-1');
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+    });
+
     it('upserts to Qdrant with org-scoped payload on index', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       const service = createService();
-      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 'utility', undefined, 'brand-1');
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).toHaveBeenCalled();
       const points = mockQdrantUpsert.mock.calls[0][0];
       expect(points[0].payload.organizationId).toBe('org-1');

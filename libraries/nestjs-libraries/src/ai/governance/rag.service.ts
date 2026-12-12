@@ -236,6 +236,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    // Capture a submission-ordered version before queueing. Workers may finish
+    // out of order, so the repository uses this to discard stale replacements.
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      params.organizationId,
+      params.sourceType,
+      sourceId,
+    );
+
     try {
       const queueItem = JSON.stringify({
         organizationId: params.organizationId,
@@ -243,6 +251,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         sourceId,
         chunks,
         contentHash,
+        indexVersion: indexVersion.toString(),
         brandProfileId: params.brandProfileId,
       });
       await ioRedis.lpush('rag:index:queue', queueItem);
@@ -255,6 +264,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
             sourceId,
             chunks,
             contentHash,
+            indexVersion,
             'utility',
             undefined,
             params.brandProfileId,
@@ -274,6 +284,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     sourceId: string,
     chunks: string[],
     contentHash: string,
+    indexVersion: bigint | string,
     scope: string = 'utility',
     userId?: string,
     brandProfileId?: string,
@@ -290,17 +301,27 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
     }
 
-    const created = await this._aiRagRepository.replaceSourceChunks({
+    const replacement = await this._aiRagRepository.replaceSourceChunks({
       organizationId,
       sourceType,
       sourceId,
       contentHash,
+      indexVersion,
       chunks,
       embeddings,
       pgvectorAvailable,
       brandProfileId,
       formatVector: (arr) => this._formatVector(arr),
     });
+
+    if (!replacement.applied) {
+      this._logger.debug(
+        `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+      );
+      return;
+    }
+
+    const created = replacement.rows;
 
     if (useExternal && embeddings.length === created.length) {
       const points = created
@@ -317,7 +338,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     this._logger.log(
-      `Indexed ${chunks.length} chunks for ${sourceType}:${sourceId}`,
+      `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
   }
 
@@ -719,7 +740,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
     if (existing && existing.contentHash === contentHash) return 0;
 
-    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, 'backfill', userId, brandProfileId);
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      storedSourceId,
+    );
+
+    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
     return 1;
   }
 
@@ -825,12 +852,23 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       const job = JSON.parse(item);
       try {
+        // Jobs queued before this fix have no captured version; assign one now
+        // so they still run. New jobs always carry their submitted-at version.
+        const indexVersion =
+          job.indexVersion !== undefined && job.indexVersion !== null
+            ? BigInt(job.indexVersion)
+            : await this._aiRagRepository.allocateSourceVersion(
+                job.organizationId,
+                job.sourceType,
+                job.sourceId,
+              );
         await this._doIndex(
           job.organizationId,
           job.sourceType,
           job.sourceId,
           job.chunks,
           job.contentHash,
+          indexVersion,
           'utility',
           undefined,
           job.brandProfileId,
@@ -913,7 +951,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       if (existing && existing.contentHash === contentHash) continue;
 
-      await this._doIndex(organizationId, 'brand_memory', post.id, chunks, contentHash, 'brand_memory', userId);
+      const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+        organizationId,
+        'brand_memory',
+        post.id,
+      );
+
+      await this._doIndex(organizationId, 'brand_memory', post.id, chunks, contentHash, indexVersion, 'brand_memory', userId);
       indexed++;
     }
 
