@@ -49,19 +49,40 @@ function stripTags(input: string): string {
   return out;
 }
 
+export interface HtmlToTextOptions {
+  /**
+   * Keep an anchor's visible text instead of preferring its `href`. The default
+   * preserves Mastodon's truncated-link behaviour (visible text is cut with an
+   * ellipsis); HTML comment providers with meaningful link labels set this so
+   * "read the post" isn't replaced by a bare URL.
+   */
+  preserveAnchorText?: boolean;
+}
+
 /**
  * Convert platform comment HTML (e.g. Mastodon `status.content`) into readable
  * plain text for storage/display:
+ *  - `<script>` / `<style>` bodies (and their tags) are dropped entirely,
+ *  - emoji/smiley images keep their `alt` text; other images are dropped,
  *  - `<br>` / closing block tags become newlines so paragraphs survive,
  *  - anchors keep their real target URL (so links aren't lost to truncated
  *    display text), except mention/hashtag anchors which keep their label,
  *  - remaining tags are stripped and entities decoded.
  */
-export function htmlToText(html: string | null | undefined): string {
+export function htmlToText(
+  html: string | null | undefined,
+  options: HtmlToTextOptions = {}
+): string {
   if (!html) return '';
 
   let text = html
-    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<img\b([^>]*)>/gi, (_match, attrs: string) => {
+      if (!/class="[^"]*(wp-smiley|emoji)[^"]*"/i.test(attrs)) return '';
+      const alt = attrs.match(/alt="([^"]*)"/i);
+      return alt ? alt[1] : '';
+    })
+    .replace(/<br\s*\/?>\r?\n?/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
 
   text = text.replace(
@@ -71,6 +92,10 @@ export function htmlToText(html: string | null | undefined): string {
       const isMentionOrTag = /class="[^"]*(mention|hashtag|u-url)[^"]*"/i.test(attrs);
       const hrefMatch = attrs.match(/href="([^"]*)"/i);
       const href = hrefMatch ? hrefMatch[1] : '';
+
+      if (options.preserveAnchorText) {
+        return innerText || href;
+      }
 
       if (isMentionOrTag || !href) {
         return innerText;

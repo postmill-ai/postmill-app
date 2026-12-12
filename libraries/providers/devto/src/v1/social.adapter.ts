@@ -12,6 +12,7 @@ import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { DevToSettingsDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 import { metadata as providerMetadata } from './metadata';
 export class DevToProvider extends SocialAbstract implements SocialProvider {
@@ -107,7 +108,11 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
           username: c.user?.username,
           picture: c.user?.profile_image,
         },
-        content: c.body_html || c.body_text || '',
+        // Dev.to returns comment bodies as HTML, which the plain-text inbox and
+        // post thread render literally. Normalize to readable text at the source.
+        content: c.body_html
+          ? htmlToText(c.body_html, { preserveAnchorText: true })
+          : c.body_text || '',
         createdAt: c.created_at,
         likeCount: c.reactions?.sum || 0,
         raw: c,
