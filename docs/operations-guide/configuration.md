@@ -361,7 +361,7 @@ Three opt-in flags add the platform channel apps as **login providers** (the log
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool) |
+| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool). Its `chrome-extension://` origin is also added to the backend CORS allowlist so the extension can refresh cookies |
 
 ## Monitoring
 
