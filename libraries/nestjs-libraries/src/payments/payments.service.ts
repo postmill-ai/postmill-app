@@ -458,9 +458,10 @@ export class PaymentsService {
 
   /**
    * Cancel a deferred downgrade. The vendor is restored to the current tier
-   * first and the local `pendingTier` is cleared only after that write succeeds;
-   * a redirect/portal response means the change is not finished yet (the
-   * customer still has to approve it), so the marker stays.
+   * first and the local `pendingTier` is cleared only after that write succeeds.
+   * A PayPal approval `redirect` has the customer's approval, so it clears the
+   * marker too (PayPal snapshots never carry a pending tier); a `portal` result
+   * means the change is unfinished, so the marker stays.
    */
   private async _undoPendingTier(
     organizationId: string,
@@ -480,17 +481,19 @@ export class PaymentsService {
       direction: 'undo',
       identifier,
       userId,
-      metadata: {},
+      metadata: {
+        returnUrl: (process.env.FRONTEND_URL || '') + '/settings/subscription',
+      },
     });
     if (result.kind === 'pending') {
       // The provider did not actually cancel the scheduled change.
       return { pendingTier: result.tier };
     }
-    if (result.kind !== 'applied') {
+    if (result.kind === 'portal') {
       return this._planChangeResponse(result, identifier);
     }
     await this._subscriptionService.clearPendingTier(organizationId);
-    return { ok: true };
+    return result.kind === 'redirect' ? { url: result.url } : { ok: true };
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
