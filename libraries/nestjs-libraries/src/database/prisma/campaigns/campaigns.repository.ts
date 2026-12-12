@@ -41,6 +41,23 @@ export class CampaignsRepository {
     });
   }
 
+  /**
+   * Enable sharing only while the campaign has no usable link. The conditional
+   * write makes concurrent enable requests converge on the first persisted
+   * token instead of each rotating and invalidating the other's response.
+   */
+  enableShare(id: string, organizationId: string, token: string) {
+    return this._prisma.campaign.updateMany({
+      where: {
+        id,
+        organizationId,
+        deletedAt: null,
+        OR: [{ shareEnabled: false }, { shareToken: null }],
+      },
+      data: { shareToken: token, shareEnabled: true },
+    });
+  }
+
   // Lightweight fetch for the per-entity campaign selector (id/name/color/dates).
   findByIds(organizationId: string, ids: string[]) {
     return this._prisma.campaign.findMany({

@@ -17,7 +17,7 @@ describe('CalendarShareRepository', () => {
   beforeEach(() => {
     calendarShare = {
       findUnique: vi.fn(),
-      upsert: vi.fn(),
+      create: vi.fn(),
       updateMany: vi.fn(),
     };
     post = { findMany: vi.fn(), updateMany: vi.fn() };
@@ -114,15 +114,48 @@ describe('CalendarShareRepository', () => {
     });
   });
 
-  it('upserts one link per derived scope and disables through org scope', async () => {
-    calendarShare.upsert.mockResolvedValue({});
-    calendarShare.findUnique.mockResolvedValue({});
+  it('creates the first link and reuses the winner on a unique race', async () => {
     const data = { token: 'token', enabled: true, approvalsEnabled: true, expiresAt: new Date() };
-    await repository.saveShare(target('BRAND'), data);
-    expect(calendarShare.upsert.mock.calls[0][0].where).toEqual({
-      organizationId_scopeKey: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
+    calendarShare.create.mockResolvedValue({ id: 'share-1' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).resolves.toEqual({ id: 'share-1' });
+    expect(calendarShare.create).toHaveBeenCalledWith({
+      data: { ...target('BRAND'), ...data },
+      include: expect.anything(),
     });
 
+    calendarShare.create.mockRejectedValue({ code: 'P2002' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).resolves.toBeNull();
+
+    calendarShare.create.mockRejectedValue({ code: 'P2025' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).rejects.toEqual({ code: 'P2025' });
+  });
+
+  it('rotates only a disabled link and updates settings in place otherwise', async () => {
+    const data = { token: 'new-token', enabled: true, approvalsEnabled: true, expiresAt: new Date() };
+    calendarShare.findUnique.mockResolvedValue({ token: 'persisted-token' });
+
+    calendarShare.updateMany.mockResolvedValue({ count: 0 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'brand:brand-1', data)).resolves.toBeNull();
+
+    calendarShare.updateMany.mockResolvedValue({ count: 1 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'brand:brand-1', data)).resolves.toEqual({
+      token: 'persisted-token',
+    });
+    expect(calendarShare.updateMany).toHaveBeenLastCalledWith({
+      where: { organizationId: 'org-1', scopeKey: 'brand:brand-1', enabled: false },
+      data,
+    });
+
+    const settings = { enabled: true, approvalsEnabled: true, expiresAt: data.expiresAt };
+    await repository.updateShare('org-1', 'brand:brand-1', settings);
+    expect(calendarShare.updateMany).toHaveBeenLastCalledWith({
+      where: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
+      data: settings,
+    });
+  });
+
+  it('disables through org scope', async () => {
+    calendarShare.findUnique.mockResolvedValue({});
     await repository.disableShare('org-1', 'brand:brand-1');
     expect(calendarShare.updateMany).toHaveBeenCalledWith({
       where: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
