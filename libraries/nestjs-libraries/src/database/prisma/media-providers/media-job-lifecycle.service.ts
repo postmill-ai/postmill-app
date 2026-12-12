@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AIMediaJob } from '@prisma/client';
+import { AIMediaJob, StorageProviderType } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
@@ -878,38 +878,74 @@ export class MediaJobLifecycleService {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const mime = detected?.mime || params.mime;
     const mediaType = classifyStoredMedia(mime, params.operation);
+
+    // Enforce the quota of the ACTUAL destination before committing billable
+    // bytes: the hosted meter for local/platform storage, the provider's
+    // configured quota for a BYO bucket. This mirrors the upload paths
+    // (FilesController/importFromUrl) and must run before writeBuffer, because
+    // the bytes are billable the moment they land.
+    const providerConfigId = config?.storageProviderId ?? null;
+    await this._storageService.assertWithinProviderQuota(
+      adapter,
+      params.organizationId,
+      params.buffer.length,
+      providerConfigId,
+    );
+    if (providerConfigId && adapter.type !== StorageProviderType.LOCAL) {
+      // A BYO destination still honors the hosted meter when the plan does not
+      // grant the BYO waiver (e.g. after a downgrade). assertWithinQuota is a
+      // no-op when the entitlement waives it.
+      await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
+    }
+
     const path = await adapter.writeBuffer(params.buffer, mime);
 
-    // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
-      params.organizationId,
-      params.folderId,
-    );
+    try {
+      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
+      // only honour it when the caller's org owns it, else fall through to the
+      // org's standard folder resolution below.
+      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+        params.organizationId,
+        params.folderId,
+      );
 
-    const folderName = OPERATION_FOLDER[mediaType] || 'other';
-    const folderId =
-      ownedFolderId ??
-      (config?.storageRootFolderId
-        ? await this._orgMediaProviderSettings.getStandardFolderId(
-            params.organizationId,
-            config.storageRootFolderId,
-            folderName,
-          )
-        : null);
+      const folderName = OPERATION_FOLDER[mediaType] || 'other';
+      const folderId =
+        ownedFolderId ??
+        (config?.storageRootFolderId
+          ? await this._orgMediaProviderSettings.getStandardFolderId(
+              params.organizationId,
+              config.storageRootFolderId,
+              folderName,
+            )
+          : null);
 
-    const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
-    const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
-      name: `${params.baseName}.${ext}`,
-      path,
-      type: mediaType,
-      folderId,
-      fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
-    });
+      const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
+      const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
+        name: `${params.baseName}.${ext}`,
+        path,
+        type: mediaType,
+        folderId,
+        fileSize: params.buffer.length,
+        metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
+      });
 
-    return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+      return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+    } catch (err) {
+      // The bytes are already committed but the File row was not persisted
+      // (folder/meter/DB failure). Best-effort remove the object so a failed
+      // generation cannot leak untracked artifact bytes outside File-based
+      // usage accounting. Cleanup failure is logged, never rethrown — the
+      // original error must reach failJob.
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up stored artifact ${path} (${params.baseName}): ${(cleanupErr as Error).message}`,
+        );
+      }
+      throw err;
+    }
   }
 
   private async _notify(

@@ -116,10 +116,15 @@ function makeService() {
     getStandardFolderId: vi.fn().mockResolvedValue('folder-video-1'),
   };
 
-  const storageAdapter = { writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4') };
+  const storageAdapter = {
+    writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
     getAdapter: vi.fn().mockResolvedValue(storageAdapter),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   };
 
   const mediaRepository = {
@@ -615,6 +620,102 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       await service.processJob('job-1');
       expect(storageService.getAdapter).toHaveBeenCalledWith('sp-1', 'org-1');
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    });
+
+    describe('destination quota enforcement before write', () => {
+      it('checks the BYO provider quota before writing bytes', async () => {
+        const { service, jobs, pollJob, orgSettings, storageAdapter, storageService, mediaRepository } =
+          makeService();
+        jobs.set('job-1', makeJob());
+        orgSettings.getConfigForProvider.mockResolvedValue({
+          credentials: { apiKey: 'k' },
+          storageProviderId: 'sp-1',
+          storageRootFolderId: null,
+          version: 'v1',
+        });
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        storageService.assertWithinProviderQuota.mockRejectedValueOnce(
+          new Error('Storage quota exceeded for this provider'),
+        );
+
+        expect(await service.processJob('job-1')).toBe('failed');
+
+        expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+          storageAdapter,
+          'org-1',
+          3,
+          'sp-1',
+        );
+        expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+        expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+        expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+        expect(jobs.get('job-1')!.status).toBe('failed');
+      });
+
+      it('also enforces the hosted meter for a BYO destination when the waiver does not apply', async () => {
+        const { service, jobs, pollJob, orgSettings, storageAdapter, storageService } = makeService();
+        jobs.set('job-1', makeJob());
+        orgSettings.getConfigForProvider.mockResolvedValue({
+          credentials: { apiKey: 'k' },
+          storageProviderId: 'sp-1',
+          storageRootFolderId: null,
+          version: 'v1',
+        });
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        storageService.assertWithinQuota.mockRejectedValueOnce(
+          new Error('Hosted storage limit reached'),
+        );
+
+        expect(await service.processJob('job-1')).toBe('failed');
+
+        expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 3);
+        expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+      });
+
+      it('checks the hosted quota before writing to platform/local storage', async () => {
+        const { service, jobs, pollJob, storageAdapter, storageService } = makeService();
+        jobs.set('job-1', makeJob());
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+        expect(await service.processJob('job-1')).toBe('completed');
+
+        expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+          storageAdapter,
+          'org-1',
+          3,
+          null,
+        );
+        expect(storageService.assertWithinProviderQuota.mock.invocationCallOrder[0]).toBeLessThan(
+          storageAdapter.writeBuffer.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('removes the written object when the File row cannot be persisted', async () => {
+        const { service, jobs, pollJob, storageAdapter, mediaRepository } = makeService();
+        jobs.set('job-1', makeJob());
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('db unavailable'));
+
+        expect(await service.processJob('job-1')).toBe('failed');
+
+        expect(storageAdapter.writeBuffer).toHaveBeenCalled();
+        expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+        expect(jobs.get('job-1')!.status).toBe('failed');
+        expect(jobs.get('job-1')!.error).toContain('db unavailable');
+      });
+
+      it('surfaces the original save failure when cleanup itself fails', async () => {
+        const { service, jobs, pollJob, storageAdapter, mediaRepository } = makeService();
+        jobs.set('job-1', makeJob());
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('db unavailable'));
+        storageAdapter.removeFile.mockRejectedValueOnce(new Error('storage offline'));
+
+        expect(await service.processJob('job-1')).toBe('failed');
+
+        expect(jobs.get('job-1')!.error).toContain('db unavailable');
+        expect(jobs.get('job-1')!.error).not.toContain('storage offline');
+      });
     });
 
     it('decodes data: URI artifacts without fetching', async () => {
