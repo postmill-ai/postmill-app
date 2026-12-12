@@ -8125,6 +8125,7 @@
   "pending": "Oczekuje",
   "pending_change_cleared": "Oczekująca zmiana wyczyszczona",
   "pending_tier_banner": "Przełączy się na {{tier}} {{date}}.",
+  "pending_tier_ends": "Twój plan kończy się {{date}}.",
   "performance": "Wyniki",
   "permissions_count": "uprawnień",
   "pg_connection_string": "Parametry połączenia",

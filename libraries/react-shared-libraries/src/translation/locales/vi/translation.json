@@ -7971,6 +7971,7 @@
   "pending": "Đang chờ",
   "pending_change_cleared": "Đã xóa thay đổi đang chờ",
   "pending_tier_banner": "Chuyển sang {{tier}} vào {{date}}.",
+  "pending_tier_ends": "Gói của bạn kết thúc vào {{date}}.",
   "performance": "Hiệu suất",
   "permissions_count": "quyền",
   "pg_connection_string": "Chuỗi kết nối",

@@ -7976,6 +7976,7 @@
   "pending": "En attente",
   "pending_change_cleared": "Modification en attente annulée",
   "pending_tier_banner": "Passe à {{tier}} le {{date}}.",
+  "pending_tier_ends": "Votre offre se termine le {{date}}.",
   "performance": "Performance",
   "permissions_count": "autorisations",
   "pg_connection_string": "Chaîne de connexion",

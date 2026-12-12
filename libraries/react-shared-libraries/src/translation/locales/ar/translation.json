@@ -8263,6 +8263,7 @@
   "pending": "معلق",
   "pending_change_cleared": "تم مسح التغيير المعلّق",
   "pending_tier_banner": "يتحول إلى {{tier}} في {{date}}.",
+  "pending_tier_ends": "تنتهي خطتك في {{date}}.",
   "performance": "الأداء",
   "permissions_count": "أذونات",
   "pg_connection_string": "سلسلة الاتصال",

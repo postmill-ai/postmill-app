@@ -7976,6 +7976,7 @@
   "pending": "Pendiente",
   "pending_change_cleared": "Cambio pendiente borrado",
   "pending_tier_banner": "Cambiará a {{tier}} el {{date}}.",
+  "pending_tier_ends": "Tu plan termina el {{date}}.",
   "performance": "Rendimiento",
   "permissions_count": "permisos",
   "pg_connection_string": "Cadena de conexión",

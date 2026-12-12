@@ -7971,6 +7971,7 @@
   "pending": "보류 중",
   "pending_change_cleared": "대기 중인 변경이 취소되었습니다",
   "pending_tier_banner": "{{date}}에 {{tier}}(으)로 전환됩니다.",
+  "pending_tier_ends": "요금제는 {{date}}에 종료됩니다.",
   "performance": "성과",
   "permissions_count": "권한",
   "pg_connection_string": "연결 문자열",

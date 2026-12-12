@@ -7971,6 +7971,7 @@
   "pending": "待处理",
   "pending_change_cleared": "待处理变更已清除",
   "pending_tier_banner": "将于 {{date}} 切换到 {{tier}}。",
+  "pending_tier_ends": "您的套餐将于 {{date}} 结束。",
   "performance": "表现",
   "permissions_count": "项权限",
   "pg_connection_string": "连接字符串",

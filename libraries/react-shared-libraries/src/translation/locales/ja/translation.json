@@ -7971,6 +7971,7 @@
   "pending": "保留中",
   "pending_change_cleared": "保留中の変更を取り消しました",
   "pending_tier_banner": "{{date}}に{{tier}}に切り替わります。",
+  "pending_tier_ends": "プランは {{date}} に終了します。",
   "performance": "パフォーマンス",
   "permissions_count": "権限",
   "pg_connection_string": "接続文字列",

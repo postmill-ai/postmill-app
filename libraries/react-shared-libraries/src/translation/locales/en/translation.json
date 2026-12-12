@@ -7971,6 +7971,7 @@
   "pending": "Pending",
   "pending_change_cleared": "Pending change cleared",
   "pending_tier_banner": "Switches to {{tier}} on {{date}}.",
+  "pending_tier_ends": "Your plan ends on {{date}}.",
   "performance": "Performance",
   "permissions_count": "permissions",
   "pg_connection_string": "Connection string",

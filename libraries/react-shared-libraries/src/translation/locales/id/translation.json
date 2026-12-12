@@ -7971,6 +7971,7 @@
   "pending": "Menunggu",
   "pending_change_cleared": "Perubahan tertunda dihapus",
   "pending_tier_banner": "Beralih ke {{tier}} pada {{date}}.",
+  "pending_tier_ends": "Paket Anda berakhir pada {{date}}.",
   "performance": "Performa",
   "permissions_count": "izin",
   "pg_connection_string": "String koneksi",

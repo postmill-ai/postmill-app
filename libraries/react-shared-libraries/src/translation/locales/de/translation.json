@@ -7971,6 +7971,7 @@
   "pending": "Ausstehend",
   "pending_change_cleared": "Ausstehende Änderung entfernt",
   "pending_tier_banner": "Wechselt zu {{tier}} am {{date}}.",
+  "pending_tier_ends": "Ihr Tarif endet am {{date}}.",
   "performance": "Performance",
   "permissions_count": "Berechtigungen",
   "pg_connection_string": "Verbindungsstring",
