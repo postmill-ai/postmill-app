@@ -106,6 +106,7 @@ describe('SubscriptionPanel billing dates', () => {
     render(<SubscriptionPanel />);
 
     expect(screen.getByText('Switches to PRO on 2031-03-15.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
   it('says the plan ends when a pending switch is scheduled on a cancelled subscription', () => {
@@ -120,6 +121,7 @@ describe('SubscriptionPanel billing dates', () => {
     expect(screen.getByText('Active until 2031-02-01')).toBeTruthy();
     expect(screen.getByText('Your plan ends on 2031-02-01.')).toBeTruthy();
     expect(screen.queryByText(/Switches to/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
   it('falls back to "at renewal" when the period end is unknown', () => {

@@ -665,13 +665,15 @@ export const SubscriptionPanel: React.FC = () => {
                     }
                   )}
             </span>
-            <Button
-              loading={changeLoading}
-              secondary
-              onClick={handleUndoPending}
-            >
-              {t('undo', 'Undo')}
-            </Button>
+            {!subscription.cancelAt && (
+              <Button
+                loading={changeLoading}
+                secondary
+                onClick={handleUndoPending}
+              >
+                {t('undo', 'Undo')}
+              </Button>
+            )}
           </div>
         )}
       </div>
