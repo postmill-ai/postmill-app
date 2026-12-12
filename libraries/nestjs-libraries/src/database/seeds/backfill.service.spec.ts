@@ -11,7 +11,12 @@ type Tx = {
     update: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
-  storageProviderConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+  storageProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  fileFolder: { updateMany: ReturnType<typeof vi.fn> };
   orgShortLinkConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
@@ -40,7 +45,12 @@ const makeTx = (): Tx => ({
     update: vi.fn(),
   },
   aIBrandProfile: { updateMany: vi.fn() },
-  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
+  storageProviderConfig: {
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
+  fileFolder: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
   orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
@@ -420,5 +430,28 @@ describe('BackfillService — fal Kling default models', () => {
     for (const [args] of tx.orgDefaultModel.updateMany.mock.calls) {
       expect(Object.keys(args.data)).toEqual(['model']);
     }
+  });
+});
+
+describe('BackfillService — LOCAL storage mount repair (KAN-1442)', () => {
+  it('detaches folders bound to LOCAL configs and clears the bogus mounted flag', async () => {
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockImplementation(
+      async (args: { where?: { type?: string } }) =>
+        args?.where?.type === 'LOCAL'
+          ? [{ id: 'local-1', organizationId: 'org-1' }]
+          : []
+    );
+
+    await makeService(tx).backfill();
+
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', storageProviderId: 'local-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { type: 'LOCAL' },
+      data: { mounted: false },
+    });
   });
 });

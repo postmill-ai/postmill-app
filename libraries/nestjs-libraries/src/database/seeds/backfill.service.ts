@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
@@ -52,6 +52,11 @@ export class BackfillService {
     );
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
+    await this._runStep(
+      'local storage mount repair',
+      (tx) => this.detachLocalStorageMounts(tx),
+      true,
+    );
     // RAG media providers self-disables by stripping its blob, but ledger-gate it too so a
     // re-add of the blob doesn't silently re-run the migration.
     await this._runStep(
@@ -289,6 +294,34 @@ export class BackfillService {
         data: { accountFingerprint: fp },
       });
     }
+  }
+
+  /**
+   * KAN-1442: mount() used to accept the LOCAL config, creating FileFolder rows
+   * bound to it. LOCAL is the platform base, so those folders are hosted
+   * storage; detach the binding and clear the bogus mounted flag. mount() now
+   * refuses LOCAL, so this only repairs rows written before that guard.
+   */
+  private async detachLocalStorageMounts(tx: Prisma.TransactionClient) {
+    const localConfigs = await tx.storageProviderConfig.findMany({
+      where: { type: StorageProviderType.LOCAL },
+      select: { id: true, organizationId: true },
+    });
+
+    for (const config of localConfigs) {
+      await tx.fileFolder.updateMany({
+        where: {
+          organizationId: config.organizationId,
+          storageProviderId: config.id,
+        },
+        data: { storageProviderId: null },
+      });
+    }
+
+    await tx.storageProviderConfig.updateMany({
+      where: { type: StorageProviderType.LOCAL },
+      data: { mounted: false },
+    });
   }
 
   private async backfillShortLinkConfigs(tx: Prisma.TransactionClient) {
