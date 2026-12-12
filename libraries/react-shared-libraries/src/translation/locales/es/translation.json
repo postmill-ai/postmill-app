@@ -4530,6 +4530,7 @@
   "failed_to_load_prompt_templates": "No se pudo cargar las plantillas de mensajes",
   "failed_to_load_prompt_library": "Error al cargar la biblioteca de prompts",
   "failed_to_load_media_providers": "No se pudo cargar proveedores de medios",
+  "failed_to_load_media_config": "No se pudo cargar la configuración de medios",
   "default_model_for_category": "Modelo predeterminado para {{category}}",
   "failed_to_reset_default": "No se pudo restablecer el valor predeterminado",
   "failed_to_save_default": "No se pudo guardar el valor predeterminado",

@@ -4530,6 +4530,7 @@
   "failed_to_load_prompt_templates": "Échec du chargement des modèles d'invite",
   "failed_to_load_prompt_library": "Échec du chargement de la bibliothèque d'invites",
   "failed_to_load_media_providers": "Échec du chargement du média fournisseurs",
+  "failed_to_load_media_config": "Échec du chargement de la configuration des médias",
   "default_model_for_category": "Modèle par défaut pour {{category}}",
   "failed_to_reset_default": "Échec de la réinitialisation par défaut",
   "failed_to_save_default": "Échec de l'enregistrement par défaut",

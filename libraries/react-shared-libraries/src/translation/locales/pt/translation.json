@@ -4530,6 +4530,7 @@
   "failed_to_load_prompt_templates": "Falha ao carregar os modelos de prompt",
   "failed_to_load_prompt_library": "Falha ao carregar biblioteca de prompts",
   "failed_to_load_media_providers": "Falha ao carregar os provedores de mídia",
+  "failed_to_load_media_config": "Falha ao carregar a configuração de mídia",
   "default_model_for_category": "Modelo padrão para {{category}}",
   "failed_to_reset_default": "Falha ao redefinir o padrão",
   "failed_to_save_default": "Falha ao salvar o padrão",

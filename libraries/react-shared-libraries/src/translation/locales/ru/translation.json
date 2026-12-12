@@ -4537,6 +4537,7 @@
   "failed_to_load_prompt_templates": "Не удалось загрузить шаблоны подсказок",
   "failed_to_load_prompt_library": "Не удалось загрузить библиотеку промптов",
   "failed_to_load_media_providers": "Не удалось загрузить загрузить поставщики мультимедиа",
+  "failed_to_load_media_config": "Не удалось загрузить конфигурацию мультимедиа",
   "default_model_for_category": "Модель по умолчанию для {{category}}",
   "failed_to_reset_default": "Не удалось сбросить значение по умолчанию",
   "failed_to_save_default": "Не удалось сохранить значение по умолчанию",

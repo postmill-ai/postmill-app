@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "Gagal memuat template prompt",
   "failed_to_load_prompt_library": "Gagal memuat pustaka prompt",
   "failed_to_load_media_providers": "Gagal memuat provider media",
+  "failed_to_load_media_config": "Gagal memuat konfigurasi media",
   "default_model_for_category": "Model default untuk {{category}}",
   "failed_to_reset_default": "Gagal mengatur ulang default",
   "failed_to_save_default": "Gagal menyimpan default",

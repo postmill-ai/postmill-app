@@ -4527,6 +4527,7 @@
   "failed_to_load_prompt_templates": "Promptsjablonen laden mislukt",
   "failed_to_load_prompt_library": "Promptbibliotheek laden mislukt",
   "failed_to_load_media_providers": "Mediaproviders laden mislukt",
+  "failed_to_load_media_config": "Mediaconfiguratie laden mislukt",
   "default_model_for_category": "Standaardmodel voor {{category}}",
   "failed_to_reset_default": "Standaard terugzetten mislukt",
   "failed_to_save_default": "Standaard opslaan mislukt",

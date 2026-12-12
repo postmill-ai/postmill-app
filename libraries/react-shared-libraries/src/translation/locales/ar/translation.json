@@ -4547,6 +4547,7 @@
   "failed_to_load_prompt_templates": " فشل في تحميل قوالب المطالبة ",
   "failed_to_load_prompt_library": "فشل تحميل مكتبة الموجهات",
   "failed_to_load_media_providers": " فشل في تحميل موفري الوسائط ",
+  "failed_to_load_media_config": "فشل في تحميل تكوين الوسائط",
   "default_model_for_category": " النموذج الافتراضي لـ {{category}}",
   "failed_to_reset_default": " فشل في إعادة التعيين الافتراضي",
   "failed_to_save_default": "فشل في حفظ الافتراضي",
