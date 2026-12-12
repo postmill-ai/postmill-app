@@ -2,6 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 
+const ssrfMocks = vi.hoisted(() => ({
+  isSafePublicHttpsUrl: vi.fn(),
+}));
+
+vi.mock(
+  '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator',
+  () => ({ isSafePublicHttpsUrl: ssrfMocks.isSafePublicHttpsUrl })
+);
+
 const adapterMock = {
   getUsageBytes: vi.fn(),
   readFile: vi.fn(),
@@ -105,6 +114,7 @@ const localConfig = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(true);
 });
 
 describe('StorageService — credential sanitization (#54)', () => {
@@ -533,6 +543,121 @@ describe('StorageService — version pin-on-write', () => {
     expect(repo.create).toHaveBeenCalledWith(
       expect.objectContaining({ version: 'v3' }),
     );
+  });
+});
+
+describe('StorageService — SSRF policy for tenant storage endpoints (KAN-1239)', () => {
+  const s3Row = {
+    id: 's3-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3_COMPATIBLE,
+    version: 'v1',
+    name: 'MinIO',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'b',
+    endpoint: 'https://minio.example.com',
+    publicUrl: 'https://cdn.example.com',
+    mounted: false,
+  };
+
+  it('rejects a loopback/private endpoint before persisting or testing it', async () => {
+    const repo = makeRepo({ create: vi.fn() });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.createConfig('org-1', {
+        type: StorageProviderType.S3_COMPATIBLE,
+        name: 'Internal',
+        credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+        bucket: 'b',
+        endpoint: 'http://127.0.0.1:9000',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'http://127.0.0.1:9000'
+    );
+    expect(repo.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-public publicUrl before persisting', async () => {
+    const repo = makeRepo({ create: vi.fn() });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockImplementation(
+      async (url: string) => url !== 'https://169.254.169.254/latest'
+    );
+
+    await expect(
+      service.createConfig('org-1', {
+        type: StorageProviderType.S3_COMPATIBLE,
+        name: 'Metadata',
+        credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+        bucket: 'b',
+        endpoint: 'https://minio.example.com',
+        publicUrl: 'https://169.254.169.254/latest',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.create).not.toHaveBeenCalled();
+  });
+
+  it('persists a config whose endpoint and publicUrl pass the SSRF policy', async () => {
+    const repo = makeRepo({
+      create: vi.fn().mockResolvedValue(s3Row),
+    });
+    const service = makeStorageService(repo);
+
+    await service.createConfig('org-1', {
+      type: StorageProviderType.S3_COMPATIBLE,
+      name: 'MinIO',
+      credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+      bucket: 'b',
+      endpoint: 'https://minio.example.com',
+      publicUrl: 'https://cdn.example.com',
+    });
+
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'https://minio.example.com'
+    );
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'https://cdn.example.com'
+    );
+    expect(repo.create).toHaveBeenCalled();
+  });
+
+  it('rejects an update that repoints the endpoint at a private service', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn(),
+    });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', {
+        endpoint: 'https://127.0.0.1:9000',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('revalidates the effective stored endpoint on an unrelated update', async () => {
+    const repo = makeRepo({
+      findById: vi
+        .fn()
+        .mockResolvedValue({ ...s3Row, endpoint: 'http://10.0.0.5:9000' }),
+      update: vi.fn(),
+    });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', { name: 'Renamed' })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(repo.update).not.toHaveBeenCalled();
   });
 });
 

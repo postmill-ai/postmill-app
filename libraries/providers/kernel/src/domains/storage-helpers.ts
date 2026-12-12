@@ -6,6 +6,10 @@ import {
   ListObjectsV2Command,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import net from 'node:net';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { randomBytes } from 'crypto';
 import { createReadStream, statSync } from 'fs';
 import { readFile } from 'fs/promises';
@@ -15,7 +19,7 @@ import type { Readable } from 'stream';
 import * as fileType from 'file-type';
 import { CredentialField } from '../manifest';
 import { ProviderModule, ProviderRuntimeContext } from '../module';
-import { LoggerPort, SafeFetchPort } from '../ports';
+import { LoggerPort, SafeFetchPort, SsrfSafeLookup } from '../ports';
 import { StorageCapability, StorageFileEntry } from './storage';
 import { UploadValidationError } from '../errors';
 
@@ -220,6 +224,64 @@ export async function storedArtifactFile(filePath: string, contentType?: string)
 }
 
 /**
+ * The S3 SDK bypasses `safeFetch`, so a tenant-supplied endpoint could make the
+ * backend connect to loopback/private services. Hand the SDK a Node agent whose
+ * `lookup` is the host's DNS-pinned SSRF check (`ssrfSafeDispatcher`'s lookup),
+ * closing the DNS-rebinding window the save-time URL validation leaves open.
+ */
+function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
+  const agentOptions = {
+    keepAlive: true,
+    maxSockets: 50,
+    lookup,
+  };
+  return new NodeHttpHandler({
+    httpAgent: new HttpAgent(agentOptions),
+    httpsAgent: new HttpsAgent(agentOptions),
+    connectionTimeout: 10_000,
+  });
+}
+
+/**
+ * S3Client options that route every request through the host's DNS-pinned SSRF
+ * lookup. Also rejects a blocked literal-IP endpoint up front (agents skip the
+ * custom lookup for literal hosts). Shared by the S3-family base and R2.
+ */
+export function ssrfSafeS3RequestOptions(
+  endpoint: string | undefined,
+  lookup: SsrfSafeLookup,
+): { requestHandler: NodeHttpHandler } {
+  if (endpoint) assertEndpointLiteralAllowed(endpoint, lookup);
+  return { requestHandler: ssrfSafeRequestHandler(lookup) };
+}
+
+/**
+ * Node's HTTP agents skip the custom `lookup` for a literal-IP host, so reject
+ * a blocked literal endpoint before the first SDK request. Hostnames are left
+ * to the connect-time lookup (which resolves and pins the address).
+ */
+function assertEndpointLiteralAllowed(
+  endpoint: string,
+  lookup: SsrfSafeLookup,
+) {
+  let hostname: string;
+  try {
+    hostname = new URL(endpoint).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return;
+  }
+  if (!net.isIP(hostname)) return;
+
+  let blocked = false;
+  lookup(hostname, {}, (err) => {
+    blocked = !!err;
+  });
+  if (blocked) {
+    throw new Error('Storage endpoint resolves to a blocked address');
+  }
+}
+
+/**
  * Shared S3-protocol storage adapter. Used by every S3-compatible storage
  * provider (AWS S3, Backblaze B2, Wasabi, DigitalOcean Spaces, Hetzner, Storj,
  * Scaleway, Vultr, Linode, iDrive e2, generic S3-compatible). Outbound HTTP for
@@ -239,6 +301,7 @@ export class S3StorageBase implements StorageCapability {
     protected bucket: string,
     protected endpoint?: string,
     protected publicUrl?: string,
+    ssrfSafeLookup?: SsrfSafeLookup,
   ) {
     this.type = type;
     this.client = new S3Client({
@@ -255,6 +318,9 @@ export class S3StorageBase implements StorageCapability {
       // endpoint) keeps the virtual-hosted default.
       forcePathStyle: !!endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      ...(ssrfSafeLookup
+        ? ssrfSafeS3RequestOptions(endpoint, ssrfSafeLookup)
+        : {}),
     });
   }
 
@@ -727,6 +793,7 @@ export function makeS3StorageModule(
             extras.bucket,
             endpoint,
             extras.publicUrl,
+            this.ctx.ssrfSafeLookup,
           );
         }
       }
