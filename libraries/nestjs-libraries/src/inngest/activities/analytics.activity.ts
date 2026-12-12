@@ -11,6 +11,7 @@ import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integration
 import {
   normalizeMetric,
   METRIC_REGISTRY,
+  type MetricFormat,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -22,7 +23,10 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
+import {
+  computePercentageChange,
+  getRetentionDays,
+} from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 
 dayjs.extend(isoWeek);
@@ -61,6 +65,9 @@ export interface WeeklyAnalyticsSummary {
   metrics: {
     metric: string;
     label: string;
+    // The metric's display format drives the change calculation: percentages
+    // compare as point differences, everything else as relative change.
+    format: MetricFormat;
     thisWeek: number;
     lastWeek: number;
     changePct: number | null;
@@ -474,13 +481,18 @@ export class AnalyticsActivity {
       const metrics = Array.from(thisByMetric.entries())
         .map(([metric, thisWeek]) => {
           const lastWeek = lastByMetric.get(metric) || 0;
-          const changePct =
-            lastWeek > 0
-              ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
-              : null;
+          const format = METRIC_REGISTRY[metric]?.format ?? 'count';
+          // Share the KPI's classification: percent metrics compare as point
+          // differences (50% → 60% is +10), count metrics as relative change.
+          const changePct = computePercentageChange(
+            thisWeek,
+            lastWeek,
+            format
+          );
           return {
             metric,
             label: METRIC_REGISTRY[metric]?.label || metric,
+            format,
             thisWeek,
             lastWeek,
             changePct,
@@ -569,6 +581,7 @@ export class AnalyticsActivity {
             orgId,
             metrics: metrics.slice(0, 3).map((m) => ({
               label: m.label,
+              format: m.format,
               thisWeek: m.thisWeek,
               changePct: m.changePct,
             })),

@@ -41,6 +41,11 @@ vi.mock(
     normalizeMetric: vi.fn(),
     METRIC_REGISTRY: {
       impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
+      avg_view_percentage: {
+        label: 'Average View Percentage',
+        format: 'percent',
+        kind: 'flow',
+      },
       followers: { label: 'Followers', format: 'count', kind: 'stock' },
     },
   })
@@ -1962,7 +1967,41 @@ describe('AnalyticsActivity', () => {
       expect(notificationService.notifyWeeklyAnalyticsSummary).toHaveBeenCalledTimes(1);
       const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
       expect(payload).toMatchObject({ orgId: 'org-1', bestChannelName: 'Instagram' });
-      expect(payload.metrics[0]).toMatchObject({ label: 'Impressions', thisWeek: 190, changePct: 90 });
+      expect(payload.metrics[0]).toMatchObject({
+        label: 'Impressions',
+        format: 'count',
+        thisWeek: 190,
+        changePct: 90,
+      });
+    });
+
+    it('reports percent metrics as a point difference, not a relative change', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([snap('i1', 'avg_view_percentage', 60)])
+        .mockResolvedValueOnce([snap('i1', 'avg_view_percentage', 50)]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      // 50% → 60% is +10 percentage points; a relative change would report +20%.
+      expect(percent).toMatchObject({
+        label: 'Average View Percentage',
+        format: 'percent',
+        thisWeek: 60,
+        lastWeek: 50,
+        changePct: 10,
+      });
+
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock
+        .calls[0][0];
+      expect(payload.metrics[0]).toMatchObject({
+        label: 'Average View Percentage',
+        format: 'percent',
+        thisWeek: 60,
+        changePct: 10,
+      });
     });
 
     it('yields null changePct when last week has no data', async () => {

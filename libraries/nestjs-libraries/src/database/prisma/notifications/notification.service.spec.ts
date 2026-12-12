@@ -424,6 +424,49 @@ describe('NotificationService', () => {
     expect(payload.message).toContain('1 analytics alert flagged this week');
   });
 
+  it('renders percent metrics with a % value and a point-difference change', async () => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+    await service.notifyWeeklyAnalyticsSummary({
+      orgId: 'org-1',
+      metrics: [
+        {
+          label: 'Average View Percentage',
+          thisWeek: 60,
+          changePct: 10,
+          format: 'percent',
+        },
+        {
+          label: 'Upvote Ratio',
+          thisWeek: 50,
+          changePct: -5,
+          format: 'percent',
+        },
+      ],
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    // Point difference (50% → 60%), not the relative change (+20%).
+    expect(payload.message).toContain('Average View Percentage 60% (+10 pp)');
+    expect(payload.message).toContain('Upvote Ratio 50% (-5 pp)');
+    expect(payload.metadata).toMatchObject({
+      metrics: [
+        {
+          label: 'Average View Percentage',
+          value: 60,
+          format: 'percent',
+          changePct: 10,
+        },
+        {
+          label: 'Upvote Ratio',
+          value: 50,
+          format: 'percent',
+          changePct: -5,
+        },
+      ],
+    });
+  });
+
   it('NOTIF-01: escapes user strings in comment digest email HTML', async () => {
     const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
