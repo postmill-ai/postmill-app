@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ChatOpenAI } from '@langchain/openai';
+import { ChatPromptTemplate } from '@langchain/core/prompts';
+import { OutputParserException } from '@langchain/core/output_parsers';
+import { z } from 'zod';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
 import { BudgetExceeded, GuardrailViolation } from './governance/errors';
@@ -22,6 +26,24 @@ const mockDoGenerate = vi.fn().mockImplementation(async (opts: any) => {
 });
 const mockLanguageModel = { modelId: 'gpt-4.1', doGenerate: mockDoGenerate };
 
+// LangChain models return new Runnables from bindTools()/withStructuredOutput().
+// These stubs let the budget-wrapper tests observe whether the underlying call
+// actually ran (and what usage it reported) without a network round-trip.
+const mockLangchainBoundInvoke = vi.fn().mockResolvedValue({
+  content: 'tool result',
+  usage_metadata: { input_tokens: 11, output_tokens: 13 },
+});
+const mockLangchainBindTools = vi.fn().mockReturnValue({ invoke: mockLangchainBoundInvoke });
+const mockLangchainStructuredInvoke = vi.fn();
+const mockLangchainWithStructuredOutput = vi.fn().mockImplementation((_schema: any, config?: any) => ({
+  invoke: vi.fn().mockImplementation(async (input: any, options?: any) => {
+    mockLangchainStructuredInvoke(input, options);
+    return config?.includeRaw
+      ? { raw: { usage_metadata: { input_tokens: 17, output_tokens: 19 } }, parsed: { title: 'test' } }
+      : { title: 'test' };
+  }),
+}));
+
 // The legacy AIProviderRegistry was deleted; the facade now resolves adapters through
 // ProviderResolutionService.resolveAI(id). Mock it with the same per-id adapter logic.
 vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', () => ({
@@ -39,6 +61,8 @@ vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', (
           createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
           createLangchainModel: vi.fn().mockReturnValue({
             invoke: vi.fn().mockResolvedValue({ usage_metadata: { input_tokens: 5, output_tokens: 7 } }),
+            bindTools: mockLangchainBindTools,
+            withStructuredOutput: mockLangchainWithStructuredOutput,
           }),
           createImageModel: vi.fn().mockReturnValue({ doGenerate: vi.fn().mockResolvedValue({ images: ['b64-image-data'] }) }),
           createEmbeddingModel: vi.fn().mockReturnValue({}),
@@ -409,6 +433,252 @@ describe('AIModelProvider', () => {
       expect(spend.model).toBe('gpt-4.1');
       expect(spend.scope).toBe('utility');
     });
+
+    it('records usage after bindTools(...).invoke() via the budget wrapper', async () => {
+      (budget.recordSpend as any).mockClear();
+      (mockLangchainBoundInvoke as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = (model as any).bindTools([{ name: 'lookup' }]);
+      const result = await runnable.invoke('hi');
+
+      expect(result).toBeDefined();
+      expect(mockLangchainBoundInvoke).toHaveBeenCalledTimes(1);
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 11,
+        outputTokens: 13,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records usage after withStructuredOutput(...).invoke() via the budget wrapper', async () => {
+      (budget.recordSpend as any).mockClear();
+      (mockLangchainStructuredInvoke as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }));
+      const result = await structured.invoke('hi');
+
+      expect(result).toEqual({ title: 'test' });
+      expect(mockLangchainStructuredInvoke).toHaveBeenCalledTimes(1);
+      expect(mockLangchainWithStructuredOutput).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ includeRaw: true }),
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 17,
+        outputTokens: 19,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('preserves the caller request for the raw structured-output envelope', async () => {
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }), {
+        includeRaw: true,
+      });
+      const result = await structured.invoke('hi');
+
+      expect(result).toMatchObject({
+        raw: { usage_metadata: { input_tokens: 17, output_tokens: 19 } },
+        parsed: { title: 'test' },
+      });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses an over-budget org before bindTools invokes the provider', async () => {
+      const model = await provider.langchainModel('utility', 'org-123');
+      (mockLangchainBoundInvoke as any).mockClear();
+      budgetAllowed = false;
+
+      await expect((model as any).bindTools([{ name: 'lookup' }]).invoke('hi')).rejects.toThrow(
+        BudgetExceeded,
+      );
+
+      expect(mockLangchainBoundInvoke).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('refuses an over-budget org before withStructuredOutput invokes the provider', async () => {
+      const model = await provider.langchainModel('utility', 'org-123');
+      const structured = (model as any).withStructuredOutput(z.object({ title: z.string() }));
+      (mockLangchainStructuredInvoke as any).mockClear();
+      budgetAllowed = false;
+
+      await expect(structured.invoke('hi')).rejects.toThrow(BudgetExceeded);
+
+      expect(mockLangchainStructuredInvoke).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('langchainModel with a real ChatOpenAI', () => {
+    const fakeOpenAiFetch = vi.fn().mockImplementation(async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      const jsonSchema = body.response_format?.type === 'json_schema';
+      const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+      const message = jsonSchema
+        ? { role: 'assistant', content: JSON.stringify({ title: 'ok' }) }
+        : {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: toolName,
+                  arguments: JSON.stringify({ title: 'ok', value: 'ok' }),
+                },
+              },
+            ],
+          };
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1,
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              finish_reason: jsonSchema ? 'stop' : 'tool_calls',
+              message,
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const useRealChatOpenAi = () => {
+      const realModel = new ChatOpenAI({
+        apiKey: 'sk-test',
+        model: 'gpt-4.1',
+        maxRetries: 0,
+        configuration: { fetch: fakeOpenAiFetch as any },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) =>
+        id === 'openai'
+          ? {
+              identifier: 'openai',
+              name: 'OpenAI',
+              type: 'direct' as const,
+              credentialFields: [{ key: 'apiKey', required: true }],
+              capabilities: { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true },
+              listModels: vi.fn().mockResolvedValue([]),
+              validateCredentials: vi.fn().mockResolvedValue({ ok: true }),
+              createLangchainModel: vi.fn().mockReturnValue(realModel),
+            }
+          : undefined,
+      );
+    };
+
+    it('records spend for bindTools(...).invoke() from usage_metadata', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = model.bindTools([
+        { name: 'lookup', description: 'Look up a value', schema: z.object({ value: z.string() }) },
+      ]);
+      const result: any = await runnable.invoke('Find it');
+
+      expect(result.tool_calls?.[0]?.name).toBe('lookup');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records spend for withStructuredOutput(...).invoke() from the raw message', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = model.withStructuredOutput(z.object({ title: z.string() }));
+      const result = await structured.invoke('Extract a title');
+
+      expect(result).toEqual({ title: 'ok' });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('still throws a structured-output parse failure and records its spend once', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: {
+                        name: toolName,
+                        arguments: JSON.stringify({ nope: 1 }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() }), { method: 'functionCalling' }),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
   });
 
   describe('deferred fallback and failure accounting', () => {
@@ -695,10 +965,14 @@ describe('AIModelProvider', () => {
       };
       const fallbackModel = {
         withStructuredOutput: vi.fn().mockReturnValue({
-          invoke: vi.fn().mockResolvedValue({ category: 'technology' }),
+          invoke: vi.fn().mockResolvedValue({
+            raw: { usage_metadata: { input_tokens: 3, output_tokens: 4 } },
+            parsed: { category: 'technology' },
+          }),
         }),
       };
       wireDeferredFallback(primaryModel, fallbackModel);
+      (budget.recordSpend as any).mockClear();
 
       const model = await provider.langchainModel('generator', 'org-123');
       const structured: any = model.withStructuredOutput({ name: 'category' });
@@ -707,6 +981,17 @@ describe('AIModelProvider', () => {
       expect(result).toEqual({ category: 'technology' });
       expect(primaryModel.withStructuredOutput).toHaveBeenCalledTimes(1);
       expect(fallbackModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.withStructuredOutput).toHaveBeenCalledWith(
+        { name: 'category' },
+        expect.objectContaining({ includeRaw: true }),
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 3,
+        outputTokens: 4,
+        provider: 'openai',
+        scope: 'generator',
+      });
     });
 
     it('does not call an unconfigured deferred fallback, even with OPENAI_API_KEY in the environment', async () => {

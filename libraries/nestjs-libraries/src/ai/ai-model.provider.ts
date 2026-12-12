@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { OutputParserException } from '@langchain/core/output_parsers';
 import {
   type AICapabilities,
   type AIScope,
@@ -1207,8 +1208,31 @@ export class AIModelProvider {
         // be bypassed by the AgentGraphService path (`bindTools` →
         // `withStructuredOutput` → `.invoke()`). Wrap the returned runnable so
         // its deferred calls keep fallback and failure accounting.
+        // `withStructuredOutput()` normally drops `usage_metadata` with the
+        // parsed result, so always ask for the `{ raw, parsed }` envelope and
+        // restore the caller's expected shape after recording usage.
+        if (prop === 'withStructuredOutput' && typeof (target as any)[prop] === 'function') {
+          return (...args: any[]) => {
+            const [schema, structuredConfig] = args;
+            const structuredResult = structuredConfig?.includeRaw === true ? 'raw' : 'parsed';
+            const boundArgs = [
+              schema,
+              { ...(structuredConfig ?? {}), includeRaw: true },
+            ];
+            return this._wrapLangchainRunnable(
+              (target as any).withStructuredOutput(...boundArgs),
+              config,
+              prop,
+              boundArgs,
+              span,
+              scope,
+              orgId,
+              structuredResult,
+            );
+          };
+        }
         if (
-          (prop === 'bindTools' || prop === 'withStructuredOutput' || prop === 'withConfig') &&
+          (prop === 'bindTools' || prop === 'withConfig') &&
           typeof (target as any)[prop] === 'function'
         ) {
           return (...args: any[]) =>
@@ -1235,6 +1259,7 @@ export class AIModelProvider {
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
+    structuredResult?: 'raw' | 'parsed',
   ): any {
     const runnableFor = (attempt: ResolvedConfig): any => {
       if (attempt === config) return runnable;
@@ -1258,8 +1283,10 @@ export class AIModelProvider {
           }
           try {
             const result = await runnableFor(attempt).invoke(input, options);
+            // Structured calls return `{ raw, parsed }`; the raw message is the
+            // only part that carries `usage_metadata`.
             await this._recordLangchainUsage(
-              result,
+              structuredResult ? result?.raw : result,
               span,
               scope,
               orgId,
@@ -1267,6 +1294,20 @@ export class AIModelProvider {
               attempt.modelId,
               budgetCheck.reservationId,
             );
+            if (structuredResult === 'raw') return result;
+            if (structuredResult === 'parsed') {
+              // With `includeRaw: true` LangChain swallows a parser failure and
+              // resolves `{ raw, parsed: null }`. Restore the contract callers
+              // depend on when they did not ask for the envelope.
+              if (result?.parsed === null) {
+                const message = result?.raw;
+                throw new OutputParserException(
+                  'Failed to parse structured output',
+                  typeof message?.content === 'string' ? message.content : undefined,
+                );
+              }
+              return result?.parsed;
+            }
             return result;
           } finally {
             // No-op when recordSpend already settled the lease (#1621).
