@@ -70,15 +70,14 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
-    }
-
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    // `afterRequest` may already have acted on the response (payment/trial
+    // dialog, workspace redirect) and returned false. The caller still needs a
+    // settled promise so it can clear its in-progress UI; a never-settling
+    // promise left spinners and "Merging…"/"Enqueuing…" states stuck forever.
+    // Hand back the original response so callers can read it; handlers clone
+    // before consuming the body.
+    await params?.afterRequest?.(url, options, fetchRequest);
+    return fetchRequest;
   };
 };
 
