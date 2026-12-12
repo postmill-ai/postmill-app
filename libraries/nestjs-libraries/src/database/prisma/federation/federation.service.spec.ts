@@ -45,6 +45,7 @@ describe('FederationService (Postmill ID)', () => {
   let repository: any;
   let encryption: any;
   let designService: any;
+  let roles: any;
   let service: FederationService;
   let storedPrivateKeyPem: string;
 
@@ -73,7 +74,14 @@ describe('FederationService (Postmill ID)', () => {
     designService = {
       importDesign: vi.fn().mockResolvedValue({ id: 'design-1' }),
     };
-    service = new FederationService(repository, encryption, designService);
+    // Consent + install both resolve the granting member's CURRENT effective
+    // permissions through RolesService (the same path OrgRbacGuard uses).
+    roles = {
+      getEffectivePermissions: vi
+        .fn()
+        .mockResolvedValue({ role: 'editor', permissions: ['media:create'] }),
+    };
+    service = new FederationService(repository, encryption, designService, roles);
   });
 
   afterEach(() => {
@@ -267,6 +275,76 @@ describe('FederationService (Postmill ID)', () => {
       expect(repository.upsertGrant).toHaveBeenCalledWith(
         expect.objectContaining({ scope: 'profile email org templates:install' })
       );
+    });
+
+    it('rejects templates:install for a read-only member and stores no grant (403)', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await expect(
+        service.createAuthorizationCode('user-1', 'org-1', {
+          redirectUri: REDIRECT_URI,
+          scope: 'profile email org templates:install',
+          ...pkce,
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+
+      expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(repository.upsertGrant).not.toHaveBeenCalled();
+    });
+
+    it('accepts media:manage as the grant-level capability', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'admin',
+        permissions: ['media:manage'],
+      });
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile templates:install',
+        ...pkce,
+      });
+
+      expect(repository.upsertGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'profile templates:install' })
+      );
+    });
+
+    it('lets a platform super-admin consent to templates:install without an org media permission', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile templates:install',
+        isSuperAdmin: true,
+        ...pkce,
+      });
+
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(repository.upsertGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'profile templates:install' })
+      );
+    });
+
+    it('does not require media permissions for identity-only consent', async () => {
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile email org',
+        ...pkce,
+      });
+
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(repository.upsertGrant).toHaveBeenCalled();
     });
 
     it('never grants templates:install by DEFAULT — an omitted scope is identity-only', async () => {
@@ -502,6 +580,68 @@ describe('FederationService (Postmill ID)', () => {
         response: expect.objectContaining({ error: 'insufficient_scope' }),
       });
       expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('403s without importing when the granting member was downgraded after consent', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await expect(service.installTemplate('posf_valid', file)).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+
+      expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('403s without importing when the granting membership was removed', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      await expect(service.installTemplate('posf_valid', file)).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('installs when the granting member has media:manage', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'admin',
+        permissions: ['media:manage'],
+      });
+
+      const out = await service.installTemplate('posf_valid', file);
+
+      expect(out.designId).toBe('design-1');
+      expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
+    });
+
+    it('lets a platform super-admin install without an org media permission', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({
+          scope: 'profile email org templates:install',
+          user: { ...makeGrant().user, isSuperAdmin: true },
+        })
+      );
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      const out = await service.installTemplate('posf_valid', file);
+
+      expect(out.designId).toBe('design-1');
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
     });
 
     it('the scope survives the full authorize → token → install arc', async () => {
