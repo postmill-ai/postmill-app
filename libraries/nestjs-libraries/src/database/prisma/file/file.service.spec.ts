@@ -64,6 +64,7 @@ function makeService(fileRepo: FileRepository) {
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
   return new FileService(fileRepo, storageService as any);
 }
@@ -727,5 +728,78 @@ describe('FileService — media reclassification', () => {
       mimeType: 'audio/webm',
       attribution: { author: 'Ada' },
     });
+  });
+});
+
+describe('FileService — folder storage binding (KAN-1435)', () => {
+  function makeFolderService() {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.create.mockResolvedValue({ id: 'folder-1' });
+    const storageService = {
+      assertFolderProviderBinding: vi.fn().mockResolvedValue({ id: 'r2-1' }),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      model,
+      storageService,
+    };
+  }
+
+  it('validates a client-supplied provider binding before creating the folder', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', {
+      name: 'BYO root',
+      storageProviderId: 'r2-1',
+    });
+
+    expect(storageService.assertFolderProviderBinding).toHaveBeenCalledWith(
+      'r2-1',
+      'org-1'
+    );
+    expect(model.fileFolder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          storageProviderId: 'r2-1',
+        }),
+      })
+    );
+  });
+
+  it('does not create a folder when the provider binding is rejected', async () => {
+    const { service, model, storageService } = makeFolderService();
+    storageService.assertFolderProviderBinding.mockRejectedValue(
+      Object.assign(new Error('not mounted'), { status: 400 })
+    );
+
+    await expect(
+      service.createFolder('org-1', { name: 'bad', storageProviderId: 'r2-1' })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a provider-bound folder that has a parent', async () => {
+    const { service, model, storageService } = makeFolderService();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'parent-1' });
+
+    await expect(
+      service.createFolder('org-1', {
+        name: 'nested mount',
+        parentId: 'parent-1',
+        storageProviderId: 'r2-1',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('creates an ordinary folder without consulting storage', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', { name: 'plain' });
+
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).toHaveBeenCalled();
   });
 });
