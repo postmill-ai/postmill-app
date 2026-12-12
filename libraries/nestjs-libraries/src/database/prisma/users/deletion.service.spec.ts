@@ -158,13 +158,22 @@ describe('DeletionService', () => {
           const tx = new Proxy(
             {},
             {
-              get: (_t, prop) =>
-                prop === 'user'
-                  ? { delete: userDelete }
-                  : {
-                      findMany: vi.fn().mockResolvedValue([]),
-                      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
-                    },
+              get: (_t, prop) => {
+                if (prop === 'user') return { delete: userDelete };
+                if (prop === 'userOrganization') {
+                  return {
+                    findMany: vi.fn().mockResolvedValue([]),
+                    deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                  };
+                }
+                if (prop === '$executeRaw') {
+                  return vi.fn().mockResolvedValue(1);
+                }
+                return {
+                  findMany: vi.fn().mockResolvedValue([]),
+                  deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                };
+              },
             }
           );
           return cb(tx);
@@ -247,7 +256,11 @@ describe('DeletionService', () => {
         get: (_t, prop) => {
           if (prop === 'user') return { delete: userDelete };
           if (prop === 'userOrganization') {
-            return { count: txCount, deleteMany: txMembershipDeleteMany };
+            return {
+              findMany: vi.fn().mockResolvedValue(memberships),
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
           }
           if (prop === '$executeRaw') return txExecuteRaw;
           return {
@@ -298,7 +311,11 @@ describe('DeletionService', () => {
         get: (_t, prop) => {
           if (prop === 'user') return { delete: userDelete };
           if (prop === 'userOrganization') {
-            return { count: txCount, deleteMany: txMembershipDeleteMany };
+            return {
+              findMany: vi.fn().mockResolvedValue(memberships),
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
           }
           if (prop === '$executeRaw') return txExecuteRaw;
           return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
@@ -322,6 +339,69 @@ describe('DeletionService', () => {
     expect(error.getStatus()).toBe(409);
     expect(error.message).toContain('Shared Org');
     expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txMembershipDeleteMany).not.toHaveBeenCalled();
+    expect(userDelete).not.toHaveBeenCalled();
+    expect(delOrg).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the caller under the owner lock and refuses when they became the last Owner meanwhile', async () => {
+    const snapshot = [
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-admin', key: 'admin', isSystem: true },
+        organization: { name: 'Shared Org' },
+      },
+    ];
+    const locked = [
+      {
+        ...snapshot[0],
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+      },
+    ];
+    const userDelete = vi.fn();
+    const txMembershipDeleteMany = vi.fn();
+    const txFindMany = vi.fn().mockResolvedValue(locked);
+    const txCount = vi.fn().mockResolvedValue(0);
+    const txExecuteRaw = vi.fn().mockResolvedValue(1);
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'user') return { delete: userDelete };
+          if (prop === 'userOrganization') {
+            return {
+              findMany: txFindMany,
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
+          }
+          if (prop === '$executeRaw') return txExecuteRaw;
+          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+        },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(snapshot),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const delOrg = vi.spyOn(service, 'deleteOrganization');
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toContain('Shared Org');
+    expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: 'u-1', organizationId: { in: ['org-shared'] } },
+      })
+    );
     expect(txMembershipDeleteMany).not.toHaveBeenCalled();
     expect(userDelete).not.toHaveBeenCalled();
     expect(delOrg).not.toHaveBeenCalled();
@@ -407,8 +487,11 @@ describe('DeletionService', () => {
       const tx = new Proxy(
         {},
         {
-          get: (_t, model: string) =>
-            new Proxy(
+          get: (_t, model: string) => {
+            if (model === '$executeRaw') {
+              return vi.fn(async () => 1);
+            }
+            return new Proxy(
               {},
               {
                 get: (_m, method: string) =>
@@ -417,7 +500,8 @@ describe('DeletionService', () => {
                     return method === 'findMany' ? [] : { count: 0 };
                   }),
               }
-            ),
+            );
+          },
         }
       );
       const prisma = {
