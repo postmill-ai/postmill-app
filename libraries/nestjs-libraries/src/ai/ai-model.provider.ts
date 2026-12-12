@@ -2,6 +2,10 @@ import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common'
 import * as Sentry from '@sentry/nestjs';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { OutputParserException } from '@langchain/core/output_parsers';
+import { ensureConfig, mergeConfigs } from '@langchain/core/runnables';
+import { ChatOpenAI } from '@langchain/openai';
+import { interopSafeParse, isInteropZodSchema } from '@langchain/core/utils/types';
+import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import {
   type AICapabilities,
   type AIScope,
@@ -1122,6 +1126,124 @@ export class AIModelProvider {
     });
   }
 
+  /**
+   * `withStructuredOutput` on OpenAI-compatible models hands the Zod schema to
+   * the OpenAI SDK's auto-parser. That parser runs inside the HTTP call, so a
+   * reply that fails the schema throws before ChatOpenAI returns the message —
+   * and with it the usage the provider already billed. Passing an equivalent
+   * Standard Schema instead keeps the same JSON schema on the wire but moves
+   * validation into LangChain's output parser, after the model call and its
+   * usage are available. Non-Zod schemas (already JSON Schema) pass through.
+   */
+  private _toStructuredOutputSchema(schema: any): any {
+    if (!isInteropZodSchema(schema)) return schema;
+    const jsonSchema = toJsonSchema(schema);
+    return {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'postmill',
+        validate: (value: unknown) => {
+          const parsed = interopSafeParse(schema, value);
+          return parsed.success
+            ? { value: parsed.data }
+            : {
+                issues:
+                  (parsed.error as any)?.issues ?? [
+                    { message: (parsed.error as any)?.message ?? 'Schema validation failed' },
+                  ],
+              };
+        },
+        jsonSchema: { input: () => jsonSchema },
+      },
+    };
+  }
+
+  private _createStructuredUsageTracker(args: {
+    span: { setAttribute: (key: string, value: any) => void };
+    scope: AIScope;
+    orgId?: string;
+    providerId: string;
+    modelId: string;
+    reservationId?: string;
+  }) {
+    let recorded = false;
+    const asUsage = (metadata: any) =>
+      metadata
+        ? {
+            inputTokens: metadata.input_tokens ?? metadata.inputTokens,
+            outputTokens: metadata.output_tokens ?? metadata.outputTokens,
+          }
+        : undefined;
+    const record = async (usage: any) => {
+      if (recorded || !usage) return;
+      recorded = true;
+      await this._recordUsage({ usage, ...args });
+    };
+
+    return {
+      // Callback handlers are awaited (`awaitHandlers`) so spend is written
+      // before invoke resolves. This also covers a parser that throws after
+      // the model call: usage was already recorded from handleLLMEnd.
+      handler: {
+        name: 'PostmillStructuredOutputUsage',
+        awaitHandlers: true,
+        handleLLMEnd: async (output: any) => {
+          const tokenUsage = output?.llmOutput?.tokenUsage;
+          if (tokenUsage) {
+            await record({
+              promptTokens: tokenUsage.promptTokens,
+              completionTokens: tokenUsage.completionTokens,
+            });
+            return;
+          }
+          await record(asUsage(output?.generations?.[0]?.[0]?.message?.usage_metadata));
+        },
+        handleLLMError: async (error: any) => {
+          await record(asUsage(error?.usage_metadata ?? error?.usage));
+        },
+      },
+      recordFromResult: async (result: any) => {
+        await record(asUsage(result?.usage_metadata ?? result?.usage));
+      },
+    };
+  }
+
+  private _withStructuredCallbacks(options: any, handler: any): any {
+    // `mergeConfigs` copies a caller's `CallbackManager` (rather than nesting it
+    // as a handler) and adds ours as inheritable, so traced/streaming callers keep
+    // their full callback tree. `ensureConfig` keeps an implicit parent config.
+    return mergeConfigs(ensureConfig(options), { callbacks: [handler] });
+  }
+
+  /** ChatOpenAI's default structured-output method is `jsonSchema` for every
+   * model except the legacy `gpt-3*` / `gpt-4-*` / `gpt-4` ids. */
+  private _usesOpenAiJsonSchema(model: any): boolean {
+    if (!(model instanceof ChatOpenAI)) return false;
+    const modelId = String((model as any).model ?? '');
+    return !modelId.startsWith('gpt-3') && !modelId.startsWith('gpt-4-') && modelId !== 'gpt-4';
+  }
+
+  /**
+   * Build the `withStructuredOutput` args for one attempt. The Standard Schema
+   * adapter moves validation after the model call; `strict: true` keeps the
+   * constrained-decoding `json_schema` request that the Zod schema produced
+   * before the adapter. It is only added on OpenAI's `jsonSchema` path — a
+   * function-calling/tool request (OpenAI legacy models, Anthropic) must not
+   * receive it. Per-attempt so a cross-provider fallback gets its own args.
+   */
+  private _structuredBoundArgs(schema: any, config: any, model: any): any[] {
+    const structuredConfig: any = { ...(config ?? {}), includeRaw: true };
+    if (
+      structuredConfig.strict === undefined &&
+      isInteropZodSchema(schema) &&
+      this._usesOpenAiJsonSchema(model) &&
+      (structuredConfig.method === undefined || structuredConfig.method === 'jsonSchema')
+    ) {
+      structuredConfig.strict = true;
+    }
+    return [this._toStructuredOutputSchema(schema), structuredConfig];
+  }
+
   private _wrapLangchainModelWithBudget(
     raw: BaseChatModel,
     config: ResolvedConfig,
@@ -1215,10 +1337,7 @@ export class AIModelProvider {
           return (...args: any[]) => {
             const [schema, structuredConfig] = args;
             const structuredResult = structuredConfig?.includeRaw === true ? 'raw' : 'parsed';
-            const boundArgs = [
-              schema,
-              { ...(structuredConfig ?? {}), includeRaw: true },
-            ];
+            const boundArgs = this._structuredBoundArgs(schema, structuredConfig, target);
             return this._wrapLangchainRunnable(
               (target as any).withStructuredOutput(...boundArgs),
               config,
@@ -1228,6 +1347,7 @@ export class AIModelProvider {
               scope,
               orgId,
               structuredResult,
+              { schema, config: structuredConfig },
             );
           };
         }
@@ -1260,17 +1380,21 @@ export class AIModelProvider {
     scope: AIScope,
     orgId: string | undefined,
     structuredResult?: 'raw' | 'parsed',
+    structured?: { schema: any; config: any },
   ): any {
     const runnableFor = (attempt: ResolvedConfig): any => {
       if (attempt === config) return runnable;
       const model = attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
         temperature: attempt.defaultSurface?.temperature,
       });
-      return (model as any)[boundMethod](...boundArgs);
+      const args = structured
+        ? this._structuredBoundArgs(structured.schema, structured.config, model)
+        : boundArgs;
+      return (model as any)[boundMethod](...args);
     };
 
-    const invoke = (input: any, options?: any) =>
-      this._withDeferredFallback(
+    const invoke = async (input: any, options?: any) => {
+      const result = await this._withDeferredFallback(
         config,
         async (attempt) => {
           const budgetCheck = (await this._budget.checkBudget(
@@ -1282,33 +1406,38 @@ export class AIModelProvider {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
           try {
-            const result = await runnableFor(attempt).invoke(input, options);
-            // Structured calls return `{ raw, parsed }`; the raw message is the
-            // only part that carries `usage_metadata`.
-            await this._recordLangchainUsage(
-              structuredResult ? result?.raw : result,
+            if (!structuredResult) {
+              const value = await runnableFor(attempt).invoke(input, options);
+              await this._recordLangchainUsage(
+                value,
+                span,
+                scope,
+                orgId,
+                attempt.providerId,
+                attempt.modelId,
+                budgetCheck.reservationId,
+              );
+              return value;
+            }
+            // Structured calls return `{ raw, parsed }`; only the raw message
+            // carries usage. A schema failure is resolved by LangChain's
+            // included-raw fallback, after the model call has completed, so the
+            // usage is recorded here instead of being lost with the throw.
+            const tracker = this._createStructuredUsageTracker({
               span,
               scope,
               orgId,
-              attempt.providerId,
-              attempt.modelId,
-              budgetCheck.reservationId,
+              providerId: attempt.providerId,
+              modelId: attempt.modelId,
+              reservationId: budgetCheck.reservationId,
+            });
+            const value = await runnableFor(attempt).invoke(
+              input,
+              this._withStructuredCallbacks(options, tracker.handler),
             );
-            if (structuredResult === 'raw') return result;
-            if (structuredResult === 'parsed') {
-              // With `includeRaw: true` LangChain swallows a parser failure and
-              // resolves `{ raw, parsed: null }`. Restore the contract callers
-              // depend on when they did not ask for the envelope.
-              if (result?.parsed === null) {
-                const message = result?.raw;
-                throw new OutputParserException(
-                  'Failed to parse structured output',
-                  typeof message?.content === 'string' ? message.content : undefined,
-                );
-              }
-              return result?.parsed;
-            }
-            return result;
+            // Covers runnables that do not emit LangChain model callbacks.
+            await tracker.recordFromResult(value?.raw ?? value);
+            return value;
           } finally {
             // No-op when recordSpend already settled the lease (#1621).
             await this._releaseBudgetReservation(budgetCheck.reservationId);
@@ -1317,6 +1446,25 @@ export class AIModelProvider {
         scope,
         orgId,
       );
+
+      if (!structuredResult || structuredResult === 'raw') return result;
+
+      // With `includeRaw: true` LangChain swallows a parser failure and
+      // resolves `{ raw, parsed: null }`. Restore the contract callers depend
+      // on when they did not ask for the envelope. Validation happens outside
+      // `_withDeferredFallback`, so a bad schema is not retried as an outage.
+      const parsed =
+        result && typeof result === 'object' && 'raw' in result ? result.parsed : result;
+      if (parsed === null || parsed === undefined) {
+        const message =
+          result && typeof result === 'object' && 'raw' in result ? result.raw : undefined;
+        throw new OutputParserException(
+          'Failed to parse structured output',
+          typeof message?.content === 'string' ? message.content : undefined,
+        );
+      }
+      return parsed;
+    };
 
     const stream = (input: any, options?: any) =>
       this._withDeferredFallback(

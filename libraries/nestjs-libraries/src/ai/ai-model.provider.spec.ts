@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChatOpenAI } from '@langchain/openai';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { OutputParserException } from '@langchain/core/output_parsers';
+import { RunnableLambda } from '@langchain/core/runnables';
 import { z } from 'zod';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
@@ -614,6 +615,110 @@ describe('AIModelProvider', () => {
       const result = await structured.invoke('Extract a title');
 
       expect(result).toEqual({ title: 'ok' });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records spend when a json_schema reply fails the zod schema', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        expect(body.response_format?.type).toBe('json_schema');
+        expect(body.response_format?.json_schema?.strict).toBe(true);
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({ title: 123 }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() })),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('keeps the caller callbacks on a structured call inside a traced chain', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        expect(body.stream).toBe(true);
+        expect(body.response_format?.json_schema?.strict).toBe(true);
+        const chunk = (choices: any[], usage?: any) =>
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: body.model,
+            choices,
+            ...(usage ? { usage } : {}),
+          })}\n\n`;
+        const sse = [
+          chunk([{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }]),
+          chunk([{ index: 0, delta: { content: '{"title":"ok"}' }, finish_reason: null }]),
+          chunk([{ index: 0, delta: {}, finish_reason: 'stop' }]),
+          chunk([], { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }),
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sse, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = RunnableLambda.from(async (input: any, config: any) =>
+        ChatPromptTemplate.fromTemplate('Extract a title: {input}')
+          .pipe(model.withStructuredOutput(z.object({ title: z.string() })))
+          .invoke({ input }, config),
+      );
+
+      const events: any[] = [];
+      for await (const event of runnable.streamEvents('hi', { version: 'v2' })) {
+        events.push(event);
+      }
+
+      expect(events.some((event) => event.event === 'on_chat_model_end')).toBe(true);
+      expect(
+        events.every((event) =>
+          /^on_(chain|prompt|chat_model)_(start|stream|end)$/.test(event.event),
+        ),
+      ).toBe(true);
       expect(budget.recordSpend).toHaveBeenCalledTimes(1);
       expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
         inputTokens: 12,
