@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
+import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 
 const mockCreateTeamUser = vi.fn();
 const mockInviteTeamMember = vi.fn();
@@ -28,11 +29,30 @@ import { SettingsController } from './settings.controller';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { CreateTeamUserDto } from '@postmill-ai/nestjs-libraries/dtos/settings/create-team-user.dto';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
 const org = { id: 'org-1' } as any;
 
 const permissionOf = (method: string) =>
   Reflect.getMetadata(REQUIRE_PERMISSION_KEY, SettingsController.prototype[method]);
+
+const buildRbacContext = (request: Record<string, unknown>) =>
+  ({
+    getHandler: () => ({}),
+    getClass: () => ({}),
+    switchToHttp: () => ({ getRequest: () => request }),
+  } as unknown as ExecutionContext);
+
+const buildRbacGuard = (metadata: unknown, permissions: string[]) =>
+  new OrgRbacGuard(
+    { getAllAndOverride: () => metadata } as any,
+    {
+      getEffectivePermissions: vi
+        .fn()
+        .mockResolvedValue({ role: 'custom', permissions }),
+    } as any,
+    { record: vi.fn().mockResolvedValue(undefined) } as any,
+  );
 
 describe('SettingsController', () => {
   let controller: SettingsController;
@@ -82,10 +102,36 @@ describe('SettingsController', () => {
     }
   });
 
-  it('keeps the team read route on settings:read', () => {
+  it('requires members:read to read the team roster, not settings:read', () => {
+    // The roster exposes every membership plus teammate email/account metadata.
+    // A custom role with settings:read but without members:read must be denied.
     expect(permissionOf('getTeam')).toEqual({
-      resource: 'settings',
+      resource: 'members',
       action: 'read',
     });
   });
+
+  it('403s a settings:read-only role before the roster is read', async () => {
+    const guard = buildRbacGuard(permissionOf('getTeam'), ['settings:read']);
+
+    await expect(
+      guard.canActivate(
+        buildRbacContext({ user: { id: 'user-1' }, org: { id: 'org-1' } }),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(mockGetTeam).not.toHaveBeenCalled();
+  });
+
+  it.each(['members:read', 'members:manage'])(
+    'allows a role with %s to read the roster',
+    async (permission) => {
+      const guard = buildRbacGuard(permissionOf('getTeam'), [permission]);
+
+      await expect(
+        guard.canActivate(
+          buildRbacContext({ user: { id: 'user-1' }, org: { id: 'org-1' } }),
+        ),
+      ).resolves.toBe(true);
+    },
+  );
 });

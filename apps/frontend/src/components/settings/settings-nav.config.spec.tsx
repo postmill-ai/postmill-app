@@ -104,15 +104,55 @@ describe('settings nav config', () => {
     }
   });
 
-  it('team gate requires a multi-seat plan (team_members > 1) and isGeneral', () => {
+  it('team gate requires a multi-seat plan, isGeneral, and members:read', () => {
     const gate = item('team').gate!;
-    // Multi-seat plan (e.g. Pro=3) shows Team management.
-    expect(gate(ctx({ user: { tier: { team_members: 3 } }, isGeneral: true }))).toBe(true);
-    expect(gate(ctx({ user: { tier: { team_members: 3 } }, isGeneral: false }))).toBe(false);
+    const canReadMembers = {
+      hasPermission: (r: string, a: string) => r === 'members' && a === 'read',
+    };
+    const cannotReadMembers = { hasPermission: () => false };
+    // Multi-seat plan (e.g. Pro=3) shows Team management to a member who can
+    // read the roster.
+    expect(
+      gate(
+        ctx({
+          user: { tier: { team_members: 3 } },
+          permissions: canReadMembers,
+          isGeneral: true,
+        })
+      )
+    ).toBe(true);
+    expect(
+      gate(
+        ctx({
+          user: { tier: { team_members: 3 } },
+          permissions: canReadMembers,
+          isGeneral: false,
+        })
+      )
+    ).toBe(false);
+    // settings:read alone must not reveal the roster; members:manage does imply
+    // members:read through `hasPermission`, so it passes in the real hook.
+    expect(
+      gate(
+        ctx({
+          user: { tier: { team_members: 3 } },
+          permissions: cannotReadMembers,
+          isGeneral: true,
+        })
+      )
+    ).toBe(false);
     // Starter (1 seat = owner only) must NOT show Team management.
-    expect(gate(ctx({ user: { tier: { team_members: 1 } }, isGeneral: true }))).toBe(false);
-    expect(gate(ctx({ user: { tier: {} } }))).toBe(false);
-    expect(gate(ctx({ user: undefined }))).toBe(false);
+    expect(
+      gate(
+        ctx({
+          user: { tier: { team_members: 1 } },
+          permissions: canReadMembers,
+          isGeneral: true,
+        })
+      )
+    ).toBe(false);
+    expect(gate(ctx({ user: { tier: {} }, permissions: canReadMembers }))).toBe(false);
+    expect(gate(ctx({ user: undefined, permissions: canReadMembers }))).toBe(false);
   });
 
   it('webhooks gate requires its tier flag and autopost is always visible', () => {

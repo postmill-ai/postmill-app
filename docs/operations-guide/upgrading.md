@@ -247,6 +247,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
     the owner, admin and editor system roles hold. Deleting published posts from platforms
     (`DELETE /posts/:group/remote`) requires `posts:delete`.
+  - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
+    settings read but not member read lose the roster (and the teammate email/account metadata it
+    returns); `members:manage` still implies read access.
 - **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
   Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See
