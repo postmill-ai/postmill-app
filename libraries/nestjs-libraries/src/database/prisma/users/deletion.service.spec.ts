@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DeletionService } from './deletion.service';
 
@@ -72,10 +73,19 @@ describe('DeletionService', () => {
           const tx = new Proxy(
             {},
             {
-              get: (_t, prop) =>
-                prop === 'user'
-                  ? { delete: userDelete }
-                  : { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+              get: (_t, prop) => {
+                if (prop === 'user') return { delete: userDelete };
+                if (prop === 'userOrganization') {
+                  return {
+                    findMany: vi.fn().mockResolvedValue([]),
+                    deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                  };
+                }
+                if (prop === '$executeRaw') {
+                  return vi.fn().mockResolvedValue(1);
+                }
+                return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+              },
             }
           );
           return cb(tx);
@@ -98,6 +108,284 @@ describe('DeletionService', () => {
     expect(userDelete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
     expect(result).toEqual({ id: 'u-1' });
   });
+
+  it('refuses to delete the sole enabled owner of a shared org before deleting anything', async () => {
+    const memberships = [
+      { organizationId: 'org-solo', disabled: false },
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+        organization: { name: 'Shared Org' },
+      },
+    ];
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        count: vi.fn().mockImplementation(({ where }: any) => {
+          if (where?.roleId === 'role-owner') {
+            // No other enabled owner remains after this user leaves.
+            return Promise.resolve(0);
+          }
+          // org-solo has no other member; org-shared has one.
+          return Promise.resolve(
+            where?.organizationId === 'org-shared' ? 1 : 0
+          );
+        }),
+      },
+      $transaction: vi.fn(() => {
+        throw new Error('deleteUser must not mutate anything when blocked');
+      }),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const delOrg = vi.spyOn(service, 'deleteOrganization');
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toMatch(/last owner/i);
+    expect(error.message).toContain('Shared Org');
+    expect(delOrg).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('allows deletion when another enabled owner remains in the shared org', async () => {
+    const memberships = [
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+      },
+    ];
+    const userDelete = vi.fn().mockResolvedValue({ id: 'u-1' });
+    const txCount = vi.fn().mockResolvedValue(1);
+    const txExecuteRaw = vi.fn().mockResolvedValue(1);
+    const txMembershipDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'user') return { delete: userDelete };
+          if (prop === 'userOrganization') {
+            return {
+              findMany: vi.fn().mockResolvedValue(memberships),
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
+          }
+          if (prop === '$executeRaw') return txExecuteRaw;
+          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+        },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+    await expect(service.deleteUser('u-1')).resolves.toEqual({ id: 'u-1' });
+    expect(userDelete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+    expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txCount).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-shared',
+        userId: { not: 'u-1' },
+        disabled: false,
+        roleId: 'role-owner',
+      },
+    });
+  });
+
+  it('re-checks owners under the owner lock and keeps the account when the other owner left meanwhile', async () => {
+    const memberships = [
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+        organization: { name: 'Shared Org' },
+      },
+    ];
+    const userDelete = vi.fn();
+    const txMembershipDeleteMany = vi.fn();
+    const txCount = vi.fn().mockResolvedValue(0);
+    const txExecuteRaw = vi.fn().mockResolvedValue(1);
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'user') return { delete: userDelete };
+          if (prop === 'userOrganization') {
+            return {
+              findMany: vi.fn().mockResolvedValue(memberships),
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
+          }
+          if (prop === '$executeRaw') return txExecuteRaw;
+          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+        },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        // The pre-check still sees the other owner; the transaction re-check does not.
+        count: vi.fn().mockResolvedValue(1),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const delOrg = vi.spyOn(service, 'deleteOrganization');
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toContain('Shared Org');
+    expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txMembershipDeleteMany).not.toHaveBeenCalled();
+    expect(userDelete).not.toHaveBeenCalled();
+    expect(delOrg).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the caller under the owner lock and refuses when they became the last Owner meanwhile', async () => {
+    const snapshot = [
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-admin', key: 'admin', isSystem: true },
+        organization: { name: 'Shared Org' },
+      },
+    ];
+    const locked = [
+      {
+        ...snapshot[0],
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+      },
+    ];
+    const userDelete = vi.fn();
+    const txMembershipDeleteMany = vi.fn();
+    const txFindMany = vi.fn().mockResolvedValue(locked);
+    const txCount = vi.fn().mockResolvedValue(0);
+    const txExecuteRaw = vi.fn().mockResolvedValue(1);
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'user') return { delete: userDelete };
+          if (prop === 'userOrganization') {
+            return {
+              findMany: txFindMany,
+              count: txCount,
+              deleteMany: txMembershipDeleteMany,
+            };
+          }
+          if (prop === '$executeRaw') return txExecuteRaw;
+          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+        },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(snapshot),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const delOrg = vi.spyOn(service, 'deleteOrganization');
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toContain('Shared Org');
+    expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: 'u-1', organizationId: { in: ['org-shared'] } },
+      })
+    );
+    expect(txMembershipDeleteMany).not.toHaveBeenCalled();
+    expect(userDelete).not.toHaveBeenCalled();
+    expect(delOrg).not.toHaveBeenCalled();
+  });
+
+  it('still erases a sole-member org whose only member is its Owner', async () => {
+    const memberships = [
+      {
+        organizationId: 'org-solo',
+        disabled: false,
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+        organization: { name: 'Solo Org' },
+      },
+    ];
+    const userDelete = vi.fn().mockResolvedValue({ id: 'u-1' });
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) =>
+          prop === 'user'
+            ? { delete: userDelete }
+            : { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        // No other members in the org → it is a sole-member org.
+        count: vi.fn().mockResolvedValue(0),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const delOrg = vi
+      .spyOn(service, 'deleteOrganization')
+      .mockResolvedValue({ id: 'org-solo' });
+
+    await expect(service.deleteUser('u-1')).resolves.toEqual({ id: 'u-1' });
+    expect(delOrg).toHaveBeenCalledWith('org-solo', { userId: 'u-1' });
+    expect(userDelete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+  });
+
+  it('refuses when the only other Owner of the shared org is disabled', async () => {
+    const memberships = [
+      {
+        organizationId: 'org-shared',
+        disabled: false,
+        roleRef: { id: 'role-owner', key: 'owner', isSystem: true },
+        organization: { name: 'Shared Org' },
+      },
+    ];
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        // Other members exist, but the only other Owner is disabled.
+        count: vi
+          .fn()
+          .mockImplementation(({ where }: any) =>
+            Promise.resolve(where?.disabled === false ? 0 : 1)
+          ),
+      },
+      $transaction: vi.fn(() => {
+        throw new Error('deleteUser must not mutate anything when blocked');
+      }),
+    } as any;
+    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toMatch(/last owner/i);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   describe('deleteUser clears every RESTRICT FK to User before user.delete', () => {
     // Records `model.method` in call order so we can prove ordering.
     function run() {
@@ -105,17 +393,21 @@ describe('DeletionService', () => {
       const tx = new Proxy(
         {},
         {
-          get: (_t, model: string) =>
-            new Proxy(
+          get: (_t, model: string) => {
+            if (model === '$executeRaw') {
+              return vi.fn(async () => 1);
+            }
+            return new Proxy(
               {},
               {
                 get: (_m, method: string) =>
                   vi.fn(async (args: any) => {
                     calls.push({ op: `${model}.${method}`, args });
-                    return { count: 0 };
+                    return method === 'findMany' ? [] : { count: 0 };
                   }),
               }
-            ),
+            );
+          },
         }
       );
       const prisma = {

@@ -27,6 +27,8 @@ The Team page is available when your subscription tier includes team members. Fr
 
 On the API, inviting, creating, and removing members (`/settings/team/*`) and role assignment (`/settings/roles/*`) all require `members:manage`. Only an **Owner** can change or remove another Owner.
 
+An organisation must always keep at least one enabled **Owner**. Removing the last Owner, or deleting your own account while you are the last Owner of a shared organisation, is refused. Promote another member to Owner first; the organization's data and the other members' access stay intact.
+
 If a former member later deletes their account, the designs they created are deleted with it, but the design versions they saved on teammates' designs are kept — anonymized, with no creator attached.
 
 ## System roles

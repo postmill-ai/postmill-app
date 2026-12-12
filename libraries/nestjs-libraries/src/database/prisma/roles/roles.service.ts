@@ -251,7 +251,9 @@ export class RolesService {
   }
 
   // Unconditional (applies even to a superadmin actor): demoting the sole
-  // enabled owner would strand the org, so it is always rejected.
+  // enabled owner would strand the org, so it is always rejected. This is the
+  // fast path; the repository repeats the check under a per-org lock so two
+  // concurrent demotions cannot both observe the pre-mutation owner count.
   private async _assertNotLastOwnerDemotion(
     orgId: string,
     targetUserId: string,

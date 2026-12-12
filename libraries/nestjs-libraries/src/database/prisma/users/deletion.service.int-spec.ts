@@ -63,4 +63,70 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('rejects deleting the sole enabled owner of a shared org', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(prisma as unknown as PrismaService, {
+      create: async () => ({}),
+    } as any);
+    const emails = ['sole-owner@deletion.int', 'teammate@deletion.int'];
+    let organizationId: string | undefined;
+    const roleIds: string[] = [];
+    try {
+      const ownerRole = await prisma.appRole.create({
+        data: { key: 'owner', name: 'Owner', isSystem: true },
+      });
+      const adminRole = await prisma.appRole.create({
+        data: { key: 'admin', name: 'Admin', isSystem: true },
+      });
+      roleIds.push(ownerRole.id, adminRole.id);
+      const owner = await prisma.user.create({
+        data: { email: emails[0], providerName: 'LOCAL' },
+      });
+      const teammate = await prisma.user.create({
+        data: { email: emails[1], providerName: 'LOCAL' },
+      });
+      const org = await prisma.organization.create({ data: { name: 'Stranded' } });
+      organizationId = org.id;
+      await prisma.userOrganization.createMany({
+        data: [
+          { userId: owner.id, organizationId: org.id, roleId: ownerRole.id },
+          { userId: teammate.id, organizationId: org.id, roleId: adminRole.id },
+        ],
+      });
+
+      await expect(service.deleteUser(owner.id)).rejects.toThrow(/last owner/i);
+
+      expect(await prisma.user.findUnique({ where: { id: owner.id } })).not.toBeNull();
+      expect(
+        await prisma.userOrganization.findUnique({
+          where: {
+            userId_organizationId: {
+              userId: owner.id,
+              organizationId: org.id,
+            },
+          },
+        })
+      ).not.toBeNull();
+      expect(
+        await prisma.userOrganization.count({
+          where: {
+            organizationId: org.id,
+            roleId: ownerRole.id,
+            disabled: false,
+          },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.userOrganization.deleteMany({
+        where: { organization: { id: organizationId ?? '__none__' } },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: organizationId ?? '__none__' },
+      });
+      await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      await prisma.appRole.deleteMany({ where: { id: { in: roleIds } } });
+      await prisma.$disconnect();
+    }
+  });
 });

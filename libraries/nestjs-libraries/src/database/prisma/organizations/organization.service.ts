@@ -174,7 +174,8 @@ export class OrganizationService {
     }
 
     // F1: removing the last enabled owner strands the org — rejected
-    // unconditionally, even for a superadmin caller.
+    // unconditionally, even for a superadmin caller. The repository repeats
+    // this check under a per-org lock so concurrent removals cannot race it.
     if (isOwner(userRole)) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
@@ -230,6 +231,8 @@ export class OrganizationService {
     }
 
     // F1: demoting the last enabled owner strands the org — unconditional.
+    // The repository repeats this check under a per-org lock so concurrent
+    // demotions cannot both observe the pre-mutation owner count.
     const newRoleIsOwner = roleId ? roleId === ownerRole : false;
     if (isOwner(userRole) && !newRoleIsOwner) {
       const owners = await this._rolesService.countOwners(org.id);

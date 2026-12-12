@@ -1,7 +1,22 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+
+type DeletionMembership = {
+  organizationId: string;
+  disabled: boolean;
+  roleRef: { id: string; key: string; isSystem: boolean } | null;
+  organization?: { name: string } | null;
+};
+
+const DELETION_MEMBERSHIP_SELECT = {
+  organizationId: true,
+  disabled: true,
+  roleRef: { select: { id: true, key: true, isSystem: true } },
+  organization: { select: { name: true } },
+} satisfies Prisma.UserOrganizationSelect;
 
 /**
  * DeletionService (ENHANCEMENTS_2 I1) — GDPR erasure of an organization or a user
@@ -75,17 +90,68 @@ export class DeletionService {
    * memberships of shared orgs, remove their personal rows, then delete the user.
    */
   async deleteUser(userId: string): Promise<{ id: string }> {
+    const memberships = await this._prisma.userOrganization.findMany({
+      where: { userId },
+      select: DELETION_MEMBERSHIP_SELECT,
+    });
+
     // 1. Erase only organizations where this user is the SOLE MEMBER (no co-tenants).
     // An org where the user is the sole *owner* but other members still exist is NOT torn
-    // down — that would destroy those members' content/access. For those, step 2 just
-    // removes this user's membership (ownership reassignment is a separate product flow).
-    const soleMemberOrgIds = await this._soleMemberOrgIds(userId);
+    // down — that would destroy those members' content/access.
+    const soleMemberOrgIds = await this._soleMemberOrgIds(userId, memberships);
+
+    // 2. A shared org must keep at least one enabled Owner. If deleting this user
+    // would leave none, require an ownership transfer first. This is the self-service
+    // equivalent of the "Cannot remove the last owner" guard on member removal.
+    // Check every org before tearing any of them down so a blocked request changes
+    // nothing.
+    const soleMemberOrgIdSet = new Set(soleMemberOrgIds);
+    this._assertNoStrandedOrgs(
+      await this._lastOwnerSharedOrgNames(
+        userId,
+        memberships,
+        soleMemberOrgIdSet
+      )
+    );
+
     for (const orgId of soleMemberOrgIds) {
       await this.deleteOrganization(orgId, { userId });
     }
 
-    // 2. Remove the user and their remaining personal rows in one transaction.
+    // 3. Remove the user and their remaining personal rows in one transaction.
     await this._prisma.$transaction(async (tx) => {
+      // Repeat the owner check under the per-org owner lock that member removal
+      // and role changes take, so a concurrent demotion or removal of the other
+      // Owner cannot commit between the check above and the membership delete.
+      // Lock every shared org, not only those where the snapshot shows an Owner,
+      // and re-read this user's memberships under the locks: a concurrent
+      // promotion of this user is then seen too. Sorted so two deletions that
+      // share orgs lock them in the same order.
+      const sharedOrgIds = [
+        ...new Set(
+          memberships
+            .map((m) => m.organizationId)
+            .filter((orgId) => !soleMemberOrgIdSet.has(orgId))
+        ),
+      ].sort();
+      if (sharedOrgIds.length > 0) {
+        for (const orgId of sharedOrgIds) {
+          await lockOwnerMembershipChanges(tx, orgId);
+        }
+        const lockedMemberships = await tx.userOrganization.findMany({
+          where: { userId, organizationId: { in: sharedOrgIds } },
+          select: DELETION_MEMBERSHIP_SELECT,
+        });
+        this._assertNoStrandedOrgs(
+          await this._lastOwnerSharedOrgNames(
+            userId,
+            lockedMemberships,
+            soleMemberOrgIdSet,
+            tx
+          )
+        );
+      }
+
       // Required-FK rows that would block the user delete (no cascade).
       // (DesignTemplate has no creator FK — nothing to delete there.
       //  DesignVersion.createdById is SetNull: versions this user saved on a
@@ -128,12 +194,10 @@ export class DeletionService {
    * intact (the user's membership is removed separately) so we never destroy other users'
    * data when one member deletes their account.
    */
-  private async _soleMemberOrgIds(userId: string): Promise<string[]> {
-    const memberships = await this._prisma.userOrganization.findMany({
-      where: { userId },
-      select: { organizationId: true },
-    });
-
+  private async _soleMemberOrgIds(
+    userId: string,
+    memberships: DeletionMembership[]
+  ): Promise<string[]> {
     const sole: string[] = [];
     for (const { organizationId } of memberships) {
       const otherMembers = await this._prisma.userOrganization.count({
@@ -144,6 +208,74 @@ export class DeletionService {
       }
     }
     return sole;
+  }
+
+  /**
+   * Shared organizations (not being torn down) where `userId` is the only enabled
+   * Owner. Deleting the user would leave those orgs with zero enabled Owners, so the
+   * caller must transfer ownership first. Disabled owners do not count — they cannot
+   * administer the org until re-enabled.
+   *
+   * `client` lets the transaction-time re-check count through its own snapshot:
+   * the pre-check runs on the pooled client before any lock is held.
+   */
+  private async _lastOwnerSharedOrgNames(
+    userId: string,
+    memberships: DeletionMembership[],
+    soleMemberOrgIds: Set<string>,
+    client: Pick<Prisma.TransactionClient, 'userOrganization'> = this._prisma
+  ): Promise<string[]> {
+    const stranded: string[] = [];
+    for (const membership of memberships) {
+      if (
+        !this._isEnabledOwnerOfSharedOrg(membership, soleMemberOrgIds) ||
+        !membership.roleRef
+      ) {
+        continue;
+      }
+      const otherOwners = await client.userOrganization.count({
+        where: {
+          organizationId: membership.organizationId,
+          userId: { not: userId },
+          disabled: false,
+          roleId: membership.roleRef.id,
+        },
+      });
+      if (otherOwners === 0) {
+        stranded.push(
+          membership.organization?.name ?? membership.organizationId
+        );
+      }
+    }
+    return [...new Set(stranded)].sort();
+  }
+
+  /**
+   * An enabled membership on the system owner role of a shared org — the only
+   * membership shape under which deleting this user can strand the organization.
+   * Sole-member orgs are erased with the account, so they need no owner check.
+   */
+  private _isEnabledOwnerOfSharedOrg(
+    membership: DeletionMembership,
+    soleMemberOrgIds: Set<string>
+  ): boolean {
+    return (
+      !membership.disabled &&
+      !soleMemberOrgIds.has(membership.organizationId) &&
+      !!membership.roleRef?.isSystem &&
+      membership.roleRef.key === 'owner'
+    );
+  }
+
+  private _assertNoStrandedOrgs(strandedOrgNames: string[]): void {
+    if (strandedOrgNames.length > 0) {
+      throw new HttpException(
+        `Cannot remove the last owner: transfer ownership of ${strandedOrgNames.join(
+          ', '
+        )} before deleting your account`,
+        HttpStatus.CONFLICT
+      );
+    }
   }
 
   /**

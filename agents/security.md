@@ -315,12 +315,28 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   HTTP **403** (`org-rbac.guard.ts:98`). Question: "is this member allowed?"
 - `User.isSuperAdmin` bypasses RBAC (`org-rbac.guard.ts:75`) — **not** billing. A route
   may carry both decorators.
+- **Last-enabled-Owner invariant:** member removal and role changes reject demoting/removing
+  the sole enabled Owner. Self-service `DELETE /user/me` applies the same rule to shared
+  organizations: it returns **409** and changes nothing when the caller is the only enabled
+  Owner, so ownership must be transferred first. Sole-member organizations are still erased
+  with the account.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
+
+## Last enabled Owner invariant
+
+- Every path that can remove an Owner — primary role assignment, the legacy role route,
+  member removal, and account self-deletion — takes a transaction-scoped PostgreSQL advisory
+  lock keyed by organization, then re-reads the enabled-Owner count and mutates in the same
+  transaction. Why: a standalone count followed by a separate update/delete lets two
+  concurrent requests each observe two Owners and remove both, stranding the organization.
+  Enforcement: `database/prisma/owner-membership.guard.ts` used by
+  `RolesRepository.assignRoleToMember`, `OrganizationRepository.changeTeamMemberRole`,
+  `OrganizationRepository.deleteTeamMember`, and `DeletionService.deleteUser`.
 
 ## Brand Kits and Knowledge isolation
 
@@ -421,6 +437,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
+- [ ] New owner-destructive membership writes use the transaction-scoped owner lock and guard.
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
