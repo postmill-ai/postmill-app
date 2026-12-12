@@ -161,6 +161,7 @@ const Plug: FC<{
               setValue(`plug--${plug.identifier}--active`, p === 'on')
             }
             fill={true}
+            ariaLabel={plug.title}
           />
         </div>
       </div>

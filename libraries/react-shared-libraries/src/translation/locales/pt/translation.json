@@ -4841,8 +4841,6 @@
   "plug_updated": "Plug atualizado",
   "failed_to_update_automation": "Falha ao atualizar automação",
   "auto_plug_title": "Plug automático: {{title}}",
-  "activate_plug": "Ativar plug",
-  "deactivate_plug": "Desativar plug",
   "custom_min_placeholder": "Min. personalizado",
   "select_group": "Selecionar grupo",
   "select_publication": "Selecionar publicação",

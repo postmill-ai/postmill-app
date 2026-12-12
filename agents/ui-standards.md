@@ -58,7 +58,7 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 | `CustomSelect` | `@postmill-ai/react/form/custom.select` | `options: {value, label, icon?}[]`; stores the whole `{value,label}` object in RHF (`form.setValue`). **Requires FormProvider** — calls `form.watch`/`form.setValue` unconditionally; `disableForm` is declared but not implemented. |
 | `Checkbox` | `@postmill-ai/react/form/checkbox` | `variant?: 'default' \| 'hollow'`, `label`, `disableForm`, `disabled`, synthetic `onChange({target:{name,value}})`. Renders `role="checkbox"` with `aria-checked`, a tab stop, Space/Enter toggling and a clickable, `aria-labelledby`-associated label. |
 | `Textarea` | `@postmill-ai/react/form/textarea` | `label`, `name`, `disableForm`. |
-| `Slider` | `@postmill-ai/react/form/slider` | Boolean toggle: `value: 'on'\|'off'`, `fill`, `onChange`. Not RHF-bound. |
+| `Slider` | `@postmill-ai/react/form/slider` | Boolean toggle: `value: 'on'\|'off'`, `fill`, `onChange`. Not RHF-bound. Renders `role="switch"` with `aria-checked`, is Tab-focusable and toggles on Space/Enter; pass `ariaLabel` (or `ariaLabelledby`) so the switch has an accessible name. Also supports `disabled`, `ariaBusy`, `className`. |
 | `ColorPicker` | `@postmill-ai/react/form/color.picker` | react-colorful `HexColorPicker`; `name`, `label`, `enabled`, `canBeCancelled`. |
 
 ### Tab bars and chip strips

@@ -4836,8 +4836,6 @@
   "plug_updated": "Plug bijgewerkt",
   "failed_to_update_automation": "Automatisering bijwerken mislukt",
   "auto_plug_title": "Auto Plug: {{title}}",
-  "activate_plug": "Plug activeren",
-  "deactivate_plug": "Plug deactiveren",
   "custom_min_placeholder": "Aangepast min.",
   "select_group": "Selecteer groep",
   "select_publication": "Selecteer publicatie",

@@ -4868,8 +4868,6 @@
   "plug_updated": "تم تحديث المكون",
   "failed_to_update_automation": "فشل تحديث الأتمتة",
   "auto_plug_title": "التوصيل التلقائي: {{title}}",
-  "activate_plug": "تفعيل المكون",
-  "deactivate_plug": "إلغاء تفعيل المكون",
   "custom_min_placeholder": "دقيقة مخصصة",
   "select_group": "اختيار المجموعة",
   "select_publication": "اختيار المنشور",

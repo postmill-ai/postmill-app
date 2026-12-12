@@ -4852,8 +4852,6 @@
   "plug_updated": "Плаг обновлён",
   "failed_to_update_automation": "Не удалось обновить автоматизацию",
   "auto_plug_title": "Автоплаг: {{title}}",
-  "activate_plug": "Активировать плаг",
-  "deactivate_plug": "Деактивировать плаг",
   "custom_min_placeholder": "Пользовательская мин.",
   "select_group": "Выберите группу",
   "select_publication": "Выберите публикацию",

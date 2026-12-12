@@ -563,7 +563,11 @@ export const MainBillingComponent: FC<{
           <div className="flex items-center gap-[16px]">
             <div>{t('monthly', 'MONTHLY')}</div>
             <div>
-              <Slider value={monthlyOrYearly} onChange={setMonthlyOrYearly} />
+              <Slider
+                value={monthlyOrYearly}
+                onChange={setMonthlyOrYearly}
+                ariaLabel={t('billing_yearly', 'Yearly')}
+              />
             </div>
             <div>{t('yearly', 'YEARLY')}</div>
           </div>

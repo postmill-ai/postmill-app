@@ -4836,8 +4836,6 @@
   "plug_updated": "Đã cập nhật plug",
   "failed_to_update_automation": "Không thể cập nhật tự động hóa",
   "auto_plug_title": "Plug tự động: {{title}}",
-  "activate_plug": "Kích hoạt plug",
-  "deactivate_plug": "Vô hiệu hóa plug",
   "custom_min_placeholder": "Phút tùy chỉnh",
   "select_group": "Chọn nhóm",
   "select_publication": "Chọn ấn phẩm",

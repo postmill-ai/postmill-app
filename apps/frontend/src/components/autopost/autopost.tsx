@@ -336,6 +336,7 @@ export const Autopost: FC = () => {
                       value={r.active ? 'on' : 'off'}
                       onChange={toggleActive(r)}
                       fill
+                      ariaLabel={`${t('autopost', 'Autopost')}: ${r.title}`}
                     />
                   </div>
                   <div className="text-[12px] text-newTableText">

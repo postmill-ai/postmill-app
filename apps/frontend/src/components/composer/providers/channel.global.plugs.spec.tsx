@@ -95,6 +95,23 @@ describe('ChannelGlobalPlugs editor', () => {
     expect((field as HTMLTextAreaElement).value).toBe('Follow-up post');
   });
 
+  it('names the plug switch after the plug and opens setup from the keyboard', async () => {
+    render(
+      <ModalManager>
+        <CloseModalsOnUnmount />
+        <ChannelGlobalPlugs
+          integration={{ id: 'threads-1', identifier: 'threads', name: 'Threads' }}
+        />
+      </ModalManager>
+    );
+
+    const toggle = screen.getByRole('switch', { name: 'Auto plug post' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.keyDown(toggle, { key: ' ' });
+    expect(await screen.findByPlaceholderText('Post to plug')).toBeTruthy();
+  });
+
   it('keeps the Copilot editor when AI is active', async () => {
     mocks.aiActive = true;
     render(
