@@ -535,6 +535,13 @@ export class AuthService {
       }
       throw error;
     }
+    // A one-time credential that was already consumed or has expired (Wallet)
+    // yields no token; fail with the same recoverable 400, never a 500.
+    if (!token) {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
     const user = await providerInstance.getUser(token);
     if (!user) {
       throw new Error('Invalid user');

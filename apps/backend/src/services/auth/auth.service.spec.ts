@@ -1289,6 +1289,16 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.consumeToken).not.toHaveBeenCalled();
     });
 
+    it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {
+      providerInstance.getToken.mockResolvedValue('');
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
     it('checkExists returns the provider token when no account exists yet', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({
