@@ -16,7 +16,7 @@ import { NowLine, useCurrentMinute } from './now-line';
 export const WeekView = () => {
   const { startDate, timezone } = useCalendar();
   const t = useT();
-  const now = useCurrentMinute();
+  const now = useCurrentMinute(timezone);
 
   // Recompute day names when the UI language changes (i18next is non-reactive).
   const [resolvedLanguage, setResolvedLanguage] = useState(

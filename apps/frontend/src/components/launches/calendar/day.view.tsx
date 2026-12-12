@@ -13,7 +13,7 @@ import { NowLine, useCurrentMinute } from './now-line';
 export const DayView = () => {
   const calendar = useCalendar();
   const { integrations, posts, startDate, timezone } = calendar;
-  const now = useCurrentMinute();
+  const now = useCurrentMinute(timezone);
 
   const currentLanguage = i18next.resolvedLanguage || 'en';
   dayjs.locale(currentLanguage);
