@@ -139,6 +139,29 @@ function scrubText(value: string): string {
     .replace(ABSOLUTE_URL, (url) => scrubUrl(url));
 }
 
+// Sentry's server span copies the raw request into URL-shaped trace fields.
+// `url.path` is the pathname-only variant and `http.route` starts as the raw
+// path until a framework renames it, so both carry path credentials too.
+const SPAN_URL_FIELDS = new Set([
+  'url',
+  'url.full',
+  'url.path',
+  'http.url',
+  'http.target',
+  'http.route',
+]);
+
+function scrubSpanData(data: any): any {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const scrubbed = { ...data };
+  for (const [key, value] of Object.entries(scrubbed)) {
+    if (typeof value === 'string' && SPAN_URL_FIELDS.has(key.toLowerCase())) {
+      scrubbed[key] = scrubUrl(value);
+    }
+  }
+  return scrubbed;
+}
+
 function scrubHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
   if (!headers) return headers;
   const scrubbed: Record<string, string> = {};
@@ -277,6 +300,29 @@ export function scrubEvent(event: any): any {
   // from `/mcp/<key>` carries the API key in `event.transaction` too.
   if (typeof event.transaction === 'string') {
     event.transaction = scrubUrl(event.transaction);
+  }
+  // Sampled transactions also carry the raw path outside `request`: on the
+  // root trace context, in each span's URL data, and in the span description.
+  if (event.contexts?.trace?.data) {
+    event.contexts = {
+      ...event.contexts,
+      trace: {
+        ...event.contexts.trace,
+        data: scrubSpanData(event.contexts.trace.data),
+      },
+    };
+  }
+  if (Array.isArray(event.spans)) {
+    event.spans = event.spans.map((span: any) => {
+      if (!span || typeof span !== 'object') return span;
+      return {
+        ...span,
+        ...(typeof span.description === 'string'
+          ? { description: scrubUrl(span.description) }
+          : {}),
+        ...(span.data ? { data: scrubSpanData(span.data) } : {}),
+      };
+    });
   }
   if (event.request) {
     // Inngest payloads are large (but not PII) — drop the body entirely.

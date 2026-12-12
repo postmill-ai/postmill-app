@@ -294,6 +294,52 @@ describe('credential path segments', () => {
     expect(event.request.url).toBe('/mcp/[REDACTED]');
   });
 
+  it('redacts path credentials from transaction trace and span data', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      transaction: 'POST /mcp/SECRETKEY123',
+      contexts: {
+        trace: {
+          data: {
+            'http.method': 'POST',
+            'http.route': '/mcp/SECRETKEY123',
+            'http.target': '/mcp/SECRETKEY123?keep=visible',
+            'http.url': 'https://app.example.test/mcp/SECRETKEY123?keep=visible',
+            'url.full': 'https://app.example.test/mcp/SECRETKEY123?keep=visible',
+            'url.path': '/mcp/SECRETKEY123',
+          },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          description: 'POST /mcp/SECRETKEY123',
+          data: {
+            'http.method': 'POST',
+            'url.path': '/mcp/SECRETKEY123',
+          },
+        },
+        {
+          span_id: 'span-2',
+          description: 'POST /api/v1/posts',
+          data: { 'http.route': '/api/v1/posts', 'http.status_code': 201 },
+        },
+      ],
+    });
+
+    expect(JSON.stringify(event)).not.toContain('SECRETKEY123');
+    expect(JSON.stringify(event)).toContain('[REDACTED]');
+    expect(event.contexts.trace.data['url.path']).toBe('/mcp/[REDACTED]');
+    expect(event.contexts.trace.data['http.route']).toBe('/mcp/[REDACTED]');
+    expect(event.spans[0].description).toBe('POST /mcp/[REDACTED]');
+    expect(event.spans[0].data['url.path']).toBe('/mcp/[REDACTED]');
+    expect(event.spans[1]).toEqual({
+      span_id: 'span-2',
+      description: 'POST /api/v1/posts',
+      data: { 'http.route': '/api/v1/posts', 'http.status_code': 201 },
+    });
+  });
+
   it('leaves ordinary resource paths untouched', () => {
     const event = scrubEvent({
       request: { url: '/api/v1/campaigns/12345?keep=visible' },

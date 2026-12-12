@@ -306,8 +306,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `CREDENTIAL_PATH_PATTERNS` redacts credentials carried in the path itself (MCP
   `/mcp/:id`, `/sse/:id`, `/message/:id`, media-job webhook, org-export download, comms
   webhook, public share/report links and Meta data-deletion codes) from `request.url`,
-  `event.transaction`, breadcrumb URLs and messages, plus any Postmill token prefix in
-  a path;
+  `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
+  `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
+  URLs and messages, plus any Postmill token prefix in a path;
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.
