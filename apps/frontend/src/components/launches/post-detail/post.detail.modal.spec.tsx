@@ -244,7 +244,6 @@ function draftPostData(overrides?: Record<string, any>) {
         id: 'post-1',
         group: 'group-1',
         state: 'DRAFT',
-        publishDate: dayjs().add(1, 'day').toISOString(),
         releaseURL: undefined,
         releaseId: undefined,
         integration,
@@ -1301,7 +1300,16 @@ describe('PostDetailModal', () => {
     });
 
     it('schedules through the internal session status endpoint and closes on success', async () => {
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
@@ -1326,7 +1334,16 @@ describe('PostDetailModal', () => {
 
     it('keeps the modal open and reports a scheduling failure', async () => {
       mockFetchFn.mockResolvedValueOnce({ ok: false });
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() =>
@@ -1346,7 +1363,16 @@ describe('PostDetailModal', () => {
             'Cannot schedule a post in the past. Choose a future date before scheduling.',
         }),
       });
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() =>

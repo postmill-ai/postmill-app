@@ -1368,8 +1368,22 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       state: 'DRAFT',
       publishDate: new Date('2030-01-01T00:00:00.000Z'),
-      integration: { providerIdentifier: 'x' },
+      integration: { id: 'int-1', providerIdentifier: 'x' },
     });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      {
+        id: 'int-1',
+        identifier: 'x',
+        name: 'X',
+        valid: true,
+        settingsError: '',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+        maximumCharacters: 280,
+        characterCount: 5,
+      } as any,
+    ]);
     postRepository.changePostStatus.mockResolvedValue(0);
     const startSpy = vi.spyOn(service, 'startWorkflow');
 
@@ -1516,7 +1530,7 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
     );
 
     expect(validateSpy).not.toHaveBeenCalled();
-    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
   });
 
   it('rejects a draft whose provider validation fails, with the provider error', async () => {
@@ -1539,7 +1553,7 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
       name: 'YouTube',
       error: 'A video is required for YouTube',
     });
-    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
   });
 
   it('revalidates every value in the stored thread, root first', async () => {
@@ -1603,8 +1617,8 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
       },
       { id: 'p2', status: 'promoted' },
     ]);
-    expect(postRepository.changeState).toHaveBeenCalledTimes(1);
-    expect(postRepository.changeState).toHaveBeenCalledWith(
+    expect(postRepository.changePostStatus).toHaveBeenCalledTimes(1);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
       'p2',
       'QUEUE',
       'org-1'
@@ -1675,6 +1689,30 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       countPostsFromDay: vi.fn().mockResolvedValue(99),
     },
   });
+
+  const promotableDraft = (overrides: Record<string, any> = {}) => ({
+    state: 'DRAFT',
+    campaignId: 'campaign-1',
+    approvalStatus: 'approved',
+    publishDate: dayjs.utc().add(1, 'day').toDate(),
+    integration: { id: 'int-1', providerIdentifier: 'x' },
+    content: 'Draft text',
+    image: '[]',
+    settings: '{}',
+    ...overrides,
+  });
+  const validValidation = {
+    id: 'int-1',
+    identifier: 'x',
+    name: 'X',
+    valid: true,
+    settingsError: '',
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    maximumCharacters: 280,
+    characterCount: 5,
+  } as any;
 
   const scheduledBody = (
     posts: Array<{ integrationId: string; postId?: string }>,
@@ -1808,10 +1846,9 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     const { service, postRepository } = makePostsService(atOneRemainingPost());
     postRepository.getPostById.mockImplementation(async (id: string) => ({
       id,
-      state: 'DRAFT',
-      campaignId: 'campaign-1',
-      approvalStatus: 'approved',
+      ...promotableDraft(),
     }));
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus');
 
     await expect(
@@ -1821,18 +1858,53 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     expect(changeStatus).not.toHaveBeenCalled();
   });
 
+  it('does not count a draft that fails scheduling validation against the budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(
+      atOneRemainingPost(),
+    );
+    postRepository.getPostById.mockImplementation(async (id: string) => {
+      if (id === 'past') {
+        return {
+          id,
+          ...promotableDraft({
+            publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+          }),
+        };
+      }
+      return { id, ...promotableDraft() };
+    });
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['past', 'valid']),
+    ).resolves.toEqual([
+      {
+        id: 'past',
+        status: 'blocked',
+        reason:
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
+      },
+      { id: 'valid', status: 'promoted' },
+    ]);
+    expect(postRepository.countPostsFromDay).toHaveBeenCalled();
+    expect(postRepository.changePostStatus).toHaveBeenCalledTimes(1);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith('valid', 'QUEUE', 'org-1');
+  });
+
   it('counts only eligible approved drafts when checking promotion budget', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService(atOneRemainingPost());
     postRepository.getPostById.mockImplementation(async (id: string) => {
       if (id === 'missing') return null;
       return {
         id,
-        state: 'DRAFT',
-        campaignId: 'campaign-1',
-        approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+        ...promotableDraft({
+          approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+        }),
       };
     });
     campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
 
     await expect(
@@ -1859,11 +1931,10 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     let state = 'DRAFT';
     postRepository.getPostById.mockImplementation(async (id: string) => ({
       id,
-      state,
-      campaignId: 'campaign-1',
-      approvalStatus: 'approved',
+      ...promotableDraft({ state }),
     }));
     campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus').mockImplementation(
       async () => {
         state = 'QUEUE';
