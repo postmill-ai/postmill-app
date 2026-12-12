@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
-import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuditRepository } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.repository';
+import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { DeletionService } from './deletion.service';
 
 describe('DeletionService.deleteUser (integration)', () => {
@@ -148,6 +153,68 @@ describe('DeletionService.deleteUser (integration)', () => {
       if (orgId) {
         await prisma.analyticsShare.deleteMany({ where: { organizationId: orgId } });
         await prisma.analyticsAlertRule.deleteMany({ where: { organizationId: orgId } });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('DeletionService.deleteOrganization (integration)', () => {
+  it('persists a durable organization.delete tombstone without an FK violation', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const service = new DeletionService(
+      prismaService,
+      new AuditService(
+        new AuditRepository(new PrismaRepository<'auditLog'>(prismaService))
+      )
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Organization to erase' },
+      });
+      orgId = org.id;
+      // An ordinary, org-scoped audit row that the teardown must still erase.
+      await prisma.auditLog.create({
+        data: {
+          organizationId: org.id,
+          action: 'storage.update',
+          entity: 'storage_provider',
+          entityId: 'cfg-1',
+        },
+      });
+
+      await expect(
+        service.deleteOrganization(org.id, { userId: 'actor-1' })
+      ).resolves.toEqual({ id: org.id });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: org.id } })
+      ).toBeNull();
+      // Ordinary child audit rows are erased with the org.
+      expect(
+        await prisma.auditLog.count({ where: { organizationId: org.id } })
+      ).toBe(0);
+
+      // The erasure tombstone survives with a null organizationId (written after
+      // the org row is gone); the deleted id stays in entityId/details.
+      const tombstone = await prisma.auditLog.findFirst({
+        where: { action: 'organization.delete', entityId: org.id },
+      });
+      expect(tombstone).not.toBeNull();
+      expect(tombstone!.organizationId).toBeNull();
+      expect(tombstone!.userId).toBe('actor-1');
+      expect(JSON.parse(tombstone!.details!)).toMatchObject({
+        actorUserId: 'actor-1',
+        deletedOrganizationId: org.id,
+      });
+    } finally {
+      if (orgId) {
+        await prisma.auditLog.deleteMany({
+          where: { action: 'organization.delete', entityId: orgId },
+        });
         await prisma.organization.deleteMany({ where: { id: orgId } });
       }
       await prisma.$disconnect();
