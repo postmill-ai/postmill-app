@@ -46,7 +46,12 @@ const WatchlistGrowthChart: FC<{ id: string; name: string; from: string; to: str
   const { data, isLoading } = useWatchlistSeries(id, 'followers', from, to);
 
   const own = useMemo(() => data?.own || [], [data]);
-  const watched = useMemo(() => data?.watched?.series || [], [data]);
+  // The watched account's history is unbounded; plot only the active range so
+  // both lines cover the same days.
+  const watched = useMemo(
+    () => (data?.watched?.series || []).filter((point) => point.date >= from && point.date <= to),
+    [data, from, to]
+  );
 
   if (isLoading) return <TabSkeleton variant="chart" />;
 

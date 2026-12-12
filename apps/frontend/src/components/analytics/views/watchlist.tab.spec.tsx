@@ -9,9 +9,14 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// LineChart is chart.js-backed; stub so the growth overlay branch renders.
+// LineChart is chart.js-backed; stub so the growth overlay branch renders and
+// record its props so tests can assert the plotted series.
+const lineChartProps = vi.hoisted(() => ({ current: undefined as any }));
 vi.mock('../charts/line.chart', () => ({
-  LineChart: () => <div data-testid="line-chart" />,
+  LineChart: (props: any) => {
+    lineChartProps.current = props;
+    return <div data-testid="line-chart" />;
+  },
 }));
 
 const mockFetch = vi.fn();
@@ -75,6 +80,7 @@ describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     permissionAllowed = true;
+    lineChartProps.current = undefined;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -100,7 +106,7 @@ describe('WatchlistTab', () => {
   it('hides add, toggle and remove controls from a read-only viewer', () => {
     permissionAllowed = false;
     stubAccounts({ data: [account()] });
-    render(<WatchlistTab />);
+    render(<WatchlistTab {...RANGE} />);
 
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
@@ -110,12 +116,12 @@ describe('WatchlistTab', () => {
 
   it('focuses the handle input from the empty action and hides it from viewers', () => {
     stubAccounts({ data: [] });
-    const { rerender } = render(<WatchlistTab />);
+    const { rerender } = render(<WatchlistTab {...RANGE} />);
     fireEvent.click(screen.getByRole('button', { name: 'Add your first account' }));
     expect(document.activeElement).toBe(screen.getByPlaceholderText('@username'));
 
     permissionAllowed = false;
-    rerender(<WatchlistTab />);
+    rerender(<WatchlistTab {...RANGE} />);
     expect(screen.queryByRole('button', { name: 'Add your first account' })).toBeNull();
   });
 
@@ -309,6 +315,38 @@ describe('WatchlistTab', () => {
     fireEvent.click(growth);
     expect(growth.getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByTestId('line-chart')).toBeNull();
+  });
+
+  it('plots only the watched points inside the active date range', () => {
+    stubAccounts({ data: [account()] });
+    stubSeries({
+      data: {
+        own: [],
+        watched: {
+          id: 'acc-1',
+          provider: 'x',
+          handle: '@rival',
+          displayName: 'Rival Co',
+          metric: 'followers',
+          series: [
+            { date: '2026-05-31', value: 10 },
+            { date: '2026-06-01', value: 20 },
+            { date: '2026-06-30', value: 30 },
+            { date: '2026-07-01', value: 40 },
+          ],
+        },
+      },
+    });
+    renderTab();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    // The API returns the watched account's full history; only June belongs on
+    // the comparison line so it covers the same days as own.
+    expect(lineChartProps.current.comparisonSeries).toEqual([
+      { date: '2026-06-01', value: 20 },
+      { date: '2026-06-30', value: 30 },
+    ]);
   });
 
   it('shows the growth loading skeleton while the series loads', () => {
