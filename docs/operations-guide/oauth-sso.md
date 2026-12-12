@@ -43,6 +43,11 @@ Create a new OIDC client in your identity provider. You will need:
 
 Example redirect URI: `https://postmill.example.com/settings`
 
+GitHub and generic OIDC share that callback path, so Postmill identifies the provider from
+the OAuth `state` value it adds when a login starts — never from an environment flag. That
+lets one deployment offer both logins, including a generic provider enabled only through the
+administration app, and always exchanges the callback against the provider the user picked.
+
 ### 2. Configure the provider
 
 **Preferred:** in the administration app, enable the **Generic OIDC** provider
