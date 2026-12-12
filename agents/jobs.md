@@ -47,8 +47,8 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `comments-collection` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comments/sync-org` per org; function-wide `rateLimit: { limit: 1, period: '${intervalMinutes}m' }` discards redundant cron runs. Sleeping does not hold a concurrency slot and must not be used as a sweep throttle. |
 | `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. |
 | `media-jobs-poll` | `TZ=UTC * * * * *` (minutely) | 1 | Polls pending media-generation jobs; fans out `media/poll-job` per job. Also drives template-store submission recovery by re-dispatching `template-store/submit`. Selling requires working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`); there is no Nest inline cron fallback. |
-| `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). |
-| `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`). |
+| `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). Also sweeps instant users with leftover queued rows as one-off digests (id `digest:instant:{userId}:{orgId}:{today}`) for KAN-1598. |
+| `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`); does not sweep instant leftovers. |
 | `agent-digest` | `TZ=America/New_York 0 7 * * 1` | 1 | Weekly agent digest fan-out (`agent/digest-org` per org). Skips unless `AGENT_DIGEST_ENABLED === 'true'`. |
 | `comms-matrix-sync` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comms/matrix.sync-one` per enabled Matrix comms config (Matrix has no webhooks). |
 | `campaign-tag-purge` | `TZ=UTC 0 3 * * *` | — | Purges expired campaign tags. |

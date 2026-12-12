@@ -13,18 +13,21 @@ export const createDigestEmailDaily = (digestActivity: DigestActivity) =>
       triggers: [{ cron: 'TZ=America/New_York 0 9 * * *' }],
     },
     async ({ step }) => {
-      const targets = await step.run('get-daily-digest-targets', () =>
+      const dailyTargets = await step.run('get-daily-digest-targets', () =>
         digestActivity.getPendingDigestTargets('daily')
       );
 
-      if (targets.length === 0) {
-        return { fannedOut: 0 };
-      }
+      // A failed daily/weekly -> instant transition flush can leave queue rows
+      // that no scheduled cadence owns. The daily run is also the one-off
+      // sweep for those rows. It deliberately lives only here (not in the
+      // weekly run), so a Monday does not fan out the same leftovers twice.
+      const instantLeftovers = await step.run('get-instant-digest-leftovers', () =>
+        digestActivity.getPendingDigestTargets('instant')
+      );
 
       const today = dayjs().format('YYYY-MM-DD');
-      await step.sendEvent(
-        'fan-out-daily-digests',
-        targets.map((target) => ({
+      const events = [
+        ...dailyTargets.map((target) => ({
           name: 'digest/send-one' as const,
           data: {
             userId: target.userId,
@@ -33,10 +36,28 @@ export const createDigestEmailDaily = (digestActivity: DigestActivity) =>
             frequency: 'daily' as const,
           } as InngestEvents['digest/send-one']['data'],
           id: `digest:daily:${target.userId}:${target.organizationId}:${today}`,
-        }))
-      );
+        })),
+        ...instantLeftovers.map((target) => ({
+          name: 'digest/send-one' as const,
+          data: {
+            userId: target.userId,
+            email: target.email,
+            organizationId: target.organizationId,
+            frequency: 'instant' as const,
+          } as InngestEvents['digest/send-one']['data'],
+          // Stable per user/org/day: an Inngest retry of the cron dedupes, and
+          // the claim's delivery id makes the email itself idempotent.
+          id: `digest:instant:${target.userId}:${target.organizationId}:${today}`,
+        })),
+      ];
 
-      return { fannedOut: targets.length };
+      if (events.length === 0) {
+        return { fannedOut: 0 };
+      }
+
+      await step.sendEvent('fan-out-daily-digests', events);
+
+      return { fannedOut: events.length };
     }
   );
 

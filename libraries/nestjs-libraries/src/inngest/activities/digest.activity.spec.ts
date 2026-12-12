@@ -170,6 +170,55 @@ describe('DigestActivity', () => {
       ]);
     });
 
+    it('getPendingDigestTargets narrows the instant sweep to users with queued rows', async () => {
+      vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
+        { userId: 'user-1', user: { email: 'a@b.com' } },
+      ]);
+      vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
+
+      const targets = await activity.getPendingDigestTargets('instant');
+
+      expect(preferenceService.getPreferencesByDigestFrequency).toHaveBeenCalledWith(
+        'instant',
+        { requirePendingQueue: true }
+      );
+      expect(targets).toEqual([
+        { userId: 'user-1', email: 'a@b.com', organizationId: 'org-1' },
+      ]);
+    });
+
+    it('sendOneDigest delivers stranded instant rows as a one-off digest exactly once', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({ digestFrequency: 'instant' })
+      );
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([pendingRow({ id: 'q-leftover' })] as any)
+        .mockResolvedValueOnce([]);
+
+      const target = {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'instant' as const,
+      };
+      const first = await activity.sendOneDigest(target);
+      const second = await activity.sendOneDigest(target);
+
+      expect(first).toEqual({ sent: true });
+      expect(second).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Notifications digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(1);
+    });
+
     it('sendOneDigest sends and deletes when pending items exist', async () => {
       vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
         pendingRow({ id: 'q-2', title: 'T2', message: 'M2' }),
