@@ -450,13 +450,13 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
 
   // Direct-channel connect (Bluesky & co.): validate the account-credential
   // fields, save the set ENABLED (direct sets hold no app credentials, and
-  // connect initiation is gated on an enabled set), mint the state, then
-  // complete inline — code is base64(JSON) of the field values, the same
-  // payload the old composer connect flow posted.
+  // connect initiation is gated on an enabled set), mint the state, submit the
+  // credentials in a POST body, then complete inline. The server stores the
+  // validated payload under the state; nothing secret enters a URL.
   const handleDirectConnect = useCallback(async () => {
     if (!directFields) return;
     for (const field of directFields) {
-      const value = (directValues[field.key] || '').trim();
+      const value = directValues[field.key] || '';
       const splitter = field.validation.split('/');
       const regex = new RegExp(splitter.slice(1, -1).join('/'), splitter.pop());
       if (!regex.test(value)) {
@@ -484,9 +484,23 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
       }
       const payload: Record<string, string> = {};
       for (const field of directFields) {
-        payload[field.key] = (directValues[field.key] || '').trim();
+        payload[field.key] = directValues[field.key] || '';
       }
-      await completeTokenConnect(btoa(JSON.stringify(payload)), data.url, id);
+      const prepared = await fetch(
+        `/integrations/social/${identifier}/credentials`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ state: data.url, credentials: payload }),
+        }
+      );
+      if (!prepared.ok) {
+        toaster.show(
+          t('could_not_connect_to_platform', 'Could not connect to the platform'),
+          'warning'
+        );
+        return;
+      }
+      await completeTokenConnect(data.url, data.url, id);
     } finally {
       setConnecting(false);
     }

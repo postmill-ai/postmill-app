@@ -284,6 +284,7 @@ These routes sit under `/integrations` and are authenticated via cookie session.
 | POST | `/integrations/:id/settings` | `channels:update` | Update provider additional settings |
 | POST | `/integrations/:id/nickname` | `channels:update` | Set nickname and/or avatar |
 | GET | `/integrations/social/:integration` | `channels:create` | Generate OAuth authorization URL |
+| POST | `/integrations/social/:integration/credentials` | `channels:create` | Stage custom-field or browser-extension connect credentials under the OAuth `state` (request body), so they never travel in the callback URL |
 | POST | `/integrations/:id/time` | `channels:update` | Configure posting time slots |
 | POST | `/integrations/mentions` | `channels:update` | Search @mentions across providers |
 | POST | `/integrations/function` | `channels:update` | Call a dynamic provider function |

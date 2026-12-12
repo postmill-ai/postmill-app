@@ -13,6 +13,7 @@ const {
   startRefreshWorkflow,
   tagItem,
   invalidateIntegrationListCache,
+  consumeChannelCredentials,
 } = vi.hoisted(() => ({
   redisStore: new Map<string, string>(),
   getAllowedSocialsIntegrations: vi.fn(),
@@ -25,6 +26,7 @@ const {
   startRefreshWorkflow: vi.fn(),
   tagItem: vi.fn(),
   invalidateIntegrationListCache: vi.fn(),
+  consumeChannelCredentials: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -45,6 +47,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
     getSocialIntegration = getSocialIntegration;
     requireClientInformation = requireClientInformation;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
+    consumeChannelCredentials = consumeChannelCredentials;
     getSocialProviderName = () => 'Test Provider';
   },
 }));
@@ -110,6 +113,7 @@ vi.mock(
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: class {
     static fixedEncryption = (value: string) => `enc:${value}`;
+    static fixedDecryption = (value: string) => value.replace(/^enc:/, '');
     static signJWT = () => 'signed-jwt';
     static verifyJWT = () => ({});
   },
@@ -173,6 +177,7 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     });
     checkPreviousConnections.mockResolvedValue(false);
     startRefreshWorkflow.mockResolvedValue(undefined);
+    consumeChannelCredentials.mockResolvedValue(undefined);
 
     controller = new NoAuthIntegrationsController(
       new (IntegrationManager as any)(),
@@ -241,6 +246,83 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
       controller.connectSocialMedia('testprovider', body('state-cf'))
     ).rejects.toThrow('Invalid or expired state');
     expect(provider.authenticate).toHaveBeenCalledTimes(1);
+  });
+
+  it('customFields provider: authenticates with the server-side credential blob, not the callback code', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-cf-stored', 'org-1');
+    consumeChannelCredentials.mockResolvedValue(
+      Buffer.from(JSON.stringify({ apiKey: 'key+密码' }), 'utf8').toString('base64')
+    );
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      // The callback carries only the opaque state as `code` — never the secret.
+      body('state-cf-stored', { code: 'state-cf-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-cf-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: Buffer.from(JSON.stringify({ apiKey: 'key+密码' }), 'utf8').toString('base64'),
+      }),
+      expect.anything()
+    );
+    expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(
+      'enc:{"apiKey":"key+密码"}'
+    );
+  });
+
+  it('extension provider: authenticates with the server-side cookie blob and consumes login state', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-ext-stored', 'org-1');
+    redisStore.set('login:state-ext-stored', 'verifier');
+    const cookies = Buffer.from(
+      JSON.stringify({ client_id: 'client-1', auth_token: 'token' }),
+      'utf8'
+    ).toString('base64');
+    consumeChannelCredentials.mockResolvedValue(cookies);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-ext-stored', { code: 'state-ext-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-ext-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: cookies }),
+      expect.anything()
+    );
+    expect(redisStore.has('login:state-ext-stored')).toBe(false);
+  });
+
+  it('customFields provider: falls back to the legacy body payload when no server-side blob exists', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-cf-legacy', 'org-1');
+    consumeChannelCredentials.mockResolvedValue(undefined);
+    const legacyCode = Buffer.from(
+      JSON.stringify({ apiKey: 'legacy-key' }),
+      'utf8'
+    ).toString('base64');
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-cf-legacy', { code: legacyCode })
+    );
+
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: legacyCode }),
+      expect.anything()
+    );
   });
 
   it('standard OAuth provider: consumes both login: and organization: keys', async () => {

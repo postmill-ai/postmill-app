@@ -77,6 +77,25 @@ export class NoAuthIntegrationsController {
         organization
       );
 
+    // Direct-connect and browser-extension channels submit credentials to
+    // /integrations/social/:provider/credentials (a request body) before the
+    // callback. Prefer that server-side one-time blob; fall back to the legacy
+    // body payload so in-flight clients and the inline settings connect keep
+    // working. Credentials are never read from the callback URL itself.
+    if (
+      integrationProvider.customFields ||
+      integrationProvider.isChromeExtension
+    ) {
+      const storedCode =
+        await this._integrationManager.consumeChannelCredentials(
+          body.state,
+          integration
+        );
+      if (storedCode) {
+        body.code = storedCode;
+      }
+    }
+
     const getCodeVerifier = integrationProvider.customFields
       ? 'none'
       : await ioRedis.get(`login:${body.state}`);

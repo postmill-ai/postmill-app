@@ -1450,6 +1450,65 @@ describe('IntegrationManager', () => {
 
   // ---- generateAuthUrl: externalUrl dynamic credential merge ----
 
+  // ---- channel credential staging ----
+
+  describe('channel credential staging', () => {
+    beforeEach(() => {
+      redisStore.clear();
+    });
+
+    it('stores validated direct credentials under state+provider and consumes them once', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        customFields: async () => [
+          { key: 'apiKey', label: 'API key', validation: '/^.{3,}$/' },
+        ],
+      } as any);
+      redisStore.set('organization:state-cred', 'org-1');
+
+      await manager.prepareChannelCredentials('devto', 'org-1', 'state-cred', {
+        apiKey: 'key+密码',
+      });
+
+      const stored = redisStore.get('custom:state-cred:devto');
+      expect(stored).toMatch(/^v2:/);
+
+      const code = await manager.consumeChannelCredentials(
+        'state-cred',
+        'devto'
+      );
+      expect(
+        JSON.parse(Buffer.from(code as string, 'base64').toString('utf8'))
+      ).toEqual({ apiKey: 'key+密码' });
+      expect(redisStore.has('custom:state-cred:devto')).toBe(false);
+      expect(
+        await manager.consumeChannelCredentials('state-cred', 'devto')
+      ).toBeUndefined();
+    });
+
+    it('rejects a state minted for another organization', async () => {
+      redisStore.set('organization:state-other-org', 'org-2');
+
+      await expect(
+        manager.prepareChannelCredentials('devto', 'org-1', 'state-other-org', {
+          apiKey: 'valid-key',
+        })
+      ).rejects.toThrow('Invalid or expired state');
+    });
+
+    it('rejects providers that do not accept direct credentials', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        customFields: false,
+      } as any);
+      redisStore.set('organization:state-oauth', 'org-1');
+
+      await expect(
+        manager.prepareChannelCredentials('x', 'org-1', 'state-oauth', {
+          apiKey: 'valid-key',
+        })
+      ).rejects.toThrow('Integration does not accept direct credentials');
+    });
+  });
+
   describe('generateAuthUrl (externalUrl dynamic registration)', () => {
     const discord = () => providerById.get('discord')!;
 

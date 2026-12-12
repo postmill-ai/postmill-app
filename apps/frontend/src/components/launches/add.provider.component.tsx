@@ -164,12 +164,13 @@ export const CustomVariables: FC<{
   }>;
   close?: () => void;
   identifier: string;
+  integrationId?: string;
   gotoUrl(url: string): void;
   onboarding?: boolean;
   config?: string;
   campaign?: string;
 }> = (props) => {
-  const { close, gotoUrl, identifier, variables, onboarding, config, campaign } = props;
+  const { close, gotoUrl, identifier, integrationId, variables, onboarding, config, campaign } = props;
   const fetch = useFetch();
   const modals = useModals();
   const toaster = useToaster();
@@ -213,20 +214,49 @@ export const CustomVariables: FC<{
           onboarding ? 'onboarding=true' : '',
           config ? `config=${config}` : '',
           campaign ? `campaign=${campaign}` : '',
+          integrationId
+            ? `refresh=${encodeURIComponent(integrationId)}`
+            : '',
         ]
           .filter(Boolean)
           .join('&');
-        const { url } = await (
-          await fetch(
-            `/integrations/social/${identifier}${query ? `?${query}` : ''}`
-          )
-        ).json();
-        modals.closeAll();
-        gotoUrl(
-          `/integrations/social/${identifier}?state=${url}&code=${btoa(
-            JSON.stringify(data)
-          )}${onboarding ? '&onboarding=true' : ''}`
+        const response = await fetch(
+          `/integrations/social/${identifier}${query ? `?${query}` : ''}`
         );
+        if (!response.ok) {
+          throw new Error('Could not start the connection');
+        }
+        const { url } = await response.json();
+        if (!url) {
+          throw new Error('Could not start the connection');
+        }
+
+        // Credentials travel in this POST body, never in a URL. The server
+        // validates them against the provider descriptor and stores them under
+        // the opaque state; the callback page only carries that state.
+        const prepared = await fetch(
+          `/integrations/social/${identifier}/credentials`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ state: url, credentials: data }),
+          }
+        );
+        if (!prepared.ok) {
+          throw new Error('Could not prepare the connection');
+        }
+
+        const params = new URLSearchParams({ state: url, code: url });
+        if (onboarding) {
+          params.set('onboarding', 'true');
+        }
+        // Reconnects must carry the integration ID so the callback page knows
+        // to update the existing channel instead of adding a new one.
+        if (integrationId) {
+          params.set('refresh', integrationId);
+        }
+
+        modals.closeAll();
+        gotoUrl(`/integrations/social/${identifier}?${params.toString()}`);
       } catch {
         toaster.show(
           t('failed_to_connect_to_provider', 'Failed to connect to provider'),
@@ -234,7 +264,7 @@ export const CustomVariables: FC<{
         );
       }
     },
-    [variables, onboarding, config, campaign, gotoUrl, identifier, fetch, modals, toaster]
+    [variables, onboarding, config, campaign, integrationId, gotoUrl, identifier, fetch, modals, toaster]
   );
 
   return (
@@ -740,6 +770,25 @@ export const AddProviderComponent: FC<{
               const response = await fetch(socialUrl());
               const data = await response.json();
               url = data.url;
+              if (!response.ok || !url) {
+                throw new Error('Could not start the connection');
+              }
+
+              // Cookies travel in this POST body, never in a URL. The server
+              // stores them under the opaque state for the callback.
+              const prepared = await fetch(
+                `/integrations/social/${identifier}/credentials`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    state: url,
+                    credentials: cookieResponse.cookies,
+                  }),
+                }
+              );
+              if (!prepared.ok) {
+                throw new Error('Could not prepare the connection');
+              }
             } catch {
               toaster.show(
                 t('failed_to_connect_to_provider', 'Failed to connect to provider'),
@@ -747,10 +796,12 @@ export const AddProviderComponent: FC<{
               );
               return;
             }
+            const params = new URLSearchParams({ state: url, code: url });
+            if (onboarding) {
+              params.set('onboarding', 'true');
+            }
             modal.closeAll();
-            window.location.href = `/integrations/social/${identifier}?state=${url}&code=${btoa(
-              JSON.stringify(cookieResponse.cookies)
-            )}${onboarding ? '&onboarding=true' : ''}`;
+            window.location.href = `/integrations/social/${identifier}?${params.toString()}`;
           } catch {
             toaster.show(
               t(
