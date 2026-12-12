@@ -135,6 +135,21 @@ describe('buildReplicateMetadata', () => {
     },
   );
 
+  it('keeps the documented tokenless behaviour: empty fields, no Replicate calls', async () => {
+    const fetchModel = vi.fn();
+
+    const result = await buildReplicateMetadata({
+      ...baseOptions,
+      token: '',
+      allowlist: { 'text-to-video': ['google/veo-3.1'] },
+      existingModelsByCategoryAndId: existingMap(),
+      fetchModel,
+    });
+
+    expect(fetchModel).not.toHaveBeenCalled();
+    expect(result.mediaModels['text-to-video'][0].fields).toEqual([]);
+  });
+
   it('preserves committed fields in offline mode without calling Replicate', async () => {
     const fetchModel = vi.fn();
     const committed = {

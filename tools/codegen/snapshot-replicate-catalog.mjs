@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,8 +167,9 @@ export function shouldAbortOnlineRefresh({ offline, token, failureCount }) {
 }
 
 // Pure-ish core (file reads/writes and network are injected) so the merge
-// contract is unit-testable. `fields` always start from the committed snapshot:
-// a failed refresh preserves the prior schema instead of blanking it.
+// contract is unit-testable. Token-backed and offline runs start `fields` from
+// the committed snapshot, so a failed refresh preserves the prior schema instead
+// of blanking it. Tokenless runs keep their documented empty-fields behaviour.
 export async function buildReplicateMetadata({
   offline = false,
   token = '',
@@ -196,7 +197,8 @@ export async function buildReplicateMetadata({
     for (const modelId of modelIds) {
       const [owner, name] = modelId.split('/');
       const existing = existingByCategoryAndId.get(`${category}:${modelId}`);
-      let fields = existing?.fields ?? [];
+      // Tokenless runs keep their documented behavior (empty fields + banner).
+      let fields = token || offline ? (existing?.fields ?? []) : [];
       let modelName = existing?.label ?? name;
 
       if (token && !offline) {
@@ -327,10 +329,12 @@ async function main() {
   }
 }
 
-// Importing the module (tests) must not execute a refresh.
+// Importing the module (tests) must not execute a refresh. Compare real paths:
+// `import.meta.url` resolves symlinks while `process.argv[1]` keeps them, so a
+// URL comparison would silently skip `main()` for symlinked invocations.
 if (
   process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
+  fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   main().catch((err) => {
     console.error(err);
