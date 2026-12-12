@@ -58,7 +58,8 @@ export interface IAuthenticator {
   changeNickname?(
     id: string,
     accessToken: string,
-    name: string
+    name: string,
+    integration?: Integration
   ): Promise<{ name: string }>;
   changeProfilePicture?(
     id: string,

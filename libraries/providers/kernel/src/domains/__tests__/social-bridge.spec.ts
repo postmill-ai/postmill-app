@@ -62,6 +62,28 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       expect(fetchComments).toHaveBeenCalledTimes(1);
     });
 
+    it('forwards the integration row to changeNickname so providers can read org credentials', async () => {
+      const changeNickname = vi.fn(async () => ({ name: 'New Name' }));
+      const provider = baseProvider({ changeNickname });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+      const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+
+      const result = await adapter.changeNickname!(
+        'guild-123',
+        'tok',
+        'New Name',
+        integration
+      );
+
+      expect(result).toEqual({ name: 'New Name' });
+      expect(changeNickname).toHaveBeenCalledWith(
+        'guild-123',
+        'tok',
+        'New Name',
+        integration
+      );
+    });
+
     it('delegates published-post listing with resolved credentials', async () => {
       const listPublishedPosts = vi.fn(async () => []);
       const provider = baseProvider({ listPublishedPosts });

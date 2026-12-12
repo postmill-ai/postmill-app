@@ -113,8 +113,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         );
     }
     if (_provider.changeNickname) {
-      this.changeNickname = (id, accessToken, name) =>
-        _provider.changeNickname!(id, accessToken, name);
+      this.changeNickname = (id, accessToken, name, integration) =>
+        _provider.changeNickname!(id, accessToken, name, integration);
     }
     if (_provider.changeProfilePicture) {
       this.changeProfilePicture = (id, accessToken, url) =>

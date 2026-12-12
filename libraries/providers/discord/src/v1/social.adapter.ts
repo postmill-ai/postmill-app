@@ -387,8 +387,9 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     const botToken = integration
       ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
       : '';
-    await (
-      await this.fetch(`https://discord.com/api/guilds/${id}/members/@me`, {
+    const response = await this.fetch(
+      `https://discord.com/api/guilds/${id}/members/@me`,
+      {
         method: 'PATCH',
         headers: {
           Authorization: `Bot ${botToken}`,
@@ -397,8 +398,15 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         body: JSON.stringify({
           nick: name,
         }),
-      })
-    ).json();
+      }
+    );
+
+    // Discord returns 204 No Content on a successful nickname update. Parsing
+    // the empty body would throw and make a successful rename look like a
+    // failure, leaving the local integration name stale.
+    if (response.status !== 204) {
+      await response.json();
+    }
 
     return {
       name,
