@@ -310,6 +310,23 @@ describe('OrganizationRepository', () => {
       });
     });
 
+    it('stores the trimmed lowercase email on create', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'bob@example.com' });
+
+      await repository.createTeamUser(
+        'org-1',
+        ' Bob@Example.com ',
+        'secret123',
+        'member'
+      );
+
+      expect(userModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'bob@example.com' }),
+      });
+    });
+
     // POSTMILL-APP-X — a duplicate email used to 500 on a bare Prisma P2002.
     it('409s when the email already exists, without creating anything', async () => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
@@ -318,6 +335,48 @@ describe('OrganizationRepository', () => {
       await expect(
         repository.createTeamUser('org-1', 'taken@example.com', 'secret123', 'member')
       ).rejects.toMatchObject({ status: 409 });
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: { email: { equals: 'taken@example.com', mode: 'insensitive' } },
+      });
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('escapes LIKE metacharacters in the duplicate lookup but stores them literally', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'a%b_c@example.com' });
+
+      await repository.createTeamUser(
+        'org-1',
+        'A%b_C@example.com',
+        'secret123',
+        'member'
+      );
+
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: 'a\\%b\\_c@example.com',
+            mode: 'insensitive',
+          },
+        },
+      });
+      expect(userModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'a%b_c@example.com' }),
+      });
+    });
+
+    it('409s when only the letter case differs from an existing address', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue({ id: 'u-existing' });
+
+      await expect(
+        repository.createTeamUser('org-1', 'Bob@Example.com', 'secret123', 'member')
+      ).rejects.toMatchObject({ status: 409 });
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: { email: { equals: 'bob@example.com', mode: 'insensitive' } },
+      });
       expect(userModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
