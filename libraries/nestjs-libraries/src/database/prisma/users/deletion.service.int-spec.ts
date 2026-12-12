@@ -68,6 +68,8 @@ describe('DeletionService.deleteUser (integration)', () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const service = new DeletionService(prisma as unknown as PrismaService, {
       create: async () => ({}),
+      // #1519 writes the erasure tombstone via createInTransaction.
+      createInTransaction: async () => ({}),
     } as any);
     let orgId: string | undefined;
     try {
