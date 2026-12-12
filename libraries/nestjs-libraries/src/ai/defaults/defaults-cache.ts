@@ -68,7 +68,9 @@ function modelListCacheKey(
   // `scope` discriminates listings that vary per call for the same provider —
   // media listModels is per-operation (image/video/audio), so categories sharing
   // a provider must not poison each other's cache entry.
-  return `providers:models:${domain}:${providerId}:${version}:${hash}${scope ? `:${scope}` : ''}`;
+  // `models-v2` holds the `{ models, fallback }` payload. Older releases read
+  // `providers:models:` as a raw array, so a rollback never sees this format.
+  return `providers:models-v2:${domain}:${providerId}:${version}:${hash}${scope ? `:${scope}` : ''}`;
 }
 
 /**
@@ -83,10 +85,7 @@ function modelListCacheKey(
  * - Empty/undefined results are never cached — the next call retries.
  *
  * Redis failures are best-effort: fall through to the fetcher rather than
- * failing the request. Cache entries written before the provenance marker
- * existed are raw arrays; they may be either a live catalog or a static
- * fallback cached for 24h by the old code, so they are treated as partial.
- * Keeping a stored default is safe, while rejecting one may be this bug.
+ * failing the request.
  */
 export async function getOrCacheModelListWithSource<T>(
   domain: 'ai' | 'media',
@@ -100,12 +99,7 @@ export async function getOrCacheModelListWithSource<T>(
   try {
     const cached = await ioRedis.get(key);
     if (cached) {
-      const parsed = JSON.parse(cached) as T[] | CachedModelList<T>;
-      if (Array.isArray(parsed)) {
-        // Legacy entry: provenance is unknown, so do not let it reject a
-        // stored default (the resolver treats this as a partial catalog).
-        return { models: parsed, source: 'fallback' };
-      }
+      const parsed = JSON.parse(cached) as CachedModelList<T>;
       if (parsed && Array.isArray(parsed.models)) {
         return {
           models: parsed.models,

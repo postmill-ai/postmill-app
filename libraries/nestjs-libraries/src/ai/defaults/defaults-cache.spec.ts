@@ -105,7 +105,7 @@ describe('getOrCacheModelList', () => {
     expect(result).toEqual({ models, source: 'live' });
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [key, payload, ex, ttl] = (ioRedis.set as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(key).toMatch(/^providers:models:ai:deepseek:v1:[0-9a-f]{16}$/);
+    expect(key).toMatch(/^providers:models-v2:ai:deepseek:v1:[0-9a-f]{16}$/);
     expect(key).not.toContain('sk-test');
     expect(JSON.parse(payload)).toEqual({ models, fallback: false });
     expect(ex).toBe('EX');
@@ -143,21 +143,11 @@ describe('getOrCacheModelList', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it('treats a legacy raw-array cache entry as partial', async () => {
-    // Entries written before the provenance marker may be a 24h-cached static
-    // fallback. Treating them as partial is the safe migration: stored defaults
-    // are kept until the ambiguous entry expires.
-    const models = [{ id: 'legacy' }];
-    (ioRedis.get as ReturnType<typeof vi.fn>).mockResolvedValue(JSON.stringify(models));
-
-    const result = await getOrCacheModelListWithSource('ai', 'deepseek', 'v1', creds, vi.fn());
-
-    expect(result).toEqual({ models, source: 'fallback' });
-  });
-
   it('serves from the cache without calling the fetcher', async () => {
     const models = [{ id: 'cached' }];
-    (ioRedis.get as ReturnType<typeof vi.fn>).mockResolvedValue(JSON.stringify(models));
+    (ioRedis.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+      JSON.stringify({ models, fallback: false }),
+    );
     const fetcher = vi.fn();
 
     const result = await getOrCacheModelList('ai', 'deepseek', 'v1', creds, fetcher);
