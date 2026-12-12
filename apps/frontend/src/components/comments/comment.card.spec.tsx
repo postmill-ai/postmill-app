@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { CommentCard, InboxComment } from './comment.card';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -16,7 +16,13 @@ vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/comment.composer', () => ({
-  CommentComposer: () => <div data-testid="comment-composer" />,
+  CommentComposer: ({ postContent, parentCommentText }: any) => (
+    <div
+      data-testid="comment-composer"
+      data-post-content={postContent}
+      data-parent-comment={parentCommentText}
+    />
+  ),
 }));
 
 describe('CommentCard', () => {
@@ -44,6 +50,15 @@ describe('CommentCard', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('passes distinct post and comment context to the reply composer', () => {
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableReply />);
+
+    fireEvent.click(screen.getByText('Reply'));
+
+    expect(screen.getByTestId('comment-composer').getAttribute('data-post-content')).toBe('Original post');
+    expect(screen.getByTestId('comment-composer').getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
   it('renders sentiment and priority badges when present', () => {

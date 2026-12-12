@@ -2,6 +2,19 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
+import { convertTimeFormatBasedOnLocality } from './calendar/helpers';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
+  isUSCitizen: () => true,
+}));
 
 vi.mock('react-dnd', () => ({
   useDrag: () => [{ opacity: 1 }, vi.fn()],
@@ -12,6 +25,15 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string) => fallback || key,
   }),
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () =>
+    (key: string, fallback?: string, params?: Record<string, string>) =>
+      (fallback || key).replace(
+        /\{\{(\w+)\}\}/g,
+        (_match, name) => params?.[name] || ''
+      ),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -150,7 +172,8 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   ),
 }));
 
-import { CalendarItem, IconButton } from './calendar';
+import { CalendarColumn, CalendarItem, IconButton } from './calendar';
+import { useCalendar } from './calendar.context';
 
 type CalendarItemProps = React.ComponentProps<typeof CalendarItem>;
 type CalendarItemPost = CalendarItemProps['post'];
@@ -254,30 +277,34 @@ describe('CalendarItem', () => {
       expect(screen.queryByText('42')).toBeNull();
     });
 
-    it('each stat span has accessible title and aria-label (U10)', () => {
+    it('each stat span carries an accessible text label and title (U10/KAN-438)', () => {
       const post = basePost({ lastViews: 100, lastLikes: 20, lastComments: 5 });
       const { container } = render(<CalendarItem {...baseProps()} post={post} />);
 
-      const viewSpan = container.querySelector('span[title="Views"]');
-      expect(viewSpan).toBeDefined();
-      expect(viewSpan?.getAttribute('aria-label')).toBe('Views');
-
-      const likesSpan = container.querySelector('span[title="Likes"]');
-      expect(likesSpan).toBeDefined();
-      expect(likesSpan?.getAttribute('aria-label')).toBe('Likes');
-
-      const commentsSpan = container.querySelector('span[title="Replies"]');
-      expect(commentsSpan).toBeDefined();
-      expect(commentsSpan?.getAttribute('aria-label')).toBe('Replies');
+      // aria-label is prohibited on the generic span role, so the name is real
+      // sr-only text (KAN-438).
+      for (const [title, count] of [
+        ['Views', '100'],
+        ['Likes', '20'],
+        ['Replies', '5'],
+      ]) {
+        const span = container.querySelector(`span[title="${title}"]`);
+        expect(span).toBeDefined();
+        expect(span?.getAttribute('aria-label')).toBeNull();
+        expect(span?.querySelector('.sr-only')?.textContent).toBe(title);
+        expect(span?.textContent).toContain(count);
+      }
     });
 
-    it('commentCount stat span also has accessible label', () => {
+    it('commentCount stat span also has an accessible label', () => {
       const post = basePost({ lastViews: null, lastLikes: null, lastComments: null, commentCount: 8 });
       const { container } = render(<CalendarItem {...baseProps()} post={post} />);
 
       const commentsSpan = container.querySelector('span[title="Replies"]');
       expect(commentsSpan).toBeDefined();
-      expect(commentsSpan?.getAttribute('aria-label')).toBe('Replies');
+      expect(commentsSpan?.getAttribute('aria-label')).toBeNull();
+      expect(commentsSpan?.querySelector('.sr-only')?.textContent).toBe('Replies');
+      expect(commentsSpan?.textContent).toContain('8');
     });
 
     it('is hidden when all stats are undefined', () => {
@@ -294,11 +321,9 @@ describe('CalendarItem', () => {
   });
 
   describe('state status dots', () => {
-    it('renders a green Published dot for PUBLISHED state', () => {
-      const { container } = render(<CalendarItem {...baseProps()} />);
-      const dot = container.querySelector('[data-tooltip-content="Published"]');
-      expect(dot).toBeTruthy();
-      expect(dot!.className).toContain('bg-green-500');
+    it('renders a visible Published label for PUBLISHED state', () => {
+      render(<CalendarItem {...baseProps()} />);
+      expect(screen.getByText('Published')).toBeTruthy();
     });
 
     it('renders a blue Scheduled dot for QUEUE state', () => {
@@ -464,5 +489,63 @@ describe('IconButton', () => {
       </IconButton>
     );
     expect(screen.getByRole('button').getAttribute('tabindex')).toBe('0');
+  });
+});
+
+
+describe('CalendarColumn empty-slot creation', () => {
+  const defaultCalendar = useCalendar();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useCalendar).mockReturnValue(defaultCalendar);
+  });
+
+  it('shows the localized slot time and an accurate accessible label', () => {
+    const date = dayjs().add(1, 'day').startOf('hour');
+    render(<CalendarColumn getDate={date} />);
+
+    expect(
+      screen.getByRole('button', {
+        name: `New post at ${date.format('LT')}`,
+      })
+    ).toBeTruthy();
+    expect(screen.getByText(`+ New post · ${date.format('LT')}`)).toBeTruthy();
+  });
+
+  it('does not advertise a fixed time for month view randomized hours', () => {
+    vi.mocked(useCalendar).mockReturnValue({
+      ...defaultCalendar,
+      display: 'month',
+    });
+    const date = dayjs().add(1, 'day').endOf('day');
+    render(<CalendarColumn getDate={date} randomHour />);
+
+    expect(screen.getByRole('button', { name: 'New post' })).toBeTruthy();
+    expect(screen.queryByText(/New post ·/)).toBeNull();
+  });
+
+  it('keeps past hatching without the old CSS text hook', () => {
+    const { container } = render(
+      <CalendarColumn getDate={dayjs().subtract(1, 'day')} />
+    );
+
+    expect(container.querySelector('.repeated-strip')).not.toBeNull();
+    expect(container.querySelector('.col-calendar')).toBeNull();
+    expect(screen.queryByText('Date passed')).toBeNull();
+  });
+});
+
+describe('convertTimeFormatBasedOnLocality', () => {
+  it('uses 12 for midnight and noon in 12-hour time', () => {
+    expect(convertTimeFormatBasedOnLocality(0)).toBe('12:00 AM');
+    expect(convertTimeFormatBasedOnLocality(12)).toBe('12:00 PM');
+  });
+
+  it('keeps the surrounding hours on the correct side of noon', () => {
+    expect(convertTimeFormatBasedOnLocality(1)).toBe('1:00 AM');
+    expect(convertTimeFormatBasedOnLocality(11)).toBe('11:00 AM');
+    expect(convertTimeFormatBasedOnLocality(13)).toBe('1:00 PM');
+    expect(convertTimeFormatBasedOnLocality(23)).toBe('11:00 PM');
   });
 });

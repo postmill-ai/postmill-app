@@ -25,6 +25,25 @@ export class OrgPortabilityRepository {
     return count === 1;
   }
 
+  /**
+   * Setup import is available to the organization's actual owners and admins.
+   * Export stays actual-owner-only (it exposes organization data from Settings,
+   * where members without the owner role have no UI entry point). Platform super
+   * admins do not qualify through this check; they need an owner/admin membership
+   * in the destination organization like everyone else.
+   */
+  async isOwnerOrAdmin(organizationId: string, userId: string): Promise<boolean> {
+    const count = await this._prisma.userOrganization.count({
+      where: {
+        organizationId,
+        userId,
+        disabled: false,
+        roleRef: { key: { in: ['owner', 'admin'] }, isSystem: true },
+      },
+    });
+    return count === 1;
+  }
+
   createExportJob(
     organizationId: string,
     ownerId: string,

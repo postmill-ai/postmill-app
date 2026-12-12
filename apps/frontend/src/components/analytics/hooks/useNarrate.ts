@@ -32,10 +32,13 @@ export const useNarrate = () => {
         const apiError = await readApiError(res, 'Failed to generate narration');
         throw new NarrateError(apiError.message, res.status, apiError.providerError);
       }
-      // The endpoint may return a raw string or `{ text }` / `{ narration }`.
+      // The backend returns `{ narrative }` (see AnalyticsInsightsService.narrate).
+      // Keep tolerating legacy `{ text }` / `{ narration }` shapes for callers
+      // that have not been migrated yet.
       const body = await res.json().catch(() => null);
       if (typeof body === 'string') return body;
-      return body?.text ?? body?.narration ?? '';
+      if (!body || typeof body !== 'object') return '';
+      return body.narrative ?? body.text ?? body.narration ?? '';
     },
     [fetch]
   );
