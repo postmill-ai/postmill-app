@@ -61,6 +61,16 @@ describe('htmlToText', () => {
     expect(htmlToText('<<i>b</i>>x')).toBe('b>x');
   });
 
+  it('decodes all named and numeric entities after stripping tags', () => {
+    expect(htmlToText('caf&eacute; &mdash; &#8212; &#x2014;')).toBe(
+      'café — — —'
+    );
+  });
+
+  it('never double-decodes escaped markup', () => {
+    expect(htmlToText('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
+  });
+
   it('returns empty string for null/undefined', () => {
     expect(htmlToText(null)).toBe('');
     expect(htmlToText(undefined)).toBe('');
