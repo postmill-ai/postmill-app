@@ -4,22 +4,65 @@ import { EventEmitter } from 'events';
 
 const redisEmitter = new EventEmitter();
 let redisList: string[] = [];
+let processingList: string[] = [];
+const QUEUE_KEY = 'rag:index:queue';
+const PROCESSING_KEY = 'rag:index:processing';
+
+const lockState = vi.hoisted(() => ({ held: new Set<string>() }));
+
+function redisListFor(key: string): string[] | null {
+  if (key === QUEUE_KEY) return redisList;
+  if (key === PROCESSING_KEY) return processingList;
+  return null;
+}
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.add(key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string) => {
+    lockState.held.delete(key);
+  }),
+}));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
   const mock: any = {
     lpush: vi.fn(async (key: string, value: string) => {
-      redisList.unshift(value);
-      redisEmitter.emit('push');
-      return redisList.length;
+      const list = redisListFor(key) ?? redisList;
+      list.unshift(value);
+      if (key === QUEUE_KEY) redisEmitter.emit('push');
+      return list.length;
     }),
-    rpoplpush: vi.fn(async (_src: string, _dst: string) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    rpoplpush: vi.fn(async (src: string, dst: string) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    brpoplpush: vi.fn(async (_src: string, _dst: string, _timeout: number) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    brpoplpush: vi.fn(async (src: string, dst: string, _timeout: number) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    lrem: vi.fn(async (_key: string, _count: number, _value: string) => {
-      return 1;
+    lrem: vi.fn(async (key: string, count: number, value: string) => {
+      const list = redisListFor(key);
+      if (!list) return 0;
+      const limit = count === 0 ? Number.POSITIVE_INFINITY : Math.abs(count);
+      let removed = 0;
+      for (let i = list.length - 1; i >= 0 && removed < limit; i--) {
+        if (list[i] === value) {
+          list.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
     }),
     quit: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
@@ -157,6 +200,8 @@ describe('RagService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     redisList = [];
+    processingList = [];
+    lockState.held.clear();
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
@@ -900,6 +945,148 @@ describe('RagService', () => {
       const service = createService();
       (service as any)._workerRunning = true;
       await expect((service as any)._startWorker()).resolves.toBeUndefined();
+    });
+
+    it('requeues a leftover processing job on start and processes it once', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'recovered',
+        chunks: ['recovered chunk.'],
+        contentHash: 'recovered-hash',
+        indexVersion: '3',
+      });
+      processingList.push(job);
+
+      // Let recovery move processing -> queue, then stop the loop after the first
+      // pop so the test does not spin on an empty queue.
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async (_src: string, _dst: string) => {
+        (service as any)._workerRunning = false;
+        const value = redisList.pop() ?? null;
+        if (value) processingList.unshift(value);
+        return value;
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => {
+        expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+        expect(processingList).toEqual([]);
+        expect(redisList).toEqual([]);
+      });
+
+      expect(ioRedis.rpoplpush).toHaveBeenCalledWith(PROCESSING_KEY, QUEUE_KEY);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 'recovered', indexVersion: BigInt(3) }),
+      );
+    });
+
+    it('does not requeue leftovers when another replica holds the recovery lock', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      processingList.push(job);
+      lockState.held.add((service as any)._RECOVERY_LOCK_KEY);
+
+      await (service as any)._recoverOrphanedJobs();
+
+      expect(processingList).toEqual([job]);
+      expect(redisList).toEqual([]);
+    });
+
+    it('lets the in-flight job finish before closing the worker connection', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-finish',
+        chunks: ['finish chunk.'],
+        contentHash: 'finish-hash',
+        indexVersion: '4',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      const shutdown = service.onModuleDestroy();
+      await new Promise((r) => setTimeout(r, 5));
+      expect(ioRedis.quit).not.toHaveBeenCalled();
+
+      release();
+      await shutdown;
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith(PROCESSING_KEY, 1, job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+      expect(ioRedis.lpush).not.toHaveBeenCalledWith(QUEUE_KEY, job);
+    });
+
+    it('requeues the in-flight job when the shutdown grace expires', async () => {
+      enableRag();
+      const service = createService();
+      (service as any)._shutdownGraceMs = 1;
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-requeue',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '5',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      await service.onModuleDestroy();
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith(PROCESSING_KEY, 1, job);
+      expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(redisList).toContain(job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+
+      // The detached job settles after shutdown without losing the requeued item.
+      release();
+      await new Promise((r) => setTimeout(r, 5));
     });
   });
 
