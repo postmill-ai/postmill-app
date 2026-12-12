@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -1440,7 +1443,9 @@ describe('AnalyticsActivity', () => {
       const weekly = weeklyRows[0];
       expect(weekly.metric).toBe('impressions');
       expect(weekly.value).toBe(60); // 10 + 20 + 30
-      expect(dayjs(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
       expect(weekly.organizationId).toBe('org-1');
     });
 
@@ -1504,7 +1509,9 @@ describe('AnalyticsActivity', () => {
       expect(impressions.postId).toBe('p1');
       expect(impressions.integrationId).toBe('int-1');
       expect(impressions.value).toBe(20); // latest in-week level (Jan 6), not 10+20
-      expect(dayjs(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
 
       const followers = weeklyRows.find((r: any) => r.metric === 'followers');
       expect(followers.value).toBe(540); // latest in-week level (Jan 6)

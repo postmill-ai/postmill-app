@@ -46,6 +46,11 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getContentInsightPosts = mkMock();
       upsertChannelSnapshot = mkMock();
       listAnomalies = mkMock();
+      countPostSnapshotsBeforeFloor = (() => { const fn = vi.fn(); fn.mockResolvedValue(0); return fn; })();
+      findPostSnapshotsBefore = mkMock();
+      replaceRolledUpPostSnapshots = mkMock();
+      findChannelSnapshotsBefore = mkMock();
+      replaceRolledUpSnapshots = mkMock();
     },
   };
 });
@@ -115,6 +120,25 @@ import { AnalyticsExportService } from './analytics-export.service';
 
 // Helper: create local-midnight dates to avoid timezone offset in dayjs formatting
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day);
+
+// Vitest's thread pool inherits the host timezone when the worker is created, so
+// assigning process.env.TZ inside a spec cannot reproduce a west-of-UTC host.
+// Simulate Pacific (UTC-8) instead: dayjs reads a Date's local fields, so
+// shifting them by the offset makes a UTC-midnight Monday look like Sunday.
+const RealDate = Date;
+const PACIFIC_OFFSET_MS = 8 * 60 * 60 * 1000;
+const pacific = (ms: number) => new RealDate(ms - PACIFIC_OFFSET_MS);
+class PacificDate extends RealDate {
+  getFullYear() { return pacific(this.getTime()).getUTCFullYear(); }
+  getMonth() { return pacific(this.getTime()).getUTCMonth(); }
+  getDate() { return pacific(this.getTime()).getUTCDate(); }
+  getDay() { return pacific(this.getTime()).getUTCDay(); }
+  getHours() { return pacific(this.getTime()).getUTCHours(); }
+  getMinutes() { return pacific(this.getTime()).getUTCMinutes(); }
+  getSeconds() { return pacific(this.getTime()).getUTCSeconds(); }
+  getMilliseconds() { return pacific(this.getTime()).getUTCMilliseconds(); }
+  getTimezoneOffset() { return 8 * 60; }
+}
 
 describe('AnalyticsService', () => {
   let service: AnalyticsService;
@@ -1157,6 +1181,39 @@ describe('AnalyticsService', () => {
         expect(args[3].toISOString()).toBe('2024-01-03T23:59:59.999Z');
       }
     );
+  });
+
+  describe('pruneAndRollupSnapshots (UTC ISO-week bucketing, KAN-815)', () => {
+    it('rolls a Monday snapshot into its own week in both rollups', async () => {
+      // 2026-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
+      // Sunday 16:00 local, so a local startOf('isoWeek') buckets it into the
+      // previous week (2026-11-30) instead of its own (2026-12-07).
+      const monday = new RealDate('2026-12-07T00:00:00.000Z');
+
+      (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValueOnce([
+        { postId: 'p1', integrationId: 'i1', metric: 'views', value: 42, date: monday },
+      ]);
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValueOnce([
+        { integrationId: 'i1', metric: 'impressions', value: 7, date: monday },
+      ]);
+
+      vi.stubGlobal('Date', PacificDate);
+      try {
+        await service.pruneAndRollupSnapshots('org1');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      const postWeeklyRows = (analyticsRepository.replaceRolledUpPostSnapshots as any)
+        .mock.calls[0][3];
+      expect(postWeeklyRows).toHaveLength(1);
+      expect(postWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+
+      const channelWeeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
+        .mock.calls[0][2];
+      expect(channelWeeklyRows).toHaveLength(1);
+      expect(channelWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+    });
   });
 
   describe('getPostDetail', () => {

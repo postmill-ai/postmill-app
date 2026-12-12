@@ -11,6 +11,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricDetailResponse,
   AnalyticsOverviewResponse,
@@ -43,6 +44,7 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // Retention defaults: keep raw daily channel snapshots for ~18 months, then
 // roll them up to one weekly row per (integration, metric). Per-post daily
@@ -784,7 +786,8 @@ export class AnalyticsService {
       >();
 
       for (const row of oldPostRows) {
-        const weekStart = dayjs(row.date)
+        const weekStart = dayjs
+          .utc(row.date)
           .startOf('isoWeek')
           .startOf('day')
           .toDate();
@@ -849,7 +852,11 @@ export class AnalyticsService {
     >();
 
     for (const row of oldRows) {
-      const weekStart = dayjs(row.date).startOf('isoWeek').startOf('day').toDate();
+      const weekStart = dayjs
+        .utc(row.date)
+        .startOf('isoWeek')
+        .startOf('day')
+        .toDate();
       const key = `${row.integrationId}|${row.metric}|${weekStart.getTime()}`;
       const existing = groups.get(key);
       if (!existing) {
