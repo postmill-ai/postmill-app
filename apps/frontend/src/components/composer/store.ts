@@ -216,6 +216,72 @@ const pruneDesignState = (
   return { designAttachments, designManualSelections };
 };
 
+// Thread reorder and deletion keep each value's id pinned to its slot while
+// moving the slot's media to another id. Designer catalogs and manual format
+// choices are keyed by value id, so they have to travel with their source
+// attachment rather than staying on the old slot id.
+const moveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => {
+  const nextIdsByMedia = new Map<string, string[]>();
+  const nextValueByMedia = new Map<DesignMedia, string>();
+  for (const value of next) {
+    for (const media of value.media) {
+      nextValueByMedia.set(media, value.id);
+      const ids = nextIdsByMedia.get(media.id) || [];
+      ids.push(value.id);
+      nextIdsByMedia.set(media.id, ids);
+    }
+  }
+
+  const mediaOffsets = new Map<string, number>();
+  const valueMoves = new Map<string, string>();
+  for (const value of previous) {
+    let nextId: string | undefined;
+    for (const media of value.media) {
+      const offset = mediaOffsets.get(media.id) || 0;
+      mediaOffsets.set(media.id, offset + 1);
+      // Reorder/delete reuse the media object, so identity resolves duplicate
+      // source ids unambiguously. Fall back to id order for cloned media.
+      nextId ||= nextValueByMedia.get(media) || nextIdsByMedia.get(media.id)?.[offset];
+    }
+    if (nextId) valueMoves.set(value.id, nextId);
+  }
+
+  const previousIds = previous
+    .map((value) => value.id)
+    .sort((a, b) => b.length - a.length);
+  const rekey = (key: string) => {
+    const previousId = previousIds.find((id) => key.startsWith(`${id}:`));
+    if (!previousId) return null;
+    const nextId = valueMoves.get(previousId);
+    if (!nextId) return null;
+    return `${nextId}${key.slice(previousId.length)}`;
+  };
+  const rekeyEntries = <T>(entries: [string, T][]) =>
+    entries.flatMap(([key, value]) => {
+      const nextKey = rekey(key);
+      return nextKey ? ([[nextKey, value]] as [string, T][]) : [];
+    });
+
+  return {
+    designAttachments: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designAttachments))
+    ),
+    designManualSelections: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designManualSelections))
+    ),
+  };
+};
+
+const preserveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => pruneDesignState({ ...state, ...moveDesignState(state, previous, next) }, next);
+
 export const useLaunchStore = create<StoreState>()((set) => ({
   ...initialState,
   bumpSettingsRevision: () =>
@@ -398,7 +464,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         id: ids[i],
         ...data,
       }));
-      return { global, ...pruneDesignState(state, global) };
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   deleteInternalValue: (integrationId: string, index: number) =>
     set((state) => {
@@ -479,27 +545,27 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       const currentItem = state.global[index];
       const targetItem = state.global[targetIndex];
 
-      return {
-        global: state.global.map((item, i) => {
-          if (i === index) {
-            return {
-              id: item.id,
-              content: targetItem.content,
-              delay: targetItem.delay,
-              media: targetItem.media,
-            };
-          }
-          if (i === targetIndex) {
-            return {
-              id: item.id,
-              content: currentItem.content,
-              delay: currentItem.delay,
-              media: currentItem.media,
-            };
-          }
-          return item;
-        }),
-      };
+      const global = state.global.map((item, i) => {
+        if (i === index) {
+          return {
+            id: item.id,
+            content: targetItem.content,
+            delay: targetItem.delay,
+            media: targetItem.media,
+          };
+        }
+        if (i === targetIndex) {
+          return {
+            id: item.id,
+            content: currentItem.content,
+            delay: currentItem.delay,
+            media: currentItem.media,
+          };
+        }
+        return item;
+      });
+
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   changeOrderInternal: (
     integrationId: string,
