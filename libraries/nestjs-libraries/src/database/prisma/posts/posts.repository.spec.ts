@@ -3,7 +3,11 @@ import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { PostsRepository } from './posts.repository';
+import {
+  AGED_OUT_PUBLISHING_ERROR,
+  AGED_OUT_QUEUE_ERROR,
+  PostsRepository,
+} from './posts.repository';
 
 dayjs.extend(utc);
 
@@ -232,6 +236,71 @@ describe('PostsRepository', () => {
       const claimedBefore = dayjs.utc(where.OR[1].publishClaimedAt.lt);
       expect(Math.abs(claimedBefore.diff(now, 'hour') + 3)).toBeLessThanOrEqual(1);
       expect(updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('flagAgedOutQueueAsError (KAN-1084)', () => {
+    it('marks QUEUE rows more than 2 days overdue ERROR with a retryable message', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(1);
+      const args = updateMany.mock.calls[0][0];
+      expect(args.where).toEqual({
+        state: 'QUEUE',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        parentPostId: null,
+        publishDate: { lt: expect.any(Date) },
+      });
+      expect(args.data).toEqual({
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      });
+      const cutoff = dayjs.utc(args.where.publishDate.lt);
+      expect(Math.abs(cutoff.diff(dayjs.utc().subtract(2, 'day'), 'minute'))).toBeLessThanOrEqual(1);
+    });
+  });
+
+  describe('flagAgedOutPublishingAsError (KAN-1084)', () => {
+    it('marks PUBLISHING rows past the 2-day floor ERROR, but only after a 3-hour untouched grace', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 2 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      const count = await repository.flagAgedOutPublishingAsError();
+
+      expect(count).toBe(2);
+      const args = updateMany.mock.calls[0][0];
+      expect(args.where).toEqual({
+        state: 'PUBLISHING',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        publishDate: { lt: expect.any(Date) },
+        updatedAt: { lt: expect.any(Date) },
+      });
+      expect(args.data).toEqual({
+        state: 'ERROR',
+        error: AGED_OUT_PUBLISHING_ERROR,
+      });
+      // A changed publishDate alone is not enough: the row must be untouched for
+      // the same 3-hour grace the recovery uses, so a just-claimed recovered run
+      // is not flagged at the next sweep.
+      const updatedBefore = dayjs.utc(args.where.updatedAt.lt);
+      expect(
+        Math.abs(updatedBefore.diff(dayjs.utc().subtract(3, 'hour'), 'minute'))
+      ).toBeLessThanOrEqual(1);
+      const publishBefore = dayjs.utc(args.where.publishDate.lt);
+      expect(
+        Math.abs(publishBefore.diff(dayjs.utc().subtract(2, 'day'), 'minute'))
+      ).toBeLessThanOrEqual(1);
     });
   });
 
@@ -506,6 +575,15 @@ describe('PostsRepository', () => {
       const fourHoursOverdue = dayjs.utc().subtract(4, 'hour');
       expect(fourHoursOverdue.isBefore(upper)).toBe(true);
       expect(fourHoursOverdue.isAfter(lower)).toBe(true);
+
+      // KAN-1084: the lower bound is the same 2-day floor as PUBLISHING recovery.
+      // A 5-hour-overdue post is dispatched; one stranded for 3 days is not.
+      const fiveHoursOverdue = dayjs.utc().subtract(5, 'hour');
+      expect(fiveHoursOverdue.isAfter(lower)).toBe(true);
+      expect(fiveHoursOverdue.isBefore(upper)).toBe(true);
+      const threeDaysOverdue = dayjs.utc().subtract(3, 'day');
+      expect(threeDaysOverdue.isBefore(lower)).toBe(true);
+      expect(Math.abs(lower.diff(dayjs.utc().subtract(2, 'day'), 'minute'))).toBeLessThanOrEqual(1);
     });
   });
 

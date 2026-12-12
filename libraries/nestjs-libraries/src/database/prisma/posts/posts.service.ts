@@ -147,6 +147,15 @@ export class PostsService {
     return this._postRepository.searchForMissingThreeHoursPosts();
   }
 
+  // KAN-1084: rows past the automatic recovery window become retryable ERROR.
+  flagAgedOutQueueAsError() {
+    return this._postRepository.flagAgedOutQueueAsError();
+  }
+
+  flagAgedOutPublishingAsError() {
+    return this._postRepository.flagAgedOutPublishingAsError();
+  }
+
   // 0.7 follow-up + KAN-948: recover posts orphaned in the PUBLISHING claim
   // without re-queueing ones that may already have published (see repository).
   recoverStalePublishing() {

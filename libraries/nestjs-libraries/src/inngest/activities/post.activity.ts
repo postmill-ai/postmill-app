@@ -210,6 +210,14 @@ export class PostActivity {
   }
 
   async searchForMissingThreeHoursPosts() {
+    // KAN-1084: rows past the automatic recovery window are surfaced as retryable
+    // ERROR instead of being dispatched months late or sitting nonterminal
+    // forever. QUEUE flagging runs first so the finder below never sees them.
+    await this._postService.flagAgedOutQueueAsError();
+    // KAN-1084: PUBLISHING rows past the requeue floor become ERROR too, but only
+    // after the 3-hour updatedAt grace so a just-claimed live run is not flagged.
+    await this._postService.flagAgedOutPublishingAsError();
+
     // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
     // run loss after the atomic claim). Only rows that were claimed but never
     // attempted go back to QUEUE for the finder below; rows that may already
