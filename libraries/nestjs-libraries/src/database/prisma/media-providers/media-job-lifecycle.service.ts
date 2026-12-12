@@ -8,6 +8,8 @@ import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import {
@@ -17,6 +19,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { applyAudioOutroFade } from '@postmill-ai/nestjs-libraries/media/audio-outro-fade';
+import { NO_CREDIT } from '@postmill-ai/nestjs-libraries/media/design-render/render-credit';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { prepareVideoArtifact } from '@postmill-ai/nestjs-libraries/media/video-artifact';
@@ -158,6 +161,8 @@ export class MediaJobLifecycleService {
     private _notificationService: NotificationService,
     private _videoThumbnailService: VideoThumbnailService,
     private _redis: RedisService,
+    private _organizationService: OrganizationService,
+    private _subscriptionService: SubscriptionService,
   ) {}
 
   // ── Job creation / provider-reference tracking ──
@@ -859,6 +864,7 @@ export class MediaJobLifecycleService {
         artifact.path,
       );
       if (claimed !== 1) return false;
+      await this._chargeRecoveredExport(job);
       await this._reconcileRecoveredArtifact(job, artifact);
       return true;
     }
@@ -890,6 +896,25 @@ export class MediaJobLifecycleService {
         target,
       )) === 1
     );
+  }
+
+  /**
+   * A render recovered from its stored artifact never reached
+   * `processRenderJob`'s post-completion charge, so record its `video_export`
+   * credit here. The compare-and-set above returned 1, so exactly one sweeper
+   * reaches this point. Provider jobs are metered elsewhere; `NO_CREDIT`
+   * template previews stay free, while merge jobs (NULL creditType) are charged.
+   */
+  private async _chargeRecoveredExport(job: AIMediaJob): Promise<void> {
+    if (!isLocalRenderJob(job) || job.creditType === NO_CREDIT) return;
+    const org = await this._organizationService.getOrgById(job.organizationId);
+    if (!org) {
+      this._logger.warn(
+        `Recovered export ${job.id}: organization ${job.organizationId} not found; not charging`,
+      );
+      return;
+    }
+    await this._subscriptionService.recordCredit(org, 'video_export');
   }
 
   /**

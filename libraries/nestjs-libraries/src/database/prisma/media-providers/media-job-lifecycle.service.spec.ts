@@ -146,6 +146,12 @@ function makeService() {
 
   const videoThumbnailService = { enqueueGenerate: vi.fn() };
   const redis = { client: { set: vi.fn().mockResolvedValue('OK') } };
+  const organizationService = {
+    getOrgById: vi.fn().mockResolvedValue({ id: 'org-1' }),
+  };
+  const subscriptionService = {
+    recordCredit: vi.fn().mockResolvedValue(undefined),
+  };
 
   const service = new MediaJobLifecycleService(
     aiSettings as never,
@@ -156,6 +162,8 @@ function makeService() {
     notificationService as never,
     videoThumbnailService as never,
     redis as never,
+    organizationService as never,
+    subscriptionService as never,
   );
 
   return {
@@ -171,6 +179,8 @@ function makeService() {
     notificationService,
     videoThumbnailService,
     redis,
+    organizationService,
+    subscriptionService,
   };
 }
 
@@ -1199,6 +1209,133 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalled();
       // The job never enters the provider-poll/pending path.
       expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+    });
+
+    it('records exactly one video_export credit for a recovered local render', async () => {
+      const { service, aiSettings, mediaRepository, subscriptionService, organizationService } =
+        makeService();
+      const job = makeJob({
+        id: 'render-credit-1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+        creditType: 'video_export',
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) =>
+          source === 'ai-media'
+            ? {
+                id: 'media-1',
+                path: '/uploads/org-1/render.mp4',
+                type: 'video',
+                metadata: { source: 'ai-media' },
+              }
+            : null,
+      );
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      expect(organizationService.getOrgById).toHaveBeenCalledWith('org-1');
+      expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+        { id: 'org-1' },
+        'video_export',
+      );
+    });
+
+    it('does not charge again when another sweeper already completed the recovery', async () => {
+      const { service, aiSettings, mediaRepository, subscriptionService } = makeService();
+      const job = makeJob({
+        id: 'render-credit-2',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+        creditType: 'video_export',
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue({
+        id: 'media-1',
+        path: '/uploads/org-1/render.mp4',
+        type: 'video',
+        metadata: { source: 'ai-media' },
+      });
+      // Only the sweeper whose compare-and-set updated the row may charge.
+      aiSettings.completeMediaJobFromArtifact
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0);
+
+      expect(await service.reclaimStaleLandingJobs()).toBe(1);
+      expect(await service.reclaimStaleLandingJobs()).toBe(0);
+      expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
+    });
+
+    it('charges a recovered merge render but not a NO_CREDIT preview', async () => {
+      const { service, aiSettings, mediaRepository, subscriptionService } = makeService();
+      const merge = makeJob({
+        id: 'merge-credit-1',
+        provider: 'replicate',
+        model: 'local/ffmpeg-merge',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+        creditType: null,
+      });
+      const preview = makeJob({
+        id: 'preview-credit-1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+        creditType: 'none',
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([merge, preview]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, jobId: string, source: string) =>
+          source === 'ai-media'
+            ? {
+                id: `media-${jobId}`,
+                path: `/uploads/org-1/${jobId}.mp4`,
+                type: 'video',
+                metadata: { source: 'ai-media' },
+              }
+            : null,
+      );
+
+      expect(await service.reclaimStaleLandingJobs()).toBe(2);
+      expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+        { id: 'org-1' },
+        'video_export',
+      );
+    });
+
+    it('does not charge a recovered provider job', async () => {
+      const { service, aiSettings, mediaRepository, subscriptionService } = makeService();
+      const job = makeJob({
+        id: 'poll-credit-1',
+        provider: 'luma',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue({
+        id: 'media-1',
+        path: '/uploads/org-1/luma.mp4',
+        type: 'video',
+        metadata: { source: 'ai-media' },
+      });
+
+      expect(await service.reclaimStaleLandingJobs()).toBe(1);
+      expect(subscriptionService.recordCredit).not.toHaveBeenCalled();
     });
 
     it('resumes a stale local landing job with no stored artifact as pending, not processing', async () => {

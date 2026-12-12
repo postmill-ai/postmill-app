@@ -317,7 +317,7 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(ioRedis.get)).toHaveBeenCalledWith('video-render:payload:job-1');
     expect(vi.mocked(ioRedis.set)).toHaveBeenCalledWith(
       'video-render:claim:job-1',
-      '1',
+      expect.stringMatching(/^\d+$/),
       'EX',
       24 * 60 * 60,
       'NX',
@@ -604,7 +604,9 @@ describe('VideoRenderService', () => {
       // Payload read — still present.
       .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
       // Progress read — nothing reported, so no live runner holds the claim.
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce(null)
+      // Legacy claim marker ('1'):
+      .mockResolvedValueOnce('1');
     // The claim SET NX loses: a stale marker from a crashed runner is held.
     vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
     // getMediaJobById keeps its default 'pending' mock.
@@ -729,6 +731,28 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({ status: 'failed' }),
     );
+  });
+
+  it('skips a duplicate that loses a fresh claim before the winner writes processing', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get)
+      // Payload read — still present.
+      .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
+      // No progress yet: the winner has not captured a frame.
+      .mockResolvedValueOnce(null)
+      // The winner took the claim 50 ms ago and has not written `processing` yet.
+      .mockResolvedValueOnce(String(Date.now() - 50));
+    vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+    inngestClient.enabled = true;
+
+    await service.processVideoRender('job-1');
+
+    expect(encoder.encode).not.toHaveBeenCalled();
+    // A fresh claim belongs to a live runner: never delete its keys, rewrite the
+    // status, or dispatch a second render alongside it.
+    expect(vi.mocked(ioRedis.del)).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
   });
 
   it('files a plain export into the folderId carried by the payload', async () => {
