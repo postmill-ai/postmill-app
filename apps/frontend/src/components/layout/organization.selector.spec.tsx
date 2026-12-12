@@ -1,0 +1,129 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+
+const { mockSwr, mockFetch } = vi.hoisted(() => ({
+  mockSwr: vi.fn(),
+  mockFetch: vi.fn(),
+}));
+
+vi.mock('swr', () => ({ default: mockSwr }));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ tier: { current: 'PRO' } }),
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
+}));
+
+import { OrganizationSelector } from './organization.selector';
+
+const organizations = [
+  { id: 'org-1', name: 'Alpha Studio' },
+  { id: 'org-2', name: 'Beta Studio' },
+];
+
+afterEach(cleanup);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockSwr.mockReturnValue({ isLoading: false, data: organizations });
+});
+
+describe('OrganizationSelector', () => {
+  it('exposes an accessible trigger and lists every organization in a menu', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const menu = screen.getByRole('menu');
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent)
+    ).toEqual(['Alpha Studio', 'Beta Studio']);
+  });
+
+  it('opens with the keyboard and supports roving navigation, Escape and focus restoration', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('switches organization when a choice is activated', () => {
+    // Never resolve: the component reloads the page after the request, which
+    // jsdom does not implement. Asserting the request is what matters here.
+    mockFetch.mockReturnValue(new Promise(() => {}));
+    render(<OrganizationSelector />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select organization' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Beta Studio' }));
+
+    expect(mockFetch).toHaveBeenCalledWith('/user/change-org', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'org-2' }),
+    });
+  });
+
+  it('still opens on pointer hover and closes when the pointer leaves', () => {
+    const { container } = render(<OrganizationSelector />);
+    const wrapper = container.firstElementChild as HTMLElement;
+
+    fireEvent.mouseEnter(wrapper);
+    expect(screen.getByRole('menu')).toBeDefined();
+
+    fireEvent.mouseLeave(wrapper);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('renders the always-visible mobile/billing list as keyboard-focusable buttons', () => {
+    render(<OrganizationSelector asOpenSelect />);
+
+    const group = screen.getByRole('group', { name: 'Select organization' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    const choices = within(group).getAllByRole('button');
+    expect(choices.map((choice) => choice.textContent)).toEqual([
+      'Alpha Studio',
+      'Beta Studio',
+    ]);
+    // Native buttons are sequential-focus stops; no negative tabIndex.
+    expect(choices[0].getAttribute('tabindex')).toBeNull();
+
+    choices[1].focus();
+    expect(document.activeElement).toBe(choices[1]);
+
+    mockFetch.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(choices[0]);
+    expect(mockFetch).toHaveBeenCalledWith('/user/change-org', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'org-1' }),
+    });
+  });
+});
