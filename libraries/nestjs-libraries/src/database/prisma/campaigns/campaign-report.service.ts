@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { Response } from 'express';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
@@ -14,7 +15,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { clampWindowToCap } from '@postmill-ai/nestjs-libraries/analytics/date-range.validation';
 import type { CampaignEntityType, State } from '@prisma/client';
+
+dayjs.extend(utc);
 
 // Pre-computed campaign analytics threaded into the report where available. The
 // service also uses AnalyticsService for goal progress and public-report analytics.
@@ -349,8 +353,14 @@ export class CampaignReportService {
         campaign.endDate,
       );
       if (!window) return undefined;
-      const from = dayjs(window.from).format('YYYY-MM-DD');
-      const to = dayjs(window.to).format('YYYY-MM-DD');
+      // The report's analytics window is derived from stored campaign dates, so
+      // there is no caller-supplied query to reject. Clamp it to the shared
+      // MAX_RANGE_DAYS cap here — formatting in UTC so the day boundary does not
+      // shift with the server time zone — and report the window actually used.
+      const { from, to } = clampWindowToCap(
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
+      );
       const overview = await this._analyticsService.getOverview(
         { id: organizationId } as any,
         from,

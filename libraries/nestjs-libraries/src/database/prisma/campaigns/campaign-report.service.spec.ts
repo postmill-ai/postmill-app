@@ -32,8 +32,8 @@ function makeService(options: {
   const row = {
     ...campaignRow,
     goals: options.goals ?? campaignRow.goals,
-    startDate: options.startDate ?? campaignRow.startDate,
-    endDate: options.endDate ?? campaignRow.endDate,
+    startDate: options.startDate !== undefined ? options.startDate : campaignRow.startDate,
+    endDate: options.endDate !== undefined ? options.endDate : campaignRow.endDate,
   };
   const campaigns = {
     findByShareToken: vi.fn().mockResolvedValue(row),
@@ -247,6 +247,76 @@ describe('CampaignReportService analytics-backed goals', () => {
     expect(campaigns.getCampaignClickTotal).toHaveBeenCalledTimes(1);
     expect(campaigns.getCampaignClickTotal).toHaveBeenCalledWith('c1', 'org1');
     expect(campaigns.getPublishedPostCount).not.toHaveBeenCalled();
+  });
+});
+
+describe('CampaignReportService bounded analytics windows', () => {
+  it('caps an excessive campaign span before computing report analytics', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
+    try {
+      const { service, analyticsService } = makeService({
+        startDate: new Date('1900-01-01T00:00:00.000Z'),
+        endDate: null as any,
+      });
+
+      await service.computeAnalytics('org1', 'c1');
+
+      expect(analyticsService.getOverview).toHaveBeenCalledWith(
+        { id: 'org1' },
+        '2025-05-11',
+        '2026-06-15',
+        [],
+        false,
+        { campaignIds: ['c1'] },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the full campaign window for click, post and follower goals', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
+    try {
+      const { service, campaigns, analyticsService } = makeService({
+        startDate: new Date('1900-01-01T00:00:00.000Z'),
+        endDate: null as any,
+        integrationId: 'i1',
+        goals: [
+          { metric: 'clicks', target: 10 },
+          { metric: 'posts', target: 10 },
+          { metric: 'followers', target: 10 },
+        ],
+      });
+
+      await service.toJson('c1', 'org1');
+
+      // These goals are single aggregates, not per-day work: the window must
+      // stay the whole campaign. Only getOverview clamps internally.
+      const from = new Date('1900-01-01T00:00:00.000Z');
+      const to = new Date('2026-06-15T23:59:59.999Z');
+      expect(campaigns.getCampaignClickTotal).toHaveBeenCalledWith(
+        'c1',
+        'org1',
+        from,
+        to,
+      );
+      expect(campaigns.getPublishedPostCount).toHaveBeenCalledWith(
+        'c1',
+        'org1',
+        from,
+        to,
+      );
+      expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+        'org1',
+        ['i1'],
+        from,
+        to,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

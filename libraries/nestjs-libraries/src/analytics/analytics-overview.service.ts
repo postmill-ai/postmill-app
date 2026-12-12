@@ -49,6 +49,7 @@ import {
   buildMetricGroups,
   PublishedPostActivity,
 } from './analytics-groups';
+import { clampWindowToCap } from './date-range.validation';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -115,6 +116,14 @@ export class AnalyticsOverviewService {
     compare: boolean,
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsOverviewResponse> {
+    // Every overview consumer must be bounded: assembleOverview/buildMetricGroups
+    // and the post-snapshot series builders allocate one entry per day. Query
+    // routes already reject >MAX_RANGE_DAYS via validateWindowCap; clamp stored
+    // windows (campaign start/end, internal callers) to the same cap here so the
+    // aggregation cannot be turned into an unbounded single-request CPU sink.
+    const window = clampWindowToCap(from, to);
+    from = window.from;
+    to = window.to;
     const campaignIds = opts.campaignIds ?? [];
     const orderedIntegrations = [...integrations].sort();
     // G4: hot-path span. `trace.getTracer` returns a no-op tracer when no OTel SDK
