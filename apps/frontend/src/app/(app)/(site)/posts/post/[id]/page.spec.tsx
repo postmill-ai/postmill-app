@@ -85,9 +85,11 @@ const validGroup = {
   posts: [
     {
       id: 'post-1',
+      parentPostId: null,
       publishDate: '2026-11-04T12:00:00.000Z',
       content: '<p>Test</p>',
       image: [],
+      integration: { id: 'channel-1' },
     },
   ],
 };
@@ -114,9 +116,50 @@ describe('EditPostPage', () => {
     expect(await screen.findByTestId('composer')).toBeTruthy();
   });
 
-  it('loads the selected post when the edit URL includes a post ID', async () => {
+  it('loads the full group and focuses the channel named by the post ID', async () => {
     searchParamsMock.mockImplementation((key) =>
       key === 'postId' ? 'post-2' : null
+    );
+    const group = {
+      ...validGroup,
+      posts: [
+        validGroup.posts[0],
+        {
+          ...validGroup.posts[0],
+          id: 'post-2',
+          content: '<p>Second channel</p>',
+          integration: { id: 'channel-2' },
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/integrations/list') {
+        return response(true, {
+          integrations: [{ id: 'channel-1' }, { id: 'channel-2' }],
+        });
+      }
+      if (path === '/posts/group/group-1') {
+        return response(true, group);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderPage();
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith('/posts/group/group-1');
+    expect(fetchMock).not.toHaveBeenCalledWith('/posts/post-2');
+    expect(composerPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrations: [{ id: 'channel-1' }, { id: 'channel-2' }],
+        focusedChannel: 'channel-2',
+      })
+    );
+  });
+
+  it('opens a thread on its root channel', async () => {
+    searchParamsMock.mockImplementation((key) =>
+      key === 'postId' ? 'post-2-thread' : null
     );
     fetchMock.mockImplementation(async (path: string) => {
       if (path === '/integrations/list') {
@@ -124,11 +167,24 @@ describe('EditPostPage', () => {
           integrations: [{ id: 'channel-1' }, { id: 'channel-2' }],
         });
       }
-      if (path === '/posts/post-2') {
+      if (path === '/posts/group/group-1') {
         return response(true, {
           ...validGroup,
-          integration: 'channel-2',
-          posts: [{ ...validGroup.posts[0], id: 'post-2' }],
+          posts: [
+            validGroup.posts[0],
+            {
+              ...validGroup.posts[0],
+              id: 'post-2',
+              parentPostId: null,
+              integration: { id: 'channel-2' },
+            },
+            {
+              ...validGroup.posts[0],
+              id: 'post-2-thread',
+              parentPostId: 'post-2',
+              integration: undefined,
+            },
+          ],
         });
       }
       throw new Error(`Unexpected request: ${path}`);
@@ -137,10 +193,8 @@ describe('EditPostPage', () => {
     renderPage();
 
     expect(await screen.findByTestId('composer')).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledWith('/posts/post-2');
-    expect(fetchMock).not.toHaveBeenCalledWith('/posts/group/group-1');
     expect(composerPropsMock).toHaveBeenCalledWith(
-      expect.objectContaining({ integrations: [{ id: 'channel-2' }] })
+      expect.objectContaining({ focusedChannel: 'channel-2' })
     );
   });
 

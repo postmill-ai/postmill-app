@@ -54,8 +54,11 @@ export default function EditPostPage() {
     }
   );
 
+  // Always load the full group. `postId` only selects which channel the
+  // composer opens on; loading `/posts/:id` would return one channel's thread
+  // under the group id, and saving that body soft-deletes every other channel.
   const { data: postData, isLoading: postLoading } = useSWR(
-    postId ? `/posts/${postId}` : groupId ? `/posts/group/${groupId}` : null,
+    groupId ? `/posts/group/${groupId}` : null,
     loadPost,
     {
       revalidateOnFocus: false,
@@ -93,20 +96,70 @@ export default function EditPostPage() {
     );
   }
 
+  const postById = new Map<string, any>(
+    postData.posts.map((post: any) => [post.id, post])
+  );
+  const rootOf = (post: any): any => {
+    let current = post;
+    const seen = new Set<string>();
+    while (
+      current?.parentPostId &&
+      postById.has(current.parentPostId) &&
+      !seen.has(current.id)
+    ) {
+      seen.add(current.id);
+      current = postById.get(current.parentPostId);
+    }
+    return current;
+  };
+
+  // Every root of the group is one channel. Keep them all in the composer so a
+  // save resubmits the whole group instead of deleting the unedited channels.
+  const channelIntegrationIds = Array.from(
+    new Set(
+      postData.posts
+        .filter((post: any) => !post.parentPostId && post.integration?.id)
+        .map((post: any) => post.integration.id as string)
+    )
+  );
+  if (!channelIntegrationIds.length && postData.integration) {
+    channelIntegrationIds.push(postData.integration);
+  }
+  const groupIntegrations = integrations.filter((integration) =>
+    channelIntegrationIds.includes(integration.id)
+  );
+
+  // `postId` is the channel the user opened. Resolve it through the thread root
+  // so threads open the channel they belong to.
+  const selectedPost = postId ? postById.get(postId) : undefined;
+  const selectedChannelId = selectedPost
+    ? rootOf(selectedPost)?.integration?.id
+    : undefined;
+  const focusedChannel = groupIntegrations.some(
+    (integration) => integration.id === selectedChannelId
+  )
+    ? selectedChannelId
+    : undefined;
+
   const publishDate = postData.posts[0].publishDate
     ? newDayjs(postData.posts[0].publishDate, timezone)
     : undefined;
 
   return (
-    <ExistingDataContextProvider value={postData}>
+    <ExistingDataContextProvider
+      value={
+        focusedChannel
+          ? { ...postData, integration: focusedChannel }
+          : postData
+      }
+    >
       {!integrations.length && (
         <ComposerNoChannelsBanner onAdded={mutateIntegrations} />
       )}
       <Composer
-        integrations={integrations.filter(
-          (f) => f.id === postData.integration
-        )}
+        integrations={groupIntegrations}
         allIntegrations={integrations}
+        focusedChannel={focusedChannel}
         date={publishDate}
         timezone={timezone}
         brandId={brandId}

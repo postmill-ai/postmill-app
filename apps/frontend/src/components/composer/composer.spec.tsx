@@ -35,6 +35,14 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const secondChannel = {
+  id: 'channel-2',
+  identifier: 'instagram',
+  name: 'Second channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
 const existingData = {
   group: 'group-1',
   integration: channel.id,
@@ -215,5 +223,67 @@ describe('Composer existing-data initialization', () => {
     ).toEqual(['post-1', 'post-1-reply']);
     expect(useLaunchStore.getState().internal).toEqual([]);
     expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('loads every channel of a group and opens the requested one', async () => {
+    const post = (id: string, overrides: Record<string, unknown> = {}) => ({
+      id,
+      parentPostId: null,
+      content: id,
+      delay: 0,
+      image: [],
+      settings: '{}',
+      tags: [],
+      ...overrides,
+    });
+    const groupData = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        post('post-1', { integration: { id: channel.id } }),
+        post('post-2', {
+          integration: { id: secondChannel.id },
+          settings: JSON.stringify({ post_type: 'reel' }),
+        }),
+        post('post-1-thread', { parentPostId: 'post-1' }),
+        post('post-2-thread', { parentPostId: 'post-2' }),
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={groupData}>
+        <Composer
+          allIntegrations={[channel, secondChannel]}
+          integrations={[channel, secondChannel]}
+          focusedChannel={secondChannel.id}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-1-thread' }),
+          ],
+        }),
+        expect.objectContaining({
+          integration: secondChannel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-2' }),
+            expect.objectContaining({ id: 'post-2-thread' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id, secondChannel.id]);
+    expect(useLaunchStore.getState().current).toBe(secondChannel.id);
   });
 });
