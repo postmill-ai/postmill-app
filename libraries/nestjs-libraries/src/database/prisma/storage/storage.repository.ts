@@ -152,7 +152,15 @@ export class StorageRepository {
       orderBy: { id: 'asc' },
       take: limit,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      select: { id: true, name: true, path: true, type: true, fileSize: true },
+      select: {
+        id: true,
+        name: true,
+        originalName: true,
+        path: true,
+        type: true,
+        fileSize: true,
+        metadata: true,
+      },
     });
   }
 

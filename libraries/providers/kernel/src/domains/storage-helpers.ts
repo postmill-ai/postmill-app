@@ -61,11 +61,75 @@ const TEXT_DOCUMENT_TYPES = new Map<string, { ext: string; mime: string }>([
   ['json', { ext: 'json', mime: 'application/json' }],
 ]);
 
+/**
+ * Resolve the document MIME carried by a filename extension. Text documents
+ * have no magic bytes, so this is the only way to keep `text/markdown`,
+ * `text/csv`, etc. intact when the bytes alone cannot identify them.
+ */
+export function textDocumentForFileName(
+  name: string | null | undefined,
+): { ext: string; mime: string } | undefined {
+  if (typeof name !== 'string') return undefined;
+  const base = name.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot < 0 || dot === base.length - 1) return undefined;
+  return TEXT_DOCUMENT_TYPES.get(base.slice(dot + 1).toLowerCase());
+}
+
+/** Identity categories used in `File.type`; never valid content types. */
+const FILE_CATEGORY_VALUES = new Set([
+  'image',
+  'video',
+  'audio',
+  'document',
+  'photo',
+]);
+
+/**
+ * Normalise a declared content type, rejecting category values (`document`,
+ * `image`, …) and anything that is not a concrete `type/subtype`. Callers pass
+ * `File.type` in some legacy paths, and treating it as a MIME made every
+ * document move fail at the storage layer.
+ */
+export function normalizeDeclaredMime(
+  contentType: string | null | undefined,
+): string | undefined {
+  if (typeof contentType !== 'string') return undefined;
+  const value = contentType.split(';')[0].trim().toLowerCase();
+  if (!value || FILE_CATEGORY_VALUES.has(value)) return undefined;
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(value) ? value : undefined;
+}
+
+/**
+ * Sniff a text payload that `file-type` cannot identify (TXT/MD/CSV/TSV).
+ * Returns `application/json` for valid JSON and `text/plain` otherwise, so a
+ * text document is never rejected just because its filename was unavailable.
+ */
+export async function detectTextMime(
+  buffer: Buffer,
+): Promise<string | undefined> {
+  if (!buffer.length || buffer.includes(0)) return undefined;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return undefined;
+  }
+  const text = buffer.toString('utf8').replace(/^\uFEFF/, '').trim();
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      JSON.parse(text);
+      return 'application/json';
+    } catch {
+      // Not JSON after all — fall through to plain text.
+    }
+  }
+  return 'text/plain';
+}
+
 export const detectTextDocument = async (value: any): Promise<DetectedFileType> => {
-  const extension = typeof value.originalname === 'string'
-    ? value.originalname.split('.').pop()?.toLowerCase()
-    : undefined;
-  const detected = extension ? TEXT_DOCUMENT_TYPES.get(extension) : undefined;
+  const detected = textDocumentForFileName(
+    typeof value.originalname === 'string' ? value.originalname : undefined,
+  );
   if (!detected) return undefined;
 
   let bytes: Buffer | undefined;
@@ -162,12 +226,14 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts (a
-// broader set than user uploads: adds video/webm + audio/webm and the text/plain &
-// application/json transcript/provenance sidecars). This blocks a provider from landing
-// `text/html` (or any other active type) in the org bucket, where it could be served
-// and executed. Types without dependable magic bytes use the caller's declared content-type only
-// after passing this allowlist.
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts. It
+// adds video/x-m4v, audio/mp3 and application/zip to the upload allowlist above, but
+// omits audio/x-m4a, audio/aac and audio/x-wav. PDFs and the upload text document
+// types are included so a library file can be moved between storage providers without
+// losing its MIME. This still blocks a provider from landing `text/html` (or any other
+// active type) in the org bucket, where it could be served and executed. Types without
+// dependable magic bytes use the caller's declared content-type only after passing
+// this allowlist.
 export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'image/jpeg',
   'image/png',
@@ -188,7 +254,11 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'audio/wav',
   'audio/ogg',
   'audio/webm',
+  'application/pdf',
   'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/tab-separated-values',
   'application/json',
   'font/ttf',
   'font/otf',
@@ -199,16 +269,45 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
 ]);
 
 const STORED_ARTIFACT_EXTENSIONS: Record<string, string> = {
+  'application/pdf': 'pdf',
   'application/json': 'json',
   'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'text/tab-separated-values': 'tsv',
   'font/ttf': 'ttf',
   'font/otf': 'otf',
   'font/woff2': 'woff2',
 };
 
+/**
+ * Resolve the MIME type and extension for a stored artifact from the sniffed
+ * magic bytes or the caller's declared content type. Categories such as
+ * `document` are ignored. Text-only payloads that cannot be sniffed fall back
+ * to a text MIME instead of `application/octet-stream`, which is not on the
+ * stored-artifact allowlist.
+ */
+export async function resolveStoredArtifactType(
+  buffer: Buffer,
+  contentType?: string,
+): Promise<{ mime: string; ext: string }> {
+  const detected = await fromBuffer(buffer);
+  const mime =
+    detected?.mime ||
+    normalizeDeclaredMime(contentType) ||
+    (await detectTextMime(buffer)) ||
+    'application/octet-stream';
+  const ext = detected?.ext || STORED_ARTIFACT_EXTENSIONS[mime] || 'bin';
+  return { mime, ext };
+}
+
 export async function storedArtifactFile(filePath: string, contentType?: string) {
   const detected = await fromFile(filePath);
-  const mime = detected?.mime || contentType || 'application/octet-stream';
+  const mime =
+    detected?.mime ||
+    normalizeDeclaredMime(contentType) ||
+    textDocumentForFileName(filePath)?.mime ||
+    'application/octet-stream';
   if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
     throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
   }
@@ -479,17 +578,13 @@ export class S3StorageBase implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
     // §6.2: prefer the sniffed type (magic bytes are trustworthy); text/JSON have no
-    // magic and fall back to the caller's declared content-type. Reject anything not on
-    // the allowlist so a provider can't land text/html in the org bucket.
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    // magic and use the caller's declared content-type (or a text fallback). Reject
+    // anything not on the allowlist so a provider can't land text/html in the org bucket.
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
     if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
       throw new Error(`Unsupported stored artifact type: ${mime}`);
     }
-    const ext =
-      detected?.ext ||
-      (mime === 'application/json' ? 'json' : mime === 'text/plain' ? 'txt' : 'bin');
     const key = this.newKey(ext);
 
     await this.client.send(

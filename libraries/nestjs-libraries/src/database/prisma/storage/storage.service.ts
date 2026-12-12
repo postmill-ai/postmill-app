@@ -7,7 +7,10 @@ import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.int
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
-import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  FileRepository,
+  mimeFromStoredFile,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
@@ -632,7 +635,12 @@ export class StorageService {
       lastId = media.id;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
-        const newPath = await targetAdapter.writeBuffer(buffer, media.type);
+        // `media.type` is a category ('document'), not a MIME. Carry the stored
+        // MIME or the extension so text documents survive the move to S3.
+        const newPath = await targetAdapter.writeBuffer(
+          buffer,
+          mimeFromStoredFile(media)
+        );
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);

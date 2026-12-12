@@ -1,5 +1,9 @@
 import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
-import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  FileRepository,
+  mediaCategoryFromMime,
+  mimeFromStoredFile,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
@@ -532,7 +536,13 @@ export class FileService {
    */
   async #migrateFileBytes(
     org: string,
-    file: { id: string; path: string },
+    file: {
+      id: string;
+      path: string;
+      name?: string | null;
+      originalName?: string | null;
+      metadata?: unknown;
+    },
     folderId: string | null,
     source: { adapter: IStorageAdapter; configId: string | null },
     destination: { adapter: IStorageAdapter; configId: string | null }
@@ -556,11 +566,16 @@ export class FileService {
       destination.configId
     );
 
-    // writeBuffer sniffs the MIME from the magic bytes itself — File.type is a
-    // category ('image'), not a MIME, so it is deliberately not passed along.
+    // Text documents have no magic bytes for writeBuffer to sniff. Carry the
+    // stored MIME (or the extension from the stored name) so a move does not
+    // degrade a .md/.csv/.tsv to application/octet-stream and fail on S3.
+    // `File.type` is a category ('document'), never a MIME.
+    const contentType = mimeFromStoredFile(file);
     let newPath: string;
     try {
-      newPath = await destination.adapter.writeBuffer(bytes);
+      newPath = contentType
+        ? await destination.adapter.writeBuffer(bytes, contentType)
+        : await destination.adapter.writeBuffer(bytes);
     } catch (err) {
       throw new HttpException(
         `Could not write the file to the destination storage: ${(err as Error).message}`,

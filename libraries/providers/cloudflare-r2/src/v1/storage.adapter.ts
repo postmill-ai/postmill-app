@@ -30,6 +30,7 @@ import {
   DetectedFileType,
   detectTextDocument,
   storedArtifactFile,
+  resolveStoredArtifactType,
   UploadValidationError,
 } from '@postmill-ai/provider-kernel';
 
@@ -454,9 +455,7 @@ export class R2Storage implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
-    const ext = detected?.ext || 'bin';
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
     const id = randomBytes(8).toString('hex');
     const key = `${id}.${ext}`;
 
