@@ -567,8 +567,9 @@ export class MediaJobLifecycleService {
     folderId?: string | null,
     options?: { notify?: boolean; retryable?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
-      const stored = await this.storeArtifact({
+      stored = await this.storeArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -579,6 +580,13 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored, options);
     } catch (err) {
+      // The artifact was written but the terminal completion did not land. A
+      // retry will store the artifact again, so remove this attempt's File row
+      // and storage object before deferring/failing — otherwise the retry
+      // leaves a second, unowned copy in the library and quota.
+      if (stored) {
+        await this._discardCompletionMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -672,12 +680,13 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata,
     options?: { retryable?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
       const transformed = await transformReelFarmSlideshow(
         slides,
         reelFarmSlideshowOptions(job.inputJson),
       );
-      const stored = await this._storeBufferArtifact({
+      stored = await this._storeBufferArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -689,6 +698,11 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
+      // Same compensation as the URL-artifact path: the slideshow MP4 may already
+      // have a File row even though the terminal completion write failed.
+      if (stored) {
+        await this._discardCompletionMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -704,13 +718,22 @@ export class MediaJobLifecycleService {
       error: null,
     });
 
+    // The job has now reached its terminal success. A later failure reading the
+    // new File row (or queueing its thumbnail) must not flip a completed job to
+    // failed or delete the artifact that the completed row points at.
     if (stored.mediaType === 'video') {
-      const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
-      const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-        ? file.metadata as Record<string, unknown>
-        : {};
-      if (metadata.internal !== 'design-submission') {
-        this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      try {
+        const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
+        const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+          ? file.metadata as Record<string, unknown>
+          : {};
+        if (metadata.internal !== 'design-submission') {
+          this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion thumbnail setup failed for job ${job.id}: ${(err as Error).message}`,
+        );
       }
     }
 
@@ -1051,6 +1074,29 @@ export class MediaJobLifecycleService {
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+  }
+
+  /**
+   * Best-effort compensation for a failed completion: delete the File rows (and
+   * their storage objects) written by this attempt. `FileService.deleteFile`
+   * removes the backing object before dropping the row (and, with the strict
+   * deletion contract, keeps the row when the object cannot be confirmed gone).
+   * Never throws — the job must still reach its terminal state.
+   */
+  private async _discardCompletionMedia(
+    organizationId: string,
+    jobId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    for (const mediaId of [...mediaIds].reverse()) {
+      try {
+        await this._fileService.deleteFile(organizationId, mediaId);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to discard media ${mediaId} for failed job ${jobId}: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   private async _notify(
