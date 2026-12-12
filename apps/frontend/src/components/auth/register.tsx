@@ -82,31 +82,27 @@ export function Register() {
   );
   // A denial has no code to exchange, and a provider callback with neither a
   // code nor an error is broken — both must finish on an outcome instead of
-  // spinning forever. Compute it once, before the first paint.
-  const [callbackFailure] = useState<{ message: string; popup: boolean } | null>(
-    () => {
-      if (!callbackError && !(provider && !code)) {
-        return null;
-      }
-      const message = callbackError
-        ? CANCELLED_OAUTH_ERRORS.has(callbackError)
-          ? t(
-              'sso_sign_in_cancelled',
-              'Sign-in was cancelled. Please try again.'
-            )
-          : callbackError === 'missing_code'
-            ? t(
-                'sso_sign_in_incomplete',
-                'The sign-in response was incomplete. Please try again.'
-              )
-            : callbackErrorDescription || callbackError
-        : t(
-            'sso_sign_in_incomplete',
-            'The sign-in response was incomplete. Please try again.'
-          );
-      return { message, popup: beginSsoCallback() === 'popup' };
+  // spinning forever. Compute the message once, without touching browser-only
+  // state, so the server and client render the same thing.
+  const [callbackFailure] = useState<{ message: string } | null>(() => {
+    if (!callbackError && !(provider && !code)) {
+      return null;
     }
-  );
+    const message = callbackError
+      ? CANCELLED_OAUTH_ERRORS.has(callbackError)
+        ? t('sso_sign_in_cancelled', 'Sign-in was cancelled. Please try again.')
+        : callbackError === 'missing_code'
+          ? t(
+              'sso_sign_in_incomplete',
+              'The sign-in response was incomplete. Please try again.'
+            )
+          : callbackErrorDescription || callbackError
+      : t(
+          'sso_sign_in_incomplete',
+          'The sign-in response was incomplete. Please try again.'
+        );
+    return { message };
+  });
   const [show, setShow] = useState(false);
   // Set when the provider returned no email (e.g. Apple with a hidden relay
   // address) — RegisterAfter then re-prompts for one alongside Company.
@@ -114,7 +110,7 @@ export function Register() {
   // Exchange failure (expired code, provider rejected, PKCE slot gone…).
   // Without this the page sat on the spinner forever.
   const [error, setError] = useState<{ message: string; popup: boolean } | null>(
-    callbackFailure
+    callbackFailure ? { ...callbackFailure, popup: false } : null
   );
   const load = useCallback(() => {
     // Decide once whether this callback runs inside the sign-in popup — the
@@ -168,7 +164,7 @@ export function Register() {
     // Provider denial/cancellation: notify the opener promptly when this is
     // the popup; in the user's own tab the inline outcome renders directly.
     if (callbackFailure) {
-      if (callbackFailure.popup) {
+      if (beginSsoCallback() === 'popup') {
         completeSsoPopup({
           action: 'error',
           message: callbackFailure.message,
