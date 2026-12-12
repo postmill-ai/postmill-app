@@ -4,6 +4,7 @@ import { writeFile, unlink, mkdtemp, rm, readFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import type { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 
 const execFileAsync = promisify(execFile);
@@ -39,6 +40,8 @@ async function resolveClipBuffer(
   orgId: string,
   storageService: StorageService,
   resolveFileId: (fileId: string) => Promise<string>,
+  maxBytes: number,
+  tooLargeReason: string,
 ): Promise<Buffer> {
   if (clip.fileId) {
     const filePath = await resolveFileId(clip.fileId);
@@ -53,7 +56,15 @@ async function resolveClipBuffer(
         `Failed to fetch clip ${index + 1}: ${response.status} ${response.statusText}`,
       );
     }
-    return Buffer.from(await response.arrayBuffer());
+    // Content-Length is advisory (absent on chunked responses, spoofable), so
+    // it is only an early-out. Read the body with a running byte cap that also
+    // accounts for the remaining total budget and abort mid-transfer instead
+    // of buffering an arbitrarily large clip and rejecting it afterwards.
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > maxBytes) {
+      throw new Error(tooLargeReason);
+    }
+    return readResponseCapped(response, maxBytes, tooLargeReason);
   }
 
   throw new Error(`Clip ${index + 1} must have either url or fileId`);
@@ -268,7 +279,24 @@ export async function resolveClipsToFiles(
   const out: LocalMergeInput[] = [];
   let totalSize = 0;
   for (let i = 0; i < clips.length; i++) {
-    const buffer = await resolveClipBuffer(clips[i], i, orgId, storageService, resolveFileId);
+    // Bound the download by the tighter of the per-clip cap and what is left
+    // of the total budget, so a stream is stopped mid-transfer rather than
+    // buffered and rejected afterwards.
+    const remainingTotal = MAX_TOTAL_SIZE - totalSize;
+    const limit = Math.min(MAX_CLIP_SIZE, remainingTotal);
+    const tooLargeReason =
+      remainingTotal < MAX_CLIP_SIZE
+        ? 'Total clip size exceeds 1 GB limit'
+        : `Clip ${i + 1} exceeds 500 MB limit`;
+    const buffer = await resolveClipBuffer(
+      clips[i],
+      i,
+      orgId,
+      storageService,
+      resolveFileId,
+      limit,
+      tooLargeReason,
+    );
     if (buffer.length > MAX_CLIP_SIZE) {
       throw new Error(`Clip ${i + 1} exceeds 500 MB limit`);
     }

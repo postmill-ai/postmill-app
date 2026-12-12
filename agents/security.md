@@ -58,6 +58,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
   enforces its own stall timer on that signal (`MediaStreamService`). Without a signal the
   default still applies.
+- Response-byte ceilings: `safeFetch` validates the URL and bounds the request with a
+  timeout, but does **not** cap the response body. Backend code with an application-level
+  size limit must read the body through `readResponseCapped`
+  (`libraries/nestjs-libraries/src/utils/capped-stream.ts`) and stop at the ceiling;
+  provider packages, which cannot import it, use the kernel's `readCappedArrayBuffer`
+  (`libraries/providers/kernel/src/domains/media-guards.ts`).
+  Checking `content-length` and then calling `response.arrayBuffer()` does not bound
+  allocation — the header is advisory (absent on chunked responses, spoofable).
 - `SSRF_ALLOWED_PRIVATE_CIDRS` (comma-separated CIDRs) is the opt-in for self-hosted
   internal targets; unset = all private ranges blocked (`.env.example:27`). Template-store
   calls additionally pass `allowLoopbackHttp` only when the operator-configured

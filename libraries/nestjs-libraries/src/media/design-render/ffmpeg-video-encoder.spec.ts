@@ -13,16 +13,24 @@ vi.mock('child_process', () => ({
   },
 }));
 
+const mockSafeFetch = vi.hoisted(() => vi.fn());
+const mockWriteFileSync = vi.hoisted(() => vi.fn());
+
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
-  safeFetch: vi.fn(async () => ({
-    ok: true,
-    body: null,
-    arrayBuffer: async () => new ArrayBuffer(8),
-  })),
+  safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
 }));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
+  };
+});
 
 import {
   FfmpegVideoEncoderService,
+  MAX_AUDIO_SOURCE_BYTES,
   ffmpegErrorDetail,
   posterCaptureFrameNumber,
   posterSeekSeconds,
@@ -471,5 +479,102 @@ describe('FfmpegVideoEncoderService.mixAudio loudness and hidden tracks', () => 
     expect(fileInputs).toHaveLength(1);
     expect(mixCall!.args).toContain('/tmp/audible.mp4');
     expect(mixCall!.args).not.toContain('/tmp/silent.mp4');
+  });
+});
+
+describe('FfmpegVideoEncoderService.downloadAudio byte cap', () => {
+  const CHUNK_SIZE = 16 * 1024 * 1024;
+
+  function lazyStream(totalBytes: number, chunkSize = CHUNK_SIZE) {
+    let bytes = 0;
+    return {
+      body: {
+        async *[Symbol.asyncIterator]() {
+          while (bytes < totalBytes) {
+            const n = Math.min(chunkSize, totalBytes - bytes);
+            bytes += n;
+            yield Buffer.alloc(n, 1);
+          }
+        },
+      },
+      bytesRead: () => bytes,
+    };
+  }
+
+  function response(
+    stream: ReturnType<typeof lazyStream>,
+    headers: Record<string, string> = {},
+  ) {
+    const arrayBuffer = vi.fn(async () => {
+      throw new Error('arrayBuffer must not be used for capped downloads');
+    });
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
+      body: stream.body,
+      arrayBuffer,
+    };
+  }
+
+  beforeEach(() => {
+    mockSafeFetch.mockReset();
+    mockWriteFileSync.mockReset();
+  });
+
+  it('streams a source under the cap to disk', async () => {
+    const stream = lazyStream(1024);
+    mockSafeFetch.mockResolvedValue(
+      response(stream, { 'content-type': 'audio/mpeg' }),
+    );
+
+    const service = new FfmpegVideoEncoderService();
+    const filePath = await (service as any).downloadAudio(
+      'https://cdn.example.com/voice.mp3',
+      '/tmp',
+      0,
+    );
+
+    expect(filePath).toBe('/tmp/audio-0.mp3');
+    expect(mockWriteFileSync).toHaveBeenCalledWith(filePath, expect.any(Buffer));
+    expect(stream.bytesRead()).toBe(1024);
+  });
+
+  it('stops streaming at the 500 MB cap when content-length lies', async () => {
+    const stream = lazyStream(MAX_AUDIO_SOURCE_BYTES * 2);
+    const res = response(stream, {
+      'content-type': 'audio/mpeg',
+      'content-length': '1024',
+    });
+    mockSafeFetch.mockResolvedValue(res);
+
+    const service = new FfmpegVideoEncoderService();
+    await expect(
+      (service as any).downloadAudio('https://cdn.example.com/huge.mp3', '/tmp', 0),
+    ).rejects.toThrow(/Audio download exceeds the 500 MB limit/);
+
+    expect(res.arrayBuffer).not.toHaveBeenCalled();
+    expect(stream.bytesRead()).toBeLessThanOrEqual(
+      MAX_AUDIO_SOURCE_BYTES + CHUNK_SIZE,
+    );
+    expect(stream.bytesRead()).toBeLessThan(MAX_AUDIO_SOURCE_BYTES * 2);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
+
+  it('rejects a declared content-length over the cap without reading the body', async () => {
+    const stream = lazyStream(1024);
+    const res = response(stream, {
+      'content-type': 'audio/mpeg',
+      'content-length': String(MAX_AUDIO_SOURCE_BYTES + 1),
+    });
+    mockSafeFetch.mockResolvedValue(res);
+
+    const service = new FfmpegVideoEncoderService();
+    await expect(
+      (service as any).downloadAudio('https://cdn.example.com/huge.mp3', '/tmp', 0),
+    ).rejects.toThrow(/Audio download exceeds the 500 MB limit/);
+
+    expect(stream.bytesRead()).toBe(0);
+    expect(res.arrayBuffer).not.toHaveBeenCalled();
   });
 });

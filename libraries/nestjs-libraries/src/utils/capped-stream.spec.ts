@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Readable } from 'stream';
 import { readResponseCapped } from './capped-stream';
 
@@ -50,6 +50,31 @@ describe('readResponseCapped', () => {
     ).rejects.toThrow('too big');
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(cancelled).toBe(true);
+  });
+
+  it('stops pulling chunks as soon as the cap is crossed and closes the stream', async () => {
+    let pulled = 0;
+    let closed = false;
+    const body = {
+      async *[Symbol.asyncIterator]() {
+        try {
+          for (let i = 0; i < 100; i++) {
+            pulled += 1;
+            yield Buffer.alloc(100, 1);
+          }
+        } finally {
+          closed = true;
+        }
+      },
+    };
+    const arrayBuffer = vi.fn();
+    await expect(
+      readResponseCapped({ body, arrayBuffer }, 250, 'too big'),
+    ).rejects.toThrow('too big');
+    // 3 chunks × 100 bytes crosses the 250-byte cap; nothing more is pulled.
+    expect(pulled).toBe(3);
+    expect(closed).toBe(true);
+    expect(arrayBuffer).not.toHaveBeenCalled();
   });
 
   it('enforces the cap via arrayBuffer fallback when no stream body exists', async () => {

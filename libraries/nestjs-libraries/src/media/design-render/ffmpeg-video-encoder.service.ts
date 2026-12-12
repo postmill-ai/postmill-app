@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { ChromiumFrameCaptureService } from './chromium-frame-capture.service';
 import type { FrameCaptureProgress } from './chromium-frame-capture.service';
 import { hasVolumeKeyframes } from '../designer-doc/keyframes';
@@ -17,6 +18,11 @@ import {
   volumeEnvelopeExpr,
 } from './volume-envelope';
 import type { VideoClip, VideoOutput, VideoTrack } from './design-render.types';
+
+// 1.7: hard ceiling for a single downloaded audio source (an audio clip, or
+// the audio track of a video clip). Mirrors the Designer render-asset and
+// merge caps; audio was previously unbounded.
+export const MAX_AUDIO_SOURCE_BYTES = 500 * 1024 * 1024;
 
 function getFfmpegPath(): string {
   try {
@@ -561,7 +567,19 @@ export class FfmpegVideoEncoderService {
     if (!res.ok) {
       throw new Error(`Audio download failed (${res.status}): ${url}`);
     }
-    const buffer = Buffer.from(await res.arrayBuffer());
+    // Content-Length is advisory (absent on chunked responses, spoofable), so
+    // it is only an early-out. Stream the body with a hard byte cap and abort
+    // as soon as it is crossed instead of buffering an unbounded body.
+    const tooLargeReason = `Audio download exceeds the 500 MB limit: ${url}`;
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > MAX_AUDIO_SOURCE_BYTES) {
+      throw new Error(tooLargeReason);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_AUDIO_SOURCE_BYTES,
+      tooLargeReason,
+    );
     const ext = this.guessAudioExt(url, res.headers.get('content-type') || '');
     const filePath = path.join(tmpDir, `audio-${index}.${ext}`);
     fs.writeFileSync(filePath, buffer);

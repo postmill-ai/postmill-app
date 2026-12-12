@@ -27,11 +27,51 @@ vi.mock('fs/promises', () => ({
 import { mergeClips } from './video-merge';
 
 const MAX_CLIP_SIZE = 500 * 1024 * 1024;
+const CHUNK_SIZE = 16 * 1024 * 1024;
 
 const WORK_DIR = '/tmp/replicate-merge-test';
 
 function clipPath(index: number) {
   return `${WORK_DIR}/clip_${index}.mp4`;
+}
+
+interface MockBodyStream {
+  body: AsyncIterable<Buffer>;
+  bytesRead: () => number;
+}
+
+function streamOf(chunks: Buffer[]): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) {
+          bytes += chunk.length;
+          yield chunk;
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
+}
+
+// Lazily emits `totalBytes` without ever holding the whole body in memory, so
+// the cap tests exercise real mid-stream cancellation rather than an already
+// allocated Buffer.
+function lazyStream(totalBytes: number, chunkSize = CHUNK_SIZE): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        while (bytes < totalBytes) {
+          const n = Math.min(chunkSize, totalBytes - bytes);
+          bytes += n;
+          yield Buffer.alloc(n, 1);
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
 }
 
 function setExecFileMock(
@@ -76,13 +116,34 @@ function mockStorageWithBuffer(buffer: Buffer) {
   } as any;
 }
 
-function mockUrlResponse(buffer: Buffer) {
-  mockSafeFetch.mockResolvedValue({
+function buildUrlResponse(
+  body: Buffer | MockBodyStream,
+  headers: Record<string, string> = {},
+) {
+  const stream = Buffer.isBuffer(body) ? streamOf([body]) : body;
+  const arrayBuffer = vi.fn(async () => {
+    throw new Error('arrayBuffer must not be used for capped downloads');
+  });
+  return {
     ok: true,
     status: 200,
     statusText: 'OK',
-    arrayBuffer: async () => buffer,
-  });
+    headers: {
+      get: (name: string) => headers[name.toLowerCase()] ?? null,
+    },
+    body: stream.body,
+    arrayBuffer,
+    bytesRead: stream.bytesRead,
+  };
+}
+
+function mockUrlResponse(
+  body: Buffer | MockBodyStream,
+  headers: Record<string, string> = {},
+) {
+  const response = buildUrlResponse(body, headers);
+  mockSafeFetch.mockResolvedValue(response);
+  return response;
 }
 
 function getFfmpegArgs(): string[] {
@@ -257,8 +318,9 @@ describe('mergeClips', () => {
     ).rejects.toThrow('Maximum 6 clips allowed');
   });
 
-  it('enforces the per-clip 500 MB limit', async () => {
-    mockUrlResponse(Buffer.alloc(MAX_CLIP_SIZE + 1));
+  it('enforces the per-clip 500 MB limit while streaming the body', async () => {
+    const stream = lazyStream(MAX_CLIP_SIZE * 2);
+    const response = mockUrlResponse(stream);
 
     await expect(
       mergeClips(
@@ -269,10 +331,39 @@ describe('mergeClips', () => {
         async (fileId) => `/storage/${fileId}`,
       ),
     ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
+
+    // The transfer was cancelled at the ceiling; the rest of the 1 GB body was
+    // never read into memory and arrayBuffer() was never called.
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+    expect(stream.bytesRead()).toBeLessThanOrEqual(MAX_CLIP_SIZE + CHUNK_SIZE);
+    expect(stream.bytesRead()).toBeLessThan(MAX_CLIP_SIZE * 2);
   });
 
-  it('enforces the total 1 GB limit', async () => {
-    mockUrlResponse(Buffer.alloc(400 * 1024 * 1024));
+  it('rejects a declared content-length over the cap without reading the body', async () => {
+    const stream = lazyStream(1024);
+    const response = mockUrlResponse(stream, {
+      'content-length': String(MAX_CLIP_SIZE + 1),
+    });
+
+    await expect(
+      mergeClips(
+        [{ url: 'https://example.com/big.mp4' }],
+        [],
+        'org1',
+        mockStorageWithBuffer(Buffer.alloc(1024)),
+        async (fileId) => `/storage/${fileId}`,
+      ),
+    ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
+
+    expect(stream.bytesRead()).toBe(0);
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it('enforces the total 1 GB limit mid-download', async () => {
+    // Fresh stream per request so each clip body is consumable independently.
+    mockSafeFetch.mockImplementation(async () =>
+      buildUrlResponse(lazyStream(400 * 1024 * 1024)),
+    );
 
     await expect(
       mergeClips(
@@ -287,7 +378,9 @@ describe('mergeClips', () => {
         async (fileId) => `/storage/${fileId}`,
       ),
     ).rejects.toThrow('Total clip size exceeds 1 GB limit');
-  });
+    // Real streaming of ~1 GB of synthetic chunks takes longer than the default
+    // 5 s budget.
+  }, 20_000);
 
   it('cleans up temp files even when ffmpeg fails', async () => {
     setExecFileMock(
