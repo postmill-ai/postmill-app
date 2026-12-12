@@ -5,7 +5,11 @@ import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
-import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
+import {
+  oauthStateMatchesCookie,
+  OAuthLoginStateError,
+  requiresBrowserBoundOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -485,11 +489,24 @@ export class AuthService {
     provider: string,
     code: string,
     redirectUri?: string,
-    state?: string
+    state?: string,
+    stateCookie?: string
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
+      // OAuth login is bound to the browser that started it: the authorize
+      // endpoint sets an HttpOnly cookie with the per-attempt state, and the
+      // callback must echo that same state. A missing or mismatched pair fails
+      // closed before the code is exchanged (login CSRF).
+      if (
+        requiresBrowserBoundOAuthState(provider) &&
+        !oauthStateMatchesCookie(state, stateCookie)
+      ) {
+        throw new OAuthLoginStateError(
+          'Login state is missing or was not issued to this browser — restart the login'
+        );
+      }
       token = await providerInstance.getToken(code, redirectUri, state);
     } catch (error) {
       const providerError = (error as { response?: { data?: { error?: string } } })

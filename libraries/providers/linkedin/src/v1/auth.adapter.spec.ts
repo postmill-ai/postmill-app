@@ -7,8 +7,25 @@ function mockResponse(body: any) {
   return { json: async () => body } as any;
 }
 
+function makeRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    set: vi.fn(async (key: string, value: string, ..._args: unknown[]) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    getdel: vi.fn(async (key: string) => {
+      const value = store.get(key) ?? null;
+      store.delete(key);
+      return value;
+    }),
+  };
+}
+
 function makeCtx(overrides?: { fetch?: any; extras?: any }) {
   const fetchMock = overrides?.fetch ?? vi.fn();
+  const redis = overrides?.extras?.redis ?? makeRedis();
   const ctx = {
     credentials: {},
     encryption: {
@@ -18,9 +35,9 @@ function makeCtx(overrides?: { fetch?: any; extras?: any }) {
     fetch: fetchMock,
     logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     telemetry: { recordCall: vi.fn() },
-    extras: overrides?.extras ?? {},
+    extras: { ...overrides?.extras, redis },
   } as any;
-  return { ctx, fetchMock };
+  return { ctx, fetchMock, redis };
 }
 
 function setEnv() {
@@ -50,19 +67,28 @@ describe('linkedinAuthModule', () => {
   });
 
   describe('generateLink', () => {
-    it('builds the LinkedIn OIDC authorization URL with state=login from env creds', async () => {
-      const { ctx } = makeCtx();
+    it('builds the LinkedIn OIDC authorization URL with a per-attempt provider-tagged state from env creds', async () => {
+      const { ctx, redis } = makeCtx();
       const link = await linkedinAuthModule.create(ctx).generateLink();
+      const url = new URL(link);
 
-      expect(link).toBe(
-        'https://www.linkedin.com/oauth/v2/authorization' +
-          `?response_type=code` +
-          `&client_id=li-client-id` +
-          `&redirect_uri=${encodeURIComponent(
-            'https://app.example.com/integrations/social/linkedin'
-          )}` +
-          `&state=login` +
-          `&scope=openid%20profile%20email`
+      expect(url.origin + url.pathname).toBe(
+        'https://www.linkedin.com/oauth/v2/authorization'
+      );
+      expect(url.searchParams.get('response_type')).toBe('code');
+      expect(url.searchParams.get('client_id')).toBe('li-client-id');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.example.com/integrations/social/linkedin'
+      );
+      expect(url.searchParams.get('state')).toMatch(
+        /^postmill:linkedin:[A-Za-z0-9_-]{16,}$/
+      );
+      expect(url.searchParams.get('scope')).toBe('openid profile email');
+      expect(redis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^login:linkedin:sso:state:/),
+        '1',
+        'EX',
+        600
       );
     });
 
@@ -95,13 +121,17 @@ describe('linkedinAuthModule', () => {
   });
 
   describe('getToken', () => {
-    it('posts a form-encoded exchange to the LinkedIn token endpoint', async () => {
+    it('posts a form-encoded exchange with a state this server minted', async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValue(mockResponse({ access_token: 'li-token' }));
       const { ctx } = makeCtx({ fetch: fetchMock });
+      const capability = linkedinAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
 
-      const token = await linkedinAuthModule.create(ctx).getToken('code-123');
+      const token = await capability.getToken('code-123', undefined, state);
 
       expect(token).toBe('li-token');
       const [url, init] = fetchMock.mock.calls[0];
@@ -119,6 +149,41 @@ describe('linkedinAuthModule', () => {
           'https://app.example.com/integrations/social/linkedin'
         )}`
       );
+    });
+
+    it.each([
+      ['a missing state', undefined],
+      ['an untagged state', 'login'],
+      ['a state tagged for another provider', `postmill:google:${'a'.repeat(22)}`],
+    ])(
+      'rejects %s before calling the token endpoint',
+      async (_label, state) => {
+        const { ctx, fetchMock } = makeCtx();
+        const capability = linkedinAuthModule.create(ctx);
+
+        await expect(
+          capability.getToken('code-123', undefined, state as string | undefined)
+        ).rejects.toThrow('LinkedIn login state');
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a replayed state after the first exchange', async () => {
+      const { ctx, fetchMock } = makeCtx({
+        fetch: vi.fn().mockResolvedValue(mockResponse({ access_token: 'li' })),
+      });
+      const capability = linkedinAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
+
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).resolves.toBe('li');
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).rejects.toThrow('LinkedIn login state was not issued');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 

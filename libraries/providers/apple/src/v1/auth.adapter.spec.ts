@@ -22,8 +22,25 @@ function mockResponse(body: any) {
   return { json: async () => body } as any;
 }
 
+function makeRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    set: vi.fn(async (key: string, value: string, ..._args: unknown[]) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    getdel: vi.fn(async (key: string) => {
+      const value = store.get(key) ?? null;
+      store.delete(key);
+      return value;
+    }),
+  };
+}
+
 function makeCtx(overrides?: { fetch?: any; extras?: any }) {
   const fetchMock = overrides?.fetch ?? vi.fn();
+  const redis = overrides?.extras?.redis ?? makeRedis();
   const ctx = {
     credentials: {},
     encryption: {
@@ -33,9 +50,9 @@ function makeCtx(overrides?: { fetch?: any; extras?: any }) {
     fetch: fetchMock,
     logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     telemetry: { recordCall: vi.fn() },
-    extras: overrides?.extras ?? {},
+    extras: { ...overrides?.extras, redis },
   } as any;
-  return { ctx, fetchMock };
+  return { ctx, fetchMock, redis };
 }
 
 function setEnv() {
@@ -71,20 +88,29 @@ describe('appleAuthModule', () => {
   });
 
   describe('generateLink', () => {
-    it('builds the Apple authorize URL with form_post + email scope from env creds', async () => {
-      const { ctx } = makeCtx();
+    it('builds the Apple authorize URL with form_post, email scope and a per-attempt state from env creds', async () => {
+      const { ctx, redis } = makeCtx();
       const link = await appleAuthModule.create(ctx).generateLink();
+      const url = new URL(link);
 
-      expect(link).toBe(
-        'https://appleid.apple.com/auth/authorize' +
-          `?client_id=ai.postmill.app.auth` +
-          `&redirect_uri=${encodeURIComponent(
-            'https://app.example.com/auth/callback/apple'
-          )}` +
-          `&response_type=code` +
-          `&response_mode=form_post` +
-          `&scope=email` +
-          `&state=login`
+      expect(url.origin + url.pathname).toBe(
+        'https://appleid.apple.com/auth/authorize'
+      );
+      expect(url.searchParams.get('client_id')).toBe('ai.postmill.app.auth');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.example.com/auth/callback/apple'
+      );
+      expect(url.searchParams.get('response_type')).toBe('code');
+      expect(url.searchParams.get('response_mode')).toBe('form_post');
+      expect(url.searchParams.get('scope')).toBe('email');
+      expect(url.searchParams.get('state')).toMatch(
+        /^postmill:apple:[A-Za-z0-9_-]{16,}$/
+      );
+      expect(redis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^login:apple:sso:state:/),
+        '1',
+        'EX',
+        600
       );
     });
 
@@ -156,9 +182,13 @@ describe('appleAuthModule', () => {
         .fn()
         .mockResolvedValue(mockResponse({ id_token: 'apple-id-token' }));
       const { ctx } = makeCtx({ fetch: fetchMock });
+      const capability = appleAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
 
       const before = Math.floor(Date.now() / 1000);
-      const token = await appleAuthModule.create(ctx).getToken('code-123');
+      const token = await capability.getToken('code-123', undefined, state);
 
       expect(token).toBe('apple-id-token');
       const [url, init] = fetchMock.mock.calls[0];
@@ -190,6 +220,43 @@ describe('appleAuthModule', () => {
       // 180-day lifetime (Apple's documented maximum).
       expect(decoded.exp - decoded.iat).toBe(60 * 60 * 24 * 180);
       expect(decoded.iat).toBeGreaterThanOrEqual(before);
+    });
+
+    it.each([
+      ['a missing state', undefined],
+      ['an untagged state', 'login'],
+      ['a state tagged for another provider', `postmill:google:${'a'.repeat(22)}`],
+    ])(
+      'rejects %s before calling the token endpoint',
+      async (_label, state) => {
+        const { ctx, fetchMock } = makeCtx();
+        const capability = appleAuthModule.create(ctx);
+
+        await expect(
+          capability.getToken('code-123', undefined, state as string | undefined)
+        ).rejects.toThrow('Apple login state');
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a replayed state after the first exchange', async () => {
+      const { ctx, fetchMock } = makeCtx({
+        fetch: vi
+          .fn()
+          .mockResolvedValue(mockResponse({ id_token: 'apple-id-token' })),
+      });
+      const capability = appleAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
+
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).resolves.toBe('apple-id-token');
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).rejects.toThrow('Apple login state was not issued');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 

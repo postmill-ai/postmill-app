@@ -24,6 +24,13 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import {
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_TTL_SECONDS,
+  oauthStateFromAuthorizeUrl,
+  oauthStateMatchesCookie,
+  requiresBrowserBoundOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@postmill-ai/nestjs-libraries/user/user.agent';
@@ -34,6 +41,23 @@ import { AuthProviderManager } from '@postmill-ai/backend/services/auth/provider
 
 const clearInviteCookie = (response: Response) =>
   response.clearCookie('org', {
+    domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+    path: '/',
+  });
+
+const oauthStateCookieOptions = () => ({
+  domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+  path: '/',
+  httpOnly: true,
+  sameSite: 'lax' as const,
+  maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
+  ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+    ? { secure: true }
+    : {}),
+});
+
+const clearOAuthStateCookie = (response: Response) =>
+  response.clearCookie(OAUTH_STATE_COOKIE, {
     domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
     path: '/',
   });
@@ -266,9 +290,29 @@ export class AuthController {
   @Get('/oauth/:provider')
   async oauthLink(
     @Param('provider') provider: string,
-    @Query() query: OAuthLinkQueryDto
+    @Query() query: OAuthLinkQueryDto,
+    @Res({ passthrough: true }) response: Response
   ) {
-    return this._authService.oauthLink(provider, query);
+    const link = await this._authService.oauthLink(provider, query);
+
+    // Bind this attempt to the browser that asked for the link. The callback
+    // must present this HttpOnly cookie alongside the same OAuth state; a
+    // missing/mismatched cookie fails closed in AuthService.checkExists.
+    if (requiresBrowserBoundOAuthState(provider)) {
+      const state = oauthStateFromAuthorizeUrl(link);
+      if (!state) {
+        throw new BadRequestException(
+          'Sign-in could not be started. Please try again.'
+        );
+      }
+      response.cookie(
+        OAUTH_STATE_COOKIE,
+        state,
+        oauthStateCookieOptions()
+      );
+    }
+
+    return link;
   }
 
   @Post('/activate')
@@ -332,15 +376,26 @@ export class AuthController {
     // to the per-attempt nonce inside it).
     @Body('state') state: string | undefined,
     @Param('provider') provider: string,
+    @Req() req: Request,
     @Res({ passthrough: false }) response: Response,
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    // Read the browser binding before clearing it. Only the attempt this
+    // callback belongs to may consume the cookie: clearing a different
+    // attempt's cookie would cancel a second sign-in started in another tab,
+    // or one the victim started before opening a foreign callback link.
+    const stateCookie = req.cookies?.[OAUTH_STATE_COOKIE];
+    if (oauthStateMatchesCookie(state, stateCookie)) {
+      clearOAuthStateCookie(response);
+    }
+
     const { jwt, token, userId, emailRequired } = await this._authService.checkExists(
       provider,
       code,
       redirect_uri,
-      state
+      state,
+      stateCookie
     );
 
     if (token) {

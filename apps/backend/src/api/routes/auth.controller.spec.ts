@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import { OAUTH_STATE_COOKIE } from '@postmill-ai/helpers/auth/oauth.state';
 
 // ---------------------------------------------------------------------------
 // F1 — Auth/OAuth behavioural tests.
@@ -276,20 +277,80 @@ describe('AuthController — F1 behavioural tests', () => {
     });
   });
 
+  describe('GET /oauth/:provider', () => {
+    it('binds a browser-bound provider state with an HttpOnly SameSite=Lax cookie', async () => {
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthLink('GITHUB', {} as any, res)
+      ).resolves.toBe(link);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:github:abcdefghijklmnop',
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 600 * 1000,
+        })
+      );
+    });
+
+    it('fails closed when a browser-bound provider mints no state', async () => {
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue('https://github.com/login/oauth/authorize'),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthLink('GITHUB', {} as any, res)
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('does not set an OAuth state cookie for non-OAuth login providers', async () => {
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue('wallet-link'),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthLink('WALLET', {} as any, res)
+      ).resolves.toBe('wallet-link');
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+  });
+
   describe('POST /oauth/:provider/exists', () => {
-    it('forwards code, redirect_uri and the callback state to AuthService.checkExists', async () => {
+    it('forwards code, redirect_uri, the callback state and the browser state cookie to AuthService.checkExists', async () => {
       const { controller, authService } = makeController({
         authService: {
           checkExists: vi.fn().mockResolvedValue({ token: 'provider-token' }),
         } as any,
       });
       const res = mockResponse();
+      const req = {
+        cookies: { [OAUTH_STATE_COOKIE]: 'login.nonce-123' },
+      } as any;
 
       await controller.oauthExists(
         'code-1',
         'https://app.example.com/integrations/social/x',
         'login.nonce-123',
         'X',
+        req,
         res,
         '1.2.3.4',
         'agent'
@@ -299,9 +360,55 @@ describe('AuthController — F1 behavioural tests', () => {
         'X',
         'code-1',
         'https://app.example.com/integrations/social/x',
+        'login.nonce-123',
         'login.nonce-123'
       );
+      expect(res.clearCookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        expect.objectContaining({ path: '/' })
+      );
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
+    });
+
+    it('does not clear another attempt’s state cookie when a callback mismatches', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          checkExists: vi.fn().mockRejectedValue(
+            new BadRequestException('Sign-in could not be completed. Please restart the sign-in and try again.')
+          ),
+        } as any,
+      });
+      const res = mockResponse();
+      const req = {
+        cookies: {
+          [OAUTH_STATE_COOKIE]: 'postmill:google:newerattempt-0000',
+        },
+      } as any;
+
+      await expect(
+        controller.oauthExists(
+          'code-1',
+          'https://app.example.com/integrations/social/youtube',
+          'postmill:google:olderattempt-0000',
+          'GOOGLE',
+          req,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(authService.checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        'https://app.example.com/integrations/social/youtube',
+        'postmill:google:olderattempt-0000',
+        'postmill:google:newerattempt-0000'
+      );
+      expect(res.clearCookie).not.toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        expect.anything()
+      );
     });
 
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
@@ -315,7 +422,16 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await expect(
-        controller.oauthExists('expired-code', '', undefined, 'GOOGLE', res, '1.2.3.4', 'agent')
+        controller.oauthExists(
+          'expired-code',
+          '',
+          undefined,
+          'GOOGLE',
+          { cookies: {} } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(res.cookie).not.toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();
