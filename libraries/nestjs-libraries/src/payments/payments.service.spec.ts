@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
@@ -229,6 +230,35 @@ describe('handleWebhook pipeline', () => {
     subscriptionService.createOrUpdateSubscription.mockRejectedValue(new Error('db down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
     expect(paymentEventRepository.record).not.toHaveBeenCalled();
+  });
+
+  it('a real pruning failure keeps the event unrecorded and a later delivery completes the write', async () => {
+    const { service, capability, paymentEventRepository } = build();
+    const subscriptionRepository = {
+      getOrganizationByCustomerId: vi.fn().mockResolvedValue(ORG),
+      getSubscriptionByCustomerId: vi.fn().mockResolvedValue(null),
+      getSubscription: vi.fn().mockResolvedValue(null),
+      createOrUpdateSubscription: vi.fn().mockResolvedValue(undefined),
+    };
+    const integrationService = {
+      // First delivery hits a transient DB error; the redelivery succeeds.
+      getIntegrationsList: vi.fn().mockRejectedValueOnce(new Error('db down')).mockResolvedValue([]),
+      disableIntegrations: vi.fn(),
+    };
+    (service as any)._subscriptionService = new SubscriptionService(
+      subscriptionRepository as any,
+      integrationService as any,
+      { disableExcessNonOwnerUsers: vi.fn() } as any
+    );
+    capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_prune', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+
+    expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
+    expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_prune', 'customer.subscription.updated', 'stripe');
   });
 
   it('a non-signature adapter failure answers 500 so the vendor redelivers, and records nothing', async () => {

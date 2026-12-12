@@ -224,17 +224,19 @@ export class SubscriptionService {
     schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
   ) {
     if (!code) {
-      try {
-        const load = await this.modifySubscription(
-          customerId,
-          totalChannels,
-          billing,
-          provider
-        );
-        if (!load) {
-          return {};
-        }
-      } catch (e) {
+      // Prune to the new plan BEFORE the upsert, and let every failure escape.
+      // The webhook pipeline records its idempotency ledger only after a
+      // successful apply, so swallowing a transient lookup/pruning error here
+      // would ack the vendor and permanently discard a paid activation. A
+      // `false` result is the deliberate no-op (unknown customer ref or a
+      // lifetime row) and is safe to acknowledge.
+      const modified = await this.modifySubscription(
+        customerId,
+        totalChannels,
+        billing,
+        provider
+      );
+      if (!modified) {
         return {};
       }
     }
