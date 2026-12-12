@@ -7,6 +7,7 @@ import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.f
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { signOutUrl } from '@postmill-ai/frontend/lib/return-url';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -27,7 +28,10 @@ export function setClientCookie(cname: string, cvalue: string, exdays: number) {
     return;
   }
   if (cname === 'auth') {
-    window.location.href = '/auth/logout';
+    window.location.href = signOutUrl(
+      window.location.pathname,
+      window.location.search
+    );
     return;
   }
   const d = new Date();
@@ -66,7 +70,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
       if (logout && !isSecured) {
         setClientCookie('showorg', '', -10);
         setClientCookie('impersonate', '', -10);
-        window.location.href = '/auth/logout';
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
         return true;
       }
       const authAction = response?.headers?.get('onboarding')
@@ -109,7 +116,13 @@ function LayoutContextInner(params: { children: ReactNode }) {
           setClientCookie('showorg', '', -10);
           setClientCookie('impersonate', '', -10);
         }
-        window.location.href = '/auth/logout';
+        // Session expired or was revoked: remember the page that made the
+        // failing request so sign-in can resume it (the proxy forwards this
+        // return URL to /auth/login).
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
       }
       if (response.status === 406) {
         if (

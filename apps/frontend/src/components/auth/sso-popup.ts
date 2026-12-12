@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 // Social sign-in in a popup — the same handshake Settings → Comms uses for a
@@ -59,13 +60,10 @@ export function navigateAfterAuth(
 ) {
   const returnUrl = getAndClearReturnUrl();
   if (returnUrl) {
-    try {
-      const parsed = new URL(returnUrl, window.location.origin);
-      window.location.href =
-        parsed.origin !== window.location.origin ? '/' : returnUrl;
-    } catch {
-      window.location.href = '/';
-    }
+    // Only a same-origin destination survives; anything else falls back to the
+    // app root rather than following an attacker-supplied redirect.
+    window.location.href =
+      sameOriginPath(returnUrl, window.location.origin) ?? '/';
     return;
   }
   if (action === 'onboarding') {
