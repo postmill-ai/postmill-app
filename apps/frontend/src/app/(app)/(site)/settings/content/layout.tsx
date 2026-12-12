@@ -10,13 +10,17 @@ export default function ContentSettingsLayout({ children }: { children: React.Re
   const t = useT();
   const user = useUser();
   const permissions = usePermissions();
-  const canManagePacks = permissions.hasPermission('media-config', 'manage');
+  // Media Defaults and Content Packs share the media-config:manage gate the backend
+  // enforces on both controllers. Without it the Media Defaults page loads a 403 body.
+  const canManageMedia = permissions.hasPermission('media-config', 'manage');
   const canManageTemplates = !!user?.tier;
   const items = [
     { href: '/settings/content/ai-media', label: t('ai_media', 'AI Media') },
-    { href: '/settings/content/media-defaults', label: t('media_defaults', 'Media Defaults') },
-    ...(canManagePacks
-      ? [{ href: '/settings/content/content-packs', label: t('content_packs', 'Content Packs') }]
+    ...(canManageMedia
+      ? [
+          { href: '/settings/content/media-defaults', label: t('media_defaults', 'Media Defaults') },
+          { href: '/settings/content/content-packs', label: t('content_packs', 'Content Packs') },
+        ]
       : []),
     ...(canManageTemplates
       ? [
