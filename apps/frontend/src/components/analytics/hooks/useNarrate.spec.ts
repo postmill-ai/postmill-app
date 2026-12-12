@@ -21,6 +21,24 @@ describe('useNarrate', () => {
     expect(mockFetchFn.mock.calls[0][1]).toEqual({ method: 'POST' });
   });
 
+  it('forwards the active channel and campaign scope', async () => {
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'Scoped.' }) });
+    const { result } = renderHook(() => useNarrate());
+    await result.current('2024-01-01', '2024-01-31', ['i1', 'i2'], ['c1']);
+    const url = mockFetchFn.mock.calls[0][0] as string;
+    expect(url).toContain('integrations=i1%2Ci2');
+    expect(url).toContain('campaigns=c1');
+  });
+
+  it('omits empty filters so the request stays unscoped', async () => {
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'All.' }) });
+    const { result } = renderHook(() => useNarrate());
+    await result.current('2024-01-01', '2024-01-31', [], []);
+    const url = mockFetchFn.mock.calls[0][0] as string;
+    expect(url).not.toContain('integrations=');
+    expect(url).not.toContain('campaigns=');
+  });
+
   it('accepts a raw string body', async () => {
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => 'plain narration' });
     const { result } = renderHook(() => useNarrate());

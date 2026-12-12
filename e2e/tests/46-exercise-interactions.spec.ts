@@ -1,7 +1,7 @@
 import { test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ROUTES } from './lib/routes';
+import { resolveRoutes } from './lib/routes';
 import { PageAuditor } from './lib/audit';
 import { inventory, actionableSummary, dismissModal } from './lib/crawl';
 
@@ -36,8 +36,9 @@ test('exercise menus, modals and forms on every route', async ({ page }) => {
   const persona = PERSONA();
   const auditor = new PageAuditor(page).attach();
   const findings: any[] = [];
+  const routes = await resolveRoutes(page.request);
 
-  for (const route of ROUTES) {
+  for (const route of routes) {
     if (route.publicRoute) continue; // auth/share flows exercised separately
     const f: any = { name: route.name, path: route.path, persona, area: route.area, actions: [], flags: [] };
 

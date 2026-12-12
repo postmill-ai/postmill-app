@@ -42,4 +42,4 @@ when an MP4 fallback is available.
 
 ---
 
-> Verified against v1.6.0
+> Verified against v1.7.0
