@@ -69,7 +69,9 @@ export const MEDIA_MCP_RATE_LIMIT: RateLimitConfig = {
  * therefore `undefined`: `log()`'s `buffer.length >= bufferSize` check was
  * always false and no flush timer was created, so no event was ever written
  * anywhere. The pinned package has no configurable file path — it writes to
- * `<cwd>/logs/audit/audit-<date>.jsonl`.
+ * `<cwd>/logs/audit/audit-<date>.jsonl`. It also never reads `retentionDays`
+ * (nothing deletes old files); the value is present only because
+ * `AuditExportConfig` requires it.
  */
 export const MEDIA_MCP_AUDIT_CONFIG: AuditExportConfig = {
   retentionDays: 30,

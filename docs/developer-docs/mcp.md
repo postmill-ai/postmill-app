@@ -83,7 +83,7 @@ When `mediaEnabled` is `true` in MCP settings, Postmill configures a second MCP 
 
 - RBAC middleware (`pipeline:run`, `pipeline:define`, `artifact:read`, `cost:read`)
 - Rate limiting (60s window, 30 requests max)
-- Audit logging (buffered: 100 events / 10s) of authentication, authorization and rate-limit events to `<cwd>/logs/audit/audit-<date>.jsonl` (the pinned package's fixed destination; it has no configurable path)
+- Audit logging (buffered: 100 events / 10s) of authentication, authorization and rate-limit events to `<cwd>/logs/audit/audit-<date>.jsonl` (the pinned package's fixed destination; it has no configurable path). Postmill never deletes these files, and they contain client IP addresses — rotate or remove them yourself.
 - Multi-tenant resolution and budget caps
 
 Postmill remains the authenticator: `pos_` OAuth tokens and API keys are opaque, so they are resolved by Postmill first and the resolved principal is adapted into the pinned security package's `AuthContext` (see `libraries/nestjs-libraries/src/chat/media-mcp-security.ts`). The pinned middleware never parses the Postmill token as a JWT, so `JWT_SECRET` is not required for `/media-mcp`. `/media-mcp` applies the same MCP scope ceiling as `/mcp` and requires both `mcp:read` and `mcp:posts:write` because pipelines spend money. Organization `owner`/`admin` roles receive the four media permissions above; any other role is read-only (`artifact:read`, `cost:read`) and is rejected by the route-level `pipeline:run` check.

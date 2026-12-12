@@ -998,6 +998,13 @@ export const startMcp = async (app: INestApplication) => {
                 headers: { authorization: `Bearer ${token}` },
               });
               if (!authResult.authenticated) {
+                // The strategy resolves the token itself. An unknown token has
+                // no principal; a resolved token lacking mcp:read carries one.
+                if (authResult.principal) {
+                  auditLogger.logAuthorizationFailure(authResult.principal, 'media-mcp', 'mcp:read');
+                } else {
+                  auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+                }
                 res.status(403).json({
                   error: 'insufficient_scope',
                   error_description: authResult.reason,
@@ -1005,6 +1012,7 @@ export const startMcp = async (app: INestApplication) => {
                 return;
               }
               if (!requireScopes(authResult, ['mcp:read', 'mcp:posts:write'])) {
+                auditLogger.logAuthorizationFailure(authResult.principal!, 'media-mcp', 'mcp:posts:write');
                 res.status(403).json({
                   error: 'insufficient_scope',
                   error_description: 'Requires mcp:read, mcp:posts:write',

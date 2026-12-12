@@ -1,8 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mediaPackage = vi.hoisted(() => ({
   constructed: 0,
   loadConfigCalls: 0,
+  startHTTPCalls: 0,
+}));
+
+const auditLogger = vi.hoisted(() => ({
+  log: vi.fn(),
+  logAuthentication: vi.fn(),
+  logAuthorizationFailure: vi.fn(),
+  logRateLimitExceeded: vi.fn(),
 }));
 
 vi.mock('@mastra/mcp', () => ({
@@ -12,6 +21,7 @@ vi.mock('@mastra/mcp', () => ({
 // The pinned @reaatech/media-pipeline-mcp-server 0.3.x exposes start()/stop()
 // only. The mount guard must notice this from the prototype before loadConfig()
 // or the constructor run — both allocate resources (local storage + timer).
+// `startHTTP` is installed per test so the guard case can remove it.
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {
     constructor() {
@@ -29,11 +39,14 @@ vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   },
 }));
 
-vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
-  createRBACMiddleware: vi.fn(),
-  createRateLimiter: vi.fn(),
-  createAuditLogger: vi.fn(),
-}));
+// Keep the real RBAC and rate limiter so this suite exercises the pinned
+// contract; only the audit logger is replaced with spies.
+vi.mock('@reaatech/media-pipeline-mcp-security', async () => {
+  const actual = await vi.importActual<typeof import('@reaatech/media-pipeline-mcp-security')>(
+    '@reaatech/media-pipeline-mcp-security',
+  );
+  return { ...actual, createAuditLogger: () => auditLogger };
+});
 
 // Same import-time stubs as start.mcp.spec.ts — start.mcp statically imports
 // LoadToolsService/Mastra/Redis, so this suite must not need live infra.
@@ -94,51 +107,248 @@ vi.mock('./oauth-types', () => ({
 }));
 
 import { startMcp } from './start.mcp';
+import { MCPServer as MockMediaMCPServer } from '@reaatech/media-pipeline-mcp-server';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { LoadToolsService } from '@postmill-ai/nestjs-libraries/chat/load.tools.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+
+const OWNER_TOKEN = 'pm_owner';
+const MEMBER_TOKEN = 'pm_member';
+const MEMBER_OAUTH_TOKEN = 'pos_member';
+
+const ownerApiKey = {
+  organization: { id: 'org-1' },
+  organizationId: 'org-1',
+  user: {
+    id: 'u-1',
+    isSuperAdmin: false,
+    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+  },
+};
+
+const memberApiKey = {
+  organization: { id: 'org-2' },
+  organizationId: 'org-2',
+  user: {
+    id: 'u-2',
+    isSuperAdmin: false,
+    organizations: [{ organizationId: 'org-2', roleRef: { key: 'member' } }],
+  },
+};
+
+const memberOAuth = {
+  organization: { id: 'org-3' },
+  user: {
+    id: 'u-3',
+    organizations: [{ organizationId: 'org-3', roleRef: { key: 'member' } }],
+  },
+  scope: 'mcp:read mcp:posts:write',
+};
+
+const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+
+const makeApp = () => {
+  const handlers = new Map<string, any>();
+  const apiKeys = new Map([
+    [tokenHash(OWNER_TOKEN), ownerApiKey],
+    [tokenHash(MEMBER_TOKEN), memberApiKey],
+  ]);
+  const app = {
+    get: (token: any) => {
+      if (token === FeatureFlagsService) return { isDisabled: () => false };
+      if (token === MastraService) {
+        return {
+          mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
+        };
+      }
+      if (token === AiSettingsManager) {
+        return {
+          getSettings: async () => ({
+            mcpSettings: { enabled: true, mediaEnabled: true },
+          }),
+        };
+      }
+      if (token === LoadToolsService) return { loadTools: async () => ({}) };
+      if (token === IdempotencyFactory) return { getMiddleware: () => null };
+      if (token === ApiKeysService) {
+        return { findActiveByHash: async (hash: string) => apiKeys.get(hash) ?? null };
+      }
+      if (token === OAuthService) {
+        return {
+          getOrgByOAuthToken: async (value: string) =>
+            value === MEMBER_OAUTH_TOKEN ? memberOAuth : null,
+        };
+      }
+      if (token === SubscriptionService) {
+        return { getSubscriptionByOrganizationId: async () => null };
+      }
+      return {};
+    },
+    use: (path: string | string[], handler?: any) => {
+      if (typeof path === 'string' && handler) handlers.set(path, handler);
+    },
+  } as any;
+  return { app, handlers };
+};
+
+const invokeMedia = async (handler: any, token?: string) => {
+  const res = {
+    statusCode: 200,
+    body: undefined as any,
+    setHeader: vi.fn(),
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body: any) {
+      this.body = body;
+      return this;
+    },
+    send(body: any) {
+      this.body = body;
+      return this;
+    },
+    sendStatus(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+  };
+  await handler(
+    {
+      method: 'POST',
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      ip: '203.0.113.7',
+      path: '/',
+      originalUrl: '/media-mcp',
+    },
+    res,
+  );
+  return res;
+};
+
+beforeEach(() => {
+  vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+  mediaPackage.constructed = 0;
+  mediaPackage.loadConfigCalls = 0;
+  mediaPackage.startHTTPCalls = 0;
+  for (const spy of Object.values(auditLogger)) spy.mockClear();
+  // The class method is deliberately absent in the mock: install it per test so
+  // the mount-guard case can simulate the pinned package's real surface.
+  (MockMediaMCPServer.prototype as any).startHTTP = async () => {
+    mediaPackage.startHTTPCalls += 1;
+  };
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('startMcp /media-mcp mount guard', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    mediaPackage.constructed = 0;
-    mediaPackage.loadConfigCalls = 0;
-  });
-
   it('does not mount /media-mcp or build the server when startHTTP is missing', async () => {
-    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    delete (MockMediaMCPServer.prototype as any).startHTTP;
 
     const mounts: string[] = [];
-    const app = {
-      get: (token: any) => {
-        if (token === FeatureFlagsService) return { isDisabled: () => false };
-        if (token === MastraService) {
-          return {
-            mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
-          };
-        }
-        if (token === AiSettingsManager) {
-          return {
-            getSettings: async () => ({
-              mcpSettings: { enabled: true, mediaEnabled: true },
-            }),
-          };
-        }
-        if (token === LoadToolsService) return { loadTools: async () => ({}) };
-        if (token === IdempotencyFactory) return { getMiddleware: () => null };
-        return {};
-      },
-      use: (path: string | string[]) => {
-        mounts.push(...(Array.isArray(path) ? path : [path]));
-      },
-    } as any;
+    const { app } = makeApp();
+    app.use = (path: string | string[]) => {
+      mounts.push(...(Array.isArray(path) ? path : [path]));
+    };
 
     await startMcp(app);
 
     expect(mounts).not.toContain('/media-mcp');
     expect(mediaPackage.loadConfigCalls).toBe(0);
     expect(mediaPackage.constructed).toBe(0);
+  });
+});
+
+describe('startMcp /media-mcp audit events', () => {
+  it('audits missing credentials, unknown tokens and scope/RBAC denials', async () => {
+    const { app, handlers } = makeApp();
+    await startMcp(app);
+    const handler = handlers.get('/media-mcp');
+    expect(handler).toBeTruthy();
+
+    const missing = await invokeMedia(handler);
+    expect(missing.statusCode).toBe(401);
+    expect(auditLogger.logAuthentication).toHaveBeenCalledWith(
+      'unknown',
+      'unknown@postmill.local',
+      false,
+      '203.0.113.7',
+    );
+    expect(auditLogger.logAuthentication).toHaveBeenCalledTimes(1);
+
+    const unknown = await invokeMedia(handler, 'pm_unknown');
+    expect(unknown.statusCode).toBe(403);
+    expect(unknown.body).toMatchObject({ error: 'insufficient_scope' });
+    // Same arguments as the missing-header event, so assert the count.
+    expect(auditLogger.logAuthentication).toHaveBeenCalledTimes(2);
+    expect(mediaPackage.startHTTPCalls).toBe(0);
+
+    const member = await invokeMedia(handler, MEMBER_TOKEN);
+    expect(member.statusCode).toBe(403);
+    expect(member.body).toMatchObject({ error: 'insufficient_scope' });
+    expect(auditLogger.logAuthorizationFailure).toHaveBeenCalledWith(
+      'org-2',
+      'media-mcp',
+      'mcp:posts:write',
+    );
+
+    const oauth = await invokeMedia(handler, MEMBER_OAUTH_TOKEN);
+    expect(oauth.statusCode).toBe(403);
+    expect(oauth.body).toMatchObject({ error: 'forbidden' });
+    expect(auditLogger.logAuthorizationFailure).toHaveBeenCalledWith(
+      'u-3',
+      'media-mcp',
+      'pipeline:run',
+    );
+    expect(mediaPackage.startHTTPCalls).toBe(0);
+
+    const auditArgs = JSON.stringify([
+      auditLogger.log.mock.calls,
+      auditLogger.logAuthentication.mock.calls,
+      auditLogger.logAuthorizationFailure.mock.calls,
+      auditLogger.logRateLimitExceeded.mock.calls,
+    ]);
+    for (const raw of ['pm_unknown', MEMBER_TOKEN, MEMBER_OAUTH_TOKEN]) {
+      expect(auditArgs).not.toContain(raw);
+    }
+  });
+
+  it('audits successful authentication and rate-limit denials for an owner key', async () => {
+    const { app, handlers } = makeApp();
+    await startMcp(app);
+    const handler = handlers.get('/media-mcp');
+
+    for (let i = 0; i < 30; i++) {
+      const res = await invokeMedia(handler, OWNER_TOKEN);
+      expect(res.statusCode).toBe(200);
+    }
+    expect(mediaPackage.startHTTPCalls).toBe(30);
+    expect(auditLogger.logAuthentication).toHaveBeenCalledWith(
+      'u-1',
+      'u-1@postmill.local',
+      true,
+      '203.0.113.7',
+    );
+    expect(auditLogger.logAuthentication).toHaveBeenCalledTimes(30);
+
+    const blocked = await invokeMedia(handler, OWNER_TOKEN);
+    expect(blocked.statusCode).toBe(429);
+    expect(auditLogger.logRateLimitExceeded).toHaveBeenCalledWith('org-1', 'media-mcp');
+    expect(mediaPackage.startHTTPCalls).toBe(30);
+
+    const auditArgs = JSON.stringify([
+      auditLogger.log.mock.calls,
+      auditLogger.logAuthentication.mock.calls,
+      auditLogger.logAuthorizationFailure.mock.calls,
+      auditLogger.logRateLimitExceeded.mock.calls,
+    ]);
+    expect(auditArgs).not.toContain(OWNER_TOKEN);
   });
 });
