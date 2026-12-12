@@ -3,6 +3,7 @@ import {
   serializeChannelCredentials,
   serializeDirectChannelCredentials,
   serializeExtensionCookieCredentials,
+  serializeStagedConnectCode,
 } from './channel-credentials';
 
 const fields = [
@@ -84,7 +85,43 @@ describe('channel credential serialization', () => {
     ).toThrow('Invalid credentials');
   });
 
+  it('stages a web3 connect code verbatim (agent key / Neynar payload)', () => {
+    expect(serializeStagedConnectCode({ code: 'moltbook+key=密码' })).toBe(
+      'moltbook+key=密码'
+    );
+    const neynar = Buffer.from(
+      JSON.stringify({ fid: 1, signer_uuid: 'signer-1' }),
+      'utf8'
+    ).toString('base64');
+    expect(serializeStagedConnectCode({ code: neynar })).toBe(neynar);
+  });
+
+  it('rejects malformed staged connect codes', () => {
+    expect(() => serializeStagedConnectCode({})).toThrow('Invalid credentials');
+    expect(() =>
+      serializeStagedConnectCode({ code: 'key', extra: 'nope' })
+    ).toThrow('Invalid credentials');
+    expect(() => serializeStagedConnectCode({ code: 123 })).toThrow(
+      'Code is invalid'
+    );
+    expect(() => serializeStagedConnectCode({ code: '' })).toThrow(
+      'Code is invalid'
+    );
+    expect(() => serializeStagedConnectCode({ code: 'x'.repeat(8193) })).toThrow(
+      'Code is invalid'
+    );
+  });
+
   it('selects the provider credential kind', async () => {
+    await expect(
+      serializeChannelCredentials(
+        {
+          usesStagedConnectCode: true,
+        },
+        { code: 'staged+secret=密码' }
+      )
+    ).resolves.toBe('staged+secret=密码');
+
     await expect(
       serializeChannelCredentials(
         {

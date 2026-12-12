@@ -308,7 +308,7 @@ These routes sit under `/integrations` and are authenticated via cookie session.
 |--------|------|---------|
 | GET | `/integrations/telegram/updates` | Poll Telegram bot for connect message |
 | POST | `/integrations/moltbook/register` | Register a Moltbook agent |
-| GET | `/integrations/moltbook/status` | Check Moltbook agent claim status |
+| POST | `/integrations/moltbook/status` | Check Moltbook agent claim status (`apiKey` in the JSON body; needs `channels:create`) |
 
 ## No-auth integration endpoints
 

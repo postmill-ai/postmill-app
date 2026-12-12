@@ -31,6 +31,8 @@ export class FarcasterProvider
   name = 'Farcaster';
   isBetweenSteps = false;
   isWeb3 = true;
+  // The Neynar login payload carries the signer_uuid — stage it, never URL it.
+  usesStagedConnectCode = true;
   scopes = [] as string[];
   override maxConcurrentJob = 3; // Farcaster has moderate limits
   editor = 'normal' as const;
