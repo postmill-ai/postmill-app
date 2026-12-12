@@ -371,3 +371,87 @@ describe('YoutubeProvider.deletePost', () => {
     expect(result).toEqual({ status: 'already_deleted' });
   });
 });
+
+describe('YoutubeProvider.pages pagination', () => {
+  it('follows nextPageToken and returns every owned channel', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          items: [{ id: 'c1', snippet: { title: 'One' } }],
+          nextPageToken: 'page-2',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          items: [{ id: 'c2', snippet: { title: 'Two' } }],
+          nextPageToken: 'page-3',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          items: [{ id: 'c3', snippet: { title: 'Three' } }],
+        },
+      });
+
+    (google.youtube as any).mockReturnValue({
+      channels: { list },
+    });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.pages('access-token');
+
+    expect(result.map((channel) => channel.id)).toEqual(['c1', 'c2', 'c3']);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(list.mock.calls[0][0]).toMatchObject({
+      mine: true,
+      maxResults: 50,
+    });
+    expect(list.mock.calls[0][0]).not.toHaveProperty('pageToken');
+    expect(list.mock.calls[1][0]).toMatchObject({ pageToken: 'page-2' });
+    expect(list.mock.calls[2][0]).toMatchObject({ pageToken: 'page-3' });
+  });
+
+  it('stops when the provider repeats a page token', async () => {
+    const list = vi.fn().mockResolvedValue({
+      data: {
+        items: [{ id: 'c1', snippet: { title: 'One' } }],
+        nextPageToken: 'same-token',
+      },
+    });
+
+    (google.youtube as any).mockReturnValue({
+      channels: { list },
+    });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.pages('access-token');
+
+    expect(result.map((channel) => channel.id)).toEqual(['c1']);
+    // First page plus exactly one retry, then the repeated cursor stops it.
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh tokens', async () => {
+    let call = 0;
+    const list = vi.fn().mockImplementation(async () => {
+      call += 1;
+      return {
+        data: {
+          items: [{ id: `c${call}`, snippet: { title: `Channel ${call}` } }],
+          nextPageToken: `page-${call}`,
+        },
+      };
+    });
+
+    (google.youtube as any).mockReturnValue({
+      channels: { list },
+    });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.pages('access-token');
+
+    expect(list).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
+});

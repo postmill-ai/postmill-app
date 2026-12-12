@@ -24,6 +24,11 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 @Rules(
   'Pinterest requires at least one media, if posting a video, you must have two attachment, one for video, one for the cover picture, When posting a video, there can be only one, if posting images, there can be maximum 5'
 )
@@ -281,21 +286,48 @@ export class PinterestProvider
 
   @Tool({ description: 'List of boards', dataSchema: [] })
   async boards(accessToken: string) {
-    const { items } = await (
-      await this.fetch(`${this.apiBase}/v5/boards?page_size=250`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
+    // Pinterest returns one page per request and a bookmark for the next one.
+    // Follow the bookmark until it is exhausted so every board is selectable.
+    const boards: any[] = [];
+    const seenBookmarks = new Set<string>();
+    const seenBoardIds = new Set<string>();
+    let bookmark: string | undefined;
+    let pages = 0;
 
-    return (
-      items?.map((item: any) => ({
-        name: item.name,
-        id: item.id,
-      })) || []
-    );
+    do {
+      const params = new URLSearchParams({ page_size: '250' });
+      if (bookmark) params.set('bookmark', bookmark);
+
+      const { items, bookmark: nextBookmark } = await (
+        await this.fetch(`${this.apiBase}/v5/boards?${params.toString()}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        })
+      ).json();
+
+      for (const item of items || []) {
+        if (!item?.id || seenBoardIds.has(item.id)) continue;
+        seenBoardIds.add(item.id);
+        boards.push(item);
+      }
+      if (++pages >= MAX_SELECTOR_PAGES) break;
+      if (
+        !nextBookmark ||
+        nextBookmark === bookmark ||
+        seenBookmarks.has(nextBookmark)
+      ) {
+        break;
+      }
+      seenBookmarks.add(nextBookmark);
+      bookmark = nextBookmark;
+    } while (bookmark);
+
+    return boards.map((item: any) => ({
+      name: item.name,
+      id: item.id,
+    }));
   }
 
   // Buffer a fetch Response body into a Blob with a hard byte cap, aborting the

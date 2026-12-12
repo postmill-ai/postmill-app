@@ -89,3 +89,147 @@ describe('WhopProvider.uploadMediaToWhop (POSTS-06 — status polling is capped)
     expect(statusCalls).toBe(120);
   });
 });
+
+describe('WhopProvider.companies pagination', () => {
+  const jsonResponse = (body: any) =>
+    ({
+      json: async () => body,
+    } as any);
+
+  it('follows page_info cursors until every company is returned', async () => {
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [{ id: 'c1', title: 'One' }],
+          page_info: { has_next_page: true, end_cursor: 'cursor-1' },
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [{ id: 'c2', title: 'Two' }],
+          page_info: { has_next_page: false, end_cursor: 'cursor-2' },
+        })
+      );
+
+    const result = await provider.companies('access-token', {}, 'id');
+
+    expect(result).toEqual([
+      { id: 'c1', name: 'One' },
+      { id: 'c2', name: 'Two' },
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      'https://api.whop.com/api/v1/companies?first=50'
+    );
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://api.whop.com/api/v1/companies?first=50&after=cursor-1'
+    );
+  });
+
+  it('stops when Whop repeats a cursor', async () => {
+    const provider = new WhopProvider();
+    const fetchSpy = vi.spyOn(provider as any, 'fetch').mockResolvedValue(
+      jsonResponse({
+        data: [{ id: 'c1', title: 'One' }],
+        page_info: { has_next_page: true, end_cursor: 'same-cursor' },
+      })
+    );
+
+    const result = await provider.companies('access-token', {}, 'id');
+
+    expect(result).toEqual([{ id: 'c1', name: 'One' }]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh cursors', async () => {
+    let call = 0;
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          data: [{ id: `c${call}`, title: `Company ${call}` }],
+          page_info: { has_next_page: true, end_cursor: `cursor-${call}` },
+        });
+      });
+
+    const result = await provider.companies('access-token', {}, 'id');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
+});
+
+describe('WhopProvider.experiences pagination', () => {
+  const jsonResponse = (body: any) =>
+    ({
+      json: async () => body,
+    } as any);
+
+  it('follows page_info cursors until every forum is returned', async () => {
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [{ id: 'f1', experience: { id: 'e1', name: 'Forum One' } }],
+          page_info: { has_next_page: true, end_cursor: 'cursor-1' },
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: [{ id: 'f2', experience: { id: 'e2', name: 'Forum Two' } }],
+          page_info: { has_next_page: false, end_cursor: 'cursor-2' },
+        })
+      );
+
+    const result = await provider.experiences(
+      'access-token',
+      { id: 'company-1' },
+      'id'
+    );
+
+    expect(result).toEqual([
+      { id: 'e1', name: 'Forum One' },
+      { id: 'e2', name: 'Forum Two' },
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      'https://api.whop.com/api/v1/forums?company_id=company-1&first=50'
+    );
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://api.whop.com/api/v1/forums?company_id=company-1&first=50&after=cursor-1'
+    );
+  });
+
+  it('caps pagination at 100 pages when the provider keeps issuing fresh cursors', async () => {
+    let call = 0;
+    const provider = new WhopProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockImplementation(async () => {
+        call += 1;
+        return jsonResponse({
+          data: [
+            {
+              id: `f${call}`,
+              experience: { id: `e${call}`, name: `Forum ${call}` },
+            },
+          ],
+          page_info: { has_next_page: true, end_cursor: `cursor-${call}` },
+        });
+      });
+
+    const result = await provider.experiences(
+      'access-token',
+      { id: 'company-1' },
+      'id'
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(100);
+    expect(result).toHaveLength(100);
+  });
+});
