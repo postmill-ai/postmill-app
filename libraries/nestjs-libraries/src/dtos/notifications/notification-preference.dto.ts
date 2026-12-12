@@ -55,6 +55,24 @@ export class ChannelTogglesDto implements ChannelToggles {
   inApp!: boolean;
 }
 
+// Preference saves are patches, not snapshots: the client sends only the field
+// the user just changed. Every channel toggle is optional so a request can carry
+// a single changed channel without echoing the other two, which prevents a
+// concurrent save from overwriting a field the user did not touch.
+export class PartialChannelTogglesDto {
+  @IsOptional()
+  @IsBoolean()
+  email?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  push?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  inApp?: boolean;
+}
+
 // Every category is optional: a partial update (only the toggled category) and
 // a stale/forward frontend (sending a different category set) both validate.
 // Unknown keys are stripped by the route's whitelist pipe; the service only
@@ -62,60 +80,60 @@ export class ChannelTogglesDto implements ChannelToggles {
 export class NotificationPreferenceCategoriesDto {
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  post_published?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  post_published?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  post_failed?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  post_failed?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  channels?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  channels?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  comments?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  comments?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  budget?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  budget?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  media?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  media?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  announcements?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  announcements?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  streak?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  streak?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  agent?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  agent?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  analytics?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  analytics?: PartialChannelTogglesDto;
 }
 
 export class UpdateNotificationPreferenceDto {
   @IsOptional()
   @ValidateNested()
-  @Type(() => ChannelTogglesDto)
-  masters?: ChannelTogglesDto;
+  @Type(() => PartialChannelTogglesDto)
+  masters?: PartialChannelTogglesDto;
 
   @IsOptional()
   @ValidateNested()

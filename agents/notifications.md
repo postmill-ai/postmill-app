@@ -94,6 +94,22 @@ Changing the set is **code-only** — preferences are stored as JSON
 (`notificationPreference.masters` / `.categories` / `.digestFrequency`), so no Prisma
 migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:52-64`).
 
+## Preference writes (patching + serialization)
+
+`POST /notifications/preferences` is a **patch**, not a snapshot: clients send only the
+field the user changed (one master channel, one category channel, or the digest). The DTO's
+channel toggles are optional for this reason, and the service merges the patch over the
+latest persisted row. The frontend panel queues its saves so at most one request is in
+flight; the last queued response is authoritative, and failed saves roll the optimistic UI
+back to the persisted state.
+
+Server-side, `NotificationPreferenceService.updatePreferences` runs the read-merge-write in
+one transaction under a per-user `pg_advisory_xact_lock`. A transaction alone is not enough
+under READ COMMITTED — concurrent requests could both read the pre-lock JSON and the later
+write would restore fields the earlier one changed. Any new writer to
+`NotificationPreference` must take the same lock (and merge only its own patch) or it can
+reintroduce the lost-update race.
+
 ## Channel routing & digest
 
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
