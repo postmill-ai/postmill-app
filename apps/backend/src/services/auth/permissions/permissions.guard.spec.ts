@@ -5,6 +5,11 @@ import { Reflector } from '@nestjs/core';
 import { PoliciesGuard } from './permissions.guard';
 import { PermissionsService } from './permissions.service';
 import {
+  AbilityPolicy,
+  CHECK_INTEGRATOR_POLICIES_KEY,
+  CHECK_POLICIES_KEY,
+} from './permissions.ability';
+import {
   AuthorizationActions,
   Sections,
   SubscriptionException,
@@ -31,6 +36,22 @@ function buildAbility(grants: Array<[AuthorizationActions, Sections]>) {
   };
 }
 
+// The guard reads two metadata keys. Route policies bind every caller;
+// integrator policies bind only API-key / pos_ OAuth callers.
+function mockPolicies(
+  reflector: Reflector,
+  policies?: AbilityPolicy[],
+  integratorPolicies?: AbilityPolicy[]
+) {
+  (reflector.get as ReturnType<typeof vi.fn>).mockImplementation(
+    (key: string) => {
+      if (key === CHECK_POLICIES_KEY) return policies;
+      if (key === CHECK_INTEGRATOR_POLICIES_KEY) return integratorPolicies;
+      return undefined;
+    }
+  );
+}
+
 describe('PoliciesGuard', () => {
   let reflector: Reflector;
   let permissionsService: MockPermissionsService;
@@ -50,7 +71,7 @@ describe('PoliciesGuard', () => {
   });
 
   it('allows requests with no @CheckPolicies metadata', async () => {
-    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
+    mockPolicies(reflector);
     const result = await guard.canActivate(
       buildContext({ path: '/user/foo', org: { id: 'o1', createdAt: new Date() } })
     );
@@ -63,7 +84,7 @@ describe('PoliciesGuard', () => {
     async (authSource) => {
       // Stamped by PublicAuthMiddleware — the documented analytics read parity
       // carries no entitlement gate for header credentials.
-      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+      mockPolicies(reflector, [
         [AuthorizationActions.Read, Sections.ADMIN],
       ]);
 
@@ -85,7 +106,7 @@ describe('PoliciesGuard', () => {
         [AuthorizationActions.Create, Sections.API],
         [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
       ];
-      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue(policies);
+      mockPolicies(reflector, policies);
       permissionsService.check.mockResolvedValue(buildAbility([]));
 
       await expect(
@@ -106,7 +127,7 @@ describe('PoliciesGuard', () => {
   it.each(['api-key', 'oauth'])(
     'does not bypass a mix of read and Create policies for integrator auth (%s)',
     async (authSource) => {
-      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+      mockPolicies(reflector, [
         [AuthorizationActions.Read, Sections.ADMIN],
         [AuthorizationActions.Create, Sections.API],
       ]);
@@ -135,7 +156,7 @@ describe('PoliciesGuard', () => {
         [AuthorizationActions.Create, Sections.API],
         [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
       ];
-      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue(policies);
+      mockPolicies(reflector, policies);
       permissionsService.check.mockResolvedValue(buildAbility(policies));
 
       await expect(
@@ -152,8 +173,77 @@ describe('PoliciesGuard', () => {
     }
   );
 
+  // KAN-1609: `/public/v1/analytics/*` mutations are shared by the dashboard
+  // (session cookie) and integrators. The dashboard must stay ungated on plans
+  // without API access, so the API entitlement is declared as an
+  // integrator-only policy and binds header credentials only.
+  it.each(['api-key', 'oauth'])(
+    'enforces integrator-only policies for public-API integrator auth (%s)',
+    async (authSource) => {
+      const integratorPolicies: AbilityPolicy[] = [
+        [AuthorizationActions.Create, Sections.API],
+      ];
+      mockPolicies(reflector, undefined, integratorPolicies);
+      permissionsService.check.mockResolvedValue(buildAbility([]));
+
+      await expect(
+        guard.canActivate(
+          buildContext({
+            path: '/public/v1/analytics/alert-rules',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+      ).rejects.toThrow(SubscriptionException);
+
+      expect(permissionsService.check.mock.calls[0][3]).toEqual(
+        integratorPolicies
+      );
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'allows integrator-only policies when the plan grants them (%s)',
+    async (authSource) => {
+      const integratorPolicies: AbilityPolicy[] = [
+        [AuthorizationActions.Create, Sections.API],
+      ];
+      mockPolicies(reflector, undefined, integratorPolicies);
+      permissionsService.check.mockResolvedValue(
+        buildAbility(integratorPolicies)
+      );
+
+      await expect(
+        guard.canActivate(
+          buildContext({
+            path: '/public/v1/analytics/alert-rules',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+      ).resolves.toBe(true);
+    }
+  );
+
+  it('ignores integrator-only policies for dashboard cookie sessions', async () => {
+    mockPolicies(reflector, undefined, [
+      [AuthorizationActions.Create, Sections.API],
+    ]);
+
+    const result = await guard.canActivate(
+      buildContext({
+        path: '/public/v1/analytics/alert-rules',
+        authSource: 'cookie',
+        org: { id: 'o1', createdAt: new Date() },
+      })
+    );
+
+    expect(result).toBe(true);
+    expect(permissionsService.check).not.toHaveBeenCalled();
+  });
+
   it('still enforces entitlement policies for dashboard cookie sessions', async () => {
-    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+    mockPolicies(reflector, [
       [AuthorizationActions.Read, Sections.ADMIN],
     ]);
     permissionsService.check.mockResolvedValue(buildAbility([]));
@@ -171,7 +261,7 @@ describe('PoliciesGuard', () => {
   });
 
   it('allows when the ability grants the requested policy', async () => {
-    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+    mockPolicies(reflector, [
       [AuthorizationActions.Read, Sections.ADMIN],
     ]);
     permissionsService.check.mockResolvedValue(
@@ -194,7 +284,7 @@ describe('PoliciesGuard', () => {
   // cannot Read Sections.ADMIN, and PoliciesGuard must throw SubscriptionException
   // (HTTP 402) rather than letting the request through.
   it('throws SubscriptionException (402) for a non-admin member on Sections.ADMIN policy', async () => {
-    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+    mockPolicies(reflector, [
       [AuthorizationActions.Read, Sections.ADMIN],
     ]);
     permissionsService.check.mockResolvedValue(
@@ -218,7 +308,7 @@ describe('PoliciesGuard', () => {
   });
 
   it('does not throw ForbiddenException for a failed policy check', async () => {
-    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+    mockPolicies(reflector, [
       [AuthorizationActions.Read, Sections.ADMIN],
     ]);
     permissionsService.check.mockResolvedValue(buildAbility([]));
