@@ -427,11 +427,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return contentId;
   }
 
-  private async publishThread(
+  private async publishContainer(
     userId: string,
     accessToken: string,
     creationId: string
-  ): Promise<{ threadId: string; permalink: string }> {
+  ): Promise<string> {
     await this.checkLoaded(creationId, accessToken);
 
     const { id: threadId } = await (
@@ -442,6 +442,20 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    return threadId;
+  }
+
+  private async publishThread(
+    userId: string,
+    accessToken: string,
+    creationId: string
+  ): Promise<{ threadId: string; permalink: string }> {
+    const threadId = await this.publishContainer(
+      userId,
+      accessToken,
+      creationId
+    );
 
     const { permalink } = await (
       await this.fetch(
@@ -837,35 +851,39 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async replyToComment(
     id: string,
     accessToken: string,
-    postId: string,
+    _postId: string,
     parentCommentId: string,
     message: string,
-    _integration: Integration
+    integration: Integration
   ) {
     try {
-      const { id: replyId } = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${postId}/replies?access_token=${accessToken}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              text: message,
-              reply_to_id: parentCommentId,
-            }),
-          }
-        )
-      ).json() as any;
+      // Threads replies are published like any other post: create a text media
+      // container that replies to the selected post/comment, then publish that
+      // container. `/{postId}/replies` is the read endpoint and cannot publish.
+      const containerId = await this.createTextContent(
+        id,
+        accessToken,
+        message,
+        parentCommentId
+      );
+
+      // Publish only; the reply does not need the permalink that
+      // `publishThread` fetches for regular posts. Failing there would report
+      // an already-published reply as failed and a retry would duplicate it.
+      const threadId = await this.publishContainer(
+        id,
+        accessToken,
+        containerId
+      );
 
       return {
-        platformCommentId: replyId,
+        platformCommentId: threadId,
         parentPlatformCommentId: parentCommentId,
         author: {
-          id,
-          name: '',
-          username: '',
+          id: integration?.internalId || id,
+          name: integration?.name || '',
+          username: integration?.profile || '',
+          picture: integration?.picture || undefined,
         },
         content: message,
         createdAt: new Date().toISOString(),
