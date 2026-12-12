@@ -30,6 +30,8 @@ export interface CatalogEntry {
   keysUrl: string | null;
   /** Manifest flag: the provider offers a usable free tier (badge in the UI). */
   freeTier: boolean;
+  costNote: string | null;
+  setupSteps: string[] | null;
   mediaCategories: unknown;
   /** Metadata kind: direct | hub | action (null when the module ships no metadata). */
   kind: 'direct' | 'hub' | 'action' | null;
@@ -75,6 +77,8 @@ export class ProviderCatalogService {
         docsUrl: m.docsUrl ?? null,
         keysUrl: m.keysUrl ?? null,
         freeTier: m.freeTier === true,
+        costNote: m.costNote ?? null,
+        setupSteps: m.setupSteps ?? null,
         mediaCategories: m.metadata?.mediaCategories,
         kind: m.metadata?.kind ?? null,
         // Platform-curated "featured" flag + order (super-admin managed).

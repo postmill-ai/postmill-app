@@ -24,7 +24,7 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -176,14 +176,46 @@ export class IntegrationsController {
 
   @Get('/social/:integration')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
+  @ApiQuery({
+    name: 'refresh',
+    required: false,
+    description:
+      'Optional id of an existing channel to reconnect. Omit it for a fresh connection.',
+  })
+  @ApiQuery({
+    name: 'externalUrl',
+    required: false,
+    description:
+      'Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.',
+  })
+  @ApiQuery({
+    name: 'redirectUrl',
+    required: false,
+    description: 'Optional return URL after the OAuth flow.',
+  })
+  @ApiQuery({
+    name: 'onboarding',
+    required: false,
+    description: 'Set to "true" to start the connect flow from onboarding.',
+  })
+  @ApiQuery({
+    name: 'config',
+    required: false,
+    description: 'Optional id of the channel credential set to connect with.',
+  })
+  @ApiQuery({
+    name: 'campaign',
+    required: false,
+    description: 'Optional campaign id to scope the connect flow to.',
+  })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refresh: string,
-    @Query('externalUrl') externalUrl: string,
-    @Query('redirectUrl') redirectUrl: string,
-    @Query('onboarding') onboarding: string,
-    @Query('config') config: string,
-    @Query('campaign') campaign: string,
+    @Query('refresh') refresh: string | undefined,
+    @Query('externalUrl') externalUrl: string | undefined,
+    @Query('redirectUrl') redirectUrl: string | undefined,
+    @Query('onboarding') onboarding: string | undefined,
+    @Query('config') config: string | undefined,
+    @Query('campaign') campaign: string | undefined,
     @GetOrgFromRequest() org: Organization
   ) {
     if (

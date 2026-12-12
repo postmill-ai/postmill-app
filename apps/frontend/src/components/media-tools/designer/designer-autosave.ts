@@ -152,6 +152,7 @@ export const createDesignAutosave = ({
     session: number;
     sentDoc: DesignerDoc;
     sentName: string;
+    isUserNamed: boolean;
     immediate: boolean;
     networkStarted: boolean;
   };
@@ -455,6 +456,7 @@ export const createDesignAutosave = ({
           doc: sentDoc,
           width: sentDoc.outputs[0]?.width,
           height: sentDoc.outputs[0]?.height,
+          isUserNamed: request.isUserNamed,
         };
         if (previewFileId) payload.previewFileId = previewFileId;
         else if (previewDataUrl) payload.previewDataUrl = previewDataUrl;
@@ -527,6 +529,7 @@ export const createDesignAutosave = ({
       session: state.designSession,
       sentDoc: state.doc,
       sentName: state.designName,
+      isUserNamed: state.isUserNamed,
       immediate: true,
       networkStarted: false,
     });
@@ -551,7 +554,7 @@ export const createDesignAutosave = ({
         }
       }
     }
-    const body = JSON.stringify({ name: sentName, doc: sentDoc, ...preview });
+    const body = JSON.stringify({ name: sentName, doc: sentDoc, isUserNamed: request.isUserNamed, ...preview });
     let res: Response;
     try {
       request.networkStarted = true;
@@ -671,6 +674,7 @@ export const createDesignAutosave = ({
       session: state.designSession,
       sentDoc,
       sentName: state.designName,
+      isUserNamed: state.isUserNamed,
       immediate,
       networkStarted: false,
     };

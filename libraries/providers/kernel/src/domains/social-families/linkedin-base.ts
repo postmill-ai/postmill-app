@@ -1,6 +1,7 @@
 import {
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PollDetails,
   PostDetails,
   PostResponse,
@@ -25,6 +26,7 @@ import { LinkedinDto } from '../social-dtos';
 import imageToPDF from 'image-to-pdf';
 import { Readable } from 'stream';
 import { Rules } from '../social-rules-decorator';
+import { runSocialDelete } from '../social-delete';
 
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
@@ -791,6 +793,31 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       id: originalPostId,
       releaseURL: `${baseUrl}${postId}`,
     };
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration
+  ) {
+    const endpoint = postDetails.parentReleaseId
+      ? `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postDetails.parentReleaseId
+        )}/comments/${encodeURIComponent(postDetails.releaseId)}`
+      : `https://api.linkedin.com/rest/posts/${encodeURIComponent(
+          postDetails.releaseId
+        )}`;
+    return runSocialDelete(() =>
+      this.fetch(endpoint, {
+        method: 'DELETE',
+        headers: {
+          'LinkedIn-Version': '202601',
+          'X-Restli-Protocol-Version': '2.0.0',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   async post(
