@@ -74,6 +74,51 @@ describe('initializeSentry callbacks', () => {
     expect(JSON.stringify(scrubbed)).not.toContain('oauth-state');
   });
 
+  it('redacts the activation code on the /auth/activate request body', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: 'https://app.example.test/auth/activate',
+          data: JSON.stringify({
+            code: 'activation-token',
+            datafast_visitor_id: 'visitor-1',
+            keep: 'visible',
+          }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      code: '[REDACTED]',
+      datafast_visitor_id: 'visitor-1',
+      keep: 'visible',
+    });
+    expect(JSON.stringify(scrubbed)).not.toContain('activation-token');
+  });
+
+  it('redacts the password-reset token on the /auth/forgot-return request body', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: '/auth/forgot-return',
+          data: JSON.stringify({ token: 'reset-token', keep: 'visible' }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      token: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(JSON.stringify(scrubbed)).not.toContain('reset-token');
+  });
+
   it('keeps a body field named code on non-OAuth routes', () => {
     const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
     const scrubbed = options.beforeSend!(

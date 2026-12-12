@@ -329,4 +329,41 @@ describe('OAuth request bodies', () => {
       keep: 'visible',
     });
   });
+
+  it('redacts the activation code on /auth/activate', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/auth/activate',
+        data: JSON.stringify({
+          code: 'activation-token',
+          datafast_visitor_id: 'visitor-1',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      datafast_visitor_id: 'visitor-1',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('activation-token');
+  });
+
+  it('redacts the reset token on /auth/forgot-return', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/auth/forgot-return',
+        data: JSON.stringify({ token: 'reset-token', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      token: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('reset-token');
+  });
 });

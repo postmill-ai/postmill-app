@@ -153,6 +153,44 @@ describe('shared Sentry scrubber', () => {
     expect(event.request.data).not.toContain('oauth-state');
   });
 
+  it.each([
+    '/auth/activate',
+    'https://app.example.test/api/auth/activate',
+  ])('redacts the account activation code on %s', (url) => {
+    const event = scrubEvent({
+      request: {
+        url,
+        data: JSON.stringify({
+          code: 'activation-token',
+          datafast_visitor_id: 'visitor-1',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      datafast_visitor_id: 'visitor-1',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('activation-token');
+  });
+
+  it('redacts the password-reset token on /auth/forgot-return', () => {
+    const event = scrubEvent({
+      request: {
+        url: '/auth/forgot-return',
+        data: JSON.stringify({ token: 'reset-token', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      token: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('reset-token');
+  });
+
   it('keeps a body field named code on non-OAuth routes', () => {
     const event = scrubEvent({
       request: {
