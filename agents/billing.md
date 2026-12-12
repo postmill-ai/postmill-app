@@ -200,6 +200,11 @@ super-admin branch to the billing path.
   wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
   resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose
   subscription is not `postmill`-tagged — another app can share the Stripe customer.
+- **Undoing a pending downgrade is vendor-first:** `POST /billing/change-plan` with the
+  current tier triggers `direction: 'undo'` when `pendingTier` is set. The adapter restores the
+  current tier's price with no proration and deletes its pending marker; only then does the
+  orchestrator clear `Subscription.pendingTier`. A redirect/portal response keeps the local
+  marker because the customer has not approved the cancellation yet.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.

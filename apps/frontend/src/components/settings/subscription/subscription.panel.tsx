@@ -448,8 +448,23 @@ export const SubscriptionPanel: React.FC = () => {
         );
         return;
       }
+      if (body.url) {
+        window.location.href = body.url;
+        return;
+      }
+      if (body.portal) {
+        window.location.href = body.portal;
+        return;
+      }
+      const [updated] = await refreshSubscriptionData();
+      if (updated?.pendingTier) {
+        toaster.show(
+          t('undo_pending_failed', 'Failed to undo pending change'),
+          'warning'
+        );
+        return;
+      }
       toaster.show(t('pending_change_cleared', 'Pending change cleared'), 'success');
-      refreshSubscriptionData();
     } catch (err) {
       toaster.show(t('undo_pending_failed', 'Failed to undo pending change'), 'warning');
     } finally {
@@ -675,7 +690,7 @@ export const SubscriptionPanel: React.FC = () => {
                     }
                   )}
             </span>
-            {!subscription.cancelAt && (
+            {!subscription.cancelAt && can('planChange') && !managedByStore && (
               <Button
                 loading={changeLoading}
                 secondary
