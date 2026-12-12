@@ -452,24 +452,37 @@ export class AnalyticsActivity {
         ),
       ]);
 
-      // Sum FLOW metrics only — stock metrics (followers) aren't meaningfully
-      // summed across a window.
+      // Aggregate FLOW metrics only — stock metrics (followers) aren't
+      // meaningfully summed across a window. Counts sum; percentages average so
+      // the weekly digest stays on the metric's own scale.
       const isFlow = (metric: string) =>
         (METRIC_REGISTRY[metric]?.kind ?? 'flow') !== 'stock';
+      const isPercent = (metric: string) =>
+        METRIC_REGISTRY[metric]?.format === 'percent';
 
-      const sumByMetric = (
+      const aggregateByMetric = (
         rows: { metric: string; value: number }[]
       ): Map<string, number> => {
-        const m = new Map<string, number>();
+        const totals = new Map<string, { sum: number; count: number }>();
         for (const r of rows) {
           if (!isFlow(r.metric)) continue;
-          m.set(r.metric, (m.get(r.metric) || 0) + r.value);
+          const current = totals.get(r.metric) || { sum: 0, count: 0 };
+          current.sum += r.value;
+          current.count += 1;
+          totals.set(r.metric, current);
+        }
+        const m = new Map<string, number>();
+        for (const [metric, { sum, count }] of totals) {
+          m.set(
+            metric,
+            isPercent(metric) && count > 0 ? sum / count : sum
+          );
         }
         return m;
       };
 
-      const thisByMetric = sumByMetric(thisWeekRows);
-      const lastByMetric = sumByMetric(lastWeekRows);
+      const thisByMetric = aggregateByMetric(thisWeekRows);
+      const lastByMetric = aggregateByMetric(lastWeekRows);
 
       const metrics = Array.from(thisByMetric.entries())
         .map(([metric, thisWeek]) => {
