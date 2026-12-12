@@ -27,8 +27,10 @@ const makeActivity = () => ({
   collectChannelSnapshotForIntegration: vi.fn().mockResolvedValue(undefined),
   collectPostSnapshots: vi.fn().mockResolvedValue(undefined),
   collectPostSnapshotsPage: vi.fn().mockResolvedValue({ processed: 0 }),
+  detectAnomalies: vi.fn().mockResolvedValue(undefined),
   pruneAndRollupSnapshots: vi.fn().mockResolvedValue(undefined),
   notifySnapshotComplete: vi.fn().mockResolvedValue(undefined),
+  buildWeeklySummary: vi.fn().mockResolvedValue(null),
   probeWatchedAccounts: vi.fn().mockResolvedValue(undefined),
   collectShortLinkSnapshots: vi.fn().mockResolvedValue(undefined),
   pruneShortLinkSnapshots: vi.fn().mockResolvedValue(undefined),
@@ -134,25 +136,30 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
     );
   });
 
-  it('lists integrations, fans out per-integration events, then runs the remaining per-org steps', async () => {
-    const integration: ChannelSnapshotIntegrationRef = {
-      id: 'int-1',
-      type: 'social',
-      disabled: false,
-      deletedAt: null,
-      providerIdentifier: 'facebook',
-      providerVersion: 'v1',
-      internalId: 'fb-1',
-      token: 'tok',
-      tokenExpiration: null,
-      refreshToken: 'refresh',
-      name: 'FB Page',
-      picture: null,
-      rootInternalId: 'fb-1',
-      organizationId: 'org-9',
-      providerConfigId: null,
-    };
-    analyticsActivity.getChannelSnapshotIntegrationIds.mockResolvedValue([integration]);
+  const integration = (id: string): ChannelSnapshotIntegrationRef => ({
+    id,
+    type: 'social',
+    disabled: false,
+    deletedAt: null,
+    providerIdentifier: 'facebook',
+    providerVersion: 'v1',
+    internalId: `fb-${id}`,
+    token: 'tok',
+    tokenExpiration: null,
+    refreshToken: 'refresh',
+    name: `FB Page ${id}`,
+    picture: null,
+    rootInternalId: `fb-${id}`,
+    organizationId: 'org-9',
+    providerConfigId: null,
+  });
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('invokes one channel collection per integration, then runs the remaining per-org steps', async () => {
+    analyticsActivity.getChannelSnapshotIntegrationIds.mockResolvedValue([
+      integration('int-1'),
+    ]);
     const step = createMockStep();
 
     await getHandler()({
@@ -164,18 +171,25 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
       'list-channel-snapshot-integrations',
       expect.any(Function)
     );
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      'fan-out-channel-snapshots',
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: 'analytics/sync-integration',
-          data: expect.objectContaining({
-            organizationId: 'org-9',
-            id: 'int-1',
+    // KAN-1148: channel collections are joined invocations, not fire-and-forget
+    // events, so the parent can wait for their writes.
+    expect(step.invoke).toHaveBeenCalledWith(
+      'sync-channel-int-1',
+      expect.objectContaining({
+        function: expect.objectContaining({
+          opts: expect.objectContaining({
+            functionId: 'analytics-sync-integration',
           }),
-          id: expect.stringContaining('analytics:channel:org-9:int-1:'),
         }),
-      ])
+        data: expect.objectContaining({
+          organizationId: 'org-9',
+          id: 'int-1',
+        }),
+      })
+    );
+    expect(step.sendEvent).not.toHaveBeenCalledWith(
+      'fan-out-channel-snapshots',
+      expect.anything()
     );
     expect(step.run).toHaveBeenCalledWith('collect-post-page-start', expect.any(Function));
     expect(step.run).toHaveBeenCalledWith('prune', expect.any(Function));
@@ -191,6 +205,92 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
     expect(analyticsActivity.probeWatchedAccounts).toHaveBeenCalledWith('org-9');
     expect(analyticsActivity.collectShortLinkSnapshots).toHaveBeenCalledWith('org-9');
     expect(analyticsActivity.pruneShortLinkSnapshots).toHaveBeenCalledWith('org-9');
+  });
+
+  it('does not run any channel-dependent read until every channel invocation settles', async () => {
+    analyticsActivity.getChannelSnapshotIntegrationIds.mockResolvedValue([
+      integration('int-1'),
+      integration('int-2'),
+    ]);
+    const step = createMockStep();
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    step.invoke
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveSecond = resolve;
+        })
+      );
+
+    const run = getHandler()({
+      step,
+      event: { data: { organizationId: 'org-9' } },
+    });
+
+    await flush();
+
+    // Both channel writes are still in flight: no consumer may read them yet.
+    expect(analyticsActivity.collectPostSnapshotsPage).not.toHaveBeenCalled();
+    expect(analyticsActivity.detectAnomalies).not.toHaveBeenCalled();
+    expect(analyticsActivity.pruneAndRollupSnapshots).not.toHaveBeenCalled();
+    expect(analyticsActivity.notifySnapshotComplete).not.toHaveBeenCalled();
+    expect(analyticsActivity.collectShortLinkSnapshots).not.toHaveBeenCalled();
+
+    resolveFirst();
+    await flush();
+
+    // One channel is still running, so dependent work is still deferred.
+    expect(analyticsActivity.detectAnomalies).not.toHaveBeenCalled();
+    expect(analyticsActivity.notifySnapshotComplete).not.toHaveBeenCalled();
+
+    resolveSecond();
+    await run;
+
+    expect(analyticsActivity.collectPostSnapshotsPage).toHaveBeenCalledWith('org-9', 30, undefined);
+    expect(analyticsActivity.detectAnomalies).toHaveBeenCalledWith('org-9');
+    expect(analyticsActivity.pruneAndRollupSnapshots).toHaveBeenCalledWith('org-9');
+    expect(analyticsActivity.notifySnapshotComplete).toHaveBeenCalledWith('org-9');
+  });
+
+  it('still runs the remaining per-org work when a channel invocation fails', async () => {
+    analyticsActivity.getChannelSnapshotIntegrationIds.mockResolvedValue([
+      integration('int-1'),
+      integration('int-2'),
+    ]);
+    const step = createMockStep();
+    step.invoke
+      .mockRejectedValueOnce(new Error('channel collection failed'))
+      .mockResolvedValueOnce(undefined);
+
+    await getHandler()({
+      step,
+      event: { data: { organizationId: 'org-9' } },
+    });
+
+    // A failed child has already exhausted its own retries; the rest of the
+    // sweep (and the other channel's data) must not be discarded.
+    expect(analyticsActivity.detectAnomalies).toHaveBeenCalledWith('org-9');
+    expect(analyticsActivity.pruneAndRollupSnapshots).toHaveBeenCalledWith('org-9');
+    expect(analyticsActivity.notifySnapshotComplete).toHaveBeenCalledWith('org-9');
+  });
+
+  it('skips channel invocation when the org has no integrations', async () => {
+    analyticsActivity.getChannelSnapshotIntegrationIds.mockResolvedValue([]);
+    const step = createMockStep();
+
+    await getHandler()({
+      step,
+      event: { data: { organizationId: 'org-9' } },
+    });
+
+    expect(step.invoke).not.toHaveBeenCalled();
+    expect(analyticsActivity.detectAnomalies).toHaveBeenCalledWith('org-9');
+    expect(analyticsActivity.notifySnapshotComplete).toHaveBeenCalledWith('org-9');
   });
 
   it('checkpoints post-snapshot pagination across durable steps when there are more pages', async () => {

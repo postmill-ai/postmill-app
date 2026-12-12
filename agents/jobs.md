@@ -61,8 +61,8 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 
 | id | Event | Config | Purpose |
 |---|---|---|---|
-| `analytics-sync-org` | `analytics/sync-org` | concurrency 5 | Per-org analytics: fans out `analytics/sync-integration` per channel (id `analytics:channel:{orgId}:{integrationId}:{today}`), then post snapshots (cursor-paginated durable steps), prune/rollup, shortlink snapshots, side-effects. |
-| `analytics-sync-integration` | `analytics/sync-integration` | concurrency 10 | Per-integration channel snapshot, 7 days back (`INTEGRATION_DAYS_BACK`). |
+| `analytics-sync-org` | `analytics/sync-org` | concurrency 5 | Per-org analytics: `step.invoke`s one `analytics-sync-integration` child per channel in parallel and **joins on every invocation** (`Promise.allSettled`) before post snapshots (cursor-paginated durable steps), anomaly detection, prune/rollup, shortlink snapshots, side-effects and the Monday summary — those all read channel snapshots, so none may run while a channel write is still in flight. |
+| `analytics-sync-integration` | `analytics/sync-integration` | concurrency 10 | Per-integration channel snapshot, 7 days back (`INTEGRATION_DAYS_BACK`). Normally invoked by `analytics-sync-org`; the event trigger remains for manually emitted/legacy runs. |
 | `analytics-backfill` | `analytics/backfill` | — | Backfill one integration's history. |
 | `post-import-published` | `post/import-published` | concurrency 2 | Import up to 50 owned posts from the last 30 days on connect/reconnect for X, Threads, Mastodon, and Bluesky. Insert-only and deduped by `(integrationId, releaseId)`; no publish, webhook, notification, streak, storage, or quota side effects. Emission ids are unique per connect: `post_import_${orgId}_${integrationId}_${randomUUID()}`. |
 | `comments-sync-org` | `comments/sync-org` | concurrency 5 | Per-org comment sync; each webhook/notify step is its own `step.run` (no double-send on retry). |
@@ -92,6 +92,20 @@ Cron does **no per-org work**. It reads org ids in one `step.run('get-org-ids', 
 The per-org event function runs with its own concurrency cap, so a slow org never blocks the
 sweep. Canonical example: `analytics-collection.ts` (mirrored by `comments-collection.ts`,
 `agent-digest.ts`, `media-jobs-poll.ts`).
+
+### 3.1a Joined fan-out (`step.invoke`)
+
+When later steps in the **same** function read data written by fanned-out work, a
+fire-and-forget `step.sendEvent` is not a fan-out — it is a race: the send returns once the
+event is accepted, not once the child runs. `analytics-sync-org` therefore creates its
+per-channel children with parallel `step.invoke` calls and joins them
+(`Promise.allSettled`) before its dependent reads (anomaly detection, prune/rollup,
+`analytics.snapshot_complete`, weekly summary). `step.invoke` is durable/memoized like any
+other step, scopes retries to one child, and respects the child function's own
+`concurrency`. The child is referenced by id with `referenceFunction({ functionId })` so the
+factory does not need the child's `InngestFunction` object. Keep the child's event trigger if
+manual/legacy emitters still use it. Use `allSettled`, not `all`, when a single failed child
+must not discard the other channels' dependent work.
 
 ### 3.2 Steps & retries
 

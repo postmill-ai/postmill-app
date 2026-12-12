@@ -267,7 +267,8 @@ nulls orphaned `vpnSelection` rows (`org-vpn-config.service.ts`).
 
 ```
 Inngest cron analytics-collection (TZ=UTC 0 2 * * *; apps/backend/src/inngest/functions/analytics-collection.ts)
-  → fan-out event analytics/sync-org (concurrency 5) → analytics-sync-integration (10)
+  → fan-out event analytics/sync-org (concurrency 5) → per-channel analytics-sync-integration (10)
+    invoked in parallel and joined before dependent reads (anomalies, prune, snapshot_complete)
   → AnalyticsActivity                              (libraries/nestjs-libraries/src/inngest/activities/analytics.activity.ts;
                                                     daily snapshots, webhook analytics.snapshot_complete)
   → rollup/retention                               (RetentionActivity; ANALYTICS_POST_RETENTION_DAYS default 90)
