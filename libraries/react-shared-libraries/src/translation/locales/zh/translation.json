@@ -269,6 +269,7 @@
   "original_link": "原始链接",
   "clicks": "点击量",
   "repeat_post_every": "重复：从不",
+  "repeat_interval": "重复间隔",
   "use_this_media": "使用此媒体",
   "create_new_post": "创建帖子",
   "update_post": "更新已有帖子",

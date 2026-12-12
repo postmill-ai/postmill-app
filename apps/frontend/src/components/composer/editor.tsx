@@ -585,16 +585,24 @@ export const EditorWrapper: FC<{
                   onChange={changeOrder(index)}
                 />
                 {items.length > 1 && (
-                  <TrashIcon
+                  <button
+                    type="button"
                     onClick={deletePost(index)}
+                    aria-label={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     data-tooltip-id="tooltip"
                     data-tooltip-content={
                       index > 0
                         ? followUpDeleteCopy.action
                         : t('delete_post_tooltip', 'Delete Post')
                     }
-                    className="cursor-pointer text-[#FF3F3F]"
-                  />
+                    className="cursor-pointer bg-transparent border-0 p-0 flex items-center rounded-[4px] text-[#FF3F3F] focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
+                  >
+                    <TrashIcon aria-hidden="true" />
+                  </button>
                 )}
                 {index > 0 && (
                   <DelayComponent currentIndex={index} currentDelay={g.delay} />

@@ -51,6 +51,7 @@ export default defineConfig({
       'src/components/launches/information.component.spec.{ts,tsx}',
       'src/components/launches/repeat.component.spec.{ts,tsx}',
       'src/components/launches/up.down.arrow.spec.{ts,tsx}',
+      'src/components/launches/add.provider.component.spec.{ts,tsx}',
       'src/components/launches/separate.post.spec.{ts,tsx}',
       'src/components/launches/delete-post.modal.spec.{ts,tsx}',
       'src/components/launches/deletion-translations.spec.{ts,tsx}',
