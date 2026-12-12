@@ -200,6 +200,54 @@ describe('DefaultsResolutionService', () => {
     expect(result?.model).toBe('gpt-4.1');
   });
 
+  it('rejects a stored Whisper default and auto-picks a real text model', async () => {
+    const repository = makeRepository({
+      get: vi.fn().mockResolvedValue({
+        providerId: 'openai',
+        version: 'v1',
+        model: 'whisper-1',
+        settings: null,
+      }),
+    });
+    const aiSettings = makeAiSettings([
+      { identifier: 'openai', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      get: vi.fn().mockReturnValue({
+        manifest: { status: 'active' },
+        create: () => ({
+          listModels: vi.fn().mockResolvedValue([
+            {
+              id: 'whisper-1',
+              label: 'Whisper-1',
+              kind: 'text',
+              capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false },
+            },
+            {
+              id: 'gpt-4.1',
+              label: 'GPT-4.1',
+              kind: 'text',
+              capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+            },
+          ]),
+        }),
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      aiSettings as any,
+      makeMediaSettings() as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const result = await service.resolve('ai', 'low-reasoning', 'org-1');
+
+    expect(result?.source).toBe('auto');
+    expect(result?.providerId).toBe('openai');
+    expect(result?.model).toBe('gpt-4.1');
+  });
+
   it('falls through to auto-pick when the stored provider is no longer a candidate', async () => {
     const repository = makeRepository({
       get: vi.fn().mockResolvedValue({

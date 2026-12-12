@@ -69,7 +69,9 @@ const OPENAI_MODELS: ModelInfo[] = [
   { id: 'text-embedding-ada-002', label: 'Text Embedding Ada 002', kind: 'embedding', dimension: 1536, capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false } },
   { id: 'tts-1', label: 'TTS-1', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
   { id: 'tts-1-hd', label: 'TTS-1 HD', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
-  { id: 'whisper-1', label: 'Whisper-1', kind: 'text', capabilities: { text: true, image: false, vision: false, embeddings: false, speech: true, tools: false } },
+  // Whisper is an audio-transcription model (see OpenaiMediaAdapter.speechToText);
+  // it is not a chat/text-generation model and must never enter the text defaults catalogs.
+  { id: 'whisper-1', label: 'Whisper-1', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
   ...[
     { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
     { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
@@ -79,6 +81,25 @@ const OPENAI_MODELS: ModelInfo[] = [
     capabilities: { ...OPENAI_CAPABILITIES, image: false, embeddings: false, speech: false },
   })),
 ];
+
+/**
+ * Curated non-chat entries (speech/image/embedding) must never be dispatched to
+ * the chat-completions or responses endpoints. Live-only ids are not in the
+ * static catalog and pass through unchanged.
+ */
+const isChatTextModel = (modelId: string): boolean => {
+  const model = OPENAI_MODELS.find((entry) => entry.id === modelId);
+  return !model || model.capabilities.text === true;
+};
+
+const assertChatTextModel = (modelId: string): void => {
+  if (!isChatTextModel(modelId)) {
+    throw new Error(
+      `OpenAI model "${modelId}" is not a text-generation model. ` +
+        'Choose a chat model in Settings → AI.',
+    );
+  }
+};
 
 export class OpenAIAdapter implements AIProviderAdapter {
   readonly identifier = 'openai';
@@ -164,6 +185,7 @@ export class OpenAIAdapter implements AIProviderAdapter {
     modelId: string,
     _opts?: AIModelOptions,
   ): LanguageModelV2 {
+    assertChatTextModel(modelId);
     const provider = this._buildProvider(creds);
     // Both SDK implementations accept LanguageModelV2 prompts and translate text,
     // reasoning, tool calls/results and streaming into the endpoint's wire format.
@@ -193,6 +215,7 @@ export class OpenAIAdapter implements AIProviderAdapter {
     modelId: string,
     opts?: AIModelOptions,
   ): BaseChatModel {
+    assertChatTextModel(modelId);
     const responses = usesResponses(modelId);
     return new ChatOpenAI({
       useResponsesApi: responses,

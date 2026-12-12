@@ -41,17 +41,15 @@ describe('MediaProviderController', () => {
     );
   });
 
-  // Every /settings/media route must carry the media-config:manage RBAC gate.
   describe('RBAC gating', () => {
-    const routes = [
-      'listProviders',
-      'getConfig',
+    const mutationRoutes = [
       'upsertConfig',
       'setStorage',
       'setActive',
       'testConnection',
       'deleteConfig',
     ] as const;
+    const routes = ['listProviders', 'getConfig', ...mutationRoutes] as const;
 
     it('exposes the expected route handlers', () => {
       for (const route of routes) {
@@ -63,12 +61,20 @@ describe('MediaProviderController', () => {
       }
     });
 
-    it.each(routes)('%s requires media-config:manage', (route) => {
+    it.each(mutationRoutes)('%s requires media-config:manage', (route) => {
       const metadata = Reflect.getMetadata(
         REQUIRE_PERMISSION_KEY,
         MediaProviderController.prototype[route as keyof MediaProviderController]
       );
       expect(metadata).toEqual({ resource: 'media-config', action: 'manage' });
+    });
+
+    it.each(['listProviders', 'getConfig'] as const)('%s allows media-config:read', (route) => {
+      const metadata = Reflect.getMetadata(
+        REQUIRE_PERMISSION_KEY,
+        MediaProviderController.prototype[route],
+      );
+      expect(metadata).toEqual({ resource: 'media-config', action: 'read' });
     });
   });
 

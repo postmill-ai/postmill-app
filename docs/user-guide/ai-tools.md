@@ -27,7 +27,7 @@ The same AI facade resolves the right provider across four user-facing surfaces:
 
 ### Composer AI assist
 
-The composer text editor integrates with CopilotKit for inline AI assistance. With an active AI provider, a chat panel appears alongside the text editor where you can prompt the assistant to write, refine, or shorten post content.
+The composer text editor integrates with CopilotKit for inline AI assistance. With an active AI provider, a chat panel appears alongside the text editor where you can prompt the assistant to write, refine, or shorten post content. The assistant also receives details of the media attached to each post — file names, media types, known dimensions or duration, alt text, descriptions, and the name of the Designer design an export came from — but it cannot watch videos, listen to audio, or see image pixels.
 
 ### CopilotKit chat assistant
 
@@ -102,6 +102,8 @@ The response includes a mix of popular and niche tags suited to the specified pl
   "action": "sentiment"
 }
 ```
+
+Two optional fields refine a `reply` draft: `commentContent` (the comment being answered, given to the model separately from the original post content) and `brandId` (drafts the reply in that brand's voice).
 
 ## Content compliance
 
@@ -233,8 +235,9 @@ When a background media job (video, audio, avatar) fails because your media prov
 
 ```json
 {
-  "byScope": [...],           // spend grouped by scope (utility, generator, agent, mcp)
-  "byProvider": [             // per-active-provider spend and caps
+  "byScope": [...],           // month-to-date spend grouped by scope (utility, generator, agent, mcp)
+  "byProvider": [             // per-active-provider spend and caps; spend from inactive or
+                              // removed providers is grouped under provider "__other__"
     {
       "provider": "openai",
       "monthlySpendUsd": 5.00,
@@ -246,8 +249,8 @@ When a background media job (video, audio, avatar) fails because your media prov
     }
   ],
   "totalSpendUsd": 12.34,     // all-time total
-  "monthlySpendUsd": 5.67,    // current calendar month
-  "dailySpendUsd": 0.42,      // today
+  "monthlySpendUsd": 5.67,    // current calendar month (UTC)
+  "dailySpendUsd": 0.42,      // today (UTC)
   "budget": {
     "monthlyCap": 50.00,      // null if no cap set
     "dailyCap": 10.00,
@@ -257,7 +260,7 @@ When a background media job (video, audio, avatar) fails because your media prov
 }
 ```
 
-The **Dashboard** usage widget visualises this data — monthly/daily spend with the remaining budget, and spend by provider; **Analytics → Usage** adds spend by scope.
+The **Dashboard** usage widget visualises this data — monthly/daily spend with the remaining budget, and spend by provider; **Analytics → Usage** adds spend by scope. The scope and provider breakdowns cover the same month-to-date (UTC) period as the monthly total and add up to it; spend from providers that are no longer active is shown as **Other / removed providers**.
 
 ## Governance
 
@@ -269,4 +272,4 @@ All AI operations are subject to three governance layers:
 
 All AI operations log to the spend ledger (`AISpendLog`) for audit and cost tracking.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

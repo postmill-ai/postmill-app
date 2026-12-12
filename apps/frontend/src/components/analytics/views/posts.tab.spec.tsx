@@ -13,6 +13,17 @@ const mockUsePostDetail = vi.fn().mockReturnValue({
 vi.mock('../hooks/usePostDetail', () => ({
   usePostDetail: (...args: any[]) => mockUsePostDetail(...args),
 }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description, filtered, onClearFilters }: any) => (
+    <div>
+      <span>{title}</span><span>{description}</span>
+      {filtered && <button onClick={onClearFilters}>Clear filters</button>}
+    </div>
+  ),
+}));
 
 const samplePosts: Post[] = [
   {
@@ -78,6 +89,44 @@ describe('PostsTab', () => {
   it('renders empty state', () => {
     render(<PostsTab {...baseProps} loading={false} posts={[]} total={0} />);
     expect(screen.getByText('No posts found in this period')).toBeTruthy();
+  });
+
+  it('distinguishes filtered empty results and clears filters', () => {
+    const onClearFilters = vi.fn();
+    render(<PostsTab {...baseProps} loading={false} posts={[]} total={0} filtered onClearFilters={onClearFilters} />);
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(onClearFilters).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders empty state with an Overview activity explanation', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={0}
+        overviewHasActivity={true}
+      />
+    );
+    expect(
+      screen.getByText('No posts published from Postmill in this period')
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Overview also counts activity on posts made elsewhere.')
+    ).toBeTruthy();
+  });
+
+  it('marks only posts flagged as published earlier', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedEarlier: true }, samplePosts[1]]}
+        total={2}
+      />
+    );
+
+    expect(screen.getAllByText('Published earlier')).toHaveLength(1);
   });
 
   it('renders post table with content and metrics', () => {

@@ -94,6 +94,7 @@ async function installSharingMocks(page: Page) {
 }
 
 test('team view links and account-free client feedback work from Share design', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installSharingMocks(page);
   await page.goto(`/media/designer?designId=${DESIGN_ID}`);
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Client campaign', { timeout: 60_000 });
