@@ -705,6 +705,52 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
     });
 
+    it.each(['undefined', 'null', ' undefined '])(
+      'rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        // GitHub's String(userData.id) and any adapter given a numeric or
+        // missing subject can produce these. They are truthy and non-blank, so
+        // the shared account lookup used to match them (KAN-1511).
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(
+          service.routeAuth(
+            Provider.FACEBOOK,
+            makeRegisterBody({ providerToken: 'bad-token' }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(usersService.createSession).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(
+        service.routeAuth(
+          Provider.FACEBOOK,
+          makeRegisterBody({ providerToken: 'bad-token' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
     it('refuses a provider that is not configured before any user lookup', async () => {
       providerManager.isConfigured.mockResolvedValue(false);
 
@@ -1438,6 +1484,39 @@ describe('AuthService (backend)', () => {
 
       expect(usersService.getUserByProvider).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each(['undefined', 'null', ' undefined '])(
+      'checkExists rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        providerInstance.getToken.mockResolvedValue('token-1');
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+          BadRequestException
+        );
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('checkExists rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
     });
 
     it('checkExists refuses an unconfigured provider before any lookup', async () => {
