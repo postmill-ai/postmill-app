@@ -274,6 +274,7 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      mimeType?: string;
     }
   ) {
     await this._storageService.assertWithinQuota(org, fileSize ?? 0);
