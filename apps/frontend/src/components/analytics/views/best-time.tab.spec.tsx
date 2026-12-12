@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -47,17 +47,24 @@ describe('BestTimeTab', () => {
     expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
-  it('reports a settled request error', () => {
+  it('renders a request error with retry instead of an empty state', () => {
     const onContentStatus = vi.fn();
+    const mutate = vi.fn();
     mockUseBestTime.mockReturnValue({
       data: undefined,
       error: new Error('boom'),
       isLoading: false,
+      mutate,
       DAY_LABELS,
       HOUR_LABELS,
     });
     render(<BestTimeTab onContentStatus={onContentStatus} />);
+
+    expect(screen.getByText('Failed to load best time data')).toBeTruthy();
+    expect(screen.queryByText('No data available yet')).toBeNull();
     expect(onContentStatus).toHaveBeenCalledWith('error');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledOnce();
   });
 
   it('renders the heatmap grid across the full engagement colour range', () => {

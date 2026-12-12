@@ -42,7 +42,7 @@ export const InsightsTab: FC<InsightsTabProps> = ({
   const handleContentStatus = useCallback(
     (status: InsightsContentStatus) => {
       if (validSection) return;
-      if (status !== 'empty') {
+      if (status === 'content') {
         onSectionChange(activeSection);
         return;
       }

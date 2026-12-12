@@ -171,14 +171,15 @@ describe('InsightsTab', () => {
     expect(mockMounts).not.toHaveBeenCalledWith('mount:health');
   });
 
-  it('stops on a panel error rather than skipping it', () => {
+  it('skips a panel error while discovering healthy content', () => {
     const onSectionChange = vi.fn();
     Object.assign(mockStatuses, { 'best-time': 'empty', recommendations: 'error' });
     render(<InsightsTab onSectionChange={onSectionChange} />);
 
-    expect(screen.getByTestId('recs')).toBeTruthy();
-    expect(onSectionChange).toHaveBeenCalledWith('recommendations');
-    expect(mockMounts).not.toHaveBeenCalledWith('mount:content');
+    expect(screen.queryByTestId('recs')).toBeNull();
+    expect(screen.getByTestId('content')).toBeTruthy();
+    expect(onSectionChange).toHaveBeenCalledWith('content');
+    expect(mockMounts).not.toHaveBeenCalledWith('mount:alerts');
   });
 
   it('falls back to Best time when every panel is empty', () => {
