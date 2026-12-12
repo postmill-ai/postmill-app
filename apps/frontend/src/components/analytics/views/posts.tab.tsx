@@ -138,6 +138,23 @@ export const PostsTab: FC<PostsTabProps> = ({
     return base;
   }, [selectedColumns, t]);
 
+  // The card layout hides the table header at the mobile breakpoint, so it
+  // needs its own way to pick a sort column and direction. Keep the current
+  // sort visible even when its metric column was deselected.
+  const sortableColumns = useMemo(() => {
+    const options = columns
+      .filter((column) => column.sortable)
+      .map((column) => ({ key: column.key, label: column.header }));
+    if (!options.some((option) => option.key === sort)) {
+      const metric = CANONICAL_METRICS.find((m) => m.key === sort);
+      options.push({
+        key: sort,
+        label: metric ? t(metric.labelKey, metric.label) : sort,
+      });
+    }
+    return options;
+  }, [columns, sort, t]);
+
   // Initial load: show the shared skeleton (matching the other tabs) before any
   // rows exist. Subsequent paginated loads keep the DataTable's own loading row.
   if (loading && !posts) {
@@ -163,6 +180,47 @@ export const PostsTab: FC<PostsTabProps> = ({
 
   return (
     <div>
+      <div className="hidden mobile:flex items-center gap-[6px] mb-[8px]">
+        <label
+          htmlFor="analytics-posts-sort"
+          className="shrink-0 text-[12px] font-medium text-newTableText"
+        >
+          {t('sort_by', 'Sort by')}
+        </label>
+        <select
+          id="analytics-posts-sort"
+          value={sort}
+          onChange={(event) => handleSort(event.target.value)}
+          className="h-[32px] min-w-0 flex-1 rounded-[6px] border border-newTableBorder bg-newTableHeader px-[8px] text-[12px] text-textColor outline-hidden focus-visible:border-btnPrimary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+        >
+          {sortableColumns.map((column) => (
+            <option key={column.key} value={column.key}>
+              {column.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => handleSort(sort)}
+          aria-label={t('sort_direction_named', 'Sort direction: {{direction}}', {
+            direction:
+              dir === 'asc' ? t('ascending', 'Ascending') : t('descending', 'Descending'),
+          })}
+          className="inline-flex h-[32px] shrink-0 items-center gap-[4px] rounded-[6px] border border-newTableBorder bg-newTableHeader px-[10px] text-[12px] font-medium text-newTableText transition-colors hover:border-newTableText hover:text-btnText focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+        >
+          <svg width="9" height="10" viewBox="0 0 9 10" fill="none" aria-hidden="true">
+            <path
+              d={dir === 'asc' ? 'M1 6L4.5 2.5L8 6' : 'M1 4L4.5 7.5L8 4'}
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {dir === 'asc' ? t('ascending', 'Ascending') : t('descending', 'Descending')}
+        </button>
+      </div>
+
       <div className="flex items-center justify-end mb-[8px]">
         <div className="relative">
           <button

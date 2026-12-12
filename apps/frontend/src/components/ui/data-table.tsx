@@ -96,6 +96,7 @@ const SortIcon: FC<{ active: boolean; direction: 'asc' | 'desc' }> = ({ active, 
     height="12"
     viewBox="0 0 10 12"
     fill="none"
+    aria-hidden="true"
     className={clsx('ml-[4px] shrink-0', active ? 'text-btnText' : 'text-newTableText/40')}
   >
     <path d="M5 1L9 5H1L5 1Z" fill="currentColor" opacity={!active || direction === 'asc' ? 1 : 0.3} />
@@ -259,40 +260,59 @@ export function DataTable<T>({
                   />
                 </th>
               )}
-              {columns.map((col) => (
-                <th
-                  key={col.key}
-                  className={clsx(
-                    'py-[14px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide',
-                    col.align === 'right'
-                      ? 'text-right'
-                      : col.align === 'center'
-                        ? 'text-center'
-                        : 'text-left',
-                    col.sortable && 'cursor-pointer select-none hover:text-textColor transition-colors',
-                  )}
-                  style={col.width ? { width: col.width } : undefined}
-                  aria-sort={
-                    col.sortable && sortKey === col.key
-                      ? sortDir === 'asc'
-                        ? 'ascending'
-                        : 'descending'
-                      : undefined
-                  }
-                  onClick={() => col.sortable && handleSort(col.key)}
-                >
-                  <div
+              {columns.map((col) => {
+                const active = sortKey === col.key;
+                const alignment = clsx(
+                  col.align === 'right'
+                    ? 'justify-end text-right'
+                    : col.align === 'center'
+                      ? 'justify-center text-center'
+                      : 'justify-start text-left',
+                );
+                return (
+                  <th
+                    key={col.key}
                     className={clsx(
-                      'flex items-center gap-[2px]',
-                      col.align === 'right' && 'justify-end',
-                      col.align === 'center' && 'justify-center',
+                      'text-[12px] font-medium text-newTableText uppercase tracking-wide',
+                      col.align === 'right'
+                        ? 'text-right'
+                        : col.align === 'center'
+                          ? 'text-center'
+                          : 'text-left',
                     )}
+                    style={col.width ? { width: col.width } : undefined}
+                    aria-sort={
+                      col.sortable
+                        ? active
+                          ? sortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                        : undefined
+                    }
                   >
-                    {col.header}
-                    {col.sortable && <SortIcon active={sortKey === col.key} direction={sortDir} />}
-                  </div>
-                </th>
-              ))}
+                    {col.sortable ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSort(col.key)}
+                        className={clsx(
+                          'flex w-full items-center gap-[2px] py-[14px] px-[16px] text-inherit uppercase tracking-wide select-none',
+                          'hover:text-textColor transition-colors',
+                          'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-btnPrimary',
+                          alignment,
+                        )}
+                      >
+                        {col.header}
+                        <SortIcon active={active} direction={sortDir} />
+                      </button>
+                    ) : (
+                      <div className={clsx('flex items-center gap-[2px] py-[14px] px-[16px]', alignment)}>
+                        {col.header}
+                      </div>
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody className="mobile:block">

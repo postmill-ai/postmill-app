@@ -143,11 +143,11 @@ describe('PostsTab', () => {
     render(
       <PostsTab {...baseProps} posts={samplePosts} total={2} />
     );
-    expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('Engagement')).toBeTruthy();
-    expect(screen.getByText('Likes')).toBeTruthy();
-    expect(screen.getByText('Comments')).toBeTruthy();
-    expect(screen.getByText('Shares')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Impressions' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Engagement' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Likes' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Comments' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Shares' })).toBeTruthy();
   });
 
   it('shows pagination when total exceeds limit', () => {
@@ -233,7 +233,7 @@ describe('PostsTab', () => {
         onSortChange={onSortChange}
       />
     );
-    screen.getByText('Engagement').click();
+    screen.getByRole('button', { name: 'Engagement' }).click();
     expect(onSortChange).toHaveBeenCalledWith('engagement', 'desc');
   });
 
@@ -249,8 +249,65 @@ describe('PostsTab', () => {
         onSortChange={onSortChange}
       />
     );
-    screen.getByText('Engagement').click();
+    screen.getByRole('button', { name: 'Engagement' }).click();
     expect(onSortChange).toHaveBeenCalledWith('engagement', 'asc');
+  });
+
+  it('changes the sort column from the mobile sort control', () => {
+    const onSortChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        onSortChange={onSortChange}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Sort by'), {
+      target: { value: 'engagement' },
+    });
+    expect(onSortChange).toHaveBeenCalledWith('engagement', 'desc');
+  });
+
+  it('reverses the sort direction from the mobile sort control', () => {
+    const onSortChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        sort="engagement"
+        dir="desc"
+        onSortChange={onSortChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sort direction: Descending' }));
+    expect(onSortChange).toHaveBeenCalledWith('engagement', 'asc');
+  });
+
+  it('lists every sortable column and shows the active direction', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        sort="publishedAt"
+        dir="asc"
+      />
+    );
+
+    const select = screen.getByLabelText('Sort by') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      'publishedAt',
+      'impressions',
+      'engagement',
+      'likes',
+      'comments',
+      'shares',
+    ]);
+    expect(screen.getByRole('button', { name: 'Sort direction: Ascending' })).toBeTruthy();
   });
 
   it('opens post detail panel on row click', () => {

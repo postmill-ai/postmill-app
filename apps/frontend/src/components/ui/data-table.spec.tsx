@@ -98,3 +98,89 @@ describe('DataTable leadingRows', () => {
     expect(bodyRows).toHaveLength(2);
   });
 });
+
+describe('DataTable sortable headers', () => {
+  const sortColumns: Column<Row>[] = [
+    { key: 'name', header: 'Name', sortable: true, render: (r) => <span>{r.name}</span> },
+    { key: 'id', header: 'Id', sortable: true, render: (r) => <span>{r.id}</span> },
+    { key: 'plain', header: 'Plain', render: () => <span>plain</span> },
+  ];
+
+  it('renders sortable headers as keyboard-focusable buttons', () => {
+    render(
+      <DataTable
+        columns={sortColumns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        sortKey="name"
+        sortDir="asc"
+        onSort={vi.fn()}
+      />
+    );
+
+    const headerButton = screen.getByRole('button', { name: /name/i });
+    expect(headerButton.tagName).toBe('BUTTON');
+    expect(headerButton.tabIndex).toBe(0);
+
+    headerButton.focus();
+    expect(document.activeElement).toBe(headerButton);
+
+    // Non-sortable headers stay plain text, so they are not tab stops.
+    expect(screen.queryByRole('button', { name: /^plain$/i })).toBeNull();
+  });
+
+  it('announces the active sort direction and toggles it on activation', () => {
+    const onSort = vi.fn();
+    const { rerender } = render(
+      <DataTable
+        columns={sortColumns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        sortKey="name"
+        sortDir="asc"
+        onSort={onSort}
+      />
+    );
+
+    const header = screen.getByRole('columnheader', { name: /name/i });
+    expect(header.getAttribute('aria-sort')).toBe('ascending');
+    expect(screen.getByRole('columnheader', { name: /^id$/i }).getAttribute('aria-sort')).toBe(
+      'none'
+    );
+    expect(screen.getByRole('columnheader', { name: /^plain$/i }).getAttribute('aria-sort')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /name/i }));
+    expect(onSort).toHaveBeenCalledWith('name', 'desc');
+
+    rerender(
+      <DataTable
+        columns={sortColumns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        sortKey="name"
+        sortDir="desc"
+        onSort={onSort}
+      />
+    );
+    expect(
+      screen.getByRole('columnheader', { name: /name/i }).getAttribute('aria-sort')
+    ).toBe('descending');
+  });
+
+  it('starts a newly chosen column at ascending', () => {
+    const onSort = vi.fn();
+    render(
+      <DataTable
+        columns={sortColumns}
+        data={rows}
+        keyExtractor={(r) => r.id}
+        sortKey="name"
+        sortDir="desc"
+        onSort={onSort}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^id$/i }));
+    expect(onSort).toHaveBeenCalledWith('id', 'asc');
+  });
+});
