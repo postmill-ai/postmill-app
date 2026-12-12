@@ -71,12 +71,21 @@ export class SendGridAdapter implements EmailCapability {
       open: 'opened',
       click: 'clicked',
     };
-    return events.map((e) => ({
-      providerMessageId: e.sg_message_id?.split('.')[0],
-      recipient: e.email,
-      status: statusMap[e.event] || 'delivered',
-      occurredAt: new Date((e.timestamp as number) * 1000),
-    }));
+    // Only events with an explicit EmailStatus are returned. SendGrid's
+    // `processed` (accepted for delivery), `deferred` (temporary rejection),
+    // `unsubscribe` and unrecognized event types must not be reported as
+    // deliveries — the log service would otherwise set deliveredAt and
+    // corrupt delivery metrics.
+    return events.flatMap((e) => {
+      const status = statusMap[e.event];
+      if (!status) return [];
+      return [{
+        providerMessageId: e.sg_message_id?.split('.')[0],
+        recipient: e.email,
+        status,
+        occurredAt: new Date((e.timestamp as number) * 1000),
+      }];
+    });
   }
 }
 
