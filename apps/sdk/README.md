@@ -67,7 +67,7 @@ The second constructor argument is optional and defaults to `https://api.postmil
 
 ## Error handling
 
-Every method except `deletePost` rejects with a `PostmillApiError` when the API returns a non-2xx status. The error exposes the HTTP status, the parsed response body, and a message built from the API's error envelope:
+Every method except `deletePost` rejects with a `PostmillApiError` when the API returns a non-2xx status. The error exposes the HTTP status, the parsed response body, and a message built from the API's error envelope. Before 3.0.0, these methods resolved with the error body instead of rejecting.
 
 ```typescript
 import Postmill, { PostmillApiError } from '@postmill-ai/postmill-sdk';

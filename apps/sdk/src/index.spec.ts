@@ -69,10 +69,6 @@ describe('Postmill SDK HTTP calls', () => {
     fetchMock.mockResolvedValueOnce(mockResponse(body));
   }
 
-  function mockErrorResponse(status: number, body: unknown, statusText = '') {
-    fetchMock.mockResolvedValueOnce(mockResponse(body, { status, statusText }));
-  }
-
   it('posts with the correct URL, method, headers and body', async () => {
     mockJsonResponse({ success: true });
 
@@ -162,6 +158,14 @@ describe('Postmill SDK HTTP calls', () => {
     expect(url).toContain('endDate=');
     expect(result.posts).toEqual([]);
     expect(result.cursor).toBeNull();
+  });
+
+  it('resolves undefined for a 2xx response with an empty body', async () => {
+    fetchMock.mockResolvedValueOnce(mockResponse(undefined, { status: 204 }));
+
+    const client = new Postmill('pm_live_123');
+
+    await expect(client.deleteChannel('int-1')).resolves.toBeUndefined();
   });
 
   it('uploads a file as multipart form data', async () => {
