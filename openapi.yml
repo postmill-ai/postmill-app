@@ -11448,8 +11448,6 @@ components:
       properties:
         refreshToken:
           type: string
-      required:
-        - refreshToken
     ConnectIntegrationDto:
       type: object
       properties:

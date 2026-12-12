@@ -15,7 +15,7 @@ Both cookies are `HttpOnly`, `Secure`, and `SameSite=None` in production unless 
 
 ## Refresh-token rotation
 
-Calling `POST /auth/refresh` rotates the refresh token:
+Calling `POST /auth/refresh` rotates the refresh token. Browser clients send an empty JSON body and the backend reads the token from the `refresh_token` cookie; API clients that manage cookies themselves can instead send `{"refreshToken": "<token>"}`.
 
 1. The incoming token is hashed with SHA-256 and looked up in `Session.tokenHash`.
 2. If the session is revoked or expired, the request fails with **401**.
