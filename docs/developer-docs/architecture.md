@@ -129,7 +129,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 1. An Inngest `analytics-collection` function fans out one `analytics/sync-org` event per org on a daily cron schedule.
 2. Each sweep calls `AnalyticsActivity` which queries channel analytics (7-day lookback for channel metrics, 30-day lookback for per-post metrics).
 3. Results are saved as daily `AnalyticsSnapshot` and `PostAnalyticsSnapshot` rows.
-4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into weekly: flow metrics summed, stock metrics keep the week's latest value.
+4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into complete ISO weeks: count flow metrics summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) averaged over the week's daily rows, and stock metrics keep the week's latest value. The week containing the cutoff stays daily until it is complete.
 5. Per-post snapshots are pruned after 90 days. Both windows are configurable via `ANALYTICS_DAILY_RETENTION_DAYS` and `ANALYTICS_POST_RETENTION_DAYS`.
 6. The unified `/public/v1/analytics/*` endpoints serve the persisted snapshot data to the dashboard (session cookie) and API-key/OAuth clients alike.
 

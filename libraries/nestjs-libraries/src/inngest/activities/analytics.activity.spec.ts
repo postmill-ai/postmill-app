@@ -1490,9 +1490,9 @@ describe('AnalyticsActivity', () => {
 
       try {
         (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
-          old('2026-05-11', 'avg_view_percentage', 50),
-          old('2026-05-18', 'avg_view_percentage', 70),
-          old('2026-05-19', 'avg_view_percentage', 90),
+          old('2026-05-11T12:00:00', 'avg_view_percentage', 50),
+          old('2026-05-18T12:00:00', 'avg_view_percentage', 70),
+          old('2026-05-19T12:00:00', 'avg_view_percentage', 90),
         ]);
 
         await activity.pruneAndRollupSnapshots('org-1');
