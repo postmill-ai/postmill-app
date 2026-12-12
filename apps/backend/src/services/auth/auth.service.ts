@@ -259,11 +259,15 @@ export class AuthService {
     userAgent: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ): Promise<{ user: User; addedOrg: UserOrganization | false }> {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     const providerUser = await providerInstance.getUser(body.providerToken);
 
-    if (!providerUser) {
-      throw new Error('Invalid provider token');
+    // Central backstop: an adapter that cannot verify the caller must never
+    // yield an identity. An empty id used to resolve to one shared provider
+    // account, so anyone repeating the request was logged into it (KAN-1332).
+    if (!providerUser || !providerUser.id || !providerUser.id.trim()) {
+      throw new BadRequestException('Invalid provider token');
     }
 
     const user = await this._userService.getUserByProvider(
@@ -480,12 +484,28 @@ export class AuthService {
     return providerInstance.generateLink(query);
   }
 
+  /**
+   * Refuse a provider this deployment cannot authenticate with before any
+   * adapter or user lookup. Every auth module is registered in the kernel
+   * regardless of its credentials, so kernel resolution alone let an
+   * unconfigured provider (e.g. Farcaster with no Neynar key) reach the
+   * account lookup (KAN-1332).
+   */
+  private async assertProviderConfigured(provider: string) {
+    if (!(await this._providerManager.isConfigured(provider))) {
+      throw new BadRequestException(
+        `${provider} sign-in is not configured on this deployment`
+      );
+    }
+  }
+
   async checkExists(
     provider: string,
     code: string,
     redirectUri?: string,
     state?: string
   ) {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
@@ -503,9 +523,15 @@ export class AuthService {
       }
       throw error;
     }
+    // An adapter returns '' when it could not verify the caller (Farcaster's
+    // unapproved signer, wallet's missing/expired/bad signature). getUser('')
+    // must never reach the account lookup.
+    if (!token || !token.trim()) {
+      throw new BadRequestException('Invalid provider token');
+    }
     const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    if (!user || !user.id || !user.id.trim()) {
+      throw new BadRequestException('Invalid user');
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,

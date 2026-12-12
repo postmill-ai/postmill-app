@@ -32,9 +32,13 @@ export interface AuthCapability {
 ```
 
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
-- `getToken` — exchange the OAuth `code` for an access token.
-- `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `getToken` — exchange the OAuth `code` for an access token. Return `''` when the credential cannot be verified (wallet signature failure, unapproved Farcaster signer); `AuthService.checkExists` turns that into a recoverable `400` before any account lookup.
+- `getUser` — fetch the user's identity; must return at least `id`. May return `false`. **Fail closed:** when the adapter cannot verify the caller, return `false` — never a truthy object with an empty/whitespace `id`. `AuthService` rejects an empty `id` centrally as a backstop, but a shared empty-identity account is exactly the KAN-1332 login bypass.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
+
+### Admission: configured providers only
+
+Every auth module is registered in the kernel regardless of its credentials, so kernel resolution alone is **not** authorization to authenticate. `AuthService.loginOrRegisterProvider` and `AuthService.checkExists` call `AuthProviderManager.isConfigured(provider)` first and refuse an unknown/unconfigured provider with a `400` before resolving the adapter or touching the user table. `isConfigured` is true for `LOCAL`, for a provider whose env credential gate is satisfied, or for a provider with an enabled `AuthProviderConfig` row — the same set `getProviders()` advertises, because both read `_envProviders()`. A new provider's env gate therefore must be added there; otherwise the login page never offers it **and** its `/auth/register` and `/auth/oauth/:provider/exists` paths are refused.
 
 ### Missing-email providers (`emailRequired`)
 
@@ -56,14 +60,14 @@ Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) �
 
 Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `libraries/providers/github/src/v1/auth.adapter.ts:30`):
 
-1. **DB first** — `AuthProviderManager.getProvider` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts:143`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
+1. **DB first** — `AuthProviderManager.getProvider` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
 2. **Decrypt with `ctx.encryption`** — `clientId` and `clientSecret` are stored encrypted (AES-GCM via `EncryptionService`); always `await ctx.encryption.decrypt(...)`. Never read them as plaintext.
 3. **Env fallback** — e.g. `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`; throw `'<Provider> auth provider is not configured'` when neither source yields a full credential set.
 4. **Outbound HTTP via `ctx.fetch`** — never bare `fetch` (see `agents/security.md`).
 
 The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`libraries/providers/kernel/src/module.ts:11`) — cast it locally.
 
-`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`auth-provider.manager.ts:83-131`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on `STRIPE_PUBLISHABLE_KEY` — a known misalignment flagged in a code comment; do not copy that pattern.
+`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`_envProviders()` in `auth-provider.manager.ts`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on `STRIPE_PUBLISHABLE_KEY` — a known misalignment flagged in a code comment; do not copy that pattern.
 
 ## Dual-use platform channel apps: FACEBOOK / X / LINKEDIN
 

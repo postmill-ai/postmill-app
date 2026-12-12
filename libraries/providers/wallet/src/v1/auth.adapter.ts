@@ -79,9 +79,16 @@ class WalletAuthCapability implements AuthCapability {
     return code;
   }
 
-  async getUser(providerToken: string): Promise<AuthUserInfo> {
+  async getUser(providerToken: string): Promise<AuthUserInfo | false> {
+    // Fail closed: a missing/replayed/bad signature has no identity. Returning
+    // a truthy { id: '', email: '' } here resolved to one shared account that
+    // anyone could log into (KAN-1332).
+    if (!providerToken) {
+      return false;
+    }
+
     if ((await this.getToken(providerToken)) === '') {
-      return { id: '', email: '' };
+      return false;
     }
 
     const { publicKey } = JSON.parse(
