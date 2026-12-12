@@ -1500,6 +1500,28 @@ describe('AnalyticsService', () => {
       ]);
       expect((await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1'])).posts[0].integration).toBeNull();
     });
+
+    it('campaign scope: restricts day post rows to the selected campaigns', async () => {
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'pA', integrationId: 'i1', metric: 'impressions', value: 50, date: d(2024, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([
+        { postId: 'pA', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'A', publishDate: d(2024, 1, 2) } },
+      ]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', [], { campaignIds: ['A'] }
+      );
+
+      // The secondary post read must be campaign-scoped, not just channel-scoped
+      // — otherwise posts from sibling campaign B on the shared channel leak in.
+      expect(analyticsRepository.getDayPostSnapshots).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
+      );
+      expect(r.posts.map((p: any) => p.postId)).toEqual(['pA']);
+    });
   });
 
   describe('getChannelMetric', () => {
