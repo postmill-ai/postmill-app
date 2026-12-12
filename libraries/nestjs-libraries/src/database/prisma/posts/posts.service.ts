@@ -60,7 +60,7 @@ import * as Sentry from '@sentry/nestjs';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AnalyticsData } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import { normalizeMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { normalizeMetric, pickPostCounters, POST_COUNTER_METRICS } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
@@ -358,7 +358,11 @@ export class PostsService {
     const latestByPost: Record<string, Record<string, number>> = {};
 
     try {
-      const snapshots = await this._analyticsRepository.getLatestPostSnapshots(orgId, postIds, ['views', 'likes', 'comments']);
+      const snapshots = await this._analyticsRepository.getLatestPostSnapshots(
+        orgId,
+        postIds,
+        POST_COUNTER_METRICS
+      );
 
       for (const snap of snapshots) {
         if (!latestByPost[snap.postId]) {
@@ -372,9 +376,12 @@ export class PostsService {
       for (const post of qualifyingPosts) {
         const metrics = latestByPost[post.id];
         if (!metrics) continue;
-        if ('views' in metrics) post.lastViews = metrics.views;
-        if ('likes' in metrics) post.lastLikes = metrics.likes;
-        if ('comments' in metrics) post.lastComments = metrics.comments;
+        const counters = pickPostCounters(metrics);
+        if (counters.views !== undefined) post.lastViews = counters.views;
+        if (counters.likes !== undefined) post.lastLikes = counters.likes;
+        if (counters.comments !== undefined) {
+          post.lastComments = counters.comments;
+        }
       }
     } catch (e) {
       Logger.warn(`enrichPostsWithLatestStats error: ${(e as Error)?.message}`);
@@ -419,12 +426,12 @@ export class PostsService {
               latestByMetric[canonical] = val;
             }
 
-            const views = latestByMetric['views'] ?? latestByMetric['impressions'];
-            const likes = latestByMetric['likes'] ?? latestByMetric['reactions'];
-            const comments = latestByMetric['comments'] ?? latestByMetric['replies'];
-            if (views !== undefined) post.lastViews = views;
-            if (likes !== undefined) post.lastLikes = likes;
-            if (comments !== undefined) post.lastComments = comments;
+            const counters = pickPostCounters(latestByMetric);
+            if (counters.views !== undefined) post.lastViews = counters.views;
+            if (counters.likes !== undefined) post.lastLikes = counters.likes;
+            if (counters.comments !== undefined) {
+              post.lastComments = counters.comments;
+            }
           } catch {
             // Best-effort — individual failures don't reject the batch
           }

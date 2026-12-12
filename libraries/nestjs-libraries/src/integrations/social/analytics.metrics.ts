@@ -301,3 +301,43 @@ export function normalizeMetric(
 export function isKnownMetric(metric: string): boolean {
   return metric in METRIC_REGISTRY;
 }
+
+// Canonical snapshot metrics that feed the denormalized Post counters. Kept in
+// one place so the sweep and the calendar/list enrichment read the same keys —
+// including `favorites`, which is how the Mastodon family reports likes.
+export const POST_COUNTER_METRICS = [
+  'views',
+  'impressions',
+  'likes',
+  'reactions',
+  'favorites',
+  'comments',
+  'replies',
+];
+
+export interface PostCounters {
+  views?: number;
+  likes?: number;
+  comments?: number;
+}
+
+const firstReported = (
+  latest: Record<string, number>,
+  metrics: string[]
+): number | undefined => {
+  for (const metric of metrics) {
+    if (latest[metric] !== undefined) return latest[metric];
+  }
+  return undefined;
+};
+
+// A provider may report the same counter under more than one canonical key
+// (views/impressions, likes/reactions/favorites, comments/replies). Resolve
+// them in the same order everywhere so a stored 0 is still a reported value.
+export function pickPostCounters(latest: Record<string, number>): PostCounters {
+  return {
+    views: firstReported(latest, ['views', 'impressions']),
+    likes: firstReported(latest, ['likes', 'reactions', 'favorites']),
+    comments: firstReported(latest, ['comments', 'replies']),
+  };
+}
