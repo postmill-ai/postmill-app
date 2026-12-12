@@ -566,6 +566,22 @@ describe('orchestrator hooks', () => {
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
   });
 
+  it('verifyPaymentMethod cancels the trial when the customer has no saved card', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [] });
+
+    expect(await adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toBe(false);
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('verifyPaymentMethod rethrows when cancelling the trial for a missing card fails', async () => {
+    mockStripe.paymentMethods.list.mockResolvedValue({ data: [] });
+    mockStripe.subscriptions.cancel.mockRejectedValueOnce(Object.assign(new Error('network down'), { type: 'StripeConnectionError' }));
+
+    await expect(adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).rejects.toThrow('network down');
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
   it('checkoutStatus distinguishes canceled from pending and unknown', async () => {
     expect(await adapter.checkoutStatus({ customerRef: null, identifier: 'u1' })).toBe('unknown');
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });

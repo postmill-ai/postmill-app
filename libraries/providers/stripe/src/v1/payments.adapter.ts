@@ -820,6 +820,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       { created: -100 } as Stripe.PaymentMethod,
     );
     if (!latestMethod.id) {
+      // No card to verify. `false` promises the vendor subscription was
+      // cancelled, otherwise the recorded webhook would leave it billing.
+      await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
       return false;
     }
     const detachAndCancel = async () => {
