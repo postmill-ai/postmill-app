@@ -22,6 +22,8 @@ const TIFF_CONVERSION_CONCURRENCY = 4;
 type TiffBackfillRow = {
   id: string;
   path: string;
+  name: string;
+  originalName: string | null;
   metadata: Prisma.JsonValue | null;
   organizationId: string;
   folderId: string | null;
@@ -50,6 +52,12 @@ function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown>
   return value && typeof value === 'object' && !Array.isArray(value)
     ? { ...(value as Record<string, unknown>) }
     : {};
+}
+
+// The stored bytes become PNG, so the display/download name must say so too
+// (`scan.tif` -> `scan.png`), as the store-time conversion names new uploads.
+function pngName<T extends string | null>(name: T): T {
+  return (name === null ? name : name.replace(/\.tiff?$/i, '.png')) as T;
 }
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
@@ -543,8 +551,8 @@ export class BackfillService {
    * match the scan. Reads in id-ordered pages, processes rows with bounded
    * concurrency, and writes each row in its own short round trip (outside the
    * boot transaction), so a crash or a large backlog resumes on the next boot.
-   * Each update is compare-and-set on the path and metadata it read, so a
-   * concurrent edit or replacement leaves the row untouched for a later pass.
+   * Each update is compare-and-set on the path, names and metadata it read, so
+   * a concurrent edit or replacement leaves the row untouched for a later pass.
    */
   private async backfillTiffMediaTypes(
     db: Pick<PrismaService, 'file' | 'post'> = this.prisma,
@@ -575,6 +583,8 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          name: true,
+          originalName: true,
           metadata: true,
           organizationId: true,
           folderId: true,
@@ -665,8 +675,10 @@ export class BackfillService {
           id: row.id,
           type: 'document',
           path: row.path,
-          // Compare-and-set what we read: a concurrent path or metadata edit
-          // leaves the row untouched and the next boot retries it.
+          name: row.name,
+          originalName: row.originalName,
+          // Compare-and-set what we read: a concurrent path, name or metadata
+          // edit leaves the row untouched and the next boot retries it.
           metadata:
             row.metadata === null
               ? { equals: Prisma.DbNull }
@@ -674,6 +686,8 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          name: pngName(row.name),
+          originalName: pngName(row.originalName),
           type: 'image',
           fileSize: png.data.length,
           metadata: {
@@ -702,12 +716,13 @@ export class BackfillService {
       return 'failed';
     }
 
-    // The row now points at the PNG. Post.image stores media paths, so a live
-    // post still pointing at the old TIFF needs that object to keep rendering.
+    // The row now points at the PNG. Post.image is the JSON text of the post's
+    // media array (see PostsRepository), so match the path inside that text —
+    // an exact column match would never find a real post.
     let post: { id: string } | null;
     try {
       post = await db.post.findFirst({
-        where: { image: row.path, deletedAt: null },
+        where: { image: { contains: row.path }, deletedAt: null },
         select: { id: true },
       });
     } catch (e) {
