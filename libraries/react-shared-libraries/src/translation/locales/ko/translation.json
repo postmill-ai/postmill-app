@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "플랫폼을 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요",
   "remote_delete_error_provider_rejected": "플랫폼이 삭제 요청을 거부했습니다",
   "remote_delete_error_manual_cleanup_required": "이 게시물의 이전 스토리는 Postmill이 ID를 저장하기 전에 게시되었습니다. Facebook에서 삭제하세요.",
+  "remote_delete_error_manual_cleanup_required_telegram": "이 Telegram 앨범은 Postmill이 각 메시지 ID를 저장하기 전에 게시되었습니다. Telegram에서 남은 사진이나 동영상을 삭제하세요.",
   "remote_delete_error_unknown": "플랫폼 삭제를 완료할 수 없습니다",
   "supported_status": "지원됨",
   "deleted": "삭제됨",

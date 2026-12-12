@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "プラットフォームは一時的に利用できません。後で再試行してください",
   "remote_delete_error_provider_rejected": "プラットフォームが削除リクエストを拒否しました",
   "remote_delete_error_manual_cleanup_required": "この投稿の以前のストーリーは、Postmill が ID を保存する前に公開されました。Facebook で削除してください。",
+  "remote_delete_error_manual_cleanup_required_telegram": "この Telegram アルバムは、Postmill が各メッセージの ID を保存する前に公開されました。Telegram で残りの写真または動画を削除してください。",
   "remote_delete_error_unknown": "プラットフォームの削除を完了できませんでした",
   "supported_status": "対応済み",
   "deleted": "削除済み",

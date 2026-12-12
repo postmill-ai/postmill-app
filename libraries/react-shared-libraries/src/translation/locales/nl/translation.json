@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "Platform is tijdelijk niet beschikbaar; probeer het later opnieuw",
   "remote_delete_error_provider_rejected": "Platform heeft het verwijderverzoek geweigerd",
   "remote_delete_error_manual_cleanup_required": "Eerdere stories van dit bericht zijn gepubliceerd voordat Postmill hun ID's bewaarde. Verwijder ze in Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Dit Telegram-album is gepubliceerd voordat Postmill elk bericht-ID bewaarde. Verwijder de resterende foto's of video's in Telegram.",
   "remote_delete_error_unknown": "Platform-verwijderen kon niet worden voltooid",
   "supported_status": "Ondersteund",
   "deleted": "Verwijderd",

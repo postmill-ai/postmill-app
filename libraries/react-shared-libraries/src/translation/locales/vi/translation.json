@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "Nền tảng tạm thờ không khả dụng; hãy thử lại sau",
   "remote_delete_error_provider_rejected": "Nền tảng đã từ chối yêu cầu xóa",
   "remote_delete_error_manual_cleanup_required": "Các tin trước của bài đăng này đã được đăng trước khi Postmill lưu ID của chúng. Hãy xóa chúng trên Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Album Telegram này đã được đăng trước khi Postmill lưu ID của từng tin nhắn. Hãy xóa các ảnh hoặc video còn lại trên Telegram.",
   "remote_delete_error_unknown": "Không thể hoàn tất việc xóa trên nền tảng",
   "supported_status": "Được hỗ trợ",
   "deleted": "Đã xóa",

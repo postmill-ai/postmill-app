@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "平台暂时不可用，请稍后重试",
   "remote_delete_error_provider_rejected": "平台拒绝了删除请求",
   "remote_delete_error_manual_cleanup_required": "此帖子的早期快拍在 Postmill 保存其 ID 之前已发布。请在 Facebook 中将其删除。",
+  "remote_delete_error_manual_cleanup_required_telegram": "此 Telegram 相册在 Postmill 保存每条消息 ID 之前已发布。请在 Telegram 中删除剩余的照片或视频。",
   "remote_delete_error_unknown": "平台删除无法完成",
   "supported_status": "受支持",
   "deleted": "已删除",

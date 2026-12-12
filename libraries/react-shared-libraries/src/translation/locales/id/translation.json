@@ -6832,6 +6832,7 @@
   "remote_delete_error_provider_unavailable": "Platform untuk sementara tidak tersedia; coba lagi nanti",
   "remote_delete_error_provider_rejected": "Platform menolak permintaan penghapusan",
   "remote_delete_error_manual_cleanup_required": "Story sebelumnya dari postingan ini dipublikasikan sebelum Postmill menyimpan ID-nya. Hapus di Facebook.",
+  "remote_delete_error_manual_cleanup_required_telegram": "Album Telegram ini dipublikasikan sebelum Postmill menyimpan setiap ID pesan. Hapus foto atau video yang tersisa di Telegram.",
   "remote_delete_error_unknown": "Penghapusan platform tidak dapat diselesaikan",
   "supported_status": "Didukung",
   "deleted": "Dihapus",
