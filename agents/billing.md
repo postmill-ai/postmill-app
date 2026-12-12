@@ -60,6 +60,12 @@ Per-section enforcement inside `check()`:
 - `POSTS_PER_MONTH` — `PostsService.countPostsFromDay` from the billing-month anniversary
   (`subscription.createdAt` else org `createdAt`).
 - `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
+  Invite redemption re-checks the same effective allowance at acceptance
+  (`OrganizationRepository._seatAvailable` → `effectiveTeamSeatLimit`) inside a
+  per-org serialised transaction, so a seat filled after the invite was minted still
+  blocks the join. An existing user's join is skipped (login proceeds with
+  `inviteError: workspace_plan_requires_upgrade`; `POST /user/join-org` returns
+  `{ id: null }`), while a new invited registration gets a 400 and creates nothing.
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).
