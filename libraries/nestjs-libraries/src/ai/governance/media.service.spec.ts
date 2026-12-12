@@ -35,10 +35,13 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.s
 }));
 
 const mockRecordSpend = vi.fn();
+const mockCheckBudget = vi.fn().mockResolvedValue({ allowed: true });
+const mockReleaseReservation = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudget {
     recordSpend = mockRecordSpend;
-    checkBudget = vi.fn().mockResolvedValue({ allowed: true });
+    checkBudget = mockCheckBudget;
+    releaseReservation = mockReleaseReservation;
   },
 }));
 
@@ -200,6 +203,7 @@ describe('AiMediaService', () => {
     mockGenerateTextWithModel.mockResolvedValue('{"x":0.5,"y":0.5}');
     mockGetSettings.mockResolvedValue(null);
     mockCreateMediaJob.mockResolvedValue({ id: 'job-1' });
+    mockCheckBudget.mockResolvedValue({ allowed: true });
   });
 
   // ── Image: facade fallback (no media providers — today's behaviour) ──
@@ -396,6 +400,28 @@ describe('AiMediaService', () => {
       // 'fal' sorts before 'openai' and is tried first.
       expect(failing.generateImage).toHaveBeenCalled();
       expect(result).toBe('https://provider.example.com/openai.png');
+    });
+
+    it('releases the failed candidate lease and settles the successful one by id', async () => {
+      const failing = makeAdapter('fal', { image: true }, {
+        generateImage: vi.fn().mockRejectedValue(new Error('fal down')),
+      });
+      const working = makeAdapter('openai', { image: true });
+      const { service } = setup([working, failing]);
+      mockCheckBudget
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'lease-fal' })
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'lease-openai' });
+
+      await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(mockReleaseReservation).toHaveBeenCalledWith('lease-fal');
+      expect(mockRecordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          provider: 'openai',
+          reservationId: 'lease-openai',
+        }),
+      );
     });
 
     it('skips adapters that do not declare the image capability', async () => {
