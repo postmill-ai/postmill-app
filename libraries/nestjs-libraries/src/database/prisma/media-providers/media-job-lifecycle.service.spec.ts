@@ -1507,6 +1507,38 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
     });
 
+    it('fails a stale buffer job with no stored artifact and no provider reference promptly', async () => {
+      const { service, aiSettings, mediaRepository, jobs, notificationService } = makeService();
+      const job = makeJob({
+        id: 'slide-1',
+        provider: 'replicate',
+        operation: 'slide',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      jobs.set(job.id, job);
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue(null);
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(1);
+      // No poll path exists (artifactUrl is null), so parking it in processing would
+      // strand it until the 24h timeout with a misleading provider error.
+      expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'slide-1',
+        ['landing'],
+        'failed',
+      );
+      expect(jobs.get('slide-1')!.status).toBe('failed');
+      expect(jobs.get('slide-1')!.error).toContain('lost before it could be saved');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ mediaJobId: 'slide-1' }) }),
+      );
+    });
+
     it('leaves a row another sweeper already resumed untouched', async () => {
       const { service, aiSettings, mediaRepository, jobs } = makeService();
       const job = makeJob({ id: 'render-3', provider: 'chromium-ffmpeg', status: 'landing' });
