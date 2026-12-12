@@ -195,7 +195,9 @@ export interface ISocialMediaComments {
 
   // An empty list is authoritative only after a successful response. Fetch,
   // authentication, parsing, and malformed-response failures must throw so the
-  // caller never reconciles stored comments against a failed fetch.
+  // caller never reconciles stored comments against a failed fetch. A provider
+  // that can only return a partial thread (pagination/depth/request budget)
+  // sets `complete: false` so the caller skips deletion reconciliation.
   fetchComments?(
     id: string,
     accessToken: string,
@@ -203,7 +205,7 @@ export interface ISocialMediaComments {
     cursor: string | undefined,
     integration: Integration,
     clientInformation?: ClientInformation
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }>;
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }>;
 
   replyToComment?(
     id: string,

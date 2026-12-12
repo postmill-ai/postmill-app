@@ -187,13 +187,15 @@ To let the deployment operator ship a platform OAuth app via env vars, add a row
 Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter class:
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
-- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
+- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor?, complete? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
+
+A provider that cannot return the complete supported thread in one call must keep paging with `nextCursor` and/or set `complete: false` when a depth, page, or request budget is hit. `complete: false` means the returned set is partial: the sync service still upserts the comments it received but skips deletion reconciliation, so omitted replies are never soft-deleted as if they had been removed on the platform. Providers that omit/return `complete: true` are treated as authoritative.
 
 ## 8. Outbound HTTP and error semantics
 

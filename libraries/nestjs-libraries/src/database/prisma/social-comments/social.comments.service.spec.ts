@@ -642,6 +642,26 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('keeps stored comments when the provider reports incomplete coverage', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-new',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'partial page',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        complete: false,
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledTimes(1);
+      expect(syncRepository.getActiveCommentIds).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 

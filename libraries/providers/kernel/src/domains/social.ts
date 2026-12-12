@@ -97,6 +97,14 @@ export interface SocialCommentDTO {
 export interface SocialCommentsResult {
   comments: SocialCommentDTO[];
   nextCursor?: string;
+  /**
+   * Set to `false` when the provider could not cover the whole comment thread
+   * (pagination, nesting depth, or request budget). The reconciler must then
+   * keep every stored comment instead of treating omitted ones as deleted.
+   * Omitted/`true` means the returned set is authoritative for deletion
+   * reconciliation.
+   */
+  complete?: boolean;
 }
 
 export interface SocialMentionResult {
