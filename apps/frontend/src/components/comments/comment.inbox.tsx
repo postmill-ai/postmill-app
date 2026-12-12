@@ -163,17 +163,20 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', (url: string) =>
-    fetch(url).then((r) => r.json())
-  );
-  const campaigns = useMemo(
-    () =>
-      ((campaignData as Array<{ id: string; name: string }>) || []).map((c) => ({
-        id: c.id,
-        name: c.name,
-      })),
-    [campaignData]
-  );
+  const { data: campaignData } = useSWR<
+    Array<{ id: string; name: string }>
+  >('/campaigns', async (url: string) => {
+    const res = await fetch(url);
+    // A failed campaign list must not take down the inbox: the filter bar
+    // simply shows no campaign options. Never decode an error body as a list.
+    if (!res.ok) throw new Error('Failed to load campaigns');
+    return res.json();
+  });
+  const campaigns = useMemo(() => {
+    // Shared SWR key: a malformed non-array payload must not crash on `.map`.
+    const list = Array.isArray(campaignData) ? campaignData : [];
+    return list.map((c) => ({ id: c.id, name: c.name }));
+  }, [campaignData]);
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
   const { data: brandData } = useBrands();
