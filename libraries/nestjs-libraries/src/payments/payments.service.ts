@@ -39,7 +39,10 @@ import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 // layering: sanctioned leaf-read — PaymentEventRepository lives in the subscriptions
 // domain, but SubscriptionService does not depend on PaymentsService, and these are
 // narrow webhook idempotency/grace reads with no service-level cycle.
-import { PaymentEventRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import {
+  type PaymentEventClaimOutcome,
+  PaymentEventRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { PaymentsConfigService } from './payments-config.service';
@@ -51,6 +54,14 @@ import { isWebhookVerificationError } from './payments.errors';
 
 /** A `Subscription.provider` value that no kernel module answers to (lifetime codes, admin grants). */
 export const MANUAL_PROVIDER = 'manual';
+
+/**
+ * How long a webhook processing claim stays owned. It must outlast the slowest
+ * apply — Google's 2 s activation retry, the Stripe card check, and every vendor
+ * commit call — so a stalled delivery is not taken over while it is still
+ * running. A crashed delivery is retried once the lease expires.
+ */
+const WEBHOOK_CLAIM_LEASE_MS = 10 * 60_000;
 
 interface Binding {
   providerId: string;
@@ -669,10 +680,11 @@ export class PaymentsService {
   // ---------------------------------------------------------------- webhooks
 
   /**
-   * Verify → translate → claim → apply. The event id is claimed before any side
-   * effect, so a concurrent duplicate loses the insert and is acknowledged
-   * without replaying transitions. A failed apply releases the claim so the
-   * vendor's redelivery retries the transition.
+   * Verify → translate → claim (lease) → apply → complete. Exactly one delivery
+   * owns an event id at a time: a completed event is acknowledged, a duplicate
+   * of an in-flight apply answers a retryable 409 and runs nothing, and a
+   * delivery that finds an expired lease takes it over. A failed apply releases
+   * the claim so the vendor's redelivery retries the transition.
    */
   async handleWebhook(
     providerId: string,
@@ -701,39 +713,58 @@ export class PaymentsService {
     if (receipt.skipRecord) {
       return ack;
     }
-    // Idempotency (C1): claim the event id atomically BEFORE applying any side
-    // effect. Vendors redeliver concurrently; only the request that wins this
-    // insert may run the transitions. A loser is acknowledged with the same
-    // outcome instead of replaying card checks, tracking, pruning or provider
-    // commits.
-    let claimed = false;
+    // Idempotency (C1): claim the event id with a lease BEFORE applying any side
+    // effect. Vendors redeliver concurrently; exactly one request runs the
+    // transitions and the rest observe the outcome instead of replaying card
+    // checks, tracking, pruning or provider commits.
+    const leaseUntil = new Date(Date.now() + WEBHOOK_CLAIM_LEASE_MS);
+    let claim: PaymentEventClaimOutcome;
     try {
-      claimed = await this._paymentEventRepository.claim(
+      claim = await this._paymentEventRepository.claimForProcessing(
         receipt.eventId,
         receipt.eventType,
-        providerId
+        providerId,
+        leaseUntil
       );
-      if (!claimed) {
-        return ack;
-      }
+    } catch (e) {
+      // A ledger outage is retryable; nothing ran, so nothing is released.
+      throw new HttpException(
+        { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+        500
+      );
+    }
+    if (claim === 'done') {
+      return ack;
+    }
+    if (claim === 'in_progress') {
+      // Another delivery holds an unexpired lease. Do not run anything and do
+      // not acknowledge: a non-2xx makes the vendor retry after the lease (or
+      // the original delivery) settles.
+      throw new HttpException(
+        { statusCode: 409, message: 'Payment event is already being processed' },
+        409
+      );
+    }
+    try {
       let result: unknown = ack;
       for (const event of receipt.events) {
         result = await this.applyEvent(providerId, event, capability);
       }
+      // Mark the claim done so later redeliveries are acknowledged without
+      // replaying the transition.
+      await this._paymentEventRepository.completeProcessing(receipt.eventId, leaseUntil);
       return receipt.ackBody ?? result ?? ack;
     } catch (e) {
       // Release only our own claim so the vendor's redelivery can retry. A
       // release failure must not mask the original processing error; the row
-      // stays claimed and the event is acknowledged as already processed.
-      if (claimed) {
-        await this._paymentEventRepository.release(receipt.eventId).catch((releaseError) => {
-          this._logger.error(
-            `Failed to release payment event claim ${receipt.eventId}: ${
-              (releaseError as Error)?.message ?? releaseError
-            }`
-          );
-        });
-      }
+      // stays leased and becomes retryable once the lease expires.
+      await this._paymentEventRepository.release(receipt.eventId, leaseUntil).catch((releaseError) => {
+        this._logger.error(
+          `Failed to release payment event claim ${receipt.eventId}: ${
+            (releaseError as Error)?.message ?? releaseError
+          }`
+        );
+      });
       // Sanitized: the vendor only needs a retryable status, never our stack.
       throw new HttpException(
         { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },

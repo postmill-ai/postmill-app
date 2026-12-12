@@ -336,10 +336,14 @@ model SubscriptionCancellationFeedback {
 // Webhook idempotency ledger for every payment provider. Mapped onto the
 // historical StripeEvent table; `id` is the raw vendor event id.
 model PaymentEvent {
-  id          String   @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
+  id          String    @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
   type        String
-  provider    String   @default("stripe")
-  processedAt DateTime @default(now())
+  provider    String    @default("stripe")
+  processedAt DateTime  @default(now())
+  // Webhook processing lease. `null` means done (a completed apply, a reminder
+  // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
+  // that a duplicate must not replay; an expired lease may be taken over.
+  leaseUntil  DateTime?
 
   @@map("StripeEvent")
 }
