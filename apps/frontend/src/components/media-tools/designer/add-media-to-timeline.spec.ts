@@ -829,6 +829,24 @@ describe('addVoiceoverToTimeline — shared TTS/recording landing', () => {
     expect(vo.tracks ?? []).toHaveLength(0);
   });
 
+  it('aborts the landing when the design guard reports a switch', async () => {
+    const store = createDesignerStore();
+    toVideoMode(store);
+    const designGuard = vi.fn(() => false);
+
+    const landed = await addVoiceoverToTimeline(store, {
+      url: 'https://example.com/v.webm',
+      fileId: 'file-v',
+      durationMs: 3000,
+      designGuard,
+    });
+
+    expect(landed).toBe('design-switched');
+    expect(designGuard).toHaveBeenCalled();
+    const vo = store.getState().doc.outputs[0] as VideoOutput;
+    expect(vo.tracks.some((track) => track.type === 'audio')).toBe(false);
+  });
+
   it('creates the audio track and clips in at the playhead at volume 1', async () => {
     const store = createDesignerStore();
     const vo = toVideoMode(store);
