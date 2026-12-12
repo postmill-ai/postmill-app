@@ -166,6 +166,11 @@ super-admin branch to the billing path.
 - Metered actions must record credits **after** confirmed completion (see the
   `video_export` charge in `MediaJobsActivity.processRenderJob` — a plain insert, never
   wrapped in an interactive transaction that a long render would outlive).
+- **Media async jobs are charged only after the provider accepts the submission.**
+  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider, and
+  only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
+  candidate is failed without charging, so each fallback attempt cannot debit the org for
+  work the provider did not accept — and an all-failed run has zero net spend.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
