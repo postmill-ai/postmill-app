@@ -1687,6 +1687,34 @@ describe('AnalyticsActivity', () => {
       expect(persisted[0].date).toEqual(dayAgo(2));
     });
 
+    it("detects a lagged day whose snapshot the channel sync wrote after yesterday's detection", async () => {
+      // Some providers report D-2 data. Yesterday's sweep saw only D-3 because
+      // the channel sync for D-2 finished after detection ran; D-2's row was
+      // written later that day. It must still be tested today, or it never is.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(31 - i),
+        createdAt: dayAgo(31 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(3),
+        createdAt: dayjs(dayAgo(1)).add(130, 'minute').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(persisted[0].date).toEqual(dayAgo(3));
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+    });
+
     it('does not dispatch side effects when the anomaly row already exists', async () => {
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
       // skipDuplicates would return an empty `created` set for a repeated key.

@@ -196,7 +196,7 @@ Analytics are collected by the Inngest `analytics-collection` cron function (`ap
 Anomaly detection (`AnalyticsActivity.detectAnomalies`):
 
 1. Loads ~35 days of channel snapshots.
-2. Per `(integration, metric)` series, tests the newest complete day (yesterday, or an older provider-lagged day first written by this sweep) against a trailing 28-day baseline (mean/σ). A persisted last point that never gets a newer snapshot is **stale** and is not re-tested.
+2. Per `(integration, metric)` series, tests the newest complete day (yesterday, or an older provider-lagged day whose snapshot was written since the start of yesterday) against a trailing 28-day baseline (mean/σ). A persisted last point that never gets a newer snapshot is **stale** and is not re-tested.
 3. Flow metrics test the raw value; stock metrics are day-over-day differenced first.
 4. A point fires when both the z-test (`|z| ≥ ANALYTICS_ANOMALY_Z`) and an absolute per-kind floor pass.
 5. Fired points are persisted idempotently on `(integrationId, metric, date)`. Side effects dispatch only for rows this sweep actually inserted — a duplicate key is a no-op.

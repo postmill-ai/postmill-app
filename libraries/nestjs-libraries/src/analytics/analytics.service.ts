@@ -989,12 +989,15 @@ export class AnalyticsService {
         // leaves its last row at the head of this 35-day series forever; without
         // this gate every sweep re-detects that same stale point and re-emits
         // side effects once the cooldown expires. Yesterday is always fresh; an
-        // older provider-lagged day is fresh only when this sweep first wrote
-        // its row. Alert rules use the same gate via `freshGroupKeys`.
+        // older provider-lagged day is fresh while its row was (re)written since
+        // the start of yesterday, because the channel sync may write it after
+        // this step ran yesterday. A second test of the same point is harmless:
+        // the duplicate insert dispatches nothing. Alert rules use the same gate
+        // via `freshGroupKeys`.
         const isFreshCandidate =
           dayjs(candidate.date).isSame(yesterdayStart, 'day') ||
           (candidate.createdAt !== undefined &&
-            !dayjs(candidate.createdAt).isBefore(todayStart));
+            !dayjs(candidate.createdAt).isBefore(yesterdayStart));
         if (!isFreshCandidate) continue;
 
         const groupKey = `${g.integrationId}::${g.metric}`;

@@ -903,8 +903,9 @@ export class AnalyticsRepository {
         metric: true,
         value: true,
         date: true,
-        // Freshness signal for anomaly detection: a lagged provider day is
-        // still new when its row was first written during this sweep.
+        // Freshness signal for anomaly detection: an older provider-lagged day
+        // is fresh while its row was (re)written since the start of yesterday,
+        // because the channel sync may write it after detection ran yesterday.
         createdAt: true,
       },
     });
