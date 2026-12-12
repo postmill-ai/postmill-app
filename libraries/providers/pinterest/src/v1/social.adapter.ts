@@ -589,7 +589,9 @@ export class PinterestProvider
         if (typeof item.metrics.PIN_CLICK_RATE !== 'undefined') {
           acc[0].data.push({
             date: item.date,
-            total: item.metrics.PIN_CLICK_RATE,
+            // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction while the
+            // percent metric formatters expect 0–100.
+            total: Math.round(Number(item.metrics.PIN_CLICK_RATE) * 10000) / 100,
           });
 
           acc[1].data.push({
