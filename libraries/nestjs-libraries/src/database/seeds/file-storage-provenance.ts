@@ -45,32 +45,22 @@ export function createStorageProvenanceResolver(
   ];
 
   // Bindings that apply to every org, config or not.
-  const platformBindings: PrefixBinding[] = [];
-  if (platform.provider === 'local') {
-    for (const prefix of localPrefixes) {
-      platformBindings.push({ prefix, providerId: null });
-    }
-  } else if (platform.publicUrl) {
+  // Legacy `/uploads` paths are always served by the platform base, even when
+  // the deployment's platform base is S3: the local-to-S3 cutover keeps old
+  // `/uploads` keys readable through the platform adapter's `legacyPublicUrl`
+  // without rewriting rows. An org's LOCAL config row is not that base in S3
+  // mode — it is a distinct backend — so it must not capture these paths.
+  const platformBindings: PrefixBinding[] = localPrefixes.map((prefix) => ({
+    prefix,
+    providerId: null,
+  }));
+  if (platform.provider === 's3' && platform.publicUrl) {
     platformBindings.push({ prefix: `${trimSlash(platform.publicUrl)}/`, providerId: null });
   }
 
   const byOrg = new Map<string, PrefixBinding[]>();
   for (const organizationId of new Set(configs.map((config) => config.organizationId))) {
     const bindings = [...platformBindings];
-    const localConfig = configs.find(
-      (config) =>
-        config.organizationId === organizationId &&
-        config.type === StorageProviderType.LOCAL,
-    );
-
-    // With a local platform base the org's LOCAL config *is* the platform base,
-    // so it must resolve to null (the same backend). With an S3 platform base it
-    // is a distinct backend and keeps its id.
-    if (platform.provider !== 'local' && localConfig) {
-      for (const prefix of localPrefixes) {
-        bindings.push({ prefix, providerId: localConfig.id });
-      }
-    }
 
     for (const config of configs) {
       if (config.organizationId !== organizationId || config.type === StorageProviderType.LOCAL) {

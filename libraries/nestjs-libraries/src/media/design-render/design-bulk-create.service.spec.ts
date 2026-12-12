@@ -617,6 +617,31 @@ describe('DesignBulkCreateService processing', () => {
     expect(redis.has('design-bulk:payload:job-1')).toBe(false);
   });
 
+  it('writes outputs and the ZIP through the selected folder backend and stamps it (KAN-1171)', async () => {
+    const { service, storageService, fileService, localAdapter } = makeService();
+    storageService.resolveAdapterForFolderWithConfigId.mockResolvedValue({
+      adapter: localAdapter,
+      configId: 'r2-config',
+    });
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(storageService.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'batch-folder',
+      'org-1',
+      { forWrite: true },
+    );
+    const batchSaves = fileService.saveGeneratedMedia.mock.calls.filter(
+      ([, data]) => data.folderId === 'batch-folder',
+    );
+    expect(batchSaves.length).toBeGreaterThan(0);
+    for (const [, data] of batchSaves) {
+      expect(data.storageProviderId).toBe('r2-config');
+    }
+    expect(batchSaves.some(([, data]) => data.name === 'Campaign.zip')).toBe(true);
+  });
+
   it('keeps auto-fit settings and authored boxes stable for long flat and rich values', async () => {
     const { service, designService, renderService } = makeService();
     const doc = makeDoc();

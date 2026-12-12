@@ -84,10 +84,14 @@ export class BackfillService {
     // KAN-1171: repair the folder-derived provenance migration for generated
     // media that was moved (or attached to a folder on another backend) after
     // it was written. The stored path is authoritative; metadata is not.
+    // Runs outside a single interactive transaction: it pages the whole File
+    // table in idempotent batches, which would exceed Prisma's 5s transaction
+    // timeout on a real deployment. Partial progress is safe to keep.
     await this._runStep(
       'file storage provenance',
       (tx) => this.backfillFileStorageProvenance(tx),
       true,
+      { transaction: false },
     );
     await this._runStep(
       'org AI budget caps',
@@ -203,6 +207,7 @@ export class BackfillService {
     label: string,
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
+    options: { transaction?: boolean } = {},
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime) {
@@ -217,7 +222,13 @@ export class BackfillService {
       if (applied) return;
     }
     try {
-      await this.prisma.$transaction(fn);
+      if (options.transaction === false) {
+        // Long-running batch scans opt out: Prisma's interactive transactions
+        // time out after 5s, so a full-table backfill must page outside one.
+        await fn(this.prisma as unknown as Prisma.TransactionClient);
+      } else {
+        await this.prisma.$transaction(fn);
+      }
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
       if (oneTime) {
@@ -567,7 +578,8 @@ export class BackfillService {
    * - generated on platform, then moved into a BYO folder → path is the BYO URL;
    * - generated into BYO, then moved to the Files root → path is the platform URL.
    * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
-   * are written.
+   * are written. Includes trashed rows: `restore` puts them back into use and
+   * permanent delete removes their object, both through the provenance column.
    */
   private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
     const configs = await tx.storageProviderConfig.findMany({
@@ -590,10 +602,7 @@ export class BackfillService {
     let cursor: string | undefined;
     for (;;) {
       const rows = await tx.file.findMany({
-        where: {
-          deletedAt: null,
-          ...(cursor ? { id: { gt: cursor } } : {}),
-        },
+        where: cursor ? { id: { gt: cursor } } : {},
         select: {
           id: true,
           organizationId: true,

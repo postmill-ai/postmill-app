@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StorageProviderType } from '@prisma/client';
 
 const mockModel = {
@@ -107,6 +107,74 @@ describe('StorageRepository', () => {
 
       expect(result.count).toBe(3);
       expect(result.totalBytes).toBe(BigInt(2048));
+    });
+  });
+
+  describe('LOCAL source selection (KAN-1171)', () => {
+    const envKeys = [
+      'STORAGE_PROVIDER',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'S3_BUCKET',
+      'S3_REGION',
+      'S3_PUBLIC_URL',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const key of envKeys) saved.set(key, process.env[key]);
+    });
+
+    afterEach(() => {
+      for (const key of envKeys) {
+        const value = saved.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      saved.clear();
+    });
+
+    it('selects null and the LOCAL id when local disk is the platform base', async () => {
+      for (const key of envKeys) delete process.env[key];
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: { in: [null, 'local-1'] },
+        },
+      });
+    });
+
+    it('selects only the LOCAL id when the platform base is S3', async () => {
+      process.env.STORAGE_PROVIDER = 's3';
+      process.env.S3_ACCESS_KEY_ID = 'key';
+      process.env.S3_SECRET_ACCESS_KEY = 'secret';
+      process.env.S3_BUCKET = 'bucket';
+      process.env.S3_REGION = 'us-east-1';
+      process.env.S3_PUBLIC_URL = 'https://bucket.example.com';
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: 'local-1',
+        },
+      });
     });
   });
 

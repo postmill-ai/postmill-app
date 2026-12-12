@@ -45,14 +45,17 @@ describe('createStorageProvenanceResolver — KAN-1171 migration fixtures', () =
     expect(resolve('org-1', '/uploads/org-1/key.png')).toBeNull();
   });
 
-  it('keeps a LOCAL config id when the platform base is S3', () => {
+  it('keeps legacy /uploads URLs on platform storage when the platform base is S3', () => {
     const resolve = createStorageProvenanceResolver(
       [r2, local],
       { provider: 's3', publicUrl: 'https://platform-bucket.example.com' },
       frontend,
     );
 
-    expect(resolve('org-1', 'https://app.example.com/uploads/org-1/key.png')).toBe('local-1');
+    // The local-to-S3 cutover leaves old `/uploads` keys readable through the
+    // platform adapter's legacy URL; the org's LOCAL row is a distinct backend.
+    expect(resolve('org-1', 'https://app.example.com/uploads/org-1/key.png')).toBeNull();
+    expect(resolve('org-1', '/uploads/org-1/key.png')).toBeNull();
     expect(resolve('org-1', 'https://platform-bucket.example.com/key.png')).toBeNull();
     expect(resolve('org-1', 'https://cdn.r2.example.com/key.png')).toBe('r2-1');
   });
