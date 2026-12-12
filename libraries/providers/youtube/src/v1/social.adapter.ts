@@ -445,13 +445,38 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const youtubeClient = youtube(client);
 
     try {
-      // Get all channels the user has access to
-      const response = await youtubeClient.channels.list({
-        part: ['snippet', 'contentDetails', 'statistics'],
-        mine: true,
-      });
+      // channels.list defaults to five results per page and exposes a
+      // nextPageToken. Follow every page so channels after the first one are
+      // not hidden from the connect selector.
+      const channels: youtube_v3.Schema$Channel[] = [];
+      const seenPageTokens = new Set<string>();
+      const seenChannelIds = new Set<string>();
+      let pageToken: string | undefined;
 
-      const channels = response.data.items || [];
+      do {
+        const response = await youtubeClient.channels.list({
+          part: ['snippet', 'contentDetails', 'statistics'],
+          mine: true,
+          maxResults: 50,
+          ...(pageToken ? { pageToken } : {}),
+        });
+
+        for (const channel of response.data.items || []) {
+          if (!channel.id || seenChannelIds.has(channel.id)) continue;
+          seenChannelIds.add(channel.id);
+          channels.push(channel);
+        }
+        const nextPageToken = response.data.nextPageToken || undefined;
+        if (
+          !nextPageToken ||
+          nextPageToken === pageToken ||
+          seenPageTokens.has(nextPageToken)
+        ) {
+          break;
+        }
+        seenPageTokens.add(nextPageToken);
+        pageToken = nextPageToken;
+      } while (pageToken);
 
       return channels.map((channel) => ({
         id: channel.id!,

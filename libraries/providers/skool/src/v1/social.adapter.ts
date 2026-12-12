@@ -145,18 +145,40 @@ export class SkoolProvider extends SocialAbstract implements SocialProvider {
   async groups(accessToken: string, params: any, id: string, integration: Integration) {
     try {
       const { client_id, auth_token } = this.getCookies(integration);
-      const { groups } = await (
-        await this.fetch(
-          `https://api2.skool.com/users/${id}/groups?offset=0&limit=30`,
-          {
-            headers: {
-              Cookie: `auth_token=${auth_token}; client_id=${client_id}`,
-            },
-          }
-        )
-      ).json();
+      // Skool paginates groups with offset/limit. A single page hides every
+      // group after the first 30, so keep requesting until a short page.
+      const allGroups: any[] = [];
+      const seenGroups = new Set<string>();
+      const limit = 30;
+      let offset = 0;
 
-      return groups.map((p: any) => ({
+      while (true) {
+        const { groups } = await (
+          await this.fetch(
+            `https://api2.skool.com/users/${id}/groups?offset=${offset}&limit=${limit}`,
+            {
+              headers: {
+                Cookie: `auth_token=${auth_token}; client_id=${client_id}`,
+              },
+            }
+          )
+        ).json();
+
+        const page = groups || [];
+        let added = 0;
+        for (const group of page) {
+          const key = String(group.id);
+          if (seenGroups.has(key)) continue;
+          seenGroups.add(key);
+          allGroups.push(group);
+          added += 1;
+        }
+
+        if (page.length < limit || added === 0) break;
+        offset += page.length;
+      }
+
+      return allGroups.map((p: any) => ({
         id: String(p.id),
         name: p.metadata.display_name,
       }));

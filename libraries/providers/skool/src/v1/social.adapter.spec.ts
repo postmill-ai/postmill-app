@@ -141,3 +141,70 @@ describe('SkoolProvider (S-02)', () => {
     expect(result).toEqual([]);
   });
 });
+
+describe('SkoolProvider.groups pagination', () => {
+  const integrationFor = () =>
+    ({
+      id: 'int-1',
+      organizationId: 'org-1',
+      customInstanceDetails: `encrypted:${JSON.stringify({
+        client_id: 'cid-1',
+        auth_token: 'tok-1',
+      })}`,
+    } as any);
+
+  it('follows offset paging until every group is returned', async () => {
+    const provider = new SkoolProvider();
+    const firstPage = Array.from({ length: 30 }, (_, index) => ({
+      id: `g${index}`,
+      metadata: { display_name: `Group ${index}` },
+    }));
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(mockResponse({ groups: firstPage }))
+      .mockResolvedValueOnce(
+        mockResponse({
+          groups: [{ id: 'g30', metadata: { display_name: 'Group 30' } }],
+        })
+      );
+
+    const result = await provider.groups(
+      'access-token',
+      {},
+      'user-1',
+      integrationFor()
+    );
+
+    expect(result).toHaveLength(31);
+    expect(result[30]).toEqual({ id: 'g30', name: 'Group 30' });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      'https://api2.skool.com/users/user-1/groups?offset=0&limit=30'
+    );
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://api2.skool.com/users/user-1/groups?offset=30&limit=30'
+    );
+  });
+
+  it('stops when a full page repeats entries instead of making progress', async () => {
+    const provider = new SkoolProvider();
+    const page = Array.from({ length: 30 }, (_, index) => ({
+      id: `g${index}`,
+      metadata: { display_name: `Group ${index}` },
+    }));
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValue(mockResponse({ groups: page }));
+
+    const result = await provider.groups(
+      'access-token',
+      {},
+      'user-1',
+      integrationFor()
+    );
+
+    expect(result).toHaveLength(30);
+    // Second page adds nothing, so the loop stops instead of spinning.
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});

@@ -203,19 +203,46 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
   @Tool({ description: 'Companies', dataSchema: [] })
   async companies(accessToken: string, params: any, id: string) {
     try {
-      const response = await this.fetch(
-        'https://api.whop.com/api/v1/companies?first=50',
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
+      // Whop pages list endpoints with `first` + `page_info` cursors. Follow
+      // `page_info.end_cursor` until the last page so every company is
+      // selectable, not only the first 50.
+      const companies: any[] = [];
+      const seenCursors = new Set<string>();
+      const seenCompanyIds = new Set<string>();
+      let after: string | undefined;
+
+      do {
+        const query = new URLSearchParams({ first: '50' });
+        if (after) query.set('after', after);
+
+        const response = await this.fetch(
+          `https://api.whop.com/api/v1/companies?${query.toString()}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
           },
-        },
-        'whop companies'
-      );
+          'whop companies'
+        );
 
-      const { data } = await response.json();
+        const { data, page_info } = await response.json();
 
-      return (data || []).map((company: any) => ({
+        for (const company of data || []) {
+          if (!company?.id || seenCompanyIds.has(company.id)) continue;
+          seenCompanyIds.add(company.id);
+          companies.push(company);
+        }
+        const nextCursor = page_info?.has_next_page
+          ? page_info.end_cursor || undefined
+          : undefined;
+        if (!nextCursor || nextCursor === after || seenCursors.has(nextCursor)) {
+          break;
+        }
+        seenCursors.add(nextCursor);
+        after = nextCursor;
+      } while (after);
+
+      return companies.map((company: any) => ({
         id: company.id,
         name: company.title,
       }));
@@ -229,19 +256,49 @@ export class WhopProvider extends SocialAbstract implements SocialProvider {
     try {
       if (!params?.id) return [];
 
-      const response = await this.fetch(
-        `https://api.whop.com/api/v1/forums?company_id=${params.id}&first=50`,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
+      // Forums paginate the same way as companies — walk every page so a forum
+      // after the first 50 remains selectable.
+      const experiences: any[] = [];
+      const seenCursors = new Set<string>();
+      const seenExperienceIds = new Set<string>();
+      let after: string | undefined;
+
+      do {
+        const query = new URLSearchParams({
+          company_id: params.id,
+          first: '50',
+        });
+        if (after) query.set('after', after);
+
+        const response = await this.fetch(
+          `https://api.whop.com/api/v1/forums?${query.toString()}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
           },
-        },
-        'whop experiences'
-      );
+          'whop experiences'
+        );
 
-      const { data } = await response.json();
+        const { data, page_info } = await response.json();
 
-      return (data || []).map((forum: any) => ({
+        for (const forum of data || []) {
+          const key = forum?.experience?.id || forum?.id;
+          if (!key || seenExperienceIds.has(key)) continue;
+          seenExperienceIds.add(key);
+          experiences.push(forum);
+        }
+        const nextCursor = page_info?.has_next_page
+          ? page_info.end_cursor || undefined
+          : undefined;
+        if (!nextCursor || nextCursor === after || seenCursors.has(nextCursor)) {
+          break;
+        }
+        seenCursors.add(nextCursor);
+        after = nextCursor;
+      } while (after);
+
+      return experiences.map((forum: any) => ({
         id: forum.experience?.id || forum.id,
         name: forum.experience?.name || forum.id,
       }));

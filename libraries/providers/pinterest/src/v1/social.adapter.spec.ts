@@ -410,3 +410,63 @@ describe('PinterestProvider — account display name', () => {
     });
   }
 });
+
+describe('PinterestProvider.boards pagination', () => {
+  const jsonResponse = (body: any) =>
+    ({
+      json: async () => body,
+    } as any);
+
+  it('follows bookmark until every board is returned', async () => {
+    const provider = new PinterestProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [{ id: 'b1', name: 'One' }],
+          bookmark: 'next-1',
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [{ id: 'b2', name: 'Two' }],
+          bookmark: 'next-2',
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [{ id: 'b3', name: 'Three' }],
+          bookmark: null,
+        })
+      );
+
+    const boards = await provider.boards('access-token');
+
+    expect(boards).toEqual([
+      { id: 'b1', name: 'One' },
+      { id: 'b2', name: 'Two' },
+      { id: 'b3', name: 'Three' },
+    ]);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy.mock.calls[0][0]).toMatch(
+      /\/v5\/boards\?page_size=250$/
+    );
+    expect(fetchSpy.mock.calls[1][0]).toContain('bookmark=next-1');
+    expect(fetchSpy.mock.calls[2][0]).toContain('bookmark=next-2');
+  });
+
+  it('stops when Pinterest repeats a bookmark', async () => {
+    const provider = new PinterestProvider();
+    const fetchSpy = vi.spyOn(provider as any, 'fetch').mockResolvedValue(
+      jsonResponse({
+        items: [{ id: 'b1', name: 'One' }],
+        bookmark: 'same-bookmark',
+      })
+    );
+
+    const boards = await provider.boards('access-token');
+
+    expect(boards).toEqual([{ id: 'b1', name: 'One' }]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});

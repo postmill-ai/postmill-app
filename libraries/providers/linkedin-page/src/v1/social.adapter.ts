@@ -167,20 +167,50 @@ export class LinkedinPageProvider
   }
 
   async companies(accessToken: string) {
-    const { elements, ...all } = await (
-      await this.fetch(
-        'https://api.linkedin.com/v2/organizationalEntityAcls?q=roleAssignee&role=ADMINISTRATOR&projection=(elements*(organizationalTarget~(localizedName,vanityName,logoV2(original~:playableStreams))))',
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
-          },
-        }
-      )
-    ).json();
+    // organizationalEntityAcls paginates with start/count (default 10), so a
+    // single request would hide every administered page after the first.
+    const elements: any[] = [];
+    const seenAcls = new Set<string>();
+    const count = 100;
+    let start = 0;
 
-    return (elements || []).map((e: any) => ({
+    while (true) {
+      const response = await (
+        await this.fetch(
+          `https://api.linkedin.com/v2/organizationalEntityAcls?q=roleAssignee&role=ADMINISTRATOR&start=${start}&count=${count}&projection=(elements*(organizationalTarget~(localizedName,vanityName,logoV2(original~:playableStreams))))`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'X-Restli-Protocol-Version': '2.0.0',
+              'LinkedIn-Version': '202601',
+            },
+          }
+        )
+      ).json();
+
+      const page = response.elements || [];
+      let added = 0;
+      for (const element of page) {
+        const key = element?.organizationalTarget;
+        if (!key || seenAcls.has(key)) continue;
+        seenAcls.add(key);
+        elements.push(element);
+        added += 1;
+      }
+
+      const total = response.paging?.total;
+      if (!page.length || added === 0) break;
+      if (
+        typeof total === 'number' &&
+        total > 0 &&
+        start + page.length >= total
+      ) {
+        break;
+      }
+      start += page.length;
+    }
+
+    return elements.map((e: any) => ({
       id: e.organizationalTarget.split(':').pop(),
       page: e.organizationalTarget.split(':').pop(),
       username: e['organizationalTarget~'].vanityName,
