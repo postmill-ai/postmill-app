@@ -110,7 +110,13 @@ window, or a row more than a day past `cancelAt`, as no subscription (downgrade 
 via `isSubscriptionLive`. Failed add-on invoices notify the billing contact without changing the
 organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. A
 manual or lifetime grant (`provider: 'manual'`) clears it in
-`SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it.
+`SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it. A
+`subscription.past_due` that engages dunning also clears the org's separate trial marker
+(`Organization.isTrailing`): a trial whose first charge failed is over, so
+`GET /billing/is-trial-finished` reports `{ finished: true }` for the whole grace window instead
+of leaving the finish-trial dialog polling. While that grace window is still open the response
+also carries `paymentFailed: true`, so the dialog reports the failed charge instead of telling
+the customer they were charged. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there. The MCP routes check only
 the plan tier (`checkMcpAccess` in `start.mcp.ts`) and do not apply liveness yet (KAN-1353). The
