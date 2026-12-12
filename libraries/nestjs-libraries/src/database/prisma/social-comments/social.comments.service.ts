@@ -541,6 +541,11 @@ export class SocialCommentsService {
     );
     if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return;
 
+    // Everything this sync knows about the provider is read after this point.
+    // Reconciliation must never delete a row created or updated afterwards, so
+    // a reply posted through the inbox while the fetch is in flight survives.
+    const snapshotAt = new Date();
+
     let token = post.integration.token;
     if (
       post.integration.tokenExpiration &&
@@ -656,11 +661,19 @@ export class SocialCommentsService {
     // Reconcile on-platform deletions only when we have the authoritative full
     // set; otherwise we'd soft-delete comments we simply didn't page to.
     if (fullySynced) {
-      const existing = await this._socialCommentsRepository.getActiveCommentIds(post.id, orgId);
+      const existing = await this._socialCommentsRepository.getActiveCommentIds(
+        post.id,
+        orgId,
+        snapshotAt,
+      );
       const toDelete = existing
         .filter((c) => !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
-      await this._socialCommentsRepository.softDeleteCommentsByIds(toDelete, orgId);
+      await this._socialCommentsRepository.softDeleteCommentsByIds(
+        toDelete,
+        orgId,
+        snapshotAt,
+      );
     }
 
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);

@@ -681,6 +681,23 @@ describe('SocialCommentsRepository', () => {
       });
       expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
     });
+
+    it('only returns comments written before the sync snapshot', async () => {
+      const snapshotAt = new Date('2026-12-12T10:00:00.000Z');
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getActiveCommentIds('p1', 'org1', snapshotAt);
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          postId: 'p1',
+          deletedAt: null,
+          post: { organizationId: 'org1', deletedAt: null },
+          updatedAt: { lte: snapshotAt },
+        },
+        select: { id: true, platformCommentId: true },
+      });
+    });
   });
 
   describe('softDeleteCommentsByIds', () => {
@@ -706,6 +723,26 @@ describe('SocialCommentsRepository', () => {
         data: { deletedAt: expect.any(Date) },
       });
       expect(result).toEqual({ count: 2 });
+    });
+
+    it('re-checks the sync snapshot in the delete so concurrent writes survive', async () => {
+      const snapshotAt = new Date('2026-12-12T10:00:00.000Z');
+      mockSocialComment.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.softDeleteCommentsByIds(
+        ['db-2', 'db-3'],
+        'org-1',
+        snapshotAt,
+      );
+
+      expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['db-2', 'db-3'] },
+          post: { organizationId: 'org-1', deletedAt: null },
+          updatedAt: { lte: snapshotAt },
+        },
+        data: { deletedAt: expect.any(Date) },
+      });
     });
   });
 

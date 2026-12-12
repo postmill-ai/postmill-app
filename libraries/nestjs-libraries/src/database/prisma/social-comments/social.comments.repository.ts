@@ -270,14 +270,30 @@ export class SocialCommentsRepository {
     });
   }
 
-  getActiveCommentIds(postId: string, orgId: string) {
+  /**
+   * Active comment ids for reconciliation. When `snapshotAt` is supplied, rows
+   * written after the provider snapshot are excluded. `updatedAt` is set on
+   * insert as well as update, so this protects both concurrent replies and
+   * concurrent sync writes.
+   */
+  getActiveCommentIds(postId: string, orgId: string, snapshotAt?: Date) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
+      where: {
+        postId,
+        deletedAt: null,
+        post: { organizationId: orgId, deletedAt: null },
+        ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
+      },
       select: { id: true, platformCommentId: true },
     });
   }
 
-  softDeleteCommentsByIds(ids: string[], orgId: string) {
+  /**
+   * Soft-delete comments by id. Re-applying `snapshotAt` in the delete closes
+   * the race between selecting reconciliation candidates and writing them: a
+   * row inserted or updated in between no longer matches and is preserved.
+   */
+  softDeleteCommentsByIds(ids: string[], orgId: string, snapshotAt?: Date) {
     if (!ids.length) {
       return Promise.resolve({ count: 0 });
     }
@@ -285,6 +301,7 @@ export class SocialCommentsRepository {
       where: {
         id: { in: ids },
         post: { organizationId: orgId, deletedAt: null },
+        ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
       },
       data: { deletedAt: new Date() },
     });
