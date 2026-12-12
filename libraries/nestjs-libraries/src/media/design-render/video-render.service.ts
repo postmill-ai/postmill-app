@@ -383,16 +383,23 @@ export class VideoRenderService {
     return readRenderProgress(jobId);
   }
 
-  async processVideoRender(jobId: string) {
+  /**
+   * Returns true only when this invocation performed the `landing → completed`
+   * transition. The caller (`processRenderJob`) charges the `video_export` credit
+   * only in that case: if the stale-landing sweep recovered the artifact first,
+   * this run returns false and must neither notify nor charge again.
+   */
+  async processVideoRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.provider !== 'chromium-ffmpeg' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     let workDir: string | undefined;
     let claimed = false;
+    let completionOwned = false;
 
     try {
       // Read the payload WITHOUT deleting it: the render-frame route serves this
@@ -418,7 +425,7 @@ export class VideoRenderService {
           this.logger.log(
             `Render ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         if (!raw) {
           throw new Error(`No pending composition found for job ${jobId}`);
@@ -444,7 +451,7 @@ export class VideoRenderService {
           this.logger.log(
             `Render ${jobId} claim held by a live runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         this.logger.warn(
           `Render ${jobId}: breaking a stale claim with no live runner and re-dispatching`,
@@ -452,7 +459,7 @@ export class VideoRenderService {
         await ioRedis.del(claimKey(jobId), renderProgressKey(jobId));
         await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'pending' });
         await this.dispatch(jobId, 'design');
-        return;
+        return false;
       }
       // Write `processing` only after the payload exists and this runner owns the
       // claim. Writing it first made the duplicate check above read the runner's
@@ -605,7 +612,7 @@ export class VideoRenderService {
         }
       }
 
-      const ok = isInternal
+      const completion = isInternal
         ? await this._lifecycle.completeJobWithBuffer(
             job,
             videoBuffer,
@@ -637,22 +644,31 @@ export class VideoRenderService {
             },
           );
 
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store artifact');
       }
+      completionOwned = completion === 'completed';
 
       if (isTemplatePreview) {
         await this.linkTemplatePreview(orgId, jobId, input.templateId);
       }
+      return completionOwned;
     } catch (err) {
       this.logger.error(
         `Video render failed: ${jobId}: ${(err as Error).message}`,
       );
       Sentry.captureException(err, { tags: { subsystem: 'video-render' } });
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') {
+        // The sweep recovered the artifact while this run was finishing; never
+        // overwrite the completed row (or charge/notify again).
+        return false;
+      }
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error: (err as Error).message.slice(0, 1000),
       });
+      return false;
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
@@ -668,15 +684,17 @@ export class VideoRenderService {
     }
   }
 
-  async processMergeRender(jobId: string) {
+  /** See `processVideoRender`: true only when this run finalized the job. */
+  async processMergeRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.model !== 'local/ffmpeg-merge' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
+    let completionOwned = false;
 
     try {
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
@@ -689,7 +707,7 @@ export class VideoRenderService {
           this.logger.log(
             `Merge ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
@@ -724,7 +742,7 @@ export class VideoRenderService {
       }
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
@@ -732,16 +750,21 @@ export class VideoRenderService {
         undefined,
         input.folderId ?? undefined,
       );
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
+      completionOwned = completion === 'completed';
+      return completionOwned;
     } catch (err) {
       this.logger.error(`Merge render failed: ${jobId}: ${(err as Error).message}`);
       Sentry.captureException(err, { tags: { subsystem: 'video-render', op: 'merge' } });
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') return false;
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error: (err as Error).message.slice(0, 1000),
       });
+      return false;
     } finally {
       this.cleanupWorkDir(workDir);
     }

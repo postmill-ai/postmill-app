@@ -38,9 +38,11 @@ function makeActivity(opts: {
     // Failure tests override these to resolve without flipping the status.
     processVideoRender: vi.fn(async (id: string) => {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
+      return true;
     }),
     processMergeRender: vi.fn(async (id: string) => {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
+      return true;
     }),
   };
   const subscriptionService = {
@@ -264,6 +266,24 @@ describe('MediaJobsActivity', () => {
       expect.objectContaining({ id: 'org-1' }),
       'video_export',
     );
+  });
+
+  it('processRenderJob does not charge when the render reports it lost the completion to the sweep', async () => {
+    const jobsById = {
+      // The sweep already finalized the artifact, so the job is completed when the
+      // live render returns — but this render did not own the terminal transition.
+      d1: { id: 'd1', provider: 'chromium-ffmpeg', model: null, organizationId: 'org-1', status: 'pending' },
+    };
+    const { activity, videoRender, subscriptionService } = makeActivity({ jobsById });
+    videoRender.processVideoRender.mockImplementationOnce(async () => {
+      jobsById.d1.status = 'completed';
+      return false;
+    });
+
+    await expect(activity.processRenderJob('d1')).resolves.toBeUndefined();
+
+    expect(videoRender.processVideoRender).toHaveBeenCalledWith('d1');
+    expect(subscriptionService.recordCredit).not.toHaveBeenCalled();
   });
 
   it('processRenderJob does not charge when the render does not reach completed', async () => {

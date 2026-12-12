@@ -136,10 +136,11 @@ export class MediaJobsActivity {
       return;
     }
 
+    let completionOwned = false;
     if (job.model === 'local/ffmpeg-merge') {
-      await this._videoRenderService.processMergeRender(jobId);
+      completionOwned = (await this._videoRenderService.processMergeRender(jobId)) === true;
     } else if (job.provider === 'chromium-ffmpeg') {
-      await this._videoRenderService.processVideoRender(jobId);
+      completionOwned = (await this._videoRenderService.processVideoRender(jobId)) === true;
     }
 
     const after = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
@@ -160,12 +161,15 @@ export class MediaJobsActivity {
     // abort a multi-second/minute render and roll the charge back — the render would complete
     // but never be metered (leaving the VIDEO_EXPORTS gate permanently bypassable). A failed
     // render never reaches this line (we threw above), so there is nothing to roll back.
-    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, so a
-    // completed job is charged exactly once.
+    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, and the
+    // terminal `landing → completed` compare-and-set means only the path that performed that
+    // transition charges. If the stale-landing sweep recovered this artifact while the live
+    // render was finishing, the render reports `completionOwned === false` and the sweep's
+    // recovery charge is the only one.
     // `creditType: 'none'` (NO_CREDIT — template animated previews) is never charged. The
     // sentinel exists because merge jobs run with a NULL creditType and ARE charged: a
     // null-means-free rule would silently unmeter them.
-    if (after.creditType !== NO_CREDIT) {
+    if (completionOwned && after.creditType !== NO_CREDIT) {
       await this._subscriptionService.recordCredit(org, 'video_export');
     }
   }

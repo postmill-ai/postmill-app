@@ -52,6 +52,14 @@ export function isLocalRenderJob(job: { provider: string; model?: string | null 
   return job.provider === 'chromium-ffmpeg' || job.model === 'local/ffmpeg-merge';
 }
 
+// Outcome of a buffer completion:
+//  - `completed` — this caller performed the `landing → completed` transition (and so
+//    owns the success notification and the `video_export` charge);
+//  - `lost` — another caller (normally the stale-landing sweep) already finalized the
+//    row; this caller must not notify, charge, or overwrite the terminal state;
+//  - `failed` — the artifact could not be stored and the job was failed.
+export type BufferCompletionResult = 'completed' | 'lost' | 'failed';
+
 // §6.2: bound the sibling fan-out for a single provider job (e.g. a music provider
 // returning many takes) so a runaway/malicious `extraArtifactUrls` can't spawn an
 // unbounded set of sibling downloads + File rows.
@@ -437,7 +445,7 @@ export class MediaJobLifecycleService {
       poster?: { customPath?: string; timestamp: number };
       baseName?: string;
     },
-  ): Promise<boolean> {
+  ): Promise<BufferCompletionResult> {
     // M-06: idempotent, crash-safe completion for buffer-based jobs (local render,
     // slide, caption, transcript). These jobs have no provider poll path, so we must
     // guard the terminal transition ourselves. Claim the job into the transient
@@ -445,13 +453,16 @@ export class MediaJobLifecycleService {
     // in `landing`, where reclaimStaleLandingJobs reuses the stored artifact (or resets
     // a local render to `pending` for re-render) instead of failing it.
     const current = await this.getJob(job.id, job.organizationId);
-    if (!current) return false;
-    if (current.status === 'completed') return true;
+    if (!current) return 'failed';
+    if (current.status === 'completed') return 'lost';
+    if (current.status === 'failed') return 'failed';
 
     if (!(await this._claimForCompletion(current.id, current.organizationId))) {
-      // Lost the race: re-read once to see if another worker completed it.
-      const winner = await this.getJob(job.id, job.organizationId);
-      return winner?.status === 'completed';
+      // Another worker owns (or just finished) this completion; never report a
+      // failure for a non-failed row, so a caller cannot overwrite the winner's
+      // terminal state. A row that is already failed stays a failure.
+      const latest = await this.getJob(job.id, job.organizationId);
+      return latest?.status === 'failed' ? 'failed' : 'lost';
     }
 
     try {
@@ -521,11 +532,17 @@ export class MediaJobLifecycleService {
         }
       }
 
-      await this._aiSettings.updateMediaJob(current.organizationId, current.id, {
-        status: 'completed',
-        artifactUrl: stored.path,
-        error: null,
-      });
+      // Finalize with a compare-and-set from `landing`, exactly like the
+      // stale-landing sweep. Whichever path wins this transition also owns the
+      // notification and the `video_export` charge: if the sweep already recovered
+      // this artifact, do not notify or overwrite its terminal state.
+      const finalized = await this._aiSettings.completeMediaJobFromArtifact(
+        current.organizationId,
+        current.id,
+        ['landing'],
+        stored.path,
+      );
+      if (finalized !== 1) return 'lost';
 
       if (options?.notify !== false) {
         await this._notify(
@@ -535,12 +552,17 @@ export class MediaJobLifecycleService {
           `Your generated ${current.operation} is ready in the media library.`,
         );
       }
-      return true;
+      return 'completed';
     } catch (err) {
+      // The sweep may have completed this job from the artifact while the live run
+      // was still saving ancillary state. Never overwrite a completed row with a
+      // failure (or re-notify) in that window.
+      const latest = await this.getJob(current.id, current.organizationId);
+      if (latest?.status === 'completed') return 'lost';
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
       });
-      return false;
+      return 'failed';
     }
   }
 
@@ -843,16 +865,19 @@ export class MediaJobLifecycleService {
    *  - no artifact + a design render → reset to `pending` so the render sweep re-enqueues
    *    it; its re-dispatch can break the crashed runner's stale claim;
    *  - no artifact + a merge render → fail: the merge payload is consumed by GETDEL at
-   *    claim time, so there is nothing left to re-render from;
+   *    claim time, so there is nothing left to re-render from (unless the artifact
+   *    lookup itself failed, in which case leave it in `landing` and retry);
    *  - no artifact + a provider job → `processing` for the normal poll path.
    */
   private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+    let lookupFailed = false;
     const artifact = await this._fileService
       .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
       .catch((err) => {
         this._logger.warn(
           `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
         );
+        lookupFailed = true;
         return null;
       });
 
@@ -870,6 +895,9 @@ export class MediaJobLifecycleService {
     }
 
     if (job.model === 'local/ffmpeg-merge') {
+      // A failed lookup is not proof the merge output is gone: the File may exist.
+      // Leave the row in `landing` so the next sweep retries instead of failing it.
+      if (lookupFailed) return false;
       const error = 'The merge was interrupted while saving; run it again.';
       const failed = await this._aiSettings.failMediaJobFromStatuses(
         job.organizationId,

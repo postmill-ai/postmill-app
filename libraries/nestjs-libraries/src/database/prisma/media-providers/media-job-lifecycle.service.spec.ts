@@ -100,8 +100,23 @@ function makeService() {
     }),
     // §3.1 crash-recovery: default no-op (no stranded rows) for the sweep pre-pass.
     getStaleLandingJobs: vi.fn().mockResolvedValue([]),
-    // Atomic completion from a persisted artifact (stale-landing recovery).
-    completeMediaJobFromArtifact: vi.fn().mockResolvedValue(1),
+    // Atomic completion from a persisted artifact (stale-landing recovery AND the live
+    // buffer completion's terminal transition). Mutates only when still in `from`,
+    // mirroring the DB's conditional updateMany.
+    completeMediaJobFromArtifact: vi.fn().mockImplementation(
+      async (_orgId: string, id: string, from: string[], artifactUrl: string) => {
+        const job = jobs.get(id);
+        // Recovery specs often model only the row passed to the sweep; a missing
+        // fixture is treated as the default successful CAS.
+        if (!job) return 1;
+        if (!from.includes(job.status)) return 0;
+        job.status = 'completed';
+        job.artifactUrl = artifactUrl;
+        job.error = null;
+        jobs.set(id, job);
+        return 1;
+      },
+    ),
     // Atomic failure of an unrecoverable landing row (e.g. a merge whose payload is gone).
     failMediaJobFromStatuses: vi.fn().mockResolvedValue(1),
   };
@@ -1415,6 +1430,31 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('leaves a stale merge landing job in landing when the artifact lookup throws', async () => {
+      const { service, aiSettings, mediaRepository, notificationService } = makeService();
+      const job = makeJob({
+        id: 'merge-lookup-1',
+        provider: 'replicate',
+        model: 'local/ffmpeg-merge',
+        operation: 'video',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      // A failed lookup is not proof the saved output is gone: retry on the next sweep
+      // instead of failing a merge whose File may already exist.
+      mediaRepository.findGeneratedMediaByJobId.mockRejectedValue(new Error('db unavailable'));
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      expect(reclaimed).toBe(0);
+      expect(aiSettings.failMediaJobFromStatuses).not.toHaveBeenCalled();
+      expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+      expect(aiSettings.completeMediaJobFromArtifact).not.toHaveBeenCalled();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
     it('keeps the chosen poster on a recovered Designer export', async () => {
       const { service, aiSettings, mediaRepository, videoThumbnailService, notificationService } =
         makeService();
@@ -1551,7 +1591,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         { model: 'test' },
       );
 
-      expect(ok).toBe(true);
+      expect(ok).toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
       expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
@@ -1574,7 +1614,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         { provider: 'chromium-ffmpeg', source: 'designer' },
       );
 
-      expect(ok).toBe(true);
+      expect(ok).toBe('completed');
       expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
         'org-1',
         expect.objectContaining({
@@ -1586,24 +1626,24 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
-    it('is idempotent: returns true without re-writing when the job is already completed', async () => {
+    it('is idempotent: reports the job was already completed without re-writing', async () => {
       const { service, job, jobs, mediaRepository, notificationService } = bufferCtx();
       jobs.set('job-1', { ...job, status: 'completed', artifactUrl: '/uploads/org-1/done.mp4' });
 
       const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
 
-      expect(ok).toBe(true);
+      expect(ok).toBe('lost');
       expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
-    it('fails the job and returns false when storage throws', async () => {
+    it('fails the job and reports failure when storage throws', async () => {
       const { service, job, jobs, mediaRepository } = bufferCtx();
       mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('disk full'));
 
       const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
 
-      expect(ok).toBe(false);
+      expect(ok).toBe('failed');
       expect(jobs.get('job-1')!.status).toBe('failed');
       expect(jobs.get('job-1')!.error).toContain('disk full');
     });
@@ -1629,7 +1669,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).not.toHaveBeenCalled();
 
       resolvePoster();
-      await expect(completing).resolves.toBe(true);
+      await expect(completing).resolves.toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(mediaRepository.saveRenderedVideoPoster).toHaveBeenCalledWith('org-1', {
         id: 'media-1',
@@ -1666,9 +1706,33 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         { poster: { customPath: '/uploads/org-1/custom.jpg', timestamp: 1250 } },
       );
 
-      expect(ok).toBe(false);
+      expect(ok).toBe('failed');
       expect(jobs.get('job-1')!.status).toBe('failed');
       expect(jobs.get('job-1')!.error).toContain('poster write failed');
+    });
+
+    it('does not notify when the stale-landing sweep wins the terminal compare-and-set', async () => {
+      const { service, job, jobs, aiSettings, notificationService } = bufferCtx();
+      // The sweep recovers the just-written artifact and flips landing → completed
+      // while this live run is finishing its poster/thumbnail work.
+      aiSettings.completeMediaJobFromArtifact.mockImplementation(async () => {
+        const current = jobs.get('job-1')!;
+        current.status = 'completed';
+        current.artifactUrl = '/uploads/org-1/recovered.mp4';
+        jobs.set('job-1', current);
+        return 0;
+      });
+
+      const result = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+      );
+
+      expect(result).toBe('lost');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      // The sweep owns the success notification (and its recovery charge).
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('two concurrent completions produce exactly one file row and one notification', async () => {
@@ -1680,9 +1744,10 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       ]);
 
       // Exactly one worker wins the atomic claim and completes; the loser observes
-      // the job in `landing` mid-completion and returns false. A later retry sees
-      // `completed` and returns true idempotently.
-      expect([a, b].filter(Boolean)).toHaveLength(1);
+      // the job in `landing` mid-completion and reports `lost`. A later retry sees
+      // `completed` and also reports `lost` idempotently.
+      expect([a, b].filter((r) => r === 'completed')).toHaveLength(1);
+      expect([a, b].filter((r) => r === 'lost')).toHaveLength(1);
       expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
       expect(notificationService.notify).toHaveBeenCalledTimes(1);
     });

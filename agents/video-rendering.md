@@ -408,8 +408,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    is re-applied; a design render with no stored artifact is reset to `pending` so it is
    re-enqueued from its Redis payload, whose re-dispatch breaks the crashed runner's stale
    claim; a merge render with no stored artifact is failed with a clear "interrupted while
-   saving" message because its payload was consumed by GETDEL and cannot be re-rendered;
-   other providers return to `processing` for the poll path. Local renders stuck in
+   saving" message because its payload was consumed by GETDEL and cannot be re-rendered
+   (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
+   since the File may exist); other providers return to `processing` for the poll path.
+   The live completion finalizes through the same `landing → completed` compare-and-set,
+   so a run that loses it to the sweep skips its notification and its `video_export`
+   charge — exactly one path owns the completion and bills for it. Local renders stuck in
    `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
