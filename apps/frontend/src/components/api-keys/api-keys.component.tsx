@@ -89,11 +89,18 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
         }),
       });
       if (!response.ok) {
+        // The throttler's 429 body is "ThrottlerException: Too Many Requests";
+        // show the translated rate-limit text instead.
         toaster.show(
-          await readErrorMessage(
-            response,
-            t('failed_to_create_api_key', 'Failed to create API key')
-          ),
+          response.status === 429
+            ? t(
+                'rate_limited',
+                'Too many requests. Please slow down and try again in a moment.'
+              )
+            : await readErrorMessage(
+                response,
+                t('failed_to_create_api_key', 'Failed to create API key')
+              ),
           'warning'
         );
         return;

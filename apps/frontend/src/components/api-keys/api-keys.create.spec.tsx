@@ -21,6 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: mockDecisionOpen }),
+  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 
 import { ApiKeysSection } from './api-keys.component';
@@ -63,11 +64,15 @@ beforeEach(() => {
 
 describe('ApiKeysSection create', () => {
   it.each([
-    [402, 'Upgrade to use the API'],
-    [429, 'Too many requests, try again later'],
+    [402, 'Upgrade to use the API', 'Upgrade to use the API'],
+    [
+      429,
+      'ThrottlerException: Too Many Requests',
+      'Too many requests. Please slow down and try again in a moment.',
+    ],
   ])(
     'shows the server message and keeps the form when POST answers %i',
-    async (status, message) => {
+    async (status, message, shown) => {
       await renderSection({
         ok: false,
         status,
@@ -75,7 +80,7 @@ describe('ApiKeysSection create', () => {
       });
 
       await waitFor(() =>
-        expect(mockToasterShow).toHaveBeenCalledWith(message, 'warning')
+        expect(mockToasterShow).toHaveBeenCalledWith(shown, 'warning')
       );
       expect(mockToasterShow).not.toHaveBeenCalledWith(
         'API key created!',
