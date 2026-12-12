@@ -32,6 +32,15 @@ export type ParkedToolResult = {
 const PARKED_INSTRUCTIONS =
   'This action has NOT been executed. Do not call this tool again. Tell the user exactly what will happen (use the summary) and end your reply with: "Reply YES to confirm or NO to cancel."';
 
+/**
+ * Hard ceiling for a chat-app approval summary. CommsInboundService splits a
+ * long approval across messages (the smallest supported chat limit is
+ * Discord's 2,000 characters), but past this size the approval is no longer
+ * practical to read in chat at all. Refuse it and point at the web app rather
+ * than parking an action the user cannot inspect.
+ */
+export const COMMS_APPROVAL_MAX_CHARS = 12_000;
+
 const UI_PARKED_INSTRUCTIONS =
   'This action has NOT been executed. It is waiting for the user to approve it in the confirmation card. Do not call the tool again and do not claim the action happened.';
 
@@ -206,7 +215,25 @@ export class CommsConfirmationGate {
       const confirmationId = sameCall
         ? pending!.confirmationId
         : randomBytes(6).toString('hex');
-      const summary = summarizeToolCall(toolId, inputData);
+      // The chat app is the human's only view of what YES will publish, so it
+      // gets the same full summary as the browser card (no 140-character cut).
+      // CommsInboundService splits it across messages when the provider's
+      // limit requires it; past the hard ceiling, refuse rather than park an
+      // action the user cannot inspect.
+      const summary = summarizeToolCall(toolId, inputData, { full: true });
+      if (summary.length > COMMS_APPROVAL_MAX_CHARS) {
+        // Drop any older parked action too: the model has moved on to a
+        // different call, and a stale YES must not run the previous one.
+        await this.clearPending(threadId);
+        this._logger.warn(
+          `${toolId}: comms summary too long to approve in chat (thread=${threadId}, chars=${summary.length})`,
+        );
+        return {
+          error:
+            `This action is too large to show in full in chat (${summary.length} characters). ` +
+            'Nothing was parked or executed. Tell the user to make the change in the Postmill web app instead.',
+        };
+      }
       const now = Date.now();
       const action: PendingAction = {
         confirmationId,
