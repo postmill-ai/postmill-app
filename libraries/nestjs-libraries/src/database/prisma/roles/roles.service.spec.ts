@@ -376,6 +376,49 @@ describe('RolesService', () => {
       ).resolves.toEqual({ id: 'uo1' });
     });
 
+    it('403s when a non-owner admin demotes another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      repository.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('403s when a non-owner superadmin demotes another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      repository.countOwners.mockResolvedValue(2);
+      repository.getMemberEffectivePermissions.mockResolvedValue(null);
+
+      await expect(
+        service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('lets a superadmin who is also an owner demote another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      repository.countOwners.mockResolvedValue(2);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
+
+      await expect(
+        service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-admin')
+      ).resolves.toEqual({ id: 'uo1' });
+    });
+
     it('404s when the member is not part of the org', async () => {
       repository.getRole.mockResolvedValue(memberRole);
       repository.getOwnerRoleId.mockResolvedValue('role-owner');

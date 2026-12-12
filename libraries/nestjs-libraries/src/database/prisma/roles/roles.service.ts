@@ -143,9 +143,11 @@ export class RolesService {
     }
 
     // Superadmins bypass the privilege ceiling (they already bypass
-    // OrgRbacGuard) — but never the last-owner guard below.
+    // OrgRbacGuard), but changing another owner's role still requires an
+    // actual owner and never bypasses the last-owner guard.
+    let actorEff: { role: string; permissions: string[] } | null = null;
     if (!actor.isSuperAdmin) {
-      const actorEff = await this.getEffectivePermissions(orgId, actor.id);
+      actorEff = await this.getEffectivePermissions(orgId, actor.id);
       if (!actorEff) {
         throw new HttpException(
           'Not a member of this organization',
@@ -155,7 +157,13 @@ export class RolesService {
       this._assertAssignableRole(targetRole, actorEff);
     }
 
-    await this._assertNotLastOwnerDemotion(orgId, targetUserId, targetRole);
+    await this._assertOwnerRoleChangeAuthorized(
+      orgId,
+      actor,
+      targetUserId,
+      targetRole,
+      actorEff,
+    );
 
     const result = await this._repository.assignRoleToMember(orgId, targetUserId, roleId);
     if (!result) {
@@ -250,12 +258,17 @@ export class RolesService {
     }
   }
 
-  // Unconditional (applies even to a superadmin actor): demoting the sole
-  // enabled owner would strand the org, so it is always rejected.
-  private async _assertNotLastOwnerDemotion(
+  // Owner-sensitive role changes: when the target currently holds the system
+  // owner role and the proposed role is not owner, only an actual owner may
+  // proceed. The last-owner guard is unconditional (applies even to a
+  // superadmin actor) and checked first so stranding the org reports the
+  // stronger invariant.
+  private async _assertOwnerRoleChangeAuthorized(
     orgId: string,
+    actor: User,
     targetUserId: string,
-    targetRole: { id: string }
+    targetRole: { id: string },
+    actorEff: { role: string; permissions: string[] } | null,
   ) {
     const ownerRoleId = await this._repository.getOwnerRoleId();
     if (!ownerRoleId || targetRole.id === ownerRoleId) {
@@ -269,6 +282,16 @@ export class RolesService {
     if (owners <= 1) {
       throw new HttpException(
         'Cannot remove the last owner',
+        HttpStatus.FORBIDDEN
+      );
+    }
+    // A superadmin is not automatically an org owner; resolve the actual
+    // membership role unless the caller already supplied it.
+    const effective =
+      actorEff ?? (await this.getEffectivePermissions(orgId, actor.id));
+    if (effective?.role !== 'owner') {
+      throw new HttpException(
+        "Only an owner can change another owner's role",
         HttpStatus.FORBIDDEN
       );
     }

@@ -269,6 +269,37 @@ describe('OrganizationService', () => {
       expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
     });
 
+    it('403s when a non-owner admin demotes another owner through an explicit roleId', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.changeTeamMemberRole(orgAs('role-admin'), adminActor, 'u-target', 'USER', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith(
+        'org-1',
+        'u-target',
+        'USER',
+        'role-admin'
+      );
+    });
+
     it('keeps the level guard on the pure legacy role-string path', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
