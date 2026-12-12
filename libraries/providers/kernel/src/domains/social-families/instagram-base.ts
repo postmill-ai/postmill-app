@@ -19,6 +19,7 @@ import { Integration } from '@prisma/client';
 import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
+import { isMetaGraphTokenError } from '../meta-graph-errors';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -126,6 +127,17 @@ export class InstagramProvider
         value: string;
       }
     | undefined {
+    // Any Graph OAuthException with code 190 means the token is dead (expired,
+    // revoked, or unparsable) — the channel must reconnect. Graph varies the
+    // message, so match the code instead of a specific string.
+    if (isMetaGraphTokenError(body)) {
+      return {
+        type: 'refresh-token' as const,
+        value:
+          'Your Instagram access token is invalid or has expired, please re-authenticate',
+      };
+    }
+
     if (body.indexOf('An unknown error occurred') > -1) {
       return {
         type: 'retry' as const,
@@ -379,14 +391,6 @@ export class InstagramProvider
       return {
         type: 'bad-body' as const,
         value: 'Aspect ratio not supported, must be between 4:5 to 1.91:1',
-      };
-    }
-
-    if (body.indexOf('190,') > -1) {
-      return {
-        type: 'bad-body' as const,
-        value:
-          'The account is missing some permissions to perform this action, please re-add the account and allow all permissions',
       };
     }
 

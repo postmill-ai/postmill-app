@@ -22,7 +22,10 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
-import { runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  isMetaGraphTokenError,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -110,8 +113,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         value: string;
       }
     | undefined {
-    // Access token validation errors - require re-authentication
-    if (body.indexOf('Error validating access token') > -1) {
+    // Access token validation errors - require re-authentication. Graph reports
+    // these as code 190 with messages that vary, so match the code, not one
+    // specific message.
+    if (isMetaGraphTokenError(body)) {
       return {
         type: 'refresh-token' as const,
         value: 'Please re-authenticate your Facebook account',

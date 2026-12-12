@@ -24,6 +24,37 @@ describe('ThreadsProvider OAuth deletion scope', () => {
   });
 });
 
+describe('ThreadsProvider.handleErrors', () => {
+  it('maps any Graph code-190 OAuthException body to refresh-token', () => {
+    const provider = new ThreadsProvider();
+    const body = JSON.stringify({
+      error: {
+        code: 190,
+        type: 'OAuthException',
+        message: 'Invalid OAuth access token - Cannot parse access token',
+      },
+    });
+
+    expect(provider.handleErrors(body)).toEqual({
+      type: 'refresh-token',
+      value: 'Threads access token expired',
+    });
+  });
+
+  it('keeps the legacy text match for non-JSON bodies', () => {
+    const provider = new ThreadsProvider();
+
+    expect(
+      provider.handleErrors(
+        '{"error":{"message":"Error validating access token: Session has expired"}}'
+      )
+    ).toEqual({
+      type: 'refresh-token',
+      value: 'Threads access token expired',
+    });
+  });
+});
+
 describe('ThreadsProvider.checkLoaded', () => {
   let provider: ThreadsProvider;
 
