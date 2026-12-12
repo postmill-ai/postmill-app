@@ -76,6 +76,27 @@ const TYPE_FIELD_SPECS: Record<
       },
     ],
   },
+  IDRIVE_E2: {
+    credentials: DEFAULT_CREDENTIAL_SPECS,
+    // The backend derives https://s3.<region>.idrivee2.com when the optional
+    // endpoint is blank, so the region must be present (and documented).
+    config: [
+      { type: 'text', key: 'region', label: 'Region', placeholder: 'us-east-1', required: true },
+      { type: 'text', key: 'bucket', label: 'Bucket', placeholder: 'my-bucket', required: true },
+      {
+        type: 'text',
+        key: 'endpoint',
+        label: 'Custom Endpoint (optional)',
+        placeholder: 'https://s3.us-east-1.idrivee2.com',
+      },
+      {
+        type: 'text',
+        key: 'publicUrl',
+        label: 'Public URL (optional)',
+        placeholder: 'https://cdn.example.com',
+      },
+    ],
+  },
   MEDIALOCKER: {
     credentials: [
       {
