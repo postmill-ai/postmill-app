@@ -179,6 +179,45 @@ describe('OrgPortabilityService export', () => {
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
   });
 
+  it('builds the File domain and asset inventory from one files snapshot', async () => {
+    const { service, repository, adapter, job } = makeService();
+    const snapshot = [{
+      id: 'file-snapshot',
+      organizationId: 'org-1',
+      type: 'image',
+      path: 'https://cdn.example.test/snapshot.png',
+      fileSize: 11,
+      folderId: null,
+      metadata: { mime: 'image/png' },
+    }];
+    repository.files.mockResolvedValue(snapshot);
+    repository.modelBatch.mockImplementation(async (model: string) => {
+      if (model === 'file') {
+        return [...snapshot, {
+          id: 'file-uploaded-later',
+          organizationId: 'org-1',
+          type: 'image',
+          path: 'https://cdn.example.test/later.png',
+          fileSize: 11,
+          folderId: null,
+          metadata: { mime: 'image/png' },
+        }];
+      }
+      return [];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    const fileDomain = strFromU8(entries['domains/File.ndjson']).trim().split('\n').map((line) => JSON.parse(line));
+    expect(fileDomain.map((row) => row.id)).toEqual(['file-snapshot']);
+    expect(manifest.counts.File).toBe(1);
+    expect(Object.keys(manifest.assets)).toEqual(['file-snapshot']);
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(repository.modelBatch.mock.calls.filter(([model]) => model === 'file')).toHaveLength(0);
+  });
+
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {
     const { service, repository, adapter, job } = makeService();
     repository.brandFonts.mockResolvedValue([{

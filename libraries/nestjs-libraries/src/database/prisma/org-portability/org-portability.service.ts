@@ -415,12 +415,19 @@ export class OrgPortabilityService {
       const secrets: OrgPortabilitySecretRef[] = [];
       const organization = await this._repository.organization(job.organizationId);
       if (!organization) throw new Error('Organization not found during export');
+      // The File domain and the asset inventory must describe the same snapshot. Reading the
+      // files once and using that list for both prevents an upload racing between the two reads
+      // from leaving a stored asset with no File row (and therefore no owner to meter or delete).
+      const fileRows = await this._repository.files(job.organizationId);
       await this._writeDomain(writer, counts, domainHashes, 'organization', asArray([this._cleanValue(organization)]));
       await this._writeDomain(writer, counts, domainHashes, 'members', asArray(await this._repository.members(job.organizationId)));
       await this._writeDomain(writer, counts, domainHashes, 'customRoles', asArray(await this._repository.customRoles(job.organizationId)));
 
       for (const model of orgPortabilityModelNames()) {
-        await this._writeDomain(writer, counts, domainHashes, model, this._modelRows(model, job.organizationId, secrets));
+        const rows = model === 'File'
+          ? asArray(fileRows.map((row) => this._cleanRow('File', row, secrets)))
+          : this._modelRows(model, job.organizationId, secrets);
+        await this._writeDomain(writer, counts, domainHashes, model, rows);
       }
       for (const relation of ORG_PORTABILITY_RELATION_DOMAINS) {
         const rows = relation === 'integrationWebhooks'
@@ -432,7 +439,7 @@ export class OrgPortabilityService {
       const assets: Record<string, OrgPortabilityAssetManifest> = {};
       const writtenAssets = new Set<string>();
       let uniqueAssetBytes = 0n;
-      for (const file of await this._repository.files(job.organizationId)) {
+      for (const file of fileRows) {
         const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? file.metadata as Record<string, unknown>
           : {};

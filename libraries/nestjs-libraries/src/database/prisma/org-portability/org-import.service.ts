@@ -531,8 +531,13 @@ export class OrgImportService {
     const adapter = await this._storage.getLocalAdapterForOrg(orgId, false);
     const stages: Record<string, AssetStage> = {};
     const byHash = new Map<string, AssetStage>();
+    const fileIds = new Set((await readOrgDomainRows(extraction, 'File')).map((row) => row.id));
     for (const asset of Object.values(extraction.manifest.assets)) {
       if (asset.missing) continue;
+      // Fonts are stored as brand-profile paths rather than File rows. Every other asset must
+      // have a matching File row in this archive, or staging it would leave an orphan storage
+      // object that no imported row can meter or delete.
+      if (asset.kind !== 'font' && !fileIds.has(asset.fileId)) continue;
       const existing = byHash.get(asset.sha256);
       if (existing) {
         stages[asset.fileId] = existing;
