@@ -211,6 +211,10 @@ super-admin branch to the billing path.
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
+- **A scheduled cancellation freezes add-ons.** While `Subscription.cancelAt` is set the UI hides
+  the add-on section and `POST /billing/addons` refuses with **409** — changing an add-on resumes
+  the vendor item (Stripe `upsertAddon` sends `cancel_at_period_end: false`) and would bill past the
+  date the customer asked to stop. Resuming the subscription restores add-on changes.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
