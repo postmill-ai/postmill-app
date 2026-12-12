@@ -38,8 +38,8 @@ export interface ImportedShape {
 
 export interface SvgImportResult {
   shapes: ImportedShape[];
-  /** The source viewBox, or the width/height attributes, or null. */
-  viewBox: { width: number; height: number } | null;
+  /** The source viewBox (including its origin), or the width/height attributes, or null. */
+  viewBox: { minX: number; minY: number; width: number; height: number } | null;
   /** Tags whose visible content cannot be expressed, or `transform` when one could not be applied. */
   skipped: string[];
 }
@@ -308,14 +308,21 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
   let viewBox: SvgImportResult['viewBox'] = null;
   if (viewBoxRaw) {
     const parts = viewBoxRaw.trim().split(/[\s,]+/).map(parseFloat);
-    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-      viewBox = { width: parts[2], height: parts[3] };
+    // Reject a malformed origin too: otherwise a non-numeric min-x/min-y would
+    // flow into the translation as NaN and make every imported element vanish.
+    if (
+      parts.length === 4 &&
+      parts.every(Number.isFinite) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
+      viewBox = { minX: parts[0], minY: parts[1], width: parts[2], height: parts[3] };
     }
   }
   if (!viewBox) {
     const w = numAttr(root, 'width');
     const h = numAttr(root, 'height');
-    if (w > 0 && h > 0) viewBox = { width: w, height: h };
+    if (w > 0 && h > 0) viewBox = { minX: 0, minY: 0, width: w, height: h };
   }
 
   const tagRe = /<(\/?)\s*([a-zA-Z][a-zA-Z0-9:_-]*)\b([^>]*)>/g;
@@ -412,12 +419,13 @@ export const svgToPathElements = (
   const { shapes, viewBox, skipped } = parseSvgDocument(svg);
   if (!shapes.length) return { elements: [], skipped };
 
-  // Source extent: the viewBox when there is one, otherwise the union of the
-  // shapes — a hand-written SVG often has neither viewBox nor dimensions.
+  // Source extent: the viewBox (including a nonzero origin) when there is one,
+  // otherwise the union of the shapes — a hand-written SVG often has neither
+  // viewBox nor dimensions.
   let sourceWidth = viewBox?.width ?? 0;
   let sourceHeight = viewBox?.height ?? 0;
-  let originX = 0;
-  let originY = 0;
+  let originX = viewBox?.minX ?? 0;
+  let originY = viewBox?.minY ?? 0;
   if (!sourceWidth || !sourceHeight) {
     let minX = Infinity;
     let minY = Infinity;
