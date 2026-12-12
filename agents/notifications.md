@@ -80,19 +80,19 @@ that MUST change together:
 1. **DTO** — `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts`:
    `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` array (:26-37), and
    an `@IsOptional @ValidateNested` field per category in
-   `NotificationPreferenceCategoriesDto` (:62-112) — the global whitelist pipe rejects
+   `NotificationPreferenceCategoriesDto` (:80-130) — the global whitelist pipe rejects
    undeclared category keys.
 2. **Defaults** — `DEFAULT_CATEGORY_TOGGLES` in
-   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:19-30`
-   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :32-36).
+   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:22-33`
+   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :35-39).
 3. **Frontend panel** — `apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx`:
-   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:40-51),
-   `CATEGORY_LABEL_KEYS` (:53-64). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
+   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:49-60),
+   `CATEGORY_LABEL_KEYS` (:62-73). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
    crashing on an unknown category.)
 
 Changing the set is **code-only** — preferences are stored as JSON
 (`notificationPreference.masters` / `.categories` / `.digestFrequency`), so no Prisma
-migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:52-64`).
+migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:56-68`).
 
 ## Preference writes (patching + serialization)
 
