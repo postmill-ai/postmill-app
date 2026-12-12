@@ -254,15 +254,29 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(close).toHaveBeenCalled();
   });
 
-  it('uses error_description for non-cancellation provider failures', async () => {
+  it('shows a well-formed provider error code and never error_description', async () => {
     searchParams = new URLSearchParams(
-      'provider=GITHUB&error=server_error&error_description=Something%20broke'
+      'provider=GITHUB&error=server_error&error_description=Call%20555-0100%20to%20unlock'
     );
 
     renderRegister();
     await act(async () => {});
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-    expect(screen.getByText('Something broke')).toBeTruthy();
+    expect(screen.getByText('server_error')).toBeTruthy();
+    expect(screen.queryByText(/555-0100/)).toBeNull();
+  });
+
+  it('replaces a malformed provider error value with the incomplete message', async () => {
+    searchParams = new URLSearchParams(
+      'provider=GITHUB&error=Your%20account%20is%20locked'
+    );
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/incomplete/)).toBeTruthy();
+    expect(screen.queryByText(/account is locked/i)).toBeNull();
   });
 });

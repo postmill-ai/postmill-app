@@ -39,6 +39,10 @@ const CANCELLED_OAUTH_ERRORS = new Set([
   'user_cancelled_login',
   'user_cancelled',
 ]);
+// A provider error code is the only query-string text safe to echo on our own
+// sign-in page; anything else (free-form error_description, crafted text) is
+// replaced with a generic incomplete-response message.
+const OAUTH_ERROR_CODE = /^[a-z0-9_]{1,64}$/i;
 // Nest wraps thrown errors as {statusCode, message} (uncaught ones as
 // "Internal server error") — show the message, not the JSON, since it ends
 // up verbatim on the opener's status line.
@@ -77,9 +81,6 @@ export function Register() {
   // error_description) and no code. Read it here so the callback never falls
   // through to the spinner or the local signup form.
   const [callbackError] = useState(getQuery?.get('error') || '');
-  const [callbackErrorDescription] = useState(
-    getQuery?.get('error_description') || ''
-  );
   // A denial has no code to exchange, and a provider callback with neither a
   // code nor an error is broken — both must finish on an outcome instead of
   // spinning forever. Compute the message once, without touching browser-only
@@ -96,7 +97,12 @@ export function Register() {
               'sso_sign_in_incomplete',
               'The sign-in response was incomplete. Please try again.'
             )
-          : callbackErrorDescription || callbackError
+          : OAUTH_ERROR_CODE.test(callbackError)
+            ? callbackError
+            : t(
+                'sso_sign_in_incomplete',
+                'The sign-in response was incomplete. Please try again.'
+              )
       : t(
           'sso_sign_in_incomplete',
           'The sign-in response was incomplete. Please try again.'
