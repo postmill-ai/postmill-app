@@ -26,7 +26,7 @@ export const applyBrandColor = (store: Store, color: string): boolean => {
   }
   if (state.selectedIds.length !== 1) return false;
   state.updateElement(state.selectedIds[0], { fill: color });
-  state.pushHistory('Apply brand color');
+  state.pushHistory('apply_brand_color');
   return true;
 };
 
@@ -45,7 +45,7 @@ export const applyBrandFont = (store: Store, fontFamily: string): boolean => {
   if (selected?.type !== 'text') return false;
   void ensureFontLoaded(fontFamily);
   state.updateElement(selected.id, { fontFamily });
-  state.pushHistory('Apply brand font');
+  state.pushHistory('apply_brand_font');
   return true;
 };
 

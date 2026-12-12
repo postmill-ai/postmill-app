@@ -4,6 +4,7 @@ import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import type { RenderOptions } from './design-render.types';
 import {
   docWithVideoPosters,
   VideoPosterMap,
@@ -187,7 +188,7 @@ export class DesignPreviewService {
    */
   async renderPreviewBuffer(
     doc: DesignerDoc,
-    opts?: { orgId?: string; outputIndex?: number; pageNumber?: number }
+    opts?: RenderOptions & { outputIndex?: number; pageNumber?: number }
   ): Promise<Buffer> {
     const outputIndex = opts?.outputIndex ?? 0;
     const pageNumber = opts?.pageNumber ?? 0;

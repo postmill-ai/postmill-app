@@ -86,6 +86,24 @@ export function aggregateSnapshots(
   return allValues.reduce((a, b) => a + b, 0);
 }
 
+export function computeStockGrowth(
+  snapshots: SnapshotLike[],
+  baselines: Map<string, number>,
+  integrationIds: string[]
+): number {
+  let total = 0;
+  for (const integrationId of new Set(integrationIds)) {
+    const rows = snapshots
+      .filter((row) => row.integrationId === integrationId)
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+    const latest = rows.at(-1);
+    if (!latest) continue;
+    const baseline = baselines.get(integrationId) ?? rows[0].value;
+    total += latest.value - baseline;
+  }
+  return Math.max(0, total);
+}
+
 export function buildFilledDayMap(
   snapshots: {
     date: Date;
@@ -249,9 +267,12 @@ export function computeDerivedMetrics(snapshots: SnapshotLike[]): DerivedMetrics
 }
 
 // ── 6.4: sample-size confidence tier for a best-time slot ──
+export { MIN_BEST_TIME_POSTS } from './analytics-constants';
+import { MIN_BEST_TIME_POSTS } from './analytics-constants';
+
 export function bestTimeConfidence(postCount: number): BestTimeConfidence {
   if (postCount >= 10) return 'high';
-  if (postCount >= 4) return 'medium';
+  if (postCount >= MIN_BEST_TIME_POSTS) return 'medium';
   if (postCount >= 1) return 'low';
   return 'none';
 }

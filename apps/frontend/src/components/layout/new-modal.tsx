@@ -27,6 +27,7 @@ import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 
 interface OpenModalInterface {
   title?: any;
+  ariaLabel?: string;
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -189,6 +190,7 @@ export const Component: FC<{
   const titleId = useId();
   const focusRef = useModalFocusTrap(true);
   const decision = useDecisionModal();
+  const t = useT();
   const closeModalFunction = useCallback(async () => {
     const askClose = typeof modal.askClose === 'function'
       ? modal.askClose()
@@ -211,12 +213,14 @@ export const Component: FC<{
 
   useHotkeys(
     'Escape',
-    () => {
-      if (isLast) {
+    (event) => {
+      if (event.defaultPrevented) return;
+      if (isLast && modal.closeOnEscape !== false) {
         closeModalFunction();
       }
     },
-    [isLast, closeModalFunction]
+    { enableOnFormTags: true, enableOnContentEditable: true },
+    [isLast, closeModalFunction, modal.closeOnEscape]
   );
 
   if (modal.removeLayout) {
@@ -226,6 +230,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         style={{ zIndex }}
         className={clsx(
@@ -267,6 +272,7 @@ export const Component: FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={modal.title ? titleId : undefined}
+        aria-label={modal.ariaLabel}
         tabIndex={-1}
         onClick={closeModalFunction}
         style={{ zIndex }}
@@ -325,6 +331,7 @@ export const Component: FC<{
                     <button
                       className="outline-hidden absolute inset-e-[20px] top-[20px] mantine-UnstyledButton-root mantine-ActionIcon-root hover:bg-tableBorder cursor-pointer mantine-Modal-close mantine-1dcetaa"
                       type="button"
+                      aria-label={t('close', 'Close')}
                       onClick={closeModalFunction}
                     >
                       <svg
@@ -333,6 +340,7 @@ export const Component: FC<{
                         xmlns="http://www.w3.org/2000/svg"
                         width="16"
                         height="16"
+                        aria-hidden="true"
                       >
                         <path
                           d="M11.7816 4.03157C12.0062 3.80702 12.0062 3.44295 11.7816 3.2184C11.5571 2.99385 11.193 2.99385 10.9685 3.2184L7.50005 6.68682L4.03164 3.2184C3.80708 2.99385 3.44301 2.99385 3.21846 3.2184C2.99391 3.44295 2.99391 3.80702 3.21846 4.03157L6.68688 7.49999L3.21846 10.9684C2.99391 11.193 2.99391 11.557 3.21846 11.7816C3.44301 12.0061 3.80708 12.0061 4.03164 11.7816L7.50005 8.31316L10.9685 11.7816C11.193 12.0061 11.5571 12.0061 11.7816 11.7816C12.0062 11.557 12.0062 11.193 11.7816 10.9684L8.31322 7.49999L11.7816 4.03157Z"
@@ -348,7 +356,7 @@ export const Component: FC<{
               <div
                 className={clsx(
                   'whitespace-pre-line',
-                  !!modal.height && !!modal.size && 'flex flex-1 flex-col'
+                  !!modal.height && !!modal.size && 'flex flex-1 flex-col min-h-0'
                 )}
               >
                 {RenderComponent}
@@ -436,18 +444,27 @@ export const ModalManagerEmitter: FC = () => {
 };
 
 export const DecisionModal: FC<{
-  description: string;
+  description: ReactNode;
   approveLabel: string;
   cancelLabel: string;
   onlyApprove: boolean;
+  approveDanger: boolean;
   resolution: (value: boolean) => void;
-}> = ({ description, cancelLabel, approveLabel, resolution, onlyApprove }) => {
+}> = ({
+  description,
+  cancelLabel,
+  approveLabel,
+  resolution,
+  onlyApprove,
+  approveDanger,
+}) => {
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
-      <div>{description}</div>
+      <div className="whitespace-pre-line">{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
+          danger={approveDanger}
           onClick={() => {
             resolution(true);
             closeCurrent();
@@ -457,6 +474,7 @@ export const DecisionModal: FC<{
         </Button>
         {!onlyApprove && (
           <Button
+            secondary={true}
             onClick={() => {
               resolution(false);
               closeCurrent();
@@ -480,6 +498,7 @@ export const areYouSure = ({
   ) as any,
   approveLabel = i18next.t('yes', 'Yes'),
   cancelLabel = i18next.t('no', 'No'),
+  approveDanger = false,
 } = {}): Promise<boolean> => {
   return new Promise<boolean>((newRes) => {
     decisionModalEmitter.emit('open', {
@@ -487,6 +506,7 @@ export const areYouSure = ({
       description,
       approveLabel,
       cancelLabel,
+      approveDanger,
       newRes,
     });
   });
@@ -515,6 +535,7 @@ export const useDecisionModal = () => {
         'Are you sure you want to close this modal?'
       ) as any,
       onlyApprove = false,
+      approveDanger = false,
       approveLabel = t('yes', 'Yes'),
       cancelLabel = t('no', 'No'),
       newRes = undefined as any,
@@ -527,6 +548,7 @@ export const useDecisionModal = () => {
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}
+              approveDanger={approveDanger}
               resolution={(value) => (newRes ? newRes(value) : res(value))}
               description={description}
               approveLabel={approveLabel}

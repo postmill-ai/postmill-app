@@ -16,6 +16,7 @@ import type {
   DesignerOutput,
 } from './designer-doc.schema';
 import { pointsForShape, cornerRadii } from './shape-geometry';
+import { projectTextOrientation } from './text-orientation';
 import type { DesignerPathNode } from './path-geometry';
 import { buildLayerTree, walkLayerTree, type LayerNode } from './layer-tree';
 import {
@@ -177,8 +178,9 @@ interface Ctx {
   nextId: () => string;
 }
 
-const elementSvg = (el: DesignerElement, ctx: Ctx): string => {
-  if (el.hidden) return '';
+const elementSvg = (sourceEl: DesignerElement, ctx: Ctx): string => {
+  if (sourceEl.hidden) return '';
+  const el = projectTextOrientation(sourceEl);
 
   const opacity = el.opacity == null || el.opacity === 1 ? '' : ` opacity="${num(el.opacity)}"`;
   const blend =

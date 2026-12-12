@@ -5,7 +5,10 @@ import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/d
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { MediaArtifactMetadata } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -423,6 +426,7 @@ export class MediaJobLifecycleService {
     options?: {
       notify?: boolean;
       poster?: { customPath?: string; timestamp: number };
+      baseName?: string;
     },
   ): Promise<boolean> {
     // M-06: idempotent, crash-safe completion for buffer-based jobs (local render,
@@ -445,7 +449,7 @@ export class MediaJobLifecycleService {
         organizationId: current.organizationId,
         provider: current.provider,
         operation: current.operation,
-        baseName: `${current.operation}-${current.id}`,
+        baseName: options?.baseName || `${current.operation}-${current.id}`,
         buffer,
         mime,
         folderId,
@@ -454,7 +458,7 @@ export class MediaJobLifecycleService {
           mediaJobId: current.id,
           provider: metadata?.provider || current.provider,
           mime,
-          source: 'ai-media',
+          source: metadata?.source || 'ai-media',
         },
       });
 
@@ -870,8 +874,15 @@ export class MediaJobLifecycleService {
       { includeDisabled: true },
     );
 
-    const adapter = config?.storageProviderId
-      ? await this._storageService.getAdapter(config.storageProviderId, params.organizationId)
+    // A null binding means LOCAL. The synthetic `__virtual_local__` selection must also
+    // land through the platform base adapter — it is not a real org-scoped storage row,
+    // so getAdapter() would throw NotFound and turn completed paid work into a failed job.
+    const boundStorageProviderId =
+      config?.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID
+        ? null
+        : config?.storageProviderId ?? null;
+    const adapter = boundStorageProviderId
+      ? await this._storageService.getAdapter(boundStorageProviderId, params.organizationId)
       : await this._storageService.getLocalAdapterForOrg(params.organizationId, true);
 
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
@@ -905,7 +916,7 @@ export class MediaJobLifecycleService {
       type: mediaType,
       folderId,
       fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
+      metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };

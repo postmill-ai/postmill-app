@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { OrgMediaProviderSettingsService } from './org-media-provider-settings.service';
 
 function makeService() {
@@ -178,6 +179,87 @@ describe('OrgMediaProviderSettingsService', () => {
       });
       const created = fileService.createFolder.mock.calls.map((c) => c[1].name);
       expect(created.sort()).toEqual(['audio', 'documents', 'images', 'other', 'video']);
+    });
+  });
+
+  describe('setStorage', () => {
+    it('persists a real org-owned storage provider id unchanged', async () => {
+      const { service, repository, storageService, fileService } = makeService();
+      storageService.getProviderConfigs.mockResolvedValue([{ id: 'sp-1' }]);
+      fileService.getFolder.mockResolvedValue({ id: 'root-1', organizationId: 'org-1' });
+
+      await service.setStorage('org-1', 'openai', {
+        storageProviderId: 'sp-1',
+        storageRootFolderId: 'root-1',
+      });
+
+      expect(repository.upsert).toHaveBeenCalledWith(
+        'org-1',
+        'openai',
+        expect.objectContaining({
+          storageProviderId: 'sp-1',
+          storageRootFolderId: 'root-1',
+        }),
+        'v1',
+      );
+    });
+
+    it('translates the synthetic __virtual_local__ id to null (schema LOCAL) instead of writing a foreign key', async () => {
+      const { service, repository } = makeService();
+
+      await service.setStorage('org-1', 'openai', { storageProviderId: '__virtual_local__' });
+
+      expect(repository.upsert).toHaveBeenCalledWith(
+        'org-1',
+        'openai',
+        expect.objectContaining({ storageProviderId: null, storageRootFolderId: null }),
+        'v1',
+      );
+      expect(repository.upsert).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ storageProviderId: '__virtual_local__' }),
+        expect.anything(),
+      );
+    });
+
+    it('rejects a storageProviderId owned by another org', async () => {
+      const { service, repository, storageService } = makeService();
+      storageService.getProviderConfigs.mockResolvedValue([{ id: 'sp-1' }]);
+
+      await expect(
+        service.setStorage('org-1', 'openai', { storageProviderId: 'sp-other' }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(repository.upsert).not.toHaveBeenCalled();
+    });
+
+    it('rejects a storageRootFolderId owned by another org', async () => {
+      const { service, repository, storageService, fileService } = makeService();
+      storageService.getProviderConfigs.mockResolvedValue([{ id: 'sp-1' }]);
+      fileService.getFolder.mockRejectedValue(new HttpException('Folder not found', 404));
+
+      await expect(
+        service.setStorage('org-1', 'openai', {
+          storageProviderId: 'sp-1',
+          storageRootFolderId: 'folder-other',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(repository.upsert).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a non-404 folder lookup failure instead of blaming the payload', async () => {
+      const { service, repository, storageService, fileService } = makeService();
+      storageService.getProviderConfigs.mockResolvedValue([{ id: 'sp-1' }]);
+      const infraError = new Error('db connection lost');
+      fileService.getFolder.mockRejectedValue(infraError);
+
+      await expect(
+        service.setStorage('org-1', 'openai', {
+          storageProviderId: 'sp-1',
+          storageRootFolderId: 'root-1',
+        }),
+      ).rejects.toBe(infraError);
+      expect(repository.upsert).not.toHaveBeenCalled();
     });
   });
 

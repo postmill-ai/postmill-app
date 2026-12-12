@@ -617,6 +617,29 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
     });
 
+    it('treats the synthetic __virtual_local__ id as the local/base adapter', async () => {
+      const { service, jobs, pollJob, orgSettings, storageService, mediaRepository } = makeService();
+      jobs.set('job-1', makeJob());
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: '__virtual_local__',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(storageService.getLocalAdapterForOrg).toHaveBeenCalledWith('org-1', true);
+      expect(storageService.getAdapter).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          metadata: expect.objectContaining({ storageProviderId: null }),
+        }),
+      );
+      expect(jobs.get('job-1')!.status).toBe('completed');
+    });
+
     it('decodes data: URI artifacts without fetching', async () => {
       const { service, jobs, pollJob, storageAdapter } = makeService();
       jobs.set('job-1', makeJob());
@@ -1192,9 +1215,34 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
       expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
         'org-1',
-        expect.objectContaining({ type: 'video', metadata: expect.objectContaining({ model: 'test' }) }),
+        expect.objectContaining({
+          type: 'video',
+          metadata: expect.objectContaining({ model: 'test', source: 'ai-media' }),
+        }),
       );
       expect(notificationService.notify).toHaveBeenCalled();
+    });
+
+    it('preserves explicit caller provenance', async () => {
+      const { service, job, mediaRepository } = bufferCtx();
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+        { provider: 'chromium-ffmpeg', source: 'designer' },
+      );
+
+      expect(ok).toBe(true);
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            provider: 'chromium-ffmpeg',
+            source: 'designer',
+          }),
+        }),
+      );
     });
 
     it('is idempotent: returns true without re-writing when the job is already completed', async () => {

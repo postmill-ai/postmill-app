@@ -46,8 +46,8 @@ export class OrgMediaProviderSettingsRepository {
     data: {
       enabled?: boolean;
       credentials?: string;
-      storageProviderId?: string;
-      storageRootFolderId?: string;
+      storageProviderId?: string | null;
+      storageRootFolderId?: string | null;
       accountFingerprint?: string;
       extraConfig?: string;
       version?: string;

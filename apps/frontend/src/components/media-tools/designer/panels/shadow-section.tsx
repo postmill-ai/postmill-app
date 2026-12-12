@@ -41,7 +41,7 @@ export const BackdropSection: FC<{
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-studioBorder">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">
+        <span className="text-[11px] text-newTableText">
           {t('designer_label_backdrop', 'Backdrop blur')}
         </span>
         <button
@@ -129,7 +129,7 @@ export const ShadowSection: FC<{
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-studioBorder">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">
+        <span className="text-[11px] text-newTableText">
           {t('designer_label_shadow', 'Shadow')}
         </span>
         <button
