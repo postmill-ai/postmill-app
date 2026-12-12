@@ -2,7 +2,9 @@ import { inject } from 'vitest';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { DesignShareRepository } from './design-share.repository';
+import { DesignShareService } from './design-share.service';
 import { DesignRepository } from './design.repository';
+import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 
 describe('DesignShareRepository (integration)', () => {
   it('persists feedback and approval while enforcing token, expiry, disable, and soft-delete resolution', async () => {
@@ -42,14 +44,14 @@ describe('DesignShareRepository (integration)', () => {
           doc: { mode: 'image', outputs: [] },
         },
       });
-      const saved = await repository.saveShare(organizationId, designId, {
+      const saved = (await repository.createShareIfAbsent(organizationId, designId, {
         token,
         enabled: true,
         commentsEnabled: true,
         expiresAt: new Date(Date.now() + 86400000),
-      });
+      }))!;
       await repository.createComment({
-        shareId: saved.id,
+        shareId: saved!.id,
         organizationId,
         authorName: 'Client',
         content: 'Feedback',
@@ -69,7 +71,7 @@ describe('DesignShareRepository (integration)', () => {
 
       await repository.disableShare(organizationId, designId);
       expect(await repository.findActiveByToken(token, new Date())).toBeNull();
-      await repository.saveShare(organizationId, designId, {
+      await repository.rotateTokenIfDisabled(organizationId, designId, {
         token: 'replacement-must-not-win',
         enabled: true,
         commentsEnabled: false,
@@ -94,6 +96,61 @@ describe('DesignShareRepository (integration)', () => {
       await prisma.designShare.update({ where: { id: saved.id }, data: { expiresAt: new Date(Date.now() + 86400000) } });
       await prisma.design.update({ where: { id: designId }, data: { deletedAt: new Date() } });
       expect(await repository.findActiveByToken(replacementToken, new Date())).toBeNull();
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('converges concurrent first saves and re-enables on one persisted token', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new DesignShareRepository(
+      new PrismaRepository<'design'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'designShare'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'designShareComment'>(prisma as unknown as PrismaService),
+    );
+    const service = new DesignShareService(
+      repository,
+      new DesignerDocService(),
+      { renderPreviewBuffer: async () => Buffer.from('png') } as any,
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `share-race-org-${suffix}`;
+    const userId = `share-race-user-${suffix}`;
+    const designId = `share-race-design-${suffix}`;
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Share race org' } });
+      await prisma.user.create({
+        data: { id: userId, email: `${suffix}-race@example.test`, providerName: 'LOCAL' },
+      });
+      await prisma.design.create({
+        data: {
+          id: designId,
+          organizationId,
+          createdById: userId,
+          name: 'Concurrent design',
+          doc: { mode: 'image', outputs: [] },
+        },
+      });
+
+      const [first, second] = await Promise.all([
+        service.saveShare(organizationId, designId, {}),
+        service.saveShare(organizationId, designId, {}),
+      ]);
+      expect(first.token).toBe(second.token);
+      expect((await repository.findActiveByToken(first.token, new Date()))?.token).toBe(first.token);
+
+      await service.disableShare(organizationId, designId);
+      const [reenabledA, reenabledB] = await Promise.all([
+        service.saveShare(organizationId, designId, { enabled: true }),
+        service.saveShare(organizationId, designId, { enabled: true }),
+      ]);
+      expect(reenabledA.token).toBe(reenabledB.token);
+      expect(reenabledA.token).not.toBe(first.token);
+      expect(await repository.findActiveByToken(first.token, new Date())).toBeNull();
+      expect((await repository.findActiveByToken(reenabledA.token, new Date()))?.token).toBe(reenabledA.token);
     } finally {
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);

@@ -167,7 +167,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   lifetime, so back-navigation does not trigger another render and HTTP remains `private, no-store`.
   Team Can
   view is a read-only route, not an ACL for teammates who already have edit permission. Re-enabling a
-  disabled link rotates its token and clears approval; every document update atomically clears approval
+  disabled link rotates its token once (conditional write; concurrent re-enables reuse the persisted
+  token) and clears approval; every document update atomically clears approval
   for the new revision while retaining comments. Organization import regenerates and disables
   DesignShare tokens while retaining feedback.
 
