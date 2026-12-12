@@ -5,6 +5,15 @@ export interface NotSecuredEnv {
 }
 
 /**
+ * Parse an environment flag. Only explicit true-ish spellings enable it; values
+ * such as 'false' or '0' disable it instead of relying on JavaScript truthiness.
+ */
+const isEnvFlagEnabled = (value?: string): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
+};
+
+/**
  * NOT_SECURED is a development-only toggle. A stray production value must never
  * relax transport, cookie, credential, or configuration-boot hardening.
  */
@@ -12,7 +21,7 @@ export const isNotSecuredDev = ({
   NODE_ENV,
   NOT_SECURED,
 }: NotSecuredEnv): boolean =>
-  !!NOT_SECURED && NODE_ENV === 'development';
+  NODE_ENV === 'development' && isEnvFlagEnabled(NOT_SECURED);
 
 /**
  * Fatal configuration issues stop a production boot. CONFIG_CHECK_STRICT extends

@@ -15,6 +15,24 @@ const checkerWithStorage = (storageProvider?: string) => {
   return checker;
 };
 
+describe('ConfigurationChecker fatal validation', () => {
+  it('warns but does not stop boot for a JWT_SECRET shorter than 32 characters', () => {
+    const checker = new ConfigurationChecker();
+    checker.cfg = {
+      JWT_SECRET: 'x'.repeat(31),
+      DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/postmill',
+      FRONTEND_URL: 'https://app.example.com',
+    };
+
+    checker.checkFatal();
+
+    expect(checker.getFatalIssues()).toEqual([]);
+    expect(checker.getIssues().join('\n')).toContain(
+      'JWT_SECRET is shorter than 32 characters',
+    );
+  });
+});
+
 describe('ConfigurationChecker storage validation', () => {
   it('accepts the default local configuration', () => {
     const checker = checkerWithStorage();

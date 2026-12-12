@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from 'express';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 import { issueCsrfToken } from '@postmill-ai/backend/services/auth/csrf.middleware';
 
@@ -11,7 +12,7 @@ export const removeAuth = (res: Response) => {
     domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
     // NOT_SECURED relaxes cookie flags ONLY in development (same re-guard as
     // auth.controller.ts) — a stray prod NOT_SECURED must not strip Secure/sameSite.
-    ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+    ...(!isNotSecuredDev(process.env)
       ? {
           secure: true,
           httpOnly: true,
@@ -88,7 +89,7 @@ export class AuthMiddleware implements NestMiddleware {
       res.cookie('auth', newJwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         // Dev-only NOT_SECURED relaxation, same as removeAuth above.
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,

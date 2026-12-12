@@ -16,6 +16,7 @@ import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 import { Request, Response } from 'express';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { OnlyURL } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { MediaStreamService } from '@postmill-ai/nestjs-libraries/media/stream/media-stream.service';
@@ -53,7 +54,7 @@ export class PublicController {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         // Dev-only NOT_SECURED relaxation (same re-guard as auth.controller.ts) — a
         // stray prod NOT_SECURED must not strip Secure/httpOnly from tracking cookies.
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -69,7 +70,7 @@ export class PublicController {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         // Dev-only NOT_SECURED relaxation (same re-guard as auth.controller.ts) — a
         // stray prod NOT_SECURED must not strip Secure/httpOnly from tracking cookies.
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,

@@ -12,6 +12,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import {
   AuthContextResolver,
   AuthContextResult,
@@ -788,8 +789,7 @@ export class AiDesignerGateway
     // `development` (same gate as main.ts's helmet/cookie relaxation); a stray
     // NOT_SECURED in production never disables it. RBAC and billing are never
     // bypassed.
-    const notSecuredDev =
-      !!process.env.NOT_SECURED && process.env.NODE_ENV === 'development';
+    const notSecuredDev = isNotSecuredDev(process.env);
     if (!notSecuredDev) {
       const csrfCookie = cookies[CSRF_COOKIE];
       const csrfToken = (handshake.auth as any)?.csrfToken as

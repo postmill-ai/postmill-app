@@ -86,6 +86,20 @@ describe('auth cookie flags (M1)', () => {
     expect(options.sameSite).toBeUndefined();
   });
 
+  it('removeAuth keeps the flags when NOT_SECURED=false in development', () => {
+    process.env.NOT_SECURED = 'false';
+    process.env.NODE_ENV = 'development';
+    const res = mockRes();
+
+    removeAuth(res);
+
+    expect(res.cookie).toHaveBeenCalledWith(
+      'auth',
+      '',
+      expect.objectContaining({ secure: true, httpOnly: true, sameSite: 'none' })
+    );
+  });
+
   it('removeAuth sets the flags when NOT_SECURED is unset', () => {
     delete process.env.NOT_SECURED;
     process.env.NODE_ENV = 'development';
