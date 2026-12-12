@@ -168,6 +168,35 @@ describe('RolesService', () => {
         })
       ).toEqual({ id: 'r1' });
     });
+
+    it('normalizes each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
+      repository.createRole.mockResolvedValue({ id: 'r1' });
+
+      await service.createRole('o1', {
+        key: 'k',
+        name: 'n',
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.createRole).toHaveBeenCalledWith('o1', {
+        key: 'k',
+        name: 'n',
+        permissionIds: ['p1'],
+      });
+    });
+
+    it('reports each invalid permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([{ id: 'p1' }]);
+
+      await expect(
+        service.createRole('o1', {
+          key: 'k',
+          name: 'n',
+          permissionIds: ['bogus', 'bogus'],
+        })
+      ).rejects.toThrow('Invalid permission IDs: bogus');
+    });
   });
 
   describe('updateRole', () => {
