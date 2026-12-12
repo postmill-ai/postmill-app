@@ -211,6 +211,44 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('includes Views in channel analytics output (KAN-1140)', async () => {
+    const query = vi.fn().mockResolvedValue({
+      data: {
+        columnHeaders: [
+          { name: 'day' },
+          { name: 'views' },
+          { name: 'estimatedMinutesWatched' },
+          { name: 'averageViewDuration' },
+          { name: 'averageViewPercentage' },
+          { name: 'subscribersGained' },
+          { name: 'likes' },
+          { name: 'subscribersLost' },
+        ],
+        rows: [['2026-01-02', 1234, 56, 1.5, 48, 4, 7, 1]],
+      },
+    });
+    (google.youtubeAnalytics as any).mockImplementation(() => ({
+      reports: { query },
+    }));
+
+    const provider = new YoutubeProvider();
+    const rows = await provider.analytics('id', 'access-token', 30);
+
+    const views = rows.find((row) => row.label === 'Views');
+    expect(views).toBeDefined();
+    expect(views!.data).toEqual([{ total: 1234, date: '2026-01-02' }]);
+    // The requested views metric must not be silently dropped.
+    expect(rows.map((row) => row.label)).toEqual([
+      'Estimated Minutes Watched',
+      'Average View Duration',
+      'Average View Percentage',
+      'Subscribers Gained',
+      'Subscribers Lost',
+      'Likes',
+      'Views',
+    ]);
+  });
+
   it('uploads a video without a thumbnail when none is supplied', async () => {
     (safeFetch as any).mockResolvedValue(
       new Response('media-bytes', { status: 200 })
