@@ -257,7 +257,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      survive the render — the `render-frame` route serves it to headless Chromium —
      so it is only `DEL`eted (with the claim key) in `finally` after the encode
      concludes, and only by the claim winner. Merge payloads have no route reader and
-     still claim via Redis `GETDEL`.
+     still claim via Redis `GETDEL`. The shared workdir has the same ownership rule:
+     only a runner that acquired the claim removes it, so a duplicate loser cannot
+     delete the winner's assets, raw clips, mounts, or output.
    - Podman path (`isPodmanRenderEnabled()`): writes the spec into
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.
@@ -388,8 +390,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      mp4/webm, because players/platforms treat video-only files inconsistently.
    - Stores the artifact via `MediaJobLifecycleService.completeJobWithBuffer` (org
      storage, mime/metadata, thumbnail); on error marks the job `failed` (error truncated
-     to 1000 chars), reports to Sentry (`subsystem: video-render`), and always removes
-     the workdir in `finally`.
+     to 1000 chars), reports to Sentry (`subsystem: video-render`), and removes the
+     workdir in `finally` only when this runner owns the claim — a duplicate loser leaves
+     the winner's shared workdir untouched.
 5. **Safety-net sweep** — `apps/backend/src/inngest/functions/media-jobs-poll.ts`
    (`media-jobs-poll`, every minute, `concurrency: 1`) →
    `MediaJobsActivity.processPendingMediaJobs`: re-enqueues **stale** still-pending local

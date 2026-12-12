@@ -12,6 +12,7 @@ import {
   TEMPLATE_PREVIEW_SCALE,
 } from './video-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { renderWorkDir } from './render-job-spec';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
@@ -38,6 +39,12 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 const renderAssets = vi.hoisted(() => ({ preloadRenderMedia: vi.fn() }));
 vi.mock('./render-assets', () => ({
   preloadRenderMedia: (...args: any[]) => renderAssets.preloadRenderMedia(...args),
+}));
+
+// Merge specs stub the ffmpeg run; the real trim/xfade has its own spec.
+const videoMerge = vi.hoisted(() => ({ mergeLocalFiles: vi.fn() }));
+vi.mock('@postmill-ai/nestjs-libraries/media/replicate-studio/video-merge', () => ({
+  mergeLocalFiles: (...args: any[]) => videoMerge.mergeLocalFiles(...args),
 }));
 
 describe('VideoRenderService', () => {
@@ -118,6 +125,7 @@ describe('VideoRenderService', () => {
     renderAssets.preloadRenderMedia.mockImplementation(
       async ({ composition }: any) => ({ composition, downloaded: 0, bytes: 0 }),
     );
+    videoMerge.mergeLocalFiles.mockReset();
   });
 
   afterEach(() => {
@@ -562,6 +570,39 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(ioRedis.del)).not.toHaveBeenCalled();
   });
 
+  it('leaves the winner-owned design workdir intact when the claim is already held', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+    // Another runner holds the claim.
+    vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+    // The winner already moved the job past 'pending'.
+    vi.mocked(aiSettings.getMediaJobById).mockResolvedValueOnce({
+      id: 'job-1',
+      organizationId: orgId,
+      provider: 'chromium-ffmpeg',
+      status: 'processing',
+    } as any);
+
+    // Simulate the winner's in-flight workdir (assets pre-downloaded host-side).
+    const workDir = renderWorkDir('job-1');
+    const winnerAsset = path.join(workDir, 'assets', 'winner-clip-0.png');
+    fs.mkdirSync(path.dirname(winnerAsset), { recursive: true });
+    fs.writeFileSync(winnerAsset, Buffer.from('winner-owned'));
+
+    try {
+      await service.processVideoRender('job-1');
+
+      expect(encoder.encode).not.toHaveBeenCalled();
+      // The loser must not delete files the winning runner is still using.
+      expect(fs.existsSync(winnerAsset)).toBe(true);
+      expect(fs.existsSync(workDir)).toBe(true);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   it('breaks a stale claim with no live runner and re-dispatches instead of failing the job', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get)
@@ -765,6 +806,78 @@ describe('VideoRenderService', () => {
     );
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('merge render workdir ownership', () => {
+    const mergeJob = (status = 'pending') =>
+      ({
+        id: 'job-merge-1',
+        organizationId: orgId,
+        provider: 'replicate',
+        operation: 'video',
+        model: 'local/ffmpeg-merge',
+        status,
+      }) as any;
+
+    it('leaves the winner-owned merge workdir intact when the payload is already claimed', async () => {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValueOnce(mergeJob());
+      // The other runner already took the payload with GETDEL.
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(null);
+      // The winner already moved the job past 'pending'.
+      vi.mocked(aiSettings.getMediaJobById).mockResolvedValueOnce(mergeJob('processing'));
+
+      // The winner's raw clips live in the shared workdir.
+      const workDir = renderWorkDir('job-merge-1');
+      const winnerClip = path.join(workDir, 'raw_0.mp4');
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(winnerClip, Buffer.from('winner-owned-clip'));
+
+      try {
+        await service.processMergeRender('job-merge-1');
+
+        expect(vi.mocked(ioRedis.getdel)).toHaveBeenCalledWith('video-render:merge:job-merge-1');
+        expect(videoMerge.mergeLocalFiles).not.toHaveBeenCalled();
+        // The loser must not delete files the winning runner is still using.
+        expect(fs.existsSync(winnerClip)).toBe(true);
+        expect(fs.existsSync(workDir)).toBe(true);
+        expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+          orgId,
+          'job-merge-1',
+          expect.objectContaining({ status: 'failed' }),
+        );
+      } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
+    it('removes the merge workdir after the claiming runner concludes', async () => {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValueOnce(mergeJob());
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(
+        JSON.stringify({ clips: [{}], transitions: [], folderId: null }),
+      );
+      videoMerge.mergeLocalFiles.mockImplementationOnce(
+        async (_inputs: any[], _transitions: any[], _workDir: string, outputPath: string) => {
+          fs.writeFileSync(outputPath, Buffer.from('merged-video'));
+        },
+      );
+
+      const workDir = renderWorkDir('job-merge-1');
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(path.join(workDir, 'raw_0.mp4'), Buffer.from('raw-clip'));
+
+      await service.processMergeRender('job-merge-1');
+
+      expect(lifecycle.completeJobWithBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-merge-1' }),
+        expect.any(Buffer),
+        'video/mp4',
+        { provider: 'replicate' },
+        undefined,
+        undefined,
+      );
+      // The owner of the claim removes its own workdir when the render concludes.
+      expect(fs.existsSync(workDir)).toBe(false);
+    });
   });
 
   describe('withTimeout (in-process encoder wall-clock cap)', () => {
