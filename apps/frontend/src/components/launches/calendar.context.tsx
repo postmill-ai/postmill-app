@@ -86,7 +86,7 @@ export const CalendarContext = createContext({
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
-  reloadCalendarView: () => {
+  reloadCalendarView: async () => {
     /** empty **/
   },
   display: 'week',
@@ -841,9 +841,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
-  const reloadCalendarView = useCallback(() => {
-    mutateCalendar();
-    mutateUndatedDrafts();
+  const reloadCalendarView = useCallback(async () => {
+    // Settle both revalidations before resolving so callers can drop an
+    // optimistic date override only once the server-authoritative data is in
+    // the SWR cache. allSettled keeps one failed request from hiding the other.
+    await Promise.allSettled([mutateCalendar(), mutateUndatedDrafts()]);
   }, [mutateCalendar, mutateUndatedDrafts]);
 
   const reloadPauseStatus = useCallback(() => {
