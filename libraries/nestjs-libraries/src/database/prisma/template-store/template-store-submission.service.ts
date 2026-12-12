@@ -137,6 +137,55 @@ export class TemplateStoreSubmissionService {
     return { part, total };
   }
 
+  private projectedRenderBytes(doc: any) {
+    if (doc?.mode !== 'video') return 0;
+    const outputs = Array.isArray(doc.outputs) ? doc.outputs : [];
+    return outputs.reduce((sum: number, output: any) => {
+      const seconds = Math.max(1, Number(output.durationMs || 10000) / 1000);
+      const bitrate = Number(output.bitrateKbps || 8000);
+      return sum + Math.ceil(seconds * bitrate * 1000 / 8 * 1.08);
+    }, 0);
+  }
+
+  private activeArtifactBytes(
+    submissions: Array<{
+      archiveBytes: number;
+      renders: unknown;
+      reservedBytes?: number;
+      sourceDoc?: unknown;
+      mode?: string;
+    }>
+  ) {
+    return submissions.reduce((total, item) => {
+      const renders = Array.isArray(item.renders) ? item.renders as RenderArtifact[] : [];
+      const renderBytes = renders.reduce((sum, render) => sum + (render.bytes || 0), 0);
+      const actual = item.archiveBytes + renderBytes;
+      // Rows created before reservations were recorded still project their pending
+      // renders from the stored document.
+      const legacyProjection = !item.reservedBytes && item.mode === 'video'
+        ? this.projectedRenderBytes(item.sourceDoc)
+        : 0;
+      return total + Math.max(actual, item.reservedBytes || 0, legacyProjection);
+    }, 0);
+  }
+
+  private async withArtifactAllowanceLock<T>(orgId: string, run: () => Promise<T>): Promise<T> {
+    const lockKey = `template-store:artifacts:${orgId}`;
+    let owner = await acquireLockWithOwner(lockKey, 120);
+    for (let attempt = 0; !owner && attempt < 100; attempt++) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      owner = await acquireLockWithOwner(lockKey, 120);
+    }
+    if (!owner) {
+      throw new ServiceUnavailableException('The store artifact allowance is busy; retry this submission');
+    }
+    try {
+      return await run();
+    } finally {
+      await releaseLock(lockKey, owner);
+    }
+  }
+
   private async inspectAssets(orgId: string, doc: DesignerDoc) {
     const { part } = this.limits();
     const missingAssets: string[] = [];
@@ -248,25 +297,12 @@ export class TemplateStoreSubmissionService {
     if (sourceBytes > total) throw new PayloadTooLargeException('The design assets exceed the store submission limit');
 
     const outputs = doc.outputs || [];
-    const projected = outputs.reduce((sum, output: any) => {
-      if (doc.mode !== 'video') return sum;
-      const seconds = Math.max(1, Number(output.durationMs || 10000) / 1000);
-      const bitrate = Number(output.bitrateKbps || 8000);
-      return sum + Math.ceil(seconds * bitrate * 1000 / 8 * 1.08);
-    }, 0);
+    const projected = this.projectedRenderBytes(doc);
     if (doc.mode === 'video' && (sourceBytes + projected > total || outputs.some((output: any) => {
       const seconds = Math.max(1, Number(output.durationMs || 10000) / 1000);
       return Math.ceil(seconds * Number(output.bitrateKbps || 8000) * 1000 / 8 * 1.08) > part;
     }))) {
       throw new PayloadTooLargeException('The projected video exports exceed the store size limits');
-    }
-    const activeArtifacts = await this._repository.activeArtifactSubmissions(org.id);
-    const activeBytes = activeArtifacts.reduce((sum, item) => {
-      const renderBytes = (item.renders as unknown as RenderArtifact[]).reduce((renderSum, render) => renderSum + (render.bytes || 0), 0);
-      return sum + item.archiveBytes + renderBytes;
-    }, 0);
-    if (activeBytes + sourceBytes + projected > total) {
-      throw new PayloadTooLargeException('Another active submission is using this organization’s temporary artifact allowance');
     }
     if (doc.mode === 'video') {
       if (!ensureVideoAllowance) throw new BadRequestException('Video-export allowance must be rechecked');
@@ -285,18 +321,26 @@ export class TemplateStoreSubmissionService {
     const renders: RenderArtifact[] = doc.mode === 'video'
       ? outputs.map((output: any) => ({ outputId: output.id, status: 'pending' }))
       : [];
-    const submission = await this._repository.createSubmission({
-      organizationId: org.id,
-      designId: design.id,
-      submittedByUserId: user.id,
-      sourceName: design.name,
-      sourceDoc: doc as object,
-      metadataJson: JSON.stringify(metadata),
-      sellerAgreementVersion: body.sellerAgreementVersion,
-      idempotencyKey: randomUUID(),
-      mode: doc.mode,
-      renders: renders as object[],
-      expiresAt: new Date(Date.now() + (doc.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+    const reservedBytes = sourceBytes + projected;
+    const submission = await this.withArtifactAllowanceLock(org.id, async () => {
+      const activeArtifacts = await this._repository.activeArtifactSubmissions(org.id);
+      if (this.activeArtifactBytes(activeArtifacts) + reservedBytes > total) {
+        throw new PayloadTooLargeException('Another active submission is using this organization’s temporary artifact allowance');
+      }
+      return this._repository.createSubmission({
+        organizationId: org.id,
+        designId: design.id,
+        submittedByUserId: user.id,
+        sourceName: design.name,
+        sourceDoc: doc as object,
+        metadataJson: JSON.stringify(metadata),
+        sellerAgreementVersion: body.sellerAgreementVersion,
+        idempotencyKey: randomUUID(),
+        mode: doc.mode,
+        renders: renders as object[],
+        reservedBytes,
+        expiresAt: new Date(Date.now() + (doc.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+      });
     });
     if (doc.mode === 'video') await this.reserveRenders(submission, ensureVideoAllowance);
     await this.dispatch(submission.id);
@@ -946,13 +990,19 @@ export class TemplateStoreSubmissionService {
       const resumed = await this._repository.transitionSubmission(org.id, id, ['ready'], { nextAttemptAt: null });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'failed' && submission.errorCode === 'handler_unavailable') {
-      const resumed = await this._repository.transitionSubmission(org.id, id, ['failed'], {
-        status: 'queued',
-        errorCode: null,
-        errorMessage: null,
-        nextAttemptAt: null,
+      await this.withArtifactAllowanceLock(org.id, async () => {
+        const activeArtifacts = await this._repository.activeArtifactSubmissions(org.id);
+        if (this.activeArtifactBytes([...activeArtifacts, submission]) > this.limits().total) {
+          throw new PayloadTooLargeException('Another active submission is using this organization’s temporary artifact allowance');
+        }
+        const resumed = await this._repository.transitionSubmission(org.id, id, ['failed'], {
+          status: 'queued',
+          errorCode: null,
+          errorMessage: null,
+          nextAttemptAt: null,
+        });
+        if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
       });
-      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else {
       throw new BadRequestException('Create a new intent after a terminal refusal');
     }
