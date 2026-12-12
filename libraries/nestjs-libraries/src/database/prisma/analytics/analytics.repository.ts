@@ -214,7 +214,9 @@ export class AnalyticsRepository {
   }
 
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
-  // Post.campaignId instead of channel.
+  // Post.campaignId instead of channel. An explicit integration filter narrows
+  // the intersection to the selected channels; an empty array means the caller
+  // selected channels but none resolved, so no posts match.
   getPostsByCampaigns(
     orgId: string,
     campaignIds: string[],
@@ -225,11 +227,13 @@ export class AnalyticsRepository {
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
     publishDateDirection: Prisma.SortOrder = 'desc',
+    integrationIds?: string[],
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
@@ -247,11 +251,13 @@ export class AnalyticsRepository {
     to: Date,
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
+    integrationIds?: string[],
   ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
