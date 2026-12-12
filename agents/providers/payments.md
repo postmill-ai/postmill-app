@@ -191,3 +191,6 @@ env table and `docs/operations-guide/subscriptions.md`.
   delete its pending marker; the orchestrator clears the local `pendingTier` on `applied` and
   on an approval `redirect`, and keeps it on `portal`, `pending` or an error; the adapter must
   not change the subscription's scheduled cancellation.
+- `changePlan` never changes a scheduled cancellation: the Stripe adapter omits
+  `cancel_at_period_end` on both the upgrade and downgrade branches, and the UI hides plan
+  selection while `cancelAt` is set. Only `setCancelAtPeriodEnd`/`resumeSubscription` may resume.
