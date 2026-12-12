@@ -1,11 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function() { return { model: {} }; }),
+  PrismaTransaction: vi.fn(function() { return { model: {} }; }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AiSettingsRepository } from './ai-settings.repository';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { getBillingMonthStart } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
+
+const mockTx = {
+  organization: { findUnique: vi.fn() },
+  credits: { aggregate: vi.fn() },
+  aIMediaJob: { count: vi.fn(), create: vi.fn() },
+  $queryRaw: vi.fn().mockResolvedValue([]),
+};
 
 describe('AiSettingsRepository', () => {
   let repository: AiSettingsRepository;
@@ -88,6 +98,13 @@ describe('AiSettingsRepository', () => {
       delete: vi.fn().mockResolvedValue({}),
     };
 
+    const transactionRepo = new (PrismaTransaction as any)();
+    transactionRepo.model = {
+      $transaction: vi.fn(async (callback: (client: typeof mockTx) => unknown) =>
+        callback(mockTx)
+      ),
+    };
+
     repository = new AiSettingsRepository(
       makeRepoMock('aISystemSettings', mockSystemSettings),
       makeRepoMock('aISpendLog', mockSpendLog),
@@ -98,7 +115,13 @@ describe('AiSettingsRepository', () => {
       makeRepoMock('aIPromptLibraryItem', mockPromptLibraryItem),
       makeRepoMock('aIContentIndex', mockContentIndex),
       makeRepoMock('aIOrgProviderConfig', mockOrgProviderConfig),
+      makeRepoMock('organization', {}),
+      transactionRepo,
     );
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   });
 
   // ── AISystemSettings ──
@@ -662,6 +685,113 @@ describe('AiSettingsRepository', () => {
       expect(where.OR[1].status).toBe('processing');
       expect(where.OR[1].updatedAt.gte).toBeInstanceOf(Date);
       expect(where.OR[1].updatedAt.gte.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+  });
+
+  describe('createMediaJobWithinVideoExportLimit (KAN-1111)', () => {
+    const data = {
+      organizationId: 'org-1',
+      provider: 'chromium-ffmpeg',
+      operation: 'video',
+      status: 'pending',
+      creditType: 'video_export',
+    };
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+        },
+      });
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 0 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(0);
+      mockTx.aIMediaJob.create.mockResolvedValue({ id: 'job-1' });
+    });
+
+    it('re-reads credits and in-flight jobs under the org lock, then inserts the job', async () => {
+      const result = await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(result).toEqual({ id: 'job-1' });
+      expect(mockTx.$queryRaw).toHaveBeenCalled();
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            type: 'video_export',
+          }),
+        })
+      );
+      expect(mockTx.aIMediaJob.count).toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.create).toHaveBeenCalledWith({ data });
+    });
+
+    it('refuses admission when recorded credits plus in-flight jobs fill the cap', async () => {
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 14 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createMediaJobWithinVideoExportLimit(data)
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('anchors the billing window on a live subscription', async () => {
+      const subscriptionCreatedAt = new Date('2026-06-15T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: subscriptionCreatedAt,
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(subscriptionCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('anchors a grace-lapsed subscription on the organization createdAt', async () => {
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: new Date('2026-06-15T00:00:00.000Z'),
+          gracePeriodEnd: new Date('2000-01-01T00:00:00.000Z'),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(organizationCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('creates directly without a lock when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      mockMediaJob.create.mockResolvedValue({ id: 'job-direct' });
+
+      const result = await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(result).toEqual({ id: 'job-direct' });
+      expect(mockMediaJob.create).toHaveBeenCalledWith({ data });
+      expect(mockTx.$queryRaw).not.toHaveBeenCalled();
     });
   });
 

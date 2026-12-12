@@ -1,13 +1,17 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function () {
     return { model: {} };
   }),
+  PrismaTransaction: vi.fn(function () {
+    return { model: {} };
+  }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { IntegrationRepository } from './integration.repository';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
 describe('IntegrationRepository', () => {
   let repository: IntegrationRepository;
@@ -20,7 +24,9 @@ describe('IntegrationRepository', () => {
 
     mockIntegration = {
       findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
+      count: vi.fn().mockResolvedValue(0),
       update: vi.fn().mockResolvedValue({ id: 'int-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
@@ -45,12 +51,28 @@ describe('IntegrationRepository', () => {
     const mentionsRepo = new (PrismaRepository as any)();
     mentionsRepo.model = { mentions: {} };
 
+    const tx = {
+      integration: mockIntegration,
+      $queryRaw: vi.fn().mockResolvedValue([]),
+    };
+    const transactionRepo = new (PrismaTransaction as any)();
+    transactionRepo.model = {
+      $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) =>
+        callback(tx)
+      ),
+    };
+
     repository = new IntegrationRepository(
       integrationRepo,
       postsRepo,
       plugsRepo,
-      mentionsRepo
+      mentionsRepo,
+      transactionRepo
     );
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   });
 
   describe('updateIntegration', () => {
@@ -343,6 +365,53 @@ describe('IntegrationRepository', () => {
           data: { disabled: true },
         })
       );
+    });
+  });
+
+  describe('enableChannel quota admission (KAN-1111)', () => {
+    it('re-counts enabled channels under the org lock and refuses the last slot', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+      mockIntegration.count.mockResolvedValue(2);
+
+      await expect(
+        repository.enableChannel('org-1', 'int-1', 2)
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockIntegration.count).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', deletedAt: null, disabled: false },
+      });
+      expect(mockIntegration.update).not.toHaveBeenCalled();
+    });
+
+    it('enables the channel when an enabled slot remains', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+      mockIntegration.count.mockResolvedValue(1);
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.update).toHaveBeenCalledWith({
+        where: { id: 'int-1', organizationId: 'org-1' },
+        data: { disabled: false },
+      });
+    });
+
+    it('keeps re-enabling an already enabled channel idempotent at the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: false });
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockIntegration.update).toHaveBeenCalled();
+    });
+
+    it('skips the cap and lock when billing is disabled', async () => {
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.count).not.toHaveBeenCalled();
     });
   });
 });

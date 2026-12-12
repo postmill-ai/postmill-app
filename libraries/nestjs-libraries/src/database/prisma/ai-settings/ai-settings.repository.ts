@@ -1,7 +1,17 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import {
+  effectiveQuotaLimit,
+  getBillingMonthStart,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
+import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
 
 dayjs.extend(utc);
 
@@ -10,6 +20,31 @@ const ORG_BUDGET_SELECT = {
   aiBudgetDailyCap: true,
   aiBudgetAlertThresholdPct: true,
 } as const;
+
+/**
+ * F4 in-flight predicate: video-export jobs that still hold an allowance slot.
+ *
+ * Stale `processing` rows are excluded: a crash between the `processing` claim
+ * and the terminal update strands a local job (the 24h reaper — JOB_TIMEOUT_MS
+ * in media-job-lifecycle.service.ts — only covers the external-provider path),
+ * and without the cutoff such a row would hold an in-flight slot until it ages
+ * out of the billing month (G2 mitigation).
+ */
+export function videoExportInFlightWhere(organizationId: string, from: Date) {
+  const staleProcessingCutoff = dayjs.utc().subtract(24, 'hour').toDate();
+  return {
+    organizationId,
+    creditType: 'video_export',
+    createdAt: { gte: from },
+    OR: [
+      { status: { notIn: ['completed', 'failed', 'processing'] } },
+      {
+        status: 'processing',
+        updatedAt: { gte: staleProcessingCutoff },
+      },
+    ],
+  };
+}
 
 @Injectable()
 export class AiSettingsRepository {
@@ -24,6 +59,7 @@ export class AiSettingsRepository {
     private _aiContentIndex: PrismaRepository<'aIContentIndex'>,
     private _aiOrgProviderConfig: PrismaRepository<'aIOrgProviderConfig'>,
     private _organization: PrismaRepository<'organization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   // ── Org-wide AI budget ceiling (Organization.aiBudget*) ──
@@ -229,6 +265,81 @@ export class AiSettingsRepository {
     return this._aiMediaJob.model.aIMediaJob.create({ data });
   }
 
+  /**
+   * Create a charged video-export job only if the org has a free slot.
+   *
+   * The read-only entitlement gate ran before the controller reached this point,
+   * so two concurrent requests can both pass it. This method takes the per-org
+   * video-export permit, re-reads recorded credits + in-flight jobs, and inserts
+   * the pending `AIMediaJob` inside the same transaction. The pending row is the
+   * reservation: the next admission sees it and is refused.
+   */
+  async createMediaJobWithinVideoExportLimit(data: {
+    organizationId: string;
+    userId?: string;
+    provider: string;
+    operation: string;
+    status?: string;
+    artifactUrl?: string;
+    provenance?: string;
+    costUsd?: number;
+    creditType?: string;
+    error?: string;
+    folderId?: string | null;
+    model?: string | null;
+    version?: string | null;
+    inputJson?: string | null;
+  }) {
+    if (!billingEnabled()) {
+      return this.createMediaJob(data);
+    }
+
+    return this._transaction.model.$transaction(async (tx) => {
+      await acquireQuotaLock(tx, data.organizationId, 'video_exports');
+
+      const organization = await tx.organization.findUnique({
+        where: { id: data.organizationId },
+        select: { createdAt: true, subscription: true },
+      });
+      const subscription = organization?.subscription ?? null;
+      const limit = effectiveQuotaLimit(subscription, 'video_exports');
+      // Match the entitlement gate's billing window: a soft-deleted row or a
+      // lapsed dunning grace window falls back to the org's own createdAt, so
+      // both gates count the same credits rows (PermissionsService:70, :106).
+      const graceLapsed =
+        !!subscription?.gracePeriodEnd &&
+        dayjs(subscription.gracePeriodEnd).isBefore(dayjs());
+      const anchor =
+        subscription && !subscription.deletedAt && !graceLapsed
+          ? subscription
+          : null;
+      const from = getBillingMonthStart(
+        anchor?.createdAt ?? organization?.createdAt ?? new Date()
+      ).toDate();
+
+      const [recorded, inFlight] = await Promise.all([
+        tx.credits.aggregate({
+          _sum: { credits: true },
+          where: {
+            organizationId: data.organizationId,
+            type: 'video_export',
+            createdAt: { gte: from },
+          },
+        }),
+        tx.aIMediaJob.count({
+          where: videoExportInFlightWhere(data.organizationId, from),
+        }),
+      ]);
+
+      const used = recorded._sum.credits ?? 0;
+      if (used + inFlight >= limit) {
+        throw new QuotaExceededException('video_exports');
+      }
+
+      return tx.aIMediaJob.create({ data });
+    });
+  }
+
   updateMediaJob(
     organizationId: string,
     id: string,
@@ -341,27 +452,10 @@ export class AiSettingsRepository {
 
   // F4: count video-export jobs still in flight within the billing window so the
   // VIDEO_EXPORTS entitlement gate can't be raced by concurrent renders (the
-  // credit is only recorded after the async render completes). Stale `processing`
-  // rows are excluded: a crash between the `processing` claim and the terminal
-  // update strands a local job (the 24h reaper — JOB_TIMEOUT_MS in
-  // media-job-lifecycle.service.ts — only covers the external-provider path), and
-  // without the cutoff such a row would hold an in-flight slot until it ages out
-  // of the billing month (G2 mitigation).
+  // credit is only recorded after the async render completes).
   countInFlightVideoExports(organizationId: string, from: Date) {
-    const staleProcessingCutoff = dayjs.utc().subtract(24, 'hour').toDate();
     return this._aiMediaJob.model.aIMediaJob.count({
-      where: {
-        organizationId,
-        creditType: 'video_export',
-        createdAt: { gte: from },
-        OR: [
-          { status: { notIn: ['completed', 'failed', 'processing'] } },
-          {
-            status: 'processing',
-            updatedAt: { gte: staleProcessingCutoff },
-          },
-        ],
-      },
+      where: videoExportInFlightWhere(organizationId, from),
     });
   }
 

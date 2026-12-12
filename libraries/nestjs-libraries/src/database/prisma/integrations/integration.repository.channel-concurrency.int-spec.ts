@@ -1,0 +1,76 @@
+import { inject } from 'vitest';
+import {
+  PrismaRepository,
+  PrismaService,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { IntegrationRepository } from './integration.repository';
+
+describe('IntegrationRepository channel admission (integration)', () => {
+  it('enables at most one of two concurrent channels into the last free slot', async () => {
+    process.env.PAYPAL_CLIENT_ID = 'test-client';
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new IntegrationRepository(
+      new PrismaRepository<'integration'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'plugs'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'mentions'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `channel-concurrency-org-${suffix}`;
+    const ids = {
+      enabled: `channel-enabled-${suffix}`,
+      first: `channel-first-${suffix}`,
+      second: `channel-second-${suffix}`,
+    };
+
+    const channel = (id: string, disabled: boolean) => ({
+      id,
+      internalId: id,
+      organizationId,
+      name: id,
+      providerIdentifier: 'test',
+      type: 'social',
+      token: 'token',
+      disabled,
+    });
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Channel concurrency org' },
+      });
+      await prisma.integration.createMany({
+        data: [
+          channel(ids.enabled, false),
+          channel(ids.first, true),
+          channel(ids.second, true),
+        ],
+      });
+
+      const attempts = await Promise.allSettled([
+        repository.enableChannel(organizationId, ids.first, 2),
+        repository.enableChannel(organizationId, ids.second, 2),
+      ]);
+
+      expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+      const rejected = attempts.find(
+        (attempt) => attempt.status === 'rejected'
+      ) as PromiseRejectedResult;
+      expect(rejected.reason).toBeInstanceOf(QuotaExceededException);
+      expect(rejected.reason.getStatus()).toBe(402);
+
+      expect(
+        await prisma.integration.count({
+          where: { organizationId, deletedAt: null, disabled: false },
+        })
+      ).toBe(2);
+    } finally {
+      delete process.env.PAYPAL_CLIENT_ID;
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});

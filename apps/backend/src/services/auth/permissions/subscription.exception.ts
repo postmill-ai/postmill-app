@@ -5,14 +5,15 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { AuthorizationActions, Sections, SubscriptionException } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
-@Catch(SubscriptionException)
+@Catch(SubscriptionException, QuotaExceededException)
 export class SubscriptionExceptionFilter implements ExceptionFilter {
   catch(exception: HttpException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse();
     const status = exception.getStatus();
-    const error: { section: Sections; action: AuthorizationActions } =
+    const error: { section: string; action: AuthorizationActions } =
       exception.getResponse() as any;
 
     const message = getErrorMessage(error);
@@ -29,7 +30,7 @@ export class SubscriptionExceptionFilter implements ExceptionFilter {
 }
 
 const getErrorMessage = (error: {
-  section: Sections;
+  section: string;
   action: AuthorizationActions;
 }) => {
   switch (error.section) {
