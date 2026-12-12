@@ -34,6 +34,18 @@ describe('ideogram media adapter (synchronous image, multipart)', () => {
     expect(out.multi).toBe(false);
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.ideogram/out.png' }] }));
+    const adapter: any = ideogramMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'ideo-key',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Ideogram does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('flags multi when several images come back', async () => {
     const { ctx } = makeCtx(() =>
       res({ data: [{ url: 'https://cdn.ideogram/a.png' }, { url: 'https://cdn.ideogram/b.png' }] }),

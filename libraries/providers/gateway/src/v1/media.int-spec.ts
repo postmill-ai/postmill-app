@@ -106,6 +106,19 @@ describe('gateway media adapter (AI-SDK delegation)', () => {
     expect(sub.artifactUrl).toBe(`data:video/mp4;base64,${Buffer.from('SMALLVIDEO').toString('base64')}`);
   });
 
+  it('generateImage rejects a generic image-to-image sourceUrl before the AI-SDK call', async () => {
+    const { recs, ctx } = makeCtx(() => res({}));
+    const adapter: any = gatewayMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'vck_test',
+        model: 'flux-kontext-pro',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Vercel AI does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('generateImage rejects a missing model; audio/avatar are unsupported', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = gatewayMediaModule.create(ctx as any);

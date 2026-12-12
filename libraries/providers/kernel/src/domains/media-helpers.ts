@@ -171,6 +171,13 @@ export abstract class AiSdkMediaAdapter implements MediaProviderAdapter {
   readonly credentialFields?: MediaCredentialField[];
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // Image-to-image contract: an adapter that receives a source image must route it
+    // into the model's native init-image field. This AI-SDK bridge has no such mapping,
+    // so rejecting here is the honest failure — never silently drop the conditioning
+    // and return an unconditioned image labelled as a source-matched edit.
+    if (options?.sourceUrl) {
+      throw new Error(`${this.name} does not support image-to-image generation`);
+    }
     const model = options?.model;
     if (!model) throw new Error(`${this.name} image generation requires a model`);
     const input = options?.input || {};
@@ -267,6 +274,13 @@ export abstract class OpenAiCompatibleMediaAdapter implements MediaProviderAdapt
   }
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // Image-to-image contract: an adapter that receives a source image must route it
+    // into the model's native init-image field. The OpenAI-compatible surface has no
+    // such mapping, so rejecting here is the honest failure — never silently drop the
+    // conditioning and return an unconditioned image labelled as a source-matched edit.
+    if (options?.sourceUrl) {
+      throw new Error(`${this.name} does not support image-to-image generation`);
+    }
     const model = options?.model || this.defaultImageModel;
     const res = await this._fetch(`${this.baseUrl}/images/generations`, {
       method: 'POST',
