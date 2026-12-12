@@ -41,7 +41,7 @@ import { TelegramUpdatesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/inte
 import { SetNicknameDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/set-nickname.dto';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { MoltbookRegisterDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-register.dto';
-import { MoltbookStatusQueryDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-status-query.dto';
+import { MoltbookStatusDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-status.dto';
 
 
 import { TelegramProvider } from '@postmill-ai/provider-telegram';
@@ -471,12 +471,13 @@ export class IntegrationsController {
     }
   }
 
-  @Get('/moltbook/status')
+  @Post('/moltbook/status')
+  @RequirePermission('channels', 'create')
   @Throttle({ default: { limit: 60, ttl: 60000 } })
-  async moltbookStatus(@Query() query: MoltbookStatusQueryDto) {
+  async moltbookStatus(@Body() body: MoltbookStatusDto) {
     try {
       const provider = new MoltbookProvider();
-      const result = await provider.checkAgentStatus(query.apiKey);
+      const result = await provider.checkAgentStatus(body.apiKey);
       return { claimed: result?.status === 'claimed' };
     } catch (err) {
       return { claimed: false };
