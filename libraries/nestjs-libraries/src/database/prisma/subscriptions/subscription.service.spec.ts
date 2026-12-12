@@ -178,6 +178,113 @@ describe('SubscriptionService', () => {
     );
   });
 
+  describe('createOrUpdateSubscription', () => {
+    function setupModifyMocks(repo: any) {
+      repo.getOrganizationByCustomerId.mockResolvedValue({ id: orgId });
+      repo.getSubscriptionByCustomerId.mockResolvedValue(null);
+      repo.getSubscription.mockResolvedValue(null);
+    }
+
+    const upsert = (
+      service: SubscriptionService,
+      code?: string
+    ) =>
+      service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        code,
+        orgId,
+        'stripe'
+      );
+
+    it('prunes to the new plan and then upserts on a successful activation', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+
+      await upsert(service);
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('propagates a channel-pruning failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      integrationService.getIntegrationsList.mockRejectedValue(new Error('db down'));
+
+      await expect(upsert(service)).rejects.toThrow('db down');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('propagates a member-pruning failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository, organizationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      organizationService.disableExcessNonOwnerUsers.mockRejectedValue(
+        new Error('member prune failed')
+      );
+
+      await expect(upsert(service)).rejects.toThrow('member prune failed');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('propagates a subscription-lookup failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getOrganizationByCustomerId.mockRejectedValue(
+        new Error('lookup failed')
+      );
+
+      await expect(upsert(service)).rejects.toThrow('lookup failed');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('still returns {} without upserting for a lifetime subscription (deliberate no-op)', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getSubscriptionByCustomerId.mockResolvedValue({
+        isLifetime: true,
+      });
+
+      expect(await upsert(service)).toEqual({});
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('still returns {} without upserting when the customer ref resolves no org', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getOrganizationByCustomerId.mockResolvedValue(null);
+
+      expect(await upsert(service)).toEqual({});
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('skips pruning entirely for a lifetime code grant', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+
+      await upsert(service, 'LIFETIME-CODE');
+
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalled();
+    });
+  });
+
   describe('pending tier helpers', () => {
     it('setPendingTier delegates to the repository', async () => {
       const { service, subscriptionRepository } = buildService();
