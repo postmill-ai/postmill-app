@@ -533,7 +533,7 @@ export const applyProductScene = async ({
     await cleanupProductSceneCandidate(fetch, candidate);
     return false;
   }
-  store.getState().pushHistory('Generate product background');
+  store.getState().pushHistory('generate_product_background');
   await cleanupProductSceneCandidate(fetch, candidate, { variationIds, keepSubjectMask: true });
   return true;
 };

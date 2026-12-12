@@ -13,6 +13,7 @@ interface PostsParams {
   dir: 'asc' | 'desc';
   page: number;
   limit: number;
+  tz: string;
   /** Campaign filter (1.6) — server-scopes posts to these campaigns. */
   campaigns?: string[];
 }
@@ -26,6 +27,7 @@ function serializeParams(p: PostsParams): string {
     dir: p.dir,
     page: String(p.page),
     limit: String(p.limit),
+    tz: p.tz,
   });
   if (p.campaigns?.length) {
     params.set('campaigns', p.campaigns.join(','));

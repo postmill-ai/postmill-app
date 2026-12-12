@@ -311,4 +311,4 @@ A workflow that returns something other than a media artifact (Deepgram's captio
 - [User Guide: Media studios](../user-guide/media/index.md)
 - [Backend conventions](./backend-conventions.md)
 
-> Verified against v1.6.0
+> Verified against v1.7.0

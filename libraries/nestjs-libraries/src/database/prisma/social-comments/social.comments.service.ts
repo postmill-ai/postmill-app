@@ -12,6 +12,11 @@ import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { isCuid } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { GetInboxDto } from '@postmill-ai/nestjs-libraries/dtos/social-comments/get-inbox.dto';
+import {
+  CreateSavedReplyDto,
+  UpdateSavedReplyDto,
+} from '@postmill-ai/nestjs-libraries/dtos/social-comments/saved-reply.dto';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { Organization, User } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
@@ -44,10 +49,13 @@ export interface InboxFilterOptions {
   status?: string;
   assigneeId?: string;
   cursor?: string;
+  cursorId?: string;
   unreadOnly?: boolean;
   // Multi-select: empty/absent = no filter; one or more ids = `where … { in: [...] }`.
   campaignIds?: string[];
   integrationIds?: string[];
+  // Brand filter — joins through Post.brandId.
+  brandIds?: string[];
   // Page size (1-50); absent → 50 (REST default). The MCP inbox tool threads a
   // smaller value so its nextCursor points at the last item it actually returns.
   limit?: number;
@@ -70,6 +78,7 @@ export class SocialCommentsService {
     private _webhooksService: WebhooksService,
     private _orgProviderConfigManager: OrgProviderConfigManager,
     private _guardrails: GuardrailService,
+    private _brands: BrandsService,
     @Optional()
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
@@ -102,30 +111,42 @@ export class SocialCommentsService {
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch and RELEASED
-  // if the dispatch throws — so a definite failure (provider error) is retryable,
-  // while a *successful* dispatch keeps the key so an ambiguous
-  // client-timeout-after-success still dedups. Guardrail validation runs BEFORE the
-  // claim, so a blocked message never burns a slot. Best-effort throughout: a Redis
-  // outage fails OPEN (proceeds without dedup), matching the shared
-  // IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
+  // Contract: the key is claimed with SET NX right before dispatch. The claim is
+  // RELEASED only if something throws *before* the outward provider write
+  // succeeds, so a definite pre-dispatch failure (provider error, missing post,
+  // failed token refresh) stays retryable. Once the provider write succeeds the
+  // key is kept even if subsequent local persistence throws — the outward reply
+  // already exists, so a same-key retry must replay the stored receipt instead of
+  // publishing a duplicate. The receipt is written right after dispatch and
+  // upgrades the claim marker to the serialized result; if that write itself
+  // fails the `'1'` marker still blocks a second dispatch. Guardrail validation
+  // runs BEFORE the claim, so a blocked message never burns a slot. Best-effort
+  // throughout: a Redis outage fails OPEN (proceeds without dedup), matching the
+  // shared IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
-    dispatch: () => Promise<T>,
+    dispatch: (onOutboundWritten: (result: T) => Promise<void>) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
     if (!(await this._claimIdempotencyKey(orgId, key))) {
-      return { duplicate: true };
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
+      return (await this._readIdempotencyReceipt<T>(orgId, key)) ?? { duplicate: true };
     }
+    let outboundWritten = false;
+    const onOutboundWritten = async (result: T) => {
+      outboundWritten = true;
+      await this._recordIdempotencyReceipt(orgId, key, result);
+    };
     try {
-      return await dispatch();
+      return await dispatch(onOutboundWritten);
     } catch (e) {
-      // Dispatch failed → release the claim so a legitimate same-key retry can
-      // re-attempt instead of getting a false "duplicate" success. (Residual: a DB
-      // write failing right after a successful outward post could let one retry
-      // re-post — inherent to receipt-time dedup; the shared response-replay
-      // IdempotencyFactory is the fuller fix if this ever matters.)
-      await this._releaseIdempotencyKey(orgId, key);
+      // Only failures before the outward write are retryable. Keeping the claim
+      // after a provider success is what prevents a persistence failure from
+      // turning a normal retry into a duplicate public comment.
+      if (!outboundWritten) {
+        await this._releaseIdempotencyKey(orgId, key);
+      }
       throw e;
     }
   }
@@ -162,6 +183,45 @@ export class SocialCommentsService {
     }
   }
 
+  // Persist the original provider response under the idempotency key so a
+  // same-key retry after a post-dispatch persistence failure can be answered
+  // without re-publishing. The claim marker ('1') is replaced string-for-string,
+  // so the key never lapses between the claim and the receipt.
+  private async _recordIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+    result: T,
+  ) {
+    if (!key) return;
+    try {
+      await ioRedis.set(
+        `idem:${orgId}:${key}`,
+        JSON.stringify({ result }),
+        'EX',
+        86400
+      );
+    } catch {
+      // best-effort — the '1' claim still blocks a second dispatch, the retry
+      // just cannot replay the original response.
+    }
+  }
+
+  private async _readIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+  ): Promise<T | undefined> {
+    if (!key) return undefined;
+    try {
+      const stored = await ioRedis.get(`idem:${orgId}:${key}`);
+      // The claim marker is '1'; only a JSON receipt is replayable.
+      if (!stored || !stored.startsWith('{')) return undefined;
+      const parsed = JSON.parse(stored) as { result?: T };
+      return parsed?.result;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Parse and validate the raw inbox query DTO into the internal filter shape.
    * Moved from the controller so validation lives next to the repository contract.
@@ -178,6 +238,13 @@ export class SocialCommentsService {
 
     if (query.assigneeId && !isCuid(query.assigneeId)) {
       throw new BadRequestException('Invalid assigneeId');
+    }
+
+    if (query.cursorId && !query.cursor) {
+      throw new BadRequestException('cursorId requires cursor');
+    }
+    if (query.cursorId && !isUUID(query.cursorId)) {
+      throw new BadRequestException('Invalid cursorId');
     }
 
     // integrationId/campaignId accept a single id or a comma-separated list
@@ -203,13 +270,25 @@ export class SocialCommentsService {
       if (!isCuid(id)) throw new BadRequestException('Invalid integrationId');
     }
 
+    const brandIds = query.brandId
+      ? query.brandId
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    for (const id of brandIds) {
+      if (!isCuid(id)) throw new BadRequestException('Invalid brandId');
+    }
+
     return {
       status: query.status,
       assigneeId: query.assigneeId,
       cursor: query.cursor,
+      cursorId: query.cursorId,
       unreadOnly: query.unreadOnly,
       campaignIds,
       integrationIds,
+      brandIds,
       limit: query.limit,
       sentiment: query.sentiment,
       priority: query.priority,
@@ -230,8 +309,8 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToPost(orgId, userId, postId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToPost(orgId, userId, postId, guarded, false, onOutboundWritten)
     );
   }
 
@@ -246,8 +325,16 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToComment(orgId, userId, postId, commentId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToComment(
+        orgId,
+        userId,
+        postId,
+        commentId,
+        guarded,
+        false,
+        onOutboundWritten
+      )
     );
   }
 
@@ -270,25 +357,31 @@ export class SocialCommentsService {
     return { token, integration };
   }
 
-  async getComments(orgId: string, userId: string, postId: string, cursor?: string) {
+  async getComments(orgId: string, userId: string, postId: string, cursor?: string, cursorId?: string) {
+    if (cursorId && !cursor) throw new BadRequestException('cursorId requires cursor');
+    if (cursorId && !isUUID(cursorId)) throw new BadRequestException('Invalid cursorId');
+
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
       return { comments: [], nextCursor: undefined, unreadCount: 0 };
     }
 
-    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor);
+    const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
     const hasMore = comments.length > 50;
     const items = hasMore ? comments.slice(0, 50) : comments;
     const nextCursor = hasMore && items.length
       ? items[items.length - 1].platformCreatedAt.toISOString()
       : undefined;
+    const nextCursorId = hasMore && items.length
+      ? items[items.length - 1].id
+      : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount };
   }
 
-  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const comment = await this._socialCommentsRepository.getCommentById(commentId, orgId);
     if (!comment || comment.postId !== postId) {
       throw new BadRequestException('Comment not found');
@@ -333,6 +426,11 @@ export class SocialCommentsService {
         throw new BadRequestException('Failed to post reply — please try again');
       }
 
+      // The public reply now exists on the provider. Record the receipt before
+      // local persistence so a failure from here on cannot make a same-key retry
+      // publish it again.
+      await onOutboundWritten?.(result);
+
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
         postId,
@@ -355,7 +453,15 @@ export class SocialCommentsService {
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToComment(orgId, userId, postId, commentId, message, true);
+        return this.replyToComment(
+          orgId,
+          userId,
+          postId,
+          commentId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }
@@ -462,7 +568,12 @@ export class SocialCommentsService {
       throw new BadRequestException('Comment not found');
     }
 
-    return this._socialCommentsRepository.updateCommentStatus(commentId, orgId, status);
+    return this._socialCommentsRepository.updateCommentStatus(
+      commentId,
+      orgId,
+      status,
+      userId,
+    );
   }
 
   async assignComment(
@@ -653,7 +764,7 @@ export class SocialCommentsService {
     }
 
     try {
-      const resolved = await this._defaultsResolution.resolve('ai', 'low_reasoning', orgId);
+      const resolved = await this._defaultsResolution.resolve('ai', 'low-reasoning', orgId);
       if (!resolved || !resolved.model) {
         return;
       }
@@ -826,7 +937,47 @@ Return valid JSON matching the requested schema.`,
   }
 
   async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
-    return this._socialCommentsRepository.getInbox(orgId, userId, filters);
+    const [inbox, aiSuggestionsEnabled] = await Promise.all([
+      this._socialCommentsRepository.getInbox(orgId, userId, filters),
+      this.areAiReplySuggestionsAvailable(orgId),
+    ]);
+    return {
+      ...inbox,
+      aiSuggestionsEnabled,
+      comments: inbox.comments.map((comment) => ({
+        ...comment,
+        post: comment.post?.integration
+          ? {
+              ...comment.post,
+              integration: {
+                ...comment.post.integration,
+                providerName: this._integrationManager.getSocialProviderName(
+                  comment.post.integration.providerIdentifier
+                ),
+              },
+            }
+          : comment.post,
+      })),
+    };
+  }
+
+  /**
+   * Whether the inbox may offer "Draft with AI". Hiding the action when the org
+   * has no usable AI provider is the contract — an error toast after clicking is
+   * not. Resolution is read-only and best-effort: any lookup failure means off.
+   */
+  async areAiReplySuggestionsAvailable(orgId: string): Promise<boolean> {
+    if (!this._defaultsResolution) return false;
+    try {
+      const resolved = await this._defaultsResolution.resolve(
+        'ai',
+        'high-reasoning',
+        orgId,
+      );
+      return !!resolved;
+    } catch {
+      return false;
+    }
   }
 
   // ── Comment-sweep passthroughs (used by CommentsActivity, D1) ──
@@ -869,8 +1020,65 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.countByCampaign(orgId, campaignId);
   }
 
-  async bulkMarkRead(commentIds: string[], orgId: string) {
-    return this._socialCommentsRepository.bulkMarkRead(commentIds, orgId);
+  async bulkMarkRead(commentIds: string[], orgId: string, userId?: string) {
+    return this._socialCommentsRepository.bulkMarkRead(
+      commentIds,
+      orgId,
+      userId,
+    );
+  }
+
+  // ── Saved replies ──────────────────────────────────────────────────────────
+
+  async getSavedReplies(orgId: string, brandId?: string) {
+    if (brandId) await this._assertBrandInOrg(orgId, brandId);
+    return this._socialCommentsRepository.getSavedReplies(orgId, brandId);
+  }
+
+  async createSavedReply(
+    orgId: string,
+    userId: string,
+    data: CreateSavedReplyDto,
+  ) {
+    if (data.brandId) await this._assertBrandInOrg(orgId, data.brandId);
+    return this._socialCommentsRepository.createSavedReply(orgId, userId, data);
+  }
+
+  async updateSavedReply(
+    orgId: string,
+    id: string,
+    data: UpdateSavedReplyDto,
+  ) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    if (data.brandId) await this._assertBrandInOrg(orgId, data.brandId);
+    return this._socialCommentsRepository.updateSavedReply(id, orgId, data);
+  }
+
+  async deleteSavedReply(orgId: string, id: string) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    return this._socialCommentsRepository.deleteSavedReply(id, orgId);
+  }
+
+  async useSavedReply(orgId: string, id: string) {
+    const existing = await this._socialCommentsRepository.getSavedReply(
+      id,
+      orgId,
+    );
+    if (!existing) throw new BadRequestException('Saved reply not found');
+    return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
+  }
+
+  private async _assertBrandInOrg(orgId: string, brandId: string) {
+    const brand = await this._brands.getBrand(orgId, brandId);
+    if (!brand) throw new BadRequestException('Brand not found');
   }
 
   async getInboxUnreadCount(orgId: string) {
@@ -878,7 +1086,7 @@ Return valid JSON matching the requested schema.`,
     return { unreadCount: count };
   }
 
-  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
@@ -917,6 +1125,10 @@ Return valid JSON matching the requested schema.`,
         throw new BadRequestException('Failed to post reply — please try again');
       }
 
+      // See replyToComment: the outward write is done, so a same-key retry must
+      // replay this receipt rather than publish a duplicate.
+      await onOutboundWritten?.(result);
+
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
         postId,
@@ -950,7 +1162,14 @@ Return valid JSON matching the requested schema.`,
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToPost(orgId, userId, postId, message, true);
+        return this.replyToPost(
+          orgId,
+          userId,
+          postId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }

@@ -13,7 +13,8 @@ export const FileUploader: FC<{
   folderId: string | null;
   onUploadComplete: () => void;
   variant?: 'default' | 'header';
-}> = ({ folderId, onUploadComplete, variant = 'default' }) => {
+  label?: string;
+}> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
@@ -60,7 +61,7 @@ export const FileUploader: FC<{
           ) : (
             <PlusIcon size={14} />
           )}
-          <span className={loading ? 'invisible' : ''}>{t('upload', 'Upload')}</span>
+          <span className={loading ? 'invisible' : ''}>{label ?? t('upload', 'Upload')}</span>
         </button>
         <input
           ref={uploaderRef}

@@ -966,7 +966,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         placeholder={t('describe_the_video_you_want_to_generate', 'Describe the video you want to generate...')}
         className="w-full bg-newBgColor border border-studioBorder rounded-sm p-2 text-[12px] text-textColor placeholder:text-textColor/40 outline-hidden min-h-[80px]"
       />
-      <p className="text-[10px] text-textColor/50">
+      <p className="text-[10px] text-newTableText">
         {t(
           'designer_video_text_baked_hint',
           "Text rendered inside a generated video is baked into the video — it can't be edited as text afterwards."
@@ -2404,7 +2404,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
               endMs: m.origEnd,
             });
           }
-          state.pushHistory();
+          state.pushHistory('move_clip');
           toaster.show(
             translate('no_room_on_track_clip_overlaps', 'No room on that track — clip overlaps'),
             'warning'
@@ -2491,7 +2491,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           }
         }
       }
-      state.pushHistory();
+      state.pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
 
     // A lost pointerup (pointercancel, lost capture, or window blur) ends the
@@ -2502,7 +2502,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       setDragging(null);
       setDragOverTrackId(null);
       setDragOverNewTrack(false);
-      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory();
+      if (dragMovedRef.current && !vo.frozen) store.getState().pushHistory(dragging.edge === 'move' ? 'move_clip' : 'trim_clip');
     };
     const handlePointerCancel = (e: PointerEvent) => handleCancel(e.pointerId);
     const handleBlur = () => handleCancel();
@@ -2528,7 +2528,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     setDragOverTrackId(null);
     setDragOverNewTrack(false);
     if (dragMovedRef.current) {
-      store.getState().pushHistory();
+      store.getState().pushHistory('edit_clip_timing');
       dragMovedRef.current = false;
     }
   }, [currentOutput, isVideo, store]);
@@ -3791,6 +3791,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const allTracksCollapsed = vo.tracks.length > 0 && vo.tracks.every(
     (track) => collapsedTrackIdSet.has(track.id)
   );
+  // Keep the transition popover inside the viewport when its handle sits near
+  // the bottom of a tall timeline; the popover grows further once a transition
+  // with duration/direction controls is selected.
+  const transitionPopoverTop = transitionPopover
+    ? Math.min(transitionPopover.y + 8, Math.max(8, window.innerHeight - 320))
+    : 0;
 
   return (
     <div
@@ -4465,11 +4471,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           <div
             role="dialog"
             aria-label={translate('transition', 'Transition')}
-            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px]"
+            className="fixed z-60 bg-newBgColor border border-studioBorder rounded-lg p-2 shadow-xl min-w-[180px] overflow-y-auto"
             style={{
               left: transitionPopover.x,
-              top: transitionPopover.y + 8,
+              top: transitionPopoverTop,
               transform: 'translateX(-50%)',
+              maxHeight: `calc(100vh - ${transitionPopoverTop}px - 8px)`,
             }}
           >
             <div className="text-[11px] font-medium text-textColor/60 mb-1.5 px-1">{translate('transition', 'Transition')}</div>
