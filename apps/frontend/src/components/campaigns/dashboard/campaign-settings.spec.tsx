@@ -57,6 +57,27 @@ describe('campaign Settings sections', () => {
     expect(addChannelMock).toHaveBeenCalled();
   });
 
+  it('caps the Channels panel at 10 and reveals the rest via +N more', () => {
+    const channels = Array.from({ length: 11 }, (_, index) => ({
+      id: `i${index}`,
+      name: `Channel ${index}`,
+      picture: null,
+      providerIdentifier: 'x',
+      postCount: 0,
+    }));
+    render(
+      <CampaignChannelsSection campaignId="c1" channels={channels} onMutate={vi.fn()} />
+    );
+
+    expect(screen.getByText('Channel 9')).toBeTruthy();
+    expect(screen.queryByText('Channel 10')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '+1 more' }));
+
+    expect(screen.getByText('Channel 10')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '- Show less' })).toBeTruthy();
+  });
+
   it('hides technical tagged-item types from non-admin tabs and the Add modal', () => {
     render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />);
     expect(screen.getByRole('tab', { name: /Brands/ })).toBeTruthy();

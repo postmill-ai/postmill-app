@@ -432,6 +432,21 @@ export class CampaignsService {
     // to and (b) explicitly-tagged INTEGRATION items. Deduped by integration id; the
     // dedicated Channels section renders this (the tagged-items panel no longer shows
     // channels). postCount comes from the already-loaded posts (no extra query).
+    //
+    // Resolve the full tagged set rather than the 10-item itemPanels slice: the
+    // Channels panel caps its own display, but the follower goal must see every
+    // tagged channel so it agrees with the summary widget and report.
+    const allTaggedItems = await this._campaignItems.listByCampaign(id, organizationId);
+    const taggedChannelIds = allTaggedItems
+      .filter((item) => item.entityType === 'INTEGRATION')
+      .map((item) => item.entityId);
+    const resolvedTaggedChannels = taggedChannelIds.length
+      ? await this._campaignItemResolver.resolveBatch(
+          organizationId,
+          'INTEGRATION',
+          taggedChannelIds
+        )
+      : new Map<string, { id: string; name: string; icon?: string; subtitle?: string }>();
     const channelMap = new Map<
       string,
       { id: string; name: string; picture: string | null; providerIdentifier: string; postCount: number }
@@ -452,7 +467,7 @@ export class CampaignsService {
         });
       }
     }
-    for (const tagged of itemPanels['channel'] || []) {
+    for (const tagged of resolvedTaggedChannels.values()) {
       if (!channelMap.has(tagged.id)) {
         channelMap.set(tagged.id, {
           id: tagged.id,
