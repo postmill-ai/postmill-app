@@ -223,6 +223,10 @@ export function useUppyUploader(props: {
   if (!operationIdRef.current) operationIdRef.current = makeId(12);
   const operationActiveRef = useRef(false);
   const pendingFileIdsRef = useRef<Set<string>>(new Set());
+  // Transloadit batches keep holding the lock after their upload completes
+  // while `/files/save-media` is still running. Overlapping batches can each
+  // have a save in flight, so this is a count, not a boolean.
+  const savingCountRef = useRef(0);
   const beginOperationRef = useRef(beginPendingOperation);
   const endOperationRef = useRef(endPendingOperation);
   const toast = useToaster();
@@ -275,12 +279,14 @@ export function useUppyUploader(props: {
 
   // An unmount does not cancel the Uppy instance: an editor remount (reorder,
   // delete, back-to-global) can leave the orphaned upload running. Hold the lock
-  // while files are pending; the instance releases it from complete, error or
-  // file-removed once that upload really finishes. Only a mount with no pending
-  // work releases here.
+  // while files or save-media requests are pending; the instance releases it
+  // from complete, error or file-removed once all of that work really finishes.
+  // Only a mount with no pending work releases here.
   useEffect(
     () => () => {
-      if (pendingFileIdsRef.current.size > 0) return;
+      if (pendingFileIdsRef.current.size > 0 || savingCountRef.current > 0) {
+        return;
+      }
       if (operationActiveRef.current) {
         operationActiveRef.current = false;
         endOperationRef.current(operationIdRef.current);
@@ -319,9 +325,12 @@ export function useUppyUploader(props: {
     };
 
     const endOperation = () => {
-      // A file may have been added while a previous batch was still saving.
-      // Only release the lock once this instance has no pending files left.
-      if (pendingFileIdsRef.current.size > 0) return;
+      // A file or a second save may still be in flight while a previous batch
+      // is being saved. Only release the lock once this instance has neither
+      // pending files nor running save-media requests left.
+      if (pendingFileIdsRef.current.size > 0 || savingCountRef.current > 0) {
+        return;
+      }
       if (!operationActiveRef.current) return;
       operationActiveRef.current = false;
       endOperationRef.current(operationIdRef.current);
@@ -464,7 +473,9 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
+      const savingMedia = transloaditRef.current.length > 0;
       try {
+        if (savingMedia) savingCountRef.current += 1;
         for (const file of [...result.successful, ...result.failed]) {
           pendingFileIdsRef.current.delete(file.id);
         }
@@ -527,6 +538,7 @@ export function useUppyUploader(props: {
       } finally {
         // Keep this upload's lock until its media has been attached (or the
         // save failed), then release only this instance's operation.
+        if (savingMedia) savingCountRef.current -= 1;
         endOperation();
         fileOrderIndex = 0;
       }
