@@ -122,15 +122,27 @@ export class BudgetService {
     };
   }
 
-  private _getAccumKey(): string {
-    const now = new Date();
+  private _getAccumKey(now: Date = new Date()): string {
     return `${now.getUTCFullYear()}-${now.getUTCMonth()}::${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}`;
   }
 
+  // Each alert keys on the window of the totals it just read, not the wall
+  // clock at check time: an await can cross midnight between the accumulator
+  // rebuild and the alert, and the fresh key would dedupe the next window
+  // before it can alert.
+  private _alertMonth(): string {
+    return this._spendAccum!.key.split('::')[0];
+  }
+
+  private _alertDay(): string {
+    return this._spendAccum!.key.split('::')[1];
+  }
+
   private async _ensureAccum(): Promise<void> {
+    const now = new Date();
     if (
       this._spendAccum &&
-      this._spendAccum.key === this._getAccumKey() &&
+      this._spendAccum.key === this._getAccumKey(now) &&
       Date.now() - this._spendAccum.ts < this.SPEND_ACCUMULATOR_TTL
     ) {
       return;
@@ -139,14 +151,18 @@ export class BudgetService {
     // Keep dedupe keys for the current window and only drop keys from earlier
     // windows. Clearing the whole set let a threshold alert re-fire on every
     // 60s accumulator refresh, sending duplicate email and in-app notifications.
-    const accumKey = this._getAccumKey();
+    const accumKey = this._getAccumKey(now);
+    const [month, day] = accumKey.split('::');
     for (const key of this._thresholdFired) {
-      if (!key.endsWith(`:${accumKey}`)) {
+      if (
+        !key.endsWith(`:monthly:${month}`) &&
+        !key.endsWith(`:daily:${day}`)
+      ) {
         this._thresholdFired.delete(key);
       }
     }
 
-    const { startOfMonth, startOfDay } = this._getUtcWindows();
+    const { startOfMonth, startOfDay } = this._getUtcWindows(now);
 
     const [totals, providerTotals] = await Promise.all([
       this._batchTotals(startOfMonth, startOfDay),
@@ -888,7 +904,7 @@ export class BudgetService {
     const thresholdPct = this._spendAccum!.globalMonthly / (caps.monthlyCap || 1);
 
     if (caps.monthlyCap && this._spendAccum!.globalMonthly >= caps.monthlyCap * threshold) {
-      const alertKey = `global:monthly:${this._getAccumKey()}`;
+      const alertKey = `global:monthly:${this._alertMonth()}`;
       if (!this._thresholdFired.has(alertKey)) {
         this._thresholdFired.add(alertKey);
         this._logger.warn(
@@ -911,7 +927,7 @@ export class BudgetService {
         rawOrgThreshold > 1 ? rawOrgThreshold / 100 : rawOrgThreshold;
       const orgMonthly = this._spendAccum!.orgMonthly.get(data.organizationId) ?? 0;
       if (orgCaps?.monthlyCap && orgMonthly >= orgCaps.monthlyCap * orgThreshold) {
-        const alertKey = `${data.organizationId}:monthly:${this._getAccumKey()}`;
+        const alertKey = `${data.organizationId}:monthly:${this._alertMonth()}`;
         if (!this._thresholdFired.has(alertKey)) {
           this._thresholdFired.add(alertKey);
           this._logger.warn(
@@ -939,7 +955,7 @@ export class BudgetService {
           providerCaps.monthlyCap &&
           providerMonthly >= providerCaps.monthlyCap * providerThreshold
         ) {
-          const alertKey = `${data.organizationId}:${data.provider}:monthly:${this._getAccumKey()}`;
+          const alertKey = `${data.organizationId}:${data.provider}:monthly:${this._alertMonth()}`;
           if (!this._thresholdFired.has(alertKey)) {
             this._thresholdFired.add(alertKey);
             const pct = (providerMonthly / providerCaps.monthlyCap) * 100;
@@ -959,7 +975,7 @@ export class BudgetService {
 
         const providerDaily = this._spendAccum!.providerDaily.get(providerKey) ?? 0;
         if (providerCaps.dailyCap && providerDaily >= providerCaps.dailyCap) {
-          const alertKey = `${data.organizationId}:${data.provider}:daily:${this._getAccumKey()}`;
+          const alertKey = `${data.organizationId}:${data.provider}:daily:${this._alertDay()}`;
           if (!this._thresholdFired.has(alertKey)) {
             this._thresholdFired.add(alertKey);
             this._logger.warn(
@@ -979,7 +995,7 @@ export class BudgetService {
     }
 
     if (caps.dailyCap && this._spendAccum!.globalDaily >= caps.dailyCap) {
-      const alertKey = `global:daily:${this._getAccumKey()}`;
+      const alertKey = `global:daily:${this._alertDay()}`;
       if (!this._thresholdFired.has(alertKey)) {
         this._thresholdFired.add(alertKey);
         this._logger.warn(
@@ -996,7 +1012,7 @@ export class BudgetService {
     if (data.organizationId) {
       const orgDaily = this._spendAccum!.orgDaily.get(data.organizationId) ?? 0;
       if (orgCaps?.dailyCap && orgDaily >= orgCaps.dailyCap) {
-        const alertKey = `${data.organizationId}:daily:${this._getAccumKey()}`;
+        const alertKey = `${data.organizationId}:daily:${this._alertDay()}`;
         if (!this._thresholdFired.has(alertKey)) {
           this._thresholdFired.add(alertKey);
           this._logger.warn(

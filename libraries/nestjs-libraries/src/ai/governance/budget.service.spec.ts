@@ -856,10 +856,10 @@ describe('BudgetService', () => {
       }
     });
 
-    it('fires the alert again in a new window after pruning stale keys', async () => {
+    it('keeps one monthly alert across UTC days and fires again in a new UTC month', async () => {
       vi.useFakeTimers();
       try {
-        vi.setSystemTime(new Date(2026, 11, 12, 9, 0, 0));
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
         mockGetSettings.mockResolvedValue({
           budgetSettings: { monthlyCap: 100 },
         });
@@ -879,13 +879,108 @@ describe('BudgetService', () => {
             costUsd,
           });
 
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Same UTC month, next day: the monthly alert already fired.
+        vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // New UTC month: the monthly window rolls and alerts again.
+        vi.setSystemTime(new Date('2027-01-01T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps one daily-cap alert per UTC day and fires again the next UTC day', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { dailyCap: 50 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Past SPEND_ACCUMULATOR_TTL on the same UTC day: no re-fire.
+        vi.setSystemTime(new Date('2026-12-12T09:01:01.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // New UTC day: the daily-cap alert fires again.
+        vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keys an alert by the accumulator window when the clock crosses midnight mid-spend', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-31T23:59:59.900Z'));
+        mockGetSettings.mockImplementation(async () => {
+          // The accumulator already read December's totals. Advancing the clock
+          // here (as an await can) must not re-key the alert to January, or
+          // January's real crossing is deduped before it can alert.
+          vi.setSystemTime(new Date('2027-01-01T00:00:00.100Z'));
+          return { budgetSettings: { monthlyCap: 100 } };
+        });
+        mockGroupBy.mockResolvedValue([]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
         await spend(80);
         expect(
           mockNotificationService.notifyBudgetThreshold,
         ).toHaveBeenCalledTimes(1);
 
-        vi.setSystemTime(new Date(2026, 11, 13, 9, 0, 0));
-        await spend(10);
+        // January now rebuilds from January's (empty) ledger and alerts on its
+        // own first crossing instead of reusing December's dedupe entry.
+        await spend(80);
         expect(
           mockNotificationService.notifyBudgetThreshold,
         ).toHaveBeenCalledTimes(2);
