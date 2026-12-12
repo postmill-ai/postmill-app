@@ -87,4 +87,38 @@ describe('NotificationDigestService delivery claims', () => {
       where: { deliveryId: 'delivery-1' },
     });
   });
+
+  describe('getOrganizationIdsForUser', () => {
+    it('only returns queued organizations where the user is still an active member', async () => {
+      model.findMany.mockResolvedValue([{ organizationId: 'org-1' }]);
+
+      const result = await service.getOrganizationIdsForUser('user-1');
+
+      expect(result).toEqual(['org-1']);
+      expect(model.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            userId: 'user-1',
+            organization: {
+              users: {
+                some: {
+                  userId: 'user-1',
+                  disabled: false,
+                  user: { activated: true },
+                },
+              },
+            },
+          },
+          distinct: ['organizationId'],
+          select: { organizationId: true },
+        })
+      );
+    });
+
+    it('returns no organizations when the user has no matching active membership', async () => {
+      model.findMany.mockResolvedValue([]);
+
+      await expect(service.getOrganizationIdsForUser('user-1')).resolves.toEqual([]);
+    });
+  });
 });
