@@ -25,7 +25,7 @@ describe('ApiKeysService', () => {
       listForUserOrg: vi.fn().mockResolvedValue([]),
       findActiveByHash: vi.fn().mockResolvedValue(null),
       findOwnedExpiry: vi.fn().mockResolvedValue({ expiresAt: null }),
-      revoke: vi.fn().mockResolvedValue({ id: 'key-1', revokedAt: new Date() }),
+      revoke: vi.fn().mockResolvedValue({ count: 1 }),
       rotate: vi.fn().mockResolvedValue({ id: 'key-2' }),
       touchLastUsed: vi.fn().mockResolvedValue({ count: 1 }),
     };
@@ -248,8 +248,21 @@ describe('ApiKeysService', () => {
 
   describe('revokeKey', () => {
     it('revokes scoped to the requesting user and org', async () => {
-      await service.revokeKey('key-1', 'user-1', 'org-1');
+      const result = await service.revokeKey('key-1', 'user-1', 'org-1');
       expect(repo.revoke).toHaveBeenCalledWith('key-1', 'user-1', 'org-1');
+      expect(result).toEqual({ count: 1 });
+    });
+
+    it('answers 404 when no active key was revoked', async () => {
+      // A missing, foreign, or already-revoked key matches no row in the
+      // conditional updateMany. The controller must not answer 200 for it.
+      repo.revoke.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.revokeKey('unknown-key-id', 'user-1', 'org-1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.revoke).toHaveBeenCalledTimes(1);
     });
   });
 
