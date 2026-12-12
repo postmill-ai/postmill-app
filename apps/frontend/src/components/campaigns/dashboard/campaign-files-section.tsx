@@ -124,7 +124,7 @@ const FileTile: FC<{
         disabled={removing}
         onClick={onRemove}
         aria-label={t('remove_from_campaign', 'Remove from campaign')}
-        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-red-500 transition-all disabled:opacity-40"
+        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black hover:bg-red-500 transition-all disabled:opacity-40"
       >
         ×
       </button>
