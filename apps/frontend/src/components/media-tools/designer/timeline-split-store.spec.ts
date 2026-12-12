@@ -35,3 +35,54 @@ describe('splitClip guards', () => {
     ]);
   });
 });
+
+describe('splitClip freeze tail', () => {
+  const setupFrozen = () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'clip', startMs: 0, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+    return { store, trackId };
+  };
+  const clipsOf = (store: ReturnType<typeof createDesignerStore>) =>
+    (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+  const effectiveEnd = (clip: { endMs: number; freezeAtMs?: number }) =>
+    clip.endMs + (clip.freezeAtMs || 0);
+
+  it('keeps the single authored hold on the second half', () => {
+    const { store, trackId } = setupFrozen();
+    store.getState().splitClip(0, trackId, 'clip', 2000);
+
+    const [first, second] = clipsOf(store);
+    expect(first.freezeAtMs).toBeUndefined();
+    expect(second.freezeAtMs).toBe(2000);
+    // The original content and its one hold are preserved end to end.
+    expect([first.startMs, effectiveEnd(first), second.startMs, effectiveEnd(second)])
+      .toEqual([0, 2000, 2000, 6000]);
+    // No effective-interval overlap between the halves.
+    expect(effectiveEnd(first)).toBeLessThanOrEqual(second.startMs);
+  });
+
+  it('does not duplicate the hold when the second half is split again', () => {
+    const { store, trackId } = setupFrozen();
+    store.getState().splitClip(0, trackId, 'clip', 2000);
+    const right = clipsOf(store)[1];
+    store.getState().splitClip(0, trackId, right.id, 3000);
+
+    const [first, second, third] = clipsOf(store);
+    expect(first.freezeAtMs).toBeUndefined();
+    expect(second.freezeAtMs).toBeUndefined();
+    expect(third.freezeAtMs).toBe(2000);
+    expect(effectiveEnd(second)).toBeLessThanOrEqual(third.startMs);
+    expect(effectiveEnd(third)).toBe(6000);
+  });
+
+  it('leaves a clip without a freeze tail unchanged', () => {
+    const { store, trackId } = setup();
+    store.getState().splitClip(0, trackId, 'clip', 1000);
+    expect(clipsOf(store).map((clip) => clip.freezeAtMs)).toEqual([undefined, undefined]);
+  });
+});

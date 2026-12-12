@@ -2851,6 +2851,11 @@ export const createDesignerStore = (
               ...original,
               id: genId(),
               endMs: splitPoint,
+              // The freeze tail hangs off the clip's end, so it belongs to the
+              // SECOND half only. Copying it onto the first half would extend
+              // its effective end past the cut and overlap the two halves with
+              // a duplicated hold (one authored hold becomes two).
+              freezeAtMs: undefined,
               motionPath: motionSplit.first,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
             };
