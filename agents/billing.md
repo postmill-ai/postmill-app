@@ -86,7 +86,7 @@ super-admin branch to the billing path.
 | `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
-| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider; upcoming reminders atomically claim their per-charge id before sending and release it on failure |
+| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt` — idempotency ledger for every provider. Webhooks and upcoming reminders atomically claim their id **before** side effects; a concurrent duplicate loses the insert and is acknowledged without replaying, and a failed apply releases the claim so redelivery can retry |
 | `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
 | `Credits` | `organizationId`, `credits Int`, `type` — the only live credit dimension is **`video_export`**; a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
 
@@ -96,8 +96,8 @@ super-admin branch to the billing path.
 |---|---|---|
 | `libraries/nestjs-libraries/src/database/prisma/subscriptions/pricing.ts` | `pricing`, `PlanInterface`, `SELF_HOST_PLAN`, `ADDONS`, `AddonType`, `addonPackSize`, `addonPriceCents` | The plan table (channels, posts/month, seats, brand kits, campaigns/api/mcp flags, webhooks, competitors, analytics retention, video exports, storage GB, byo_storage). **8 add-on types** (`storage`, `video_exports`, `channels`, `team_seats`, `posts`, `brand_kits`, `webhooks`, `competitors`), data-driven: each `ADDONS[type]` entry carries `column` (the `Subscription` `extra*` column), `limitKey` (the `PlanInterface` key it raises), `packSizeEnv`+`defaultPackSize`, `priceCentsEnv`+`defaultPriceCents` — sync and merge are generic loops over `ADDONS`, no per-type branches. `addonPackSize()`/`addonPriceCents()` are server-side only (dynamic `process.env` reads return defaults in the browser; the frontend uses statically-referenced `NEXT_PUBLIC_ADDON_*` mirrors) |
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(org, 'video_export')` |
-| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency/grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → idempotency → apply → record), `startCheckout`, `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims (`claim`/`release`, atomic via the primary key) and grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → claim → apply, releasing the claim on failure), `startCheckout`, `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -106,9 +106,10 @@ super-admin branch to the billing path.
 
 - **Webhooks:** `apps/backend/src/api/routes/payments.webhooks.controller.ts` —
   `POST /payments/webhooks/:provider`, raw body, public (the vendor signature is the auth).
-  The adapter verifies + translates; `PaymentsService.handleWebhook` checks `PaymentEvent`
-  idempotency **before** applying and records only after success (a thrown error stays
-  retryable). `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
+  The adapter verifies + translates; `PaymentsService.handleWebhook` atomically claims the
+  `PaymentEvent` id **before** applying any side effect, acknowledges a concurrent duplicate
+  without replaying it, and releases the claim on failure (a thrown error stays retryable).
+  `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
   dashboards configured before the payments domain; remove once every deployment has
   re-pointed its Stripe webhook.
 - **Billing API:** `apps/backend/src/api/routes/billing.controller.ts` —
@@ -157,7 +158,8 @@ super-admin branch to the billing path.
   callers; the sanctioned bypass is configuring no payment provider (self-host).
 - Webhook changes live in the provider adapter's `receiveWebhook` (vendor payload →
   `NormalizedPaymentEvent`) and `PaymentsService.applyEvent` (DB transition); keep the
-  `PaymentEvent` idempotency contract (check before, record after success). The Stripe
+  `PaymentEvent` idempotency contract (atomically claim before side effects, release on
+  failure so redelivery retries). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
   wire contract with live subscriptions.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and

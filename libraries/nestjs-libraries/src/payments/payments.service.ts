@@ -669,8 +669,10 @@ export class PaymentsService {
   // ---------------------------------------------------------------- webhooks
 
   /**
-   * Verify → translate → idempotency check → apply → record. Errors while
-   * applying stay unrecorded so the vendor's redelivery retries the transition.
+   * Verify → translate → claim → apply. The event id is claimed before any side
+   * effect, so a concurrent duplicate loses the insert and is acknowledged
+   * without replaying transitions. A failed apply releases the claim so the
+   * vendor's redelivery retries the transition.
    */
   async handleWebhook(
     providerId: string,
@@ -699,20 +701,39 @@ export class PaymentsService {
     if (receipt.skipRecord) {
       return ack;
     }
-    // Idempotency (C1): vendors redeliver; an event id we already processed must
-    // not re-run the transition.
-    if (await this._paymentEventRepository.exists(receipt.eventId)) {
-      return ack;
-    }
+    // Idempotency (C1): claim the event id atomically BEFORE applying any side
+    // effect. Vendors redeliver concurrently; only the request that wins this
+    // insert may run the transitions. A loser is acknowledged with the same
+    // outcome instead of replaying card checks, tracking, pruning or provider
+    // commits.
+    let claimed = false;
     try {
+      claimed = await this._paymentEventRepository.claim(
+        receipt.eventId,
+        receipt.eventType,
+        providerId
+      );
+      if (!claimed) {
+        return ack;
+      }
       let result: unknown = ack;
       for (const event of receipt.events) {
         result = await this.applyEvent(providerId, event, capability);
       }
-      // Record only after successful processing so a thrown error stays retryable.
-      await this._paymentEventRepository.record(receipt.eventId, receipt.eventType, providerId);
       return receipt.ackBody ?? result ?? ack;
     } catch (e) {
+      // Release only our own claim so the vendor's redelivery can retry. A
+      // release failure must not mask the original processing error; the row
+      // stays claimed and the event is acknowledged as already processed.
+      if (claimed) {
+        await this._paymentEventRepository.release(receipt.eventId).catch((releaseError) => {
+          this._logger.error(
+            `Failed to release payment event claim ${receipt.eventId}: ${
+              (releaseError as Error)?.message ?? releaseError
+            }`
+          );
+        });
+      }
       // Sanitized: the vendor only needs a retryable status, never our stack.
       throw new HttpException(
         { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },

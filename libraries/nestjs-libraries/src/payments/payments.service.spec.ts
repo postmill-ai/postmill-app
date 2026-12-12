@@ -190,7 +190,7 @@ describe('handleWebhook pipeline', () => {
     capability.receiveWebhook.mockRejectedValue(new PaymentsWebhookVerificationError('bad'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 401 });
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claim).not.toHaveBeenCalled();
   });
 
   it('404s an unconfigured provider', async () => {
@@ -204,38 +204,117 @@ describe('handleWebhook pipeline', () => {
     await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     const second = await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claim).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
     expect(second).toEqual({ ok: true });
   });
 
-  it('records an unhandled event type without applying anything', async () => {
+  it('lets only one of two concurrent deliveries apply the transition and acknowledges the loser', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    let releaseApply!: () => void;
+    let applyStarted = false;
+    const blocked = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementation(async () => {
+      applyStarted = true;
+      await blocked;
+      return { ok: true };
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_race',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    const first = service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    await vi.waitFor(() => expect(applyStarted).toBe(true));
+
+    // The first delivery owns the claim and is mid-transition; the concurrent
+    // duplicate must not run the transition.
+    const second = await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(second).toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    releaseApply();
+    await expect(first).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a failed claim so a later delivery can retry the transition', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_retry',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_retry');
+
+    // The claim was released, so the vendor's redelivery runs the transition.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a retryable 500 when the claim itself fails, without releasing', async () => {
+    const { service, capability, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_claim_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    paymentEventRepository.claim.mockRejectedValue(new Error('ledger down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+  });
+
+  it('keeps the processing 500 when releasing the claim also fails', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_release_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValue(new Error('db down'));
+    paymentEventRepository.release.mockRejectedValue(new Error('release down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_release_err');
+  });
+
+  it('claims an unhandled event type without applying anything', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_x', eventType: 'charge.refunded', events: [] });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe');
+    expect(paymentEventRepository.claim).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe');
   });
 
   it('acknowledges foreign traffic without a ledger row', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_f', eventType: 'x', events: [], skipRecord: true });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.exists).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claim).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
   });
 
-  it('wraps a processing error in a 500 and does NOT record the event (keeps it retryable)', async () => {
+  it('wraps a processing error in a 500 and releases the claim (keeps it retryable)', async () => {
     const { service, capability, subscriptionService, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_err', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
     subscriptionService.createOrUpdateSubscription.mockRejectedValue(new Error('db down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claim).toHaveBeenCalledWith('evt_err', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_err');
   });
 
-  it('a non-signature adapter failure answers 500 so the vendor redelivers, and records nothing', async () => {
+  it('a non-signature adapter failure answers 500 so the vendor redelivers, and claims nothing', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockRejectedValue(new Error('vendor API down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claim).not.toHaveBeenCalled();
   });
 
   it('returns the adapter ackBody verbatim when one is given', async () => {
@@ -333,7 +412,7 @@ describe('applyEvent — subscription transitions', () => {
     notificationService.notifySubscriptionCancellation.mockRejectedValue(new Error('mail down'));
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claim).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe');
   });
 
   it('addons.changed recomputes every extra* column from packs × pack size', async () => {
