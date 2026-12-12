@@ -9,7 +9,6 @@ const defaultPreferenceData = {
     announcements: { email: true, push: true, inApp: true },
   },
 };
-const mockEnsureDefaults = vi.fn().mockResolvedValue(defaultPreferenceData);
 const mockEnsureDefaultsForUsers = vi.fn().mockImplementation((ids: string[]) =>
   Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
 );
@@ -23,6 +22,15 @@ const mockDeleteForUserAcrossOrganizations = vi.fn().mockResolvedValue(undefined
 const mockGetUserEmail = vi.fn().mockResolvedValue('a@b.com');
 const mockGetPreferences = vi.fn();
 const mockUpdatePreferences = vi.fn();
+const mockRestoreDigestFrequency = vi.fn().mockResolvedValue(undefined);
+const mockTransactionClient = {
+  notificationPreference: {},
+  notificationDigestQueue: {},
+} as any;
+const mockWithUserLocks = vi.fn(
+  async (_userIds: string[], fn: (client: any) => Promise<void>) =>
+    fn(mockTransactionClient)
+);
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository',
@@ -58,12 +66,13 @@ vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service',
   () => ({
     NotificationPreferenceService: class {
-      ensureDefaults = mockEnsureDefaults;
       ensureDefaultsForUsers = mockEnsureDefaultsForUsers;
       getPreferences = mockGetPreferences;
       updatePreferences = mockUpdatePreferences;
       getUserEmail = mockGetUserEmail;
       getDigestFrequencies = mockGetDigestFrequencies;
+      withUserLocks = mockWithUserLocks;
+      restoreDigestFrequency = mockRestoreDigestFrequency;
     },
   })
 );
@@ -115,7 +124,6 @@ describe('NotificationService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnsureDefaults.mockResolvedValue(defaultPreferenceData);
     mockEnsureDefaultsForUsers.mockImplementation((ids: string[]) =>
       Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
     );
@@ -127,10 +135,32 @@ describe('NotificationService', () => {
       ...defaultPreferenceData,
       digestFrequency: 'daily',
     });
-    mockUpdatePreferences.mockImplementation(async (_userId: string, body: any) => ({
-      ...defaultPreferenceData,
-      digestFrequency: body.digestFrequency ?? 'daily',
-    }));
+    mockRestoreDigestFrequency.mockResolvedValue(undefined);
+    mockUpdatePreferences.mockImplementation(
+      async (
+        userId: string,
+        body: any,
+        hooks?: {
+          beforePersist?: (current: any, client: any) => Promise<void>;
+          afterCommit?: (current: any, saved: any) => Promise<void>;
+        }
+      ) => {
+        const current = await mockGetPreferences(userId);
+        if (hooks?.beforePersist) {
+          await hooks.beforePersist(current, mockTransactionClient);
+        }
+        const saved = {
+          ...current,
+          digestFrequency: body.digestFrequency ?? current.digestFrequency,
+        };
+        if (hooks?.afterCommit) await hooks.afterCommit(current, saved);
+        return saved;
+      }
+    );
+    mockWithUserLocks.mockImplementation(
+      async (_userIds: string[], fn: (client: any) => Promise<void>) =>
+        fn(mockTransactionClient)
+    );
 
     emailService = new EmailService();
     service = new NotificationService(
@@ -212,8 +242,48 @@ describe('NotificationService', () => {
         title: 'Subject',
         message: 'Message',
         category: 'announcements',
-      })
+      }),
+      mockTransactionClient
     );
+  });
+
+  it('reads digest frequencies and enqueues inside the per-user lock', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'daily' });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).toHaveBeenCalledWith(
+      ['user-1'],
+      expect.any(Function)
+    );
+    // The lock must wrap both the frequency read and the queue insert, and
+    // both must use the transaction client that holds it rather than a second
+    // pooled connection.
+    expect(mockGetDigestFrequencies).toHaveBeenCalledWith(
+      ['user-1'],
+      mockTransactionClient
+    );
+    expect(mockEnqueueMany).toHaveBeenCalledWith(
+      ['user-1'],
+      'org-1',
+      expect.any(Object),
+      mockTransactionClient
+    );
+    expect(
+      mockWithUserLocks.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockGetDigestFrequencies.mock.invocationCallOrder[0]);
+    expect(
+      mockWithUserLocks.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockEnqueueMany.mock.invocationCallOrder[0]);
   });
 
   it('skips digest emails when frequency is never', async () => {
@@ -518,7 +588,6 @@ describe('NotificationService', () => {
     expect(mockEnsureDefaultsForUsers).toHaveBeenCalledWith(
       users.map((u) => u.user.id)
     );
-    expect(mockEnsureDefaults).not.toHaveBeenCalled();
   });
 
   it('NOTIF-12: skips creating the in-app notification row when inApp is disabled', async () => {
@@ -927,13 +996,23 @@ describe('NotificationService', () => {
       ).rejects.toThrow('smtp down');
 
       expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
-      expect(mockUpdatePreferences).not.toHaveBeenCalled();
+      // The upsert commits before the flush; a failed flush rejects the write
+      // and compensates by restoring the previous frequency.
+      expect(mockUpdatePreferences).toHaveBeenCalledTimes(1);
+      expect(mockRestoreDigestFrequency).toHaveBeenCalledWith(
+        'user-1',
+        'instant',
+        'daily'
+      );
     });
 
     it('discards pending rows when switching to never', async () => {
       await service.updatePreferences('user-1', { digestFrequency: 'never' });
 
-      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith(
+        'user-1',
+        mockTransactionClient
+      );
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
     });
 
@@ -954,7 +1033,10 @@ describe('NotificationService', () => {
 
       await service.updatePreferences('user-1', { digestFrequency: 'daily' });
 
-      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith(
+        'user-1',
+        mockTransactionClient
+      );
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
     });
 

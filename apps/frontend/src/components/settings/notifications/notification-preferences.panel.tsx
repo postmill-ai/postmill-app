@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -36,6 +36,15 @@ export interface NotificationPreferences {
   categories: Record<NotificationCategory, ChannelToggles>;
   digestFrequency: 'instant' | 'daily' | 'weekly' | 'never';
 }
+
+// Only the fields the user changed. Sending a patch instead of a full snapshot
+// keeps concurrent saves from overwriting unrelated preferences, and lets the
+// backend merge each change onto the latest persisted row.
+type NotificationPreferencePatch = {
+  masters?: Partial<ChannelToggles>;
+  categories?: Partial<Record<NotificationCategory, Partial<ChannelToggles>>>;
+  digestFrequency?: NotificationPreferences['digestFrequency'];
+};
 
 const CATEGORY_ORDER: NotificationCategory[] = [
   'post_published',
@@ -111,80 +120,149 @@ export const NotificationPreferencesPanel: React.FC = () => {
   const { data, isLoading, error, mutate } = useNotificationPreferences();
   const [local, setLocal] = useState<NotificationPreferences | null>(null);
   const [saving, setSaving] = useState(false);
+  const localRef = useRef<NotificationPreferences | null>(null);
+  const serverRef = useRef<NotificationPreferences | null>(null);
+  const queueRef = useRef<NotificationPreferencePatch[]>([]);
+  const drainingRef = useRef(false);
+
+  const commitLocal = useCallback((next: NotificationPreferences) => {
+    localRef.current = next;
+    setLocal(next);
+  }, []);
 
   useEffect(() => {
-    if (data) {
-      setLocal(data);
-    }
-  }, [data]);
+    if (!data) return;
+    serverRef.current = data;
+    // While saves are in flight or queued, keep the optimistic state produced
+    // by the user's latest action; a cache refresh must not roll it back to an
+    // older persisted row.
+    if (drainingRef.current || queueRef.current.length > 0) return;
+    commitLocal(data);
+  }, [data, commitLocal]);
 
-  const savePreferences = useCallback(
-    async (next: NotificationPreferences) => {
-      setSaving(true);
-      try {
-        const res = await fetch('/notifications/preferences', {
-          method: 'POST',
-          body: JSON.stringify({
-            masters: next.masters,
-            categories: next.categories,
-            digestFrequency: next.digestFrequency,
-          }),
-        });
-        if (!res.ok) {
+  // Saves are serialized client-side and each one carries only the changed
+  // field. The final response is therefore built on top of every earlier patch,
+  // and an older response can never overwrite a newer user action.
+  const drainSaves = useCallback(async () => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
+    setSaving(true);
+    try {
+      while (queueRef.current.length > 0) {
+        const patch = queueRef.current[0];
+        let res: Response | null = null;
+        try {
+          res = await fetch('/notifications/preferences', {
+            method: 'POST',
+            body: JSON.stringify(patch),
+          });
+        } catch {
+          res = null;
+        }
+
+        if (!res?.ok) {
+          queueRef.current = [];
+          let fresh: NotificationPreferences | undefined;
+          try {
+            fresh = await mutate();
+          } catch {
+            fresh = undefined;
+          }
+          // Roll back the optimistic edits: the panel must not present
+          // unpersisted values as saved.
+          const rollback = fresh ?? serverRef.current;
+          if (rollback) commitLocal(rollback);
           toaster.show(t('save_failed', 'Failed to save'), 'warning');
           return;
         }
-        const saved = await res.json();
-        setLocal(saved);
-        mutate(saved, false);
-        toaster.show(t('settings_updated', 'Settings Updated'), 'success');
-      } finally {
-        setSaving(false);
+
+        const saved = (await res.json()) as NotificationPreferences;
+        serverRef.current = saved;
+        queueRef.current.shift();
+        if (queueRef.current.length === 0) {
+          commitLocal(saved);
+          mutate(saved, false);
+        }
       }
+      toaster.show(t('settings_updated', 'Settings Updated'), 'success');
+    } catch {
+      queueRef.current = [];
+      let fresh: NotificationPreferences | undefined;
+      try {
+        fresh = await mutate();
+      } catch {
+        fresh = undefined;
+      }
+      const rollback = fresh ?? serverRef.current;
+      if (rollback) commitLocal(rollback);
+      toaster.show(t('save_failed', 'Failed to save'), 'warning');
+    } finally {
+      drainingRef.current = false;
+      setSaving(false);
+      // A change made while a failed save was rolling back was queued after the
+      // queue was cleared; give it its own save pass instead of dropping it.
+      if (queueRef.current.length > 0) {
+        void drainSaves();
+      }
+    }
+  }, [fetch, mutate, toaster, t, commitLocal]);
+
+  const enqueuePatch = useCallback(
+    (patch: NotificationPreferencePatch) => {
+      queueRef.current.push(patch);
+      void drainSaves();
     },
-    [fetch, mutate, toaster, t]
+    [drainSaves]
   );
 
   const updateMaster = useCallback(
     (channel: NotificationChannel, value: boolean) => {
-      if (!local) return;
-      const next = {
-        ...local,
-        masters: { ...local.masters, [channel]: value },
-      };
-      setLocal(next);
-      savePreferences(next);
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({
+        ...current,
+        masters: { ...current.masters, [channel]: value },
+      });
+      const patch: Partial<ChannelToggles> = {};
+      patch[channel] = value;
+      enqueuePatch({ masters: patch });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const updateCategory = useCallback(
     (category: NotificationCategory, channel: NotificationChannel, value: boolean) => {
-      if (!local) return;
-      const next = {
-        ...local,
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({
+        ...current,
         categories: {
-          ...local.categories,
+          ...current.categories,
           [category]: {
-            ...(local.categories[category] ?? EMPTY_TOGGLES),
+            ...(current.categories[category] ?? EMPTY_TOGGLES),
             [channel]: value,
           },
         },
-      };
-      setLocal(next);
-      savePreferences(next);
+      });
+      const channelPatch: Partial<ChannelToggles> = {};
+      channelPatch[channel] = value;
+      const categoryPatch: Partial<
+        Record<NotificationCategory, Partial<ChannelToggles>>
+      > = {};
+      categoryPatch[category] = channelPatch;
+      enqueuePatch({ categories: categoryPatch });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const updateDigest = useCallback(
     (value: NotificationPreferences['digestFrequency']) => {
-      if (!local) return;
-      const next = { ...local, digestFrequency: value };
-      setLocal(next);
-      savePreferences(next);
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({ ...current, digestFrequency: value });
+      enqueuePatch({ digestFrequency: value });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const allCategories = useMemo(() => {

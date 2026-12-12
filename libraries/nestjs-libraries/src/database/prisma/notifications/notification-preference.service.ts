@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaService,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import {
   ChannelToggles,
@@ -10,10 +14,51 @@ import {
 
 type JsonInput = Prisma.InputJsonValue;
 
+const NOTIFICATION_PREFERENCE_LOCK_PREFIX = 'notification-preference:';
+
+/**
+ * Key for the per-user transaction advisory lock shared by preference saves and
+ * digest routing. Both paths must derive it here so a routing read+enqueue can
+ * never interleave with a frequency change.
+ */
+export const notificationPreferenceLockKey = (userId: string): string =>
+  `${NOTIFICATION_PREFERENCE_LOCK_PREFIX}${userId}`;
+
 export interface NotificationPreferenceData {
   masters: ChannelToggles;
   categories: Record<NotificationCategory, ChannelToggles>;
   digestFrequency: DigestFrequency;
+}
+
+/** Full transaction client handed to locked callbacks. */
+export type NotificationPreferenceClient = Prisma.TransactionClient;
+
+/** Delegate shape shared by the root client and a transaction client. */
+type NotificationPreferenceDelegate = Pick<
+  PrismaService,
+  'notificationPreference'
+>;
+
+export interface NotificationPreferenceUpdateHooks {
+  /**
+   * Runs inside the locked transaction after reading the committed row and
+   * before the upsert. Must stay database-only: the advisory lock and the
+   * transaction's 5 s timeout are still in scope.
+   */
+  beforePersist?: (
+    current: NotificationPreferenceData,
+    client: NotificationPreferenceClient
+  ) => Promise<void>;
+  /**
+   * Runs after the preference write has committed, outside the advisory lock,
+   * so it may perform provider I/O (for example flushing a digest). A throw
+   * rejects `updatePreferences`; the saved row stays committed unless the
+   * caller compensates.
+   */
+  afterCommit?: (
+    current: NotificationPreferenceData,
+    saved: NotificationPreferenceData
+  ) => Promise<void>;
 }
 
 export const DEFAULT_CATEGORY_TOGGLES: Record<NotificationCategory, ChannelToggles> = {
@@ -38,7 +83,8 @@ export const DEFAULT_MASTERS: ChannelToggles = {
 @Injectable()
 export class NotificationPreferenceService {
   constructor(
-    private _preferences: PrismaRepository<'notificationPreference'>
+    private _preferences: PrismaRepository<'notificationPreference'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   private _defaultData(): NotificationPreferenceData {
@@ -85,28 +131,6 @@ export class NotificationPreferenceService {
     return row?.user.email ?? null;
   }
 
-  async ensureDefaults(userId: string): Promise<NotificationPreferenceData> {
-    const existing = await this._preferences.model.notificationPreference.findUnique({
-      where: { userId },
-    });
-
-    if (existing) {
-      return this.toData(existing);
-    }
-
-    const defaults = this._defaultData();
-    const created = await this._preferences.model.notificationPreference.create({
-      data: {
-        userId,
-        masters: defaults.masters as unknown as JsonInput,
-        categories: defaults.categories as unknown as JsonInput,
-        digestFrequency: defaults.digestFrequency,
-      },
-    });
-
-    return this.toData(created);
-  }
-
   async ensureDefaultsForUsers(
     userIds: string[]
   ): Promise<Record<string, NotificationPreferenceData>> {
@@ -150,42 +174,141 @@ export class NotificationPreferenceService {
     return result;
   }
 
+  /**
+   * Run `fn` while holding the per-user advisory lock for every user in
+   * `userIds`. Locks are acquired in a stable sorted order so two concurrent
+   * fan-outs with overlapping recipients cannot deadlock. Digest routing uses
+   * this to read the frequency and enqueue under the same lock as a preference
+   * save, closing the window where a daily→instant switch could strand a row.
+   */
+  async withUserLocks(
+    userIds: string[],
+    fn: (client: NotificationPreferenceClient) => Promise<void>
+  ): Promise<void> {
+    const uniqueUserIds = Array.from(new Set(userIds)).sort();
+
+    await this._transaction.model.$transaction(async (tx) => {
+      for (const userId of uniqueUserIds) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${notificationPreferenceLockKey(
+          userId
+        )}, 0))`;
+      }
+      // Hand the transaction client to the callback so every locked read and
+      // write uses the same pooled connection instead of borrowing a second
+      // one while the lock is held.
+      await fn(tx);
+    });
+  }
+
   async updatePreferences(
     userId: string,
-    body: UpdateNotificationPreferenceDto
+    body: UpdateNotificationPreferenceDto,
+    hooks: NotificationPreferenceUpdateHooks = {}
   ): Promise<NotificationPreferenceData> {
-    const current = await this.ensureDefaults(userId);
+    const { current, saved } = await this._transaction.model.$transaction(
+      async (tx) => {
+        // Serialize the read-merge-write per user. A transaction alone is not
+        // enough under READ COMMITTED: two requests can read the same pre-write
+        // JSON and each write a snapshot built from it, so whichever commits
+        // last restores fields the other request just changed. The
+        // transaction-scoped advisory lock makes the second request observe the
+        // first request's committed row before it merges its patch. Digest
+        // routing takes the same lock, so `beforePersist` must run here:
+        // reconciling outside it would leave a window where routing reads the
+        // old frequency and queues a row after the reconciliation already ran.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${notificationPreferenceLockKey(
+          userId
+        )}, 0))`;
 
-    const nextMasters = body.masters
-      ? { ...current.masters, ...body.masters }
-      : current.masters;
+        const row = await tx.notificationPreference.findUnique({
+          where: { userId },
+        });
+        const current = row ? this.toData(row) : this._defaultData();
 
-    const nextCategories: Record<NotificationCategory, ChannelToggles> = { ...current.categories };
-    if (body.categories) {
-      for (const cat of Object.keys(nextCategories) as NotificationCategory[]) {
-        const incoming = (body.categories as Record<NotificationCategory, Partial<ChannelToggles>>)[cat];
-        if (incoming) {
-          nextCategories[cat] = { ...nextCategories[cat], ...incoming };
+        // Database-only work: the lock and the transaction timeout are still
+        // in scope, so no provider I/O may run here.
+        if (hooks.beforePersist) {
+          await hooks.beforePersist(current, tx);
         }
+
+        const nextMasters: ChannelToggles = body.masters
+          ? { ...current.masters, ...body.masters }
+          : current.masters;
+
+        const nextCategories: Record<NotificationCategory, ChannelToggles> = {
+          ...current.categories,
+        };
+        if (body.categories) {
+          for (const cat of Object.keys(nextCategories) as NotificationCategory[]) {
+            const incoming = (
+              body.categories as Record<
+                NotificationCategory,
+                Partial<ChannelToggles>
+              >
+            )[cat];
+            if (incoming) {
+              nextCategories[cat] = { ...nextCategories[cat], ...incoming };
+            }
+          }
+        }
+
+        const digestFrequency = body.digestFrequency ?? current.digestFrequency;
+        const updated = await tx.notificationPreference.upsert({
+          where: { userId },
+          create: {
+            userId,
+            masters: nextMasters as unknown as JsonInput,
+            categories: nextCategories as unknown as JsonInput,
+            digestFrequency,
+          },
+          update: {
+            masters: nextMasters as unknown as JsonInput,
+            categories: nextCategories as unknown as JsonInput,
+            digestFrequency,
+          },
+        });
+
+        return { current, saved: this.toData(updated) };
       }
+    );
+
+    // Provider I/O belongs here, after the transaction and its advisory lock
+    // have been released.
+    if (hooks.afterCommit) {
+      await hooks.afterCommit(current, saved);
     }
 
-    const updated = await this._preferences.model.notificationPreference.upsert({
-      where: { userId },
-      create: {
-        userId,
-        masters: nextMasters as unknown as JsonInput,
-        categories: nextCategories as unknown as JsonInput,
-        digestFrequency: body.digestFrequency ?? current.digestFrequency,
-      },
-      update: {
-        masters: nextMasters as unknown as JsonInput,
-        categories: nextCategories as unknown as JsonInput,
-        digestFrequency: body.digestFrequency ?? current.digestFrequency,
-      },
-    });
+    return saved;
+  }
 
-    return this.toData(updated);
+  /**
+   * Compensation for a failed `afterCommit` flush: put the previous frequency
+   * back when the row still holds the value this write persisted. If another
+   * preference save has since changed the frequency, leave it alone.
+   */
+  async restoreDigestFrequency(
+    userId: string,
+    expectedFrequency: DigestFrequency,
+    previousFrequency: DigestFrequency
+  ): Promise<void> {
+    if (expectedFrequency === previousFrequency) return;
+
+    await this._transaction.model.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${notificationPreferenceLockKey(
+        userId
+      )}, 0))`;
+
+      const row = await tx.notificationPreference.findUnique({
+        where: { userId },
+        select: { digestFrequency: true },
+      });
+      if (row?.digestFrequency !== expectedFrequency) return;
+
+      await tx.notificationPreference.update({
+        where: { userId },
+        data: { digestFrequency: previousFrequency },
+      });
+    });
   }
 
   async isChannelEnabled(
@@ -228,11 +351,12 @@ export class NotificationPreferenceService {
     return false;
   }
 
-  async getDigestFrequencies(userIds: string[]): Promise<
-    Record<string, DigestFrequency>
-  > {
+  async getDigestFrequencies(
+    userIds: string[],
+    client: NotificationPreferenceDelegate = this._preferences.model
+  ): Promise<Record<string, DigestFrequency>> {
     if (userIds.length === 0) return {};
-    const rows = await this._preferences.model.notificationPreference.findMany({
+    const rows = await client.notificationPreference.findMany({
       where: { userId: { in: userIds } },
       select: { userId: true, digestFrequency: true },
     });

@@ -11,7 +11,10 @@ import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.servi
 // here is a deliberate, behaviour-neutral leaf lookup.
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
-import type { NotificationPreferenceData } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
+import type {
+  NotificationPreferenceData,
+  NotificationPreferenceClient,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
 import {
   formatDigestBody,
@@ -130,46 +133,101 @@ export class NotificationService {
     userId: string,
     body: UpdateNotificationPreferenceDto
   ): Promise<NotificationPreferenceData> {
-    const before = await this._preferenceService.getPreferences(userId);
+    // The preference service takes the same per-user advisory lock as digest
+    // routing. Its `beforePersist` hook runs after reading the committed
+    // frequency and before the upsert, so it observes rows queued by a routing
+    // pass that held the lock first. That hook is database-only: the flush that
+    // may send email runs in `afterCommit`, outside the lock and the
+    // transaction's 5 s timeout.
+    let beforeFrequency: DigestFrequency | undefined;
+    let committed = false;
 
-    if (body.digestFrequency && body.digestFrequency !== before.digestFrequency) {
-      // Reconcile before persisting the new frequency: if delivery or cleanup
-      // fails, the old frequency remains and a retry can still reconcile.
-      await this._reconcileDigestQueue(userId, before, body.digestFrequency);
+    try {
+      return await this._preferenceService.updatePreferences(userId, body, {
+        beforePersist: async (before, client) => {
+          beforeFrequency = before.digestFrequency;
+          if (
+            body.digestFrequency &&
+            body.digestFrequency !== before.digestFrequency
+          ) {
+            await this._reconcileDigestQueueDatabaseOnly(
+              userId,
+              before,
+              body.digestFrequency,
+              client
+            );
+          }
+        },
+        afterCommit: async (before) => {
+          committed = true;
+          if (
+            body.digestFrequency === 'instant' &&
+            (before.digestFrequency === 'daily' ||
+              before.digestFrequency === 'weekly')
+          ) {
+            await this._flushPendingDigests(userId, before);
+          }
+        },
+      });
+    } catch (error) {
+      // #1581's retry story: a failed flush must leave the old frequency and
+      // the queued rows behind, so a later attempt can reconcile again. The
+      // upsert already committed before `afterCommit` ran, so compensate.
+      if (
+        committed &&
+        beforeFrequency &&
+        body.digestFrequency &&
+        body.digestFrequency !== beforeFrequency
+      ) {
+        try {
+          await this._preferenceService.restoreDigestFrequency(
+            userId,
+            body.digestFrequency,
+            beforeFrequency
+          );
+        } catch (restoreError) {
+          new Logger(NotificationService.name).error(
+            'Failed to restore the digest frequency after a failed queue flush',
+            restoreError as Error
+          );
+        }
+      }
+      throw error;
     }
-
-    return this._preferenceService.updatePreferences(userId, body);
   }
 
   /**
    * Already-queued digest rows must not be stranded or delivered under a stale
    * schedule after a frequency change:
-   * - daily/weekly -> instant: flush the pending queue now.
+   * - daily/weekly -> instant: flush the pending queue after the write commits.
    * - any -> never: discard it (the user opted out of digest email).
    * - daily <-> weekly: keep it; the newly selected cadence delivers it.
    * - instant/never -> daily/weekly: drop rows left by the old behaviour so
    *   stale content cannot resurface later.
+   *
+   * The deletes run inside the locked preference transaction. The daily/weekly
+   * -> instant flush is deliberately left to `_flushPendingDigests` after the
+   * commit, because it calls the email provider and the locked window must stay
+   * database-only.
    */
-  private async _reconcileDigestQueue(
+  private async _reconcileDigestQueueDatabaseOnly(
     userId: string,
     before: NotificationPreferenceData,
-    to: DigestFrequency
+    to: DigestFrequency,
+    client: NotificationPreferenceClient
   ): Promise<void> {
     const from = before.digestFrequency;
 
     if (to === 'instant') {
-      if (from === 'daily' || from === 'weekly') {
-        await this._flushPendingDigests(userId, before);
-      } else {
-        // A user who was on `never` opted out of the queued content; do not
-        // resurface legacy rows when they switch to instant.
-        await this._digestService.deleteForUserAcrossOrganizations(userId);
-      }
+      if (from === 'daily' || from === 'weekly') return;
+      // A user who was on `never` opted out of the queued content; do not
+      // resurface legacy rows when they switch to instant.
+      await this._digestService.deleteForUserAcrossOrganizations(userId, client);
       return;
     }
 
     if (to === 'never' || from === 'instant' || from === 'never') {
-      await this._digestService.deleteForUserAcrossOrganizations(userId);
+      await this._digestService.deleteForUserAcrossOrganizations(userId, client);
     }
   }
 
@@ -421,34 +479,54 @@ export class NotificationService {
     recipients: { userId: string; email: string }[],
     html?: string
   ): Promise<void> {
-    const frequencies = await this._preferenceService.getDigestFrequencies(
-      recipients.map((r) => r.userId)
-    );
-
     const instantRecipients: string[] = [];
-    const queuedRecipients: string[] = [];
 
-    for (const recipient of recipients) {
-      const frequency = frequencies[recipient.userId] ?? 'instant';
-      if (frequency === 'never') continue;
-      if (frequency === 'instant') {
-        instantRecipients.push(recipient.email);
-      } else {
-        queuedRecipients.push(recipient.userId);
+    // Read the frequency and enqueue under the same per-user advisory lock as
+    // preference saves. A frequency change cannot commit between those two
+    // steps; if it lands first we see the new frequency, and if it lands after
+    // it reconciles the row we just queued (daily/weekly → instant flushes it,
+    // → never discards it). Instant sends happen after the lock so the
+    // transaction never wraps provider I/O.
+    await this._preferenceService.withUserLocks(
+      recipients.map((r) => r.userId),
+      async (client) => {
+        // Both the frequency read and the queue insert run on the transaction
+        // client that holds the lock, so a routing pass never borrows a second
+        // pooled connection while it waits.
+        const frequencies = await this._preferenceService.getDigestFrequencies(
+          recipients.map((r) => r.userId),
+          client
+        );
+        const queuedRecipients: string[] = [];
+
+        for (const recipient of recipients) {
+          const frequency = frequencies[recipient.userId] ?? 'instant';
+          if (frequency === 'never') continue;
+          if (frequency === 'instant') {
+            instantRecipients.push(recipient.email);
+          } else {
+            queuedRecipients.push(recipient.userId);
+          }
+        }
+
+        if (queuedRecipients.length > 0) {
+          await this._digestService.enqueueMany(
+            queuedRecipients,
+            orgId,
+            {
+              title,
+              message,
+              html,
+              category,
+            },
+            client
+          );
+        }
       }
-    }
+    );
 
     for (const to of instantRecipients) {
       await this.sendEmail(to, title, message);
-    }
-
-    if (queuedRecipients.length > 0) {
-      await this._digestService.enqueueMany(queuedRecipients, orgId, {
-        title,
-        message,
-        html,
-        category,
-      });
     }
   }
 

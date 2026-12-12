@@ -80,32 +80,68 @@ that MUST change together:
 1. **DTO** — `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts`:
    `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` array (:26-37), and
    an `@IsOptional @ValidateNested` field per category in
-   `NotificationPreferenceCategoriesDto` (:62-112) — the global whitelist pipe rejects
+   `NotificationPreferenceCategoriesDto` (:80-130) — the global whitelist pipe rejects
    undeclared category keys.
 2. **Defaults** — `DEFAULT_CATEGORY_TOGGLES` in
-   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:19-30`
-   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :32-36).
+   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:22-33`
+   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :35-39).
 3. **Frontend panel** — `apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx`:
-   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:40-51),
-   `CATEGORY_LABEL_KEYS` (:53-64). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
+   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:49-60),
+   `CATEGORY_LABEL_KEYS` (:62-73). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
    crashing on an unknown category.)
 
 Changing the set is **code-only** — preferences are stored as JSON
 (`notificationPreference.masters` / `.categories` / `.digestFrequency`), so no Prisma
-migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:52-64`).
+migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:56-68`).
+
+## Preference writes (patching + serialization)
+
+`POST /notifications/preferences` is a **patch**, not a snapshot: clients send only the
+field the user changed (one master channel, one category channel, or the digest). The DTO's
+channel toggles are optional for this reason, and the service merges the patch over the
+latest persisted row. The frontend panel queues its saves so at most one request is in
+flight; the last queued response is authoritative, and failed saves roll the optimistic UI
+back to the persisted state.
+
+Server-side, `NotificationPreferenceService.updatePreferences` runs the read-merge-write in
+one transaction under a per-user `pg_advisory_xact_lock`. A transaction alone is not enough
+under READ COMMITTED — concurrent requests could both read the pre-lock JSON and the later
+write would restore fields the earlier one changed. Any new writer to
+`NotificationPreference` must take the same lock (and merge only its own patch) or it can
+reintroduce the lost-update race.
+
+Digest routing is the other side of that decision: `_routeDigestEmails` reads
+`digestFrequency` and inserts `NotificationDigestQueue` rows under the same per-user lock
+(`NotificationPreferenceService.withUserLocks`, locks acquired in sorted order). The
+callback receives the transaction client, and both the frequency read and the queue insert
+run on it, so a routing pass holds one pooled connection rather than borrowing a second
+while it waits. A frequency change therefore cannot commit between the read and the
+enqueue.
+
+The change handler's queue reconciliation is split so the locked window stays DB-only. A
+`beforePersist` callback — after the committed frequency is read, before the upsert —
+performs the discards (`→ never`, and `instant`/`never` → batched) on the transaction
+client; it observes rows queued by a routing pass that held the lock first. The
+`daily`/`weekly` → `instant` flush runs as an `afterCommit` callback, after the preference
+write commits and the advisory lock is released, because it calls the email provider. If
+that flush fails, the write rejects and `restoreDigestFrequency` puts the previous frequency
+back (when the row still holds the value this write persisted), leaving the queued rows for
+a retry. Instant routing sends also happen after the lock releases, so no provider I/O runs
+inside either critical section.
 
 ## Channel routing & digest
 
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
-- Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
+- Digest (`digest: true`, email channel only) — `_routeDigestEmails`:
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
-  `NotificationPreferenceService.getDigestFrequencies`):
-  - `never` → skipped; `instant` → sent immediately via `sendEmail`;
+  `NotificationPreferenceService.getDigestFrequencies`), read and applied under the same
+  per-user advisory lock as preference saves:
+  - `never` → skipped; `instant` → sent immediately via `sendEmail` after the lock releases;
   - `daily`/`weekly` → `NotificationDigestService.enqueueMany` writes
-    `notificationDigestQueue` rows
-    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts:35-51`).
+    `notificationDigestQueue` rows while the lock is held
+    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts`).
 - Queue drain (Inngest, see `agents/jobs.md`):
   `apps/backend/src/inngest/functions/digest-email-daily.ts` (cron
   `TZ=America/New_York 0 9 * * *`) and `digest-email-weekly.ts` fetch targets
@@ -138,11 +174,16 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
   a skipped send keeps the claimed batch and stops for that organization. Switching
   any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
   instant/never → daily/weekly deletes stale rows so old content cannot resurface.
-  Reconciliation runs before the new frequency is persisted, so a delivery failure
-  leaves the old frequency in place and is retryable. `NotificationDigestQueue`
-  deliberately stores no frequency: rows are always interpreted under the user's
-  current cadence, and a batched→instant switch is the only transition that consumes
-  them immediately.
+  Discards run inside the locked preference transaction; the daily/weekly → instant
+  flush runs after the frequency write commits, outside the lock and the transaction's
+  5 s timeout. If the flush fails, the write rejects and compensates by restoring the
+  previous frequency, so the old cadence and the queued rows remain for a retry. Together
+  with the routing lock this means an item emitted during a batched→instant switch is
+  either delivered instantly (the change committed first) or flushed with the queue
+  (routing committed first); it cannot be stranded in a frequency no cron drains.
+  `NotificationDigestQueue` deliberately stores no frequency: rows are always interpreted
+  under the user's current cadence, and a batched→instant switch is the only transition
+  that consumes them immediately.
 
 ## Email delivery path
 
