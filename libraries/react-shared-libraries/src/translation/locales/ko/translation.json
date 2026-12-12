@@ -4368,6 +4368,8 @@
   "schedule_fetch_failed": "일정을 불러오지 못했습니다",
   "usage_fetch_failed": "사용량을 불러오지 못했습니다",
   "ai_usage_fetch_failed": "AI 사용량을 불러오지 못했습니다",
+  "usage_load_failed_title": "사용량 데이터를 불러올 수 없습니다",
+  "usage_load_failed_description": "사용량 데이터를 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
   "dashboard_date_format": "M월 D일 dddd",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

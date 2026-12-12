@@ -4371,6 +4371,8 @@
   "schedule_fetch_failed": "Impossibile caricare la pianificazione",
   "usage_fetch_failed": "Impossibile caricare l'utilizzo",
   "ai_usage_fetch_failed": "Impossibile caricare l'utilizzo AI",
+  "usage_load_failed_title": "Impossibile caricare i dati di utilizzo",
+  "usage_load_failed_description": "Non siamo riusciti a caricare i dati di utilizzo. Controlla la connessione e riprova.",
   "dashboard_date_format": "dddd D MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

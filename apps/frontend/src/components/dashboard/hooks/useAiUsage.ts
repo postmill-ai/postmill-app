@@ -42,7 +42,11 @@ export const useAiUsage = () => {
     async (url: string): Promise<AiUsageResponse> => {
       const res = await fetch(url);
       if (!res.ok) {
-        throw createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage');
+        throw createFetchError(
+          'ai_usage_fetch_failed',
+          'Failed to load AI usage',
+          res.status
+        );
       }
       return res.json();
     },

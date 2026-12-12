@@ -1242,6 +1242,8 @@
   "schedule_fetch_failed": "Failed to load schedule",
   "usage_fetch_failed": "Failed to load usage",
   "ai_usage_fetch_failed": "Failed to load AI usage",
+  "usage_load_failed_title": "Usage data could not be loaded",
+  "usage_load_failed_description": "We couldn't load usage data. Check your connection and try again.",
   "dashboard_date_format": "dddd, MMMM D",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",
