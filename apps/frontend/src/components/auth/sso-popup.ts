@@ -184,7 +184,7 @@ export const SsoStatusContext = createContext<{
 export function useSsoPopup() {
   const fetch = useFetch();
   const t = useT();
-  const { getAndClear } = useReturnUrl();
+  const { getAndClear, getAttemptId } = useReturnUrl();
   const shared = useContext(SsoStatusContext);
   const [local, setLocal] = useState<SsoStatus>({ waiting: false, error: null });
   const status = shared?.status ?? local;
@@ -195,6 +195,9 @@ export function useSsoPopup() {
 
   const start = useCallback(
     async (path: string) => {
+      // Bind the destination to this attempt: a concurrent tab may park its own
+      // destination while the popup is open, and this flow must not consume it.
+      const returnUrlAttemptId = getAttemptId();
       cleanupRef.current?.();
       let link: string;
       try {
@@ -242,7 +245,7 @@ export function useSsoPopup() {
           });
           return;
         }
-        navigateAfterAuth(signal.action, getAndClear);
+        navigateAfterAuth(signal.action, () => getAndClear(returnUrlAttemptId));
       };
       const poll = window.setInterval(() => {
         const signal = readSignal();
@@ -285,7 +288,7 @@ export function useSsoPopup() {
       window.addEventListener('message', onMessage);
       window.addEventListener('storage', onStorage);
     },
-    [fetch, t, getAndClear, setStatus]
+    [fetch, t, getAndClear, getAttemptId, setStatus]
   );
 
   return { start, waiting: status.waiting, error: status.error };

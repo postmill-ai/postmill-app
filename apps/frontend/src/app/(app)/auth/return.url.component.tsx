@@ -15,12 +15,14 @@ import { FC, useCallback, useEffect } from 'react';
 // originating tab's sessionStorage. Each destination is stored under its own
 // key, by authentication attempt, and only the attempt id stays in
 // sessionStorage. A tab can therefore consume its own destination without
-// overwriting or consuming a concurrent flow's, while a tab that started no
-// flow of its own (a link from an email) adopts the newest unexpired one.
+// overwriting or consuming a concurrent flow's. Only an activation or
+// password-reset tab — which started no flow of its own — adopts the newest
+// unexpired destination from the registration that sent the email.
 const RETURN_URL_RECORD_PREFIX = 'returnUrl:destination:';
 const RETURN_URL_ATTEMPT_STORAGE_KEY = 'returnUrl:attempt';
 // An abandoned destination must not redirect a much later, unrelated sign-in.
 const RETURN_URL_TTL_MS = 30 * 60 * 1000;
+const EMAIL_LINK_PATH = /^\/auth\/(?:activate|forgot)\/[^/?#]+/;
 
 interface ReturnUrlRecord {
   url: string;
@@ -119,8 +121,12 @@ const parkReturnUrl = (url: string) => {
   let attemptId = readAttemptId();
   // Revisiting the same destination within one flow keeps its attempt id so a
   // popup that captured it can still claim this destination. A different
-  // destination in the same tab is a new flow.
+  // destination in the same tab is a new flow; drop the old record so a later
+  // sign-in cannot resurrect it.
   if (!attemptId || readRecord(attemptId)?.url !== url) {
+    if (attemptId) {
+      removeRecord(attemptId);
+    }
     attemptId = createAttemptId();
   }
   writeRecord(attemptId, { url, expiresAt: Date.now() + RETURN_URL_TTL_MS });
@@ -138,7 +144,13 @@ const takeRecord = (attemptId: string): string | null => {
   return record.url;
 };
 
-const takeNewestRecord = (): string | null => {
+const claimNewestRecord = () => {
+  // Only an activation or password-reset tab adopts a destination, and only
+  // when it has no attempt of its own. Writing the id (rather than consuming
+  // the record) binds the following sign-in to the registration flow.
+  if (readAttemptId() || !EMAIL_LINK_PATH.test(window.location.pathname)) {
+    return;
+  }
   const records = readLiveRecords();
   let newestId: string | null = null;
   let newest: ReturnUrlRecord | null = null;
@@ -148,11 +160,9 @@ const takeNewestRecord = (): string | null => {
       newest = record;
     }
   }
-  if (!newestId || !newest) {
-    return null;
+  if (newestId && newest) {
+    writeAttemptId(newestId);
   }
-  removeRecord(newestId);
-  return newest.url;
 };
 
 const ReturnUrlComponent: FC = () => {
@@ -166,7 +176,12 @@ const ReturnUrlComponent: FC = () => {
     const destination = sameOriginPath(url, window.location.origin);
     if (destination) {
       parkReturnUrl(destination);
+      return;
     }
+    // An activation or password-reset link opens a new tab: adopt the
+    // destination parked when the account was registered. Other auth pages do
+    // nothing, so a plain sign-in cannot consume another flow's destination.
+    claimNewestRecord();
   }, [url]);
   return null;
 };
@@ -185,16 +200,17 @@ export const useReturnUrl = () => {
         }
         return url;
       }
-      // No attempt id supplied: stay scoped to this tab's attempt when it has
-      // one. A tab that started no flow (activation / password-reset link in
-      // a new tab) adopts the newest unexpired destination from registration.
+      // No attempt id supplied: claim one first when this tab is an activation
+      // or password-reset page (ReturnUrlComponent may mount after the
+      // activation POST answers), then stay scoped to this tab's attempt.
+      claimNewestRecord();
       const storedAttemptId = readAttemptId();
-      if (storedAttemptId) {
-        const url = takeRecord(storedAttemptId);
-        clearAttemptId();
-        return url;
+      if (!storedAttemptId) {
+        return null;
       }
-      return takeNewestRecord();
+      const url = takeRecord(storedAttemptId);
+      clearAttemptId();
+      return url;
     }, []),
     getAttemptId: useCallback(() => readAttemptId(), []),
   };
