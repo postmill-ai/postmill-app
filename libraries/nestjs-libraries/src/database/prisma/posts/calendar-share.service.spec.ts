@@ -104,6 +104,27 @@ describe('CalendarShareService', () => {
     expect(rotated).not.toBe('secret-token');
   });
 
+  it('keeps a link revoked when a dialog save (enabled: true) interleaves with a disable', async () => {
+    let stored = share({ enabled: true });
+    repository.findShare.mockImplementationOnce(async () => {
+      const read = { ...stored };
+      stored = { ...stored, enabled: false };
+      return read;
+    });
+    repository.findShare.mockImplementation(async () => stored);
+    repository.updateShare.mockImplementation(async (_org, _key, data) => {
+      stored = { ...stored, ...data };
+      return stored;
+    });
+
+    const result = await service.saveShare('org-1', { scope: 'ALL', enabled: true, approvalsEnabled: true });
+
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('enabled');
+    expect(stored.enabled).toBe(false);
+    expect(result.enabled).toBe(false);
+    expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
+  });
+
   it('leaves enabled unchanged when a settings save omits it', async () => {
     repository.findShare.mockResolvedValue(share({ enabled: true }));
     repository.updateShare.mockImplementation(async (_org, _key, data) => share({

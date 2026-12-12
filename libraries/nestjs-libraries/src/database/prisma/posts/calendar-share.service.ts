@@ -158,13 +158,14 @@ export class CalendarShareService {
     const enabled = input.enabled ?? existing?.enabled ?? true;
     const approvalsEnabled = input.approvalsEnabled ?? existing?.approvalsEnabled ?? false;
     const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
-    // Settings saves must not write `enabled` unless the request set it. Writing
-    // the value read above would let a save that interleaves with a disable
-    // resurrect the revoked link on its old token.
+    // A settings save writes `enabled` only to disable. The update below runs
+    // only while the row read was enabled (re-enabling rotates through
+    // rotateTokenIfDisabled), so writing `true` could only resurrect a link a
+    // concurrent request just disabled, on its old token.
     const settings = {
       approvalsEnabled,
       expiresAt,
-      ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+      ...(input.enabled === false ? { enabled: false } : {}),
     };
 
     // First save: create once. A concurrent request may win the unique
