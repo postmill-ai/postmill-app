@@ -3144,17 +3144,28 @@ describe('updateClipSilent timing rules', () => {
     expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
   });
 
-  it('re-clamps an existing freeze when a timing edit moves the tail into the next clip', () => {
+  it('keeps the freeze when a move drag passes the next clip', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 0, endMs: 2000, freezeAtMs: 1000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 5000, endMs: 6000 } as never);
+    // per-tick silent writes, as handlePointerMove does
+    for (const s of [1000, 2500, 3000, 4000, 6500]) {
+      store.getState().updateClipSilent(0, trackId, 'a', { startMs: s, endMs: s + 2000 });
+    }
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([6500, 8500, 1000]);
+  });
+
+  it('keeps the freeze when an edge trim goes out and back', () => {
     const store = videoStore();
     const trackId = vo(store).tracks[0].id;
     store.getState().addClip(0, trackId, { id: 'a', startMs: 1000, endMs: 4000, freezeAtMs: 2000 } as never);
     store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
-
-    // Extend a's base end to 7000: its 2000ms tail would reach 9000 and cover b.
-    expect(store.getState().updateClipSilent(0, trackId, 'a', { endMs: 7000 })).toBe(true);
-    const clip = vo(store).tracks[0].clips[0];
-    expect(clip.endMs).toBe(7000);
-    expect(clip.freezeAtMs).toBe(1000);
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 7000 });
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 4000 });
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([1000, 4000, 2000]);
   });
 
   it('still rejects a degenerate (zero-length) clip', () => {

@@ -2817,28 +2817,21 @@ export const createDesignerStore = (
             }
           }
         }
-        // The freeze field is a timing edit too: its visible tail is content.
-        // Clamp it against the output end and the next clip on this track,
-        // like a move would be, instead of letting the held frame overrun
-        // either boundary. Timing edits also re-clamp an existing freeze that
-        // no longer fits after the base interval moved.
-        if (timingEdited || freezeEdited) {
-          const nextEndMs = patched.endMs ?? clip.endMs;
-          const requestedFreezeAtMs = freezeEdited
-            ? Math.max(0, updates.freezeAtMs ?? 0)
-            : Math.max(0, clip.freezeAtMs ?? 0);
+        // Clamp only when the update writes the freeze field. Timeline drags
+        // edit start/end on every pointer move and resolve collisions at the
+        // drop, so re-clamping an existing freeze per tick would shrink and
+        // lose it mid-drag — a later position could not restore it.
+        if (freezeEdited) {
           const boundedFreezeAtMs = clampFreezeAtMs(
-            requestedFreezeAtMs,
-            { id: clip.id, endMs: nextEndMs },
+            Math.max(0, updates.freezeAtMs ?? 0),
+            { id: clip.id, endMs: patched.endMs ?? clip.endMs },
             track.clips,
             vo.durationMs
           );
-          if (freezeEdited || boundedFreezeAtMs !== (clip.freezeAtMs ?? 0)) {
-            patched = {
-              ...patched,
-              freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
-            };
-          }
+          patched = {
+            ...patched,
+            freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+          };
         }
         // Linked-by-default across video variants: content/style updates
         // propagate to same-originId clips on the other outputs; geometry and
