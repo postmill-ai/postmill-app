@@ -90,10 +90,12 @@ export const mediaDescriptor: ProviderSurfaceDescriptor<MediaMeta> = {
       fetch('/settings/media/config'),
     ]);
     if (!providersRes.ok) throw createFetchError('failed_to_load_media_providers', 'Failed to load media providers');
+    // A config-read failure must surface as an error, not as empty configuration:
+    // falling back to `{ providers: [] }` would render every existing provider as
+    // unconfigured (enabled=false, version=v1) and let a save overwrite real state.
+    if (!configRes.ok) throw createFetchError('failed_to_load_media_config', 'Failed to load media configuration');
     const providers: MediaProviderCatalogEntry[] = await providersRes.json();
-    const configData: { providers?: MediaProviderConfig[] } = configRes.ok
-      ? await configRes.json()
-      : { providers: [] };
+    const configData: { providers?: MediaProviderConfig[] } = await configRes.json();
     const configs = new Map<string, MediaProviderConfig>();
     for (const cfg of configData.providers || []) {
       configs.set(cfg.identifier, cfg);
