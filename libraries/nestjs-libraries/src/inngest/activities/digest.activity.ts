@@ -3,6 +3,7 @@ import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/databas
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import { DigestFrequency } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 
 export type DigestTarget = {
   userId: string;
@@ -43,8 +44,14 @@ export class DigestActivity {
       return { sent: false };
     }
 
+    // KAN-1401: queued titles/messages are stored raw (they are also read back as
+    // plain data); escape them where they become digest HTML.
     const body = pending
-      .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
+      .map(
+        (item) =>
+          item.html ||
+          `<p><strong>${escapeHtml(item.title)}</strong><br/>${escapeHtml(item.message)}</p>`
+      )
       .join('');
 
     await this._emailService.sendEmail(

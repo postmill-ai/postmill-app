@@ -159,6 +159,95 @@ describe('NotificationService', () => {
     expect(mockEnqueueMany).not.toHaveBeenCalled();
   });
 
+  it('KAN-1401: escapes user-controlled title/message in the immediate email HTML but keeps the subject raw', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'New post on <img src="https://attacker.example/p">',
+      message: 'Post <img src="https://attacker.example/p"> & more',
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'New post on <img src="https://attacker.example/p">',
+      'Post &lt;img src=&quot;https://attacker.example/p&quot;&gt; &amp; more',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: escapes the message when a digest-eligible item is sent immediately', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Post <img src="https://attacker.example/p">',
+      digest: true,
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      'Post &lt;img src=&quot;https://attacker.example/p&quot;&gt;',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: uses a caller-built html body verbatim instead of escaping message', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Plain <fallback>',
+      html: '<p>Trusted <strong>HTML</strong></p>',
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      '<p>Trusted <strong>HTML</strong></p>',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: escapes a user-controlled channel name in a convenience sender email', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
+
+    await service.notifyPostPublished(
+      'org-1',
+      '<img src="https://attacker.example/p">',
+      'https://post.example/1',
+      'post-1'
+    );
+
+    const [, subject, html] = vi.mocked(emailService.sendEmail).mock.calls[0];
+    expect(subject).toBe(
+      'Your post has been published on <img src="https://attacker.example/p">'
+    );
+    expect(html).not.toContain('<img');
+    expect(html).toContain(
+      '&lt;img src=&quot;https://attacker.example/p&quot;&gt;'
+    );
+  });
+
   it('enqueues digest emails when frequency is daily', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
@@ -538,6 +627,8 @@ describe('NotificationService', () => {
       expect(english?.title).toContain('TEAM');
       expect(english?.message).toContain('January 15, 2031');
       expect(english?.message).toContain('cancellationFeedback=1');
+      expect(english?.html).toContain('<p>');
+      expect(english?.html).not.toContain('&lt;p&gt;');
       expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain('gekündigt');
       expect(german?.title).toContain('gekündigt');
       expect(german?.message).toContain('15. Januar 2031');

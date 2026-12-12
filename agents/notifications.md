@@ -35,7 +35,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
 | `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
-| `html` | `string` | no | HTML body for digest-queue items. |
+| `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
 
 Fan-out mechanics (`notify`, :105-194):
 1. `OrganizationRepository.getTeam(orgId)`; members with `disabled` membership or
@@ -131,6 +131,19 @@ Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDR
 `EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
 (`_redactedId`, :174-176).
 
+### HTML escaping (KAN-1401)
+
+The email body is the notification `message`: `NotificationService._sendNotificationEmail`
+escapes it with the shared `escapeHtml` helper at the single send choke point, so
+callers pass plain text and never pre-escape it. A caller-built `html` payload
+(`notify({ html })`, e.g. `notifyCommentDigest` or the transactional cancellation
+email) is trusted markup, used verbatim for the email body, and must already be
+escaped before it reaches `notify`. The `title`/subject stays raw — `EmailService`
+escapes it only where it becomes the `<h1>` heading (KAN-1133) and uses it verbatim
+for the SMTP subject/header and log. In-app, push, and comms receive the raw
+title/message. Queued digest titles/messages are stored raw and escaped by
+`DigestActivity` when they become digest HTML.
+
 ### Transactional cancellation email
 
 `notifySubscriptionCancellation(orgId, plan, cancelAt)` targets each active organization owner separately so the subject/body use that owner's `UserProfile.preferredLanguage` and the access-end date uses their valid timezone (English/UTC fallback). Each call uses `category: 'budget'` only to satisfy the existing envelope type, `override: true`, no digest, and `channels: { email: true, push: false, inApp: false, comms: false }`. This is deliberate transactional billing mail, not a new preference category. `PaymentsService` invokes it only for a null-to-set `cancelAt` transition and treats delivery failure as non-fatal; duplicate snapshots and resume do not send it.
@@ -176,12 +189,13 @@ await this._notificationService.notify({
 });
 ```
 
-3. Escape any user-controlled string before embedding it in `html` (use the shared
-   `escapeHtml` helper in `libraries/nestjs-libraries/src/utils/escape.html.ts`;
+3. Pass raw `title`/`message` — `NotificationService` escapes `message` for the email
+   HTML body and `EmailService` escapes the subject where it becomes the `<h1>`
+   heading, so pre-escaping either double-escapes it. Only escape user-controlled
+   strings yourself when embedding them in a caller-built `html` payload (use the
+   shared `escapeHtml` helper in `libraries/nestjs-libraries/src/utils/escape.html.ts`;
    `NotificationService._escapeHtml` delegates to it); never interpolate raw user
-   content into email HTML. The `subject` is plain text: `EmailService` escapes it
-   where it becomes the `<h1>` heading and keeps it raw for the header and log, so
-   pass an unescaped subject and never pre-escape it.
+   content into email HTML. The `subject` remains plain text for the header and log.
 
 ## Recipe — add a new category (3 lockstep edits, no migration)
 
