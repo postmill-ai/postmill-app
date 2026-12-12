@@ -1502,9 +1502,9 @@ describe('AnalyticsActivity', () => {
 
       try {
         (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
-          old('2026-05-11', 'avg_view_percentage', 50),
-          old('2026-05-18', 'avg_view_percentage', 70),
-          old('2026-05-19', 'avg_view_percentage', 90),
+          old('2026-05-11T12:00:00', 'avg_view_percentage', 50),
+          old('2026-05-18T12:00:00', 'avg_view_percentage', 70),
+          old('2026-05-19T12:00:00', 'avg_view_percentage', 90),
         ]);
 
         await activity.pruneAndRollupSnapshots('org-1');
@@ -1516,10 +1516,10 @@ describe('AnalyticsActivity', () => {
         // so its future weekly mean is computed from all of its days at once.
         expect(weeklyRows).toHaveLength(1);
         expect(weeklyRows[0].value).toBe(50);
-        expect(dayjs(weeklyRows[0].date).format('YYYY-MM-DD')).toBe(
+        expect(dayjs.utc(weeklyRows[0].date).format('YYYY-MM-DD')).toBe(
           '2026-05-11'
         );
-        expect(dayjs(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
+        expect(dayjs.utc(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
       } finally {
         process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
         vi.useRealTimers();
