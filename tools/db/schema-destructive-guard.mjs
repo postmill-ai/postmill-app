@@ -123,13 +123,16 @@ function splitTopLevelSpans(sql, delimiter) {
  * Dollar-quoted bodies are left visible by default because a DO block or
  * function body can execute a real DROP. Pass `maskDollarQuoted` when the text
  * is only being scanned for keywords (e.g. the ADD COLUMN `DEFAULT` check);
- * pass a `dollarBodies` array to collect the masked bodies' inner offsets so
- * the caller can scan them on their own.
+ * pass a `bodies` array to collect the inner offsets of every masked
+ * dollar-quoted body and single-quoted literal so the caller can scan them on
+ * their own (`DO '...'`, `EXECUTE '...'` and function bodies run at migration
+ * time).
  */
-function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = null } = {}) {
+function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } = {}) {
   const chars = sql.split('');
   let quote = null;
   let backslashEscapes = false;
+  let quoteStart = -1;
   let inLineComment = false;
   let blockCommentDepth = 0;
 
@@ -175,6 +178,14 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = n
           chars[i + 1] = ' ';
           i++;
         } else {
+          if (quote === "'") {
+            bodies?.push({
+              start: quoteStart + 1,
+              end: i,
+              escapes: backslashEscapes,
+              stringLiteral: true,
+            });
+          }
           quote = null;
         }
       } else if (char !== '\n') {
@@ -212,7 +223,11 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = n
           // commas and semicolons) so keyword checks and clause splitting see
           // only the SQL outside it.
           const endExclusive = end === -1 ? sql.length : end + tag[0].length;
-          dollarBodies?.push({ start: i + tag[0].length, end: end === -1 ? sql.length : end });
+          bodies?.push({
+            start: i + tag[0].length,
+            end: end === -1 ? sql.length : end,
+            stringLiteral: false,
+          });
           for (let j = i; j < endExclusive; j++) {
             if (chars[j] !== '\n') chars[j] = ' ';
           }
@@ -237,7 +252,7 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = n
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
       const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
-      if (char === "'" && opensCodeBody(chars, prefixStart)) {
+      if (char === "'" && !maskDollarQuoted && opensCodeBody(chars, prefixStart)) {
         // `DO '...'` or a function body `AS '...'`: the literal is code that runs
         // at migration time. Skip it WITHOUT masking, like a dollar-quoted body.
         let j = i + 1;
@@ -252,6 +267,7 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = n
       }
       chars[i] = ' ';
       quote = char;
+      quoteStart = i;
       backslashEscapes = escapes;
     }
   }
@@ -321,8 +337,8 @@ function findDestructive(sql) {
 // inside a dollar-quoted body from swallowing the clauses after it. The mask
 // preserves offsets, so findings still quote the original SQL.
 function findClauseFindings(sql, findings) {
-  const dollarBodies = [];
-  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, dollarBodies });
+  const bodies = [];
+  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, bodies });
   for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
     const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
 
@@ -360,11 +376,26 @@ function findClauseFindings(sql, findings) {
     }
   }
 
-  // A DO block or function body runs its statements at migration time, so scan
-  // each dollar-quoted body on its own, the same way the DROP checks see it.
-  for (const body of dollarBodies) {
-    findClauseFindings(sql.slice(body.start, body.end), findings);
+  // A DO block, function body or EXECUTE string runs its statements at
+  // migration time, so scan each dollar-quoted body and string literal on its
+  // own. A dollar-quoted body is already the literal code; a single-quoted
+  // literal needs its quote escapes undone first.
+  for (const body of bodies) {
+    const text = sql.slice(body.start, body.end);
+    const code = body.stringLiteral
+      ? body.escapes
+        ? unescapeE(text)
+        : text.replaceAll("''", "'")
+      : text;
+    findClauseFindings(code, findings);
   }
+}
+
+// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
+function unescapeE(text) {
+  return text.replace(/\\(.)|''/gs, (match, c) =>
+    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
+  );
 }
 
 const sql = readInput();

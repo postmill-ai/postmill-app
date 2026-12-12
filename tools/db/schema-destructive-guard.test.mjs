@@ -158,6 +158,40 @@ test('still blocks ADD COLUMN NOT NULL inside a DO block or function body', () =
   assert.match(result.stderr, /"b" TEXT NOT NULL/);
 });
 
+test('still blocks NOT NULL changes run from a string literal', () => {
+  const sql =
+    `DO 'BEGIN ALTER TABLE "A" ADD COLUMN "a" TEXT NOT NULL; END';\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "B" ADD COLUMN "b" TEXT NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'ALTER TABLE "C" ALTER COLUMN "c" SET NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "D" ADD COLUMN "d" TEXT NOT NULL DEFAULT ''x'''; END $$;\n` +
+    `ALTER TABLE "E" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "f" TEXT CHECK ("f" <> 'default');`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[(ADD COLUMN NOT NULL \(no DEFAULT\)|ALTER COLUMN SET NOT NULL)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+  assert.match(result.stderr, /"a" TEXT NOT NULL/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+  assert.match(result.stderr, /"c" SET NOT NULL/);
+});
+
+test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
+  // The dollar-quoted body is literal code: its inner `''` must stay a SQL
+  // escape, not be decoded before the body is scanned.
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "d" TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "Y" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s'; ALTER TABLE "Y" ADD COLUMN "f" TEXT NOT NULL; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"d" TEXT NOT NULL/);
+  assert.match(result.stderr, /"f" TEXT NOT NULL/);
+});
+
 test('blocks ALTER COLUMN SET NOT NULL independently of ADD COLUMN', () => {
   // Regression for KAN-1324: a nullable-to-required change fails at apply time
   // when existing rows contain NULL, even when the same ALTER TABLE also contains
