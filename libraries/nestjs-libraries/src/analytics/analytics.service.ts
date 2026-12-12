@@ -827,7 +827,18 @@ export class AnalyticsService {
 
     // 2. Roll up channel snapshots older than the daily-retention window into
     //    a single weekly row per (integration, metric, ISO week): flow metrics
-    //    are summed, stock metrics keep the latest value in the week.
+    //    are summed, percent-format flow metrics are averaged, and stock metrics
+    //    keep the latest value in the week.
+    //
+    //    Only complete ISO weeks are compacted. A row does not record how many
+    //    daily observations it represents, so folding newly-aged days into an
+    //    already-compacted partial week would average a stored mean with raw
+    //    percentages and irreversibly skew the week. The boundary week stays
+    //    daily until all of its days are older than the cutoff.
+    const rollupEnd = dayjs(dailyCutoff)
+      .startOf('isoWeek')
+      .startOf('day')
+      .toDate();
     const oldRows = await this.analyticsRepository.findChannelSnapshotsBefore(
       orgId,
       dailyCutoff
@@ -843,12 +854,14 @@ export class AnalyticsService {
         metric: string;
         weekStart: Date;
         sum: number;
+        count: number;
         latestDate: Date;
         latestValue: number;
       }
     >();
 
     for (const row of oldRows) {
+      if (!dayjs(row.date).isBefore(rollupEnd)) continue;
       const weekStart = dayjs(row.date).startOf('isoWeek').startOf('day').toDate();
       const key = `${row.integrationId}|${row.metric}|${weekStart.getTime()}`;
       const existing = groups.get(key);
@@ -858,21 +871,34 @@ export class AnalyticsService {
           metric: row.metric,
           weekStart,
           sum: row.value,
+          count: 1,
           latestDate: row.date,
           latestValue: row.value,
         });
         continue;
       }
       existing.sum += row.value;
+      existing.count++;
       if (dayjs(row.date).isAfter(dayjs(existing.latestDate))) {
         existing.latestDate = row.date;
         existing.latestValue = row.value;
       }
     }
 
+    if (!groups.size) {
+      return;
+    }
+
     const weeklyRows = Array.from(groups.values()).map((g) => {
       const def = METRIC_REGISTRY[g.metric];
-      const value = def?.kind === 'stock' ? g.latestValue : g.sum;
+      let value: number;
+      if (def?.kind === 'stock') {
+        value = g.latestValue;
+      } else if (def?.format === 'percent') {
+        value = g.sum / g.count;
+      } else {
+        value = g.sum;
+      }
       return {
         organizationId: orgId,
         integrationId: g.integrationId,
@@ -882,12 +908,12 @@ export class AnalyticsService {
       };
     });
 
-    // Replace the rolled-up daily rows with their weekly aggregates atomically.
-    // Re-running is idempotent: a weekly row dated on its own week-start
-    // collapses to itself, and newly-aged days fold into the existing weekly row.
+    // Replace the completed weeks' daily rows with their weekly aggregates
+    // atomically. Re-running is idempotent: a weekly row dated on its own
+    // week-start collapses to itself; the partial boundary week is untouched.
     await this.analyticsRepository.replaceRolledUpSnapshots(
       orgId,
-      dailyCutoff,
+      rollupEnd,
       weeklyRows
     );
   }
