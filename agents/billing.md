@@ -38,7 +38,7 @@ Stripe adapter.
 | Piece | Path | Notes |
 |---|---|---|
 | `@CheckPolicies(...handlers)` | `apps/backend/src/services/auth/permissions/permissions.ability.ts` | Metadata decorator; a handler is `[AuthorizationActions, Sections]` |
-| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; waives **read-only** policies for public-API API-key/OAuth callers (analytics read parity) but still enforces every mutation; throws `SubscriptionException` on the first failing policy |
+| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; waives **read-only** policies for public-API API-key/OAuth callers (analytics read parity) but still enforces every non-read policy; throws `SubscriptionException` on the first failing policy |
 | `SubscriptionException` | `apps/backend/src/services/auth/permissions/permission.exception.class.ts` | `HttpException` with `HttpStatus.PAYMENT_REQUIRED` (**402**), body `{section, action}` |
 | `Sections` enum (14) | same file | `CHANNEL`, `POSTS_PER_MONTH`, `TEAM_MEMBERS`, `BRANDS`, `CAMPAIGNS`, `API`, `MCP`, `COMPETITORS`, `ADMIN`, `WEBHOOKS`, `MEDIA`, `VIDEO_EXPORTS`, `STORAGE`, `BYO_STORAGE` |
 | `AuthorizationActions` enum | same file | `Create` / `Read` / `Update` / `Delete` |
@@ -149,6 +149,12 @@ super-admin branch to the billing path.
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
   `@RequirePermission` (RBAC) — the gates are complementary, not alternatives.
+- **Public API (`/public/v1/*`):** every route carries a **non-read** API policy
+  (`@CheckPolicies([AuthorizationActions.Create, Sections.API])`) so API-key/OAuth callers
+  cannot bypass the plan entitlement through the read-only analytics parity. API key
+  creation/rotation (`/user/api-keys`) uses the same policy; listing and revoking keys stay
+  available. The analytics surface is the documented exception because the dashboard
+  consumes it on Starter orgs.
 - **To gate non-HTTP work** (agent tools, MCP, Inngest activities): check
   `billingEnabled()` first (billing-off = allow/self-host behavior), then enforce via
   `SubscriptionService.getCreditsFrom`/`recordCredit` or the relevant count — mirror the
