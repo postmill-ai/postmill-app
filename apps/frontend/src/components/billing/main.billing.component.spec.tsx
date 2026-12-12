@@ -96,3 +96,43 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+describe('MainBillingComponent pending downgrade', () => {
+  it('labels the pending plan as a renewal downgrade', () => {
+    render(<MainBillingComponent sub={{ ...subscription(), pendingTier: 'PRO' }} />);
+
+    expect(screen.getByText('Downgrade at renewal')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Current Plan' })).toBeTruthy();
+  });
+
+  it('does not announce a downgrade when the subscription is already scheduled to cancel', () => {
+    render(
+      <MainBillingComponent
+        sub={{
+          ...subscription(new Date('2031-01-01')),
+          pendingTier: 'PRO',
+        }}
+      />
+    );
+
+    expect(screen.queryByText(/Downgrade/)).toBeNull();
+  });
+
+  it('refuses a lower-tier selection with a different billing period before calling the API', async () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    // Monthly → yearly switch while selecting a lower tier.
+    const toggle = screen.getByText('MONTHLY').nextElementSibling
+      ?.firstElementChild as HTMLElement;
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Purchase' })[1]);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
+        'warning'
+      )
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});

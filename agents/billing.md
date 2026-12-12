@@ -173,7 +173,11 @@ super-admin branch to the billing path.
   `POST /billing/subscribe` (the `/billing` page) and `POST /billing/change-plan`
   (Settings) defer lower tiers through `pendingTier` to the renewal payment; only
   upgrades (and same-tier monthly↔yearly switches) take the immediate, prorated path.
-  `POST /billing/prorate` quotes nothing for a downgrade.
+  `POST /billing/prorate` quotes nothing for a downgrade. A deferred downgrade keeps
+  the current billing period, so `/billing/subscribe` refuses a simultaneous period
+  change with a 400 until the downgrade lands. On `/billing/subscribe` a past-due
+  subscription keeps the upgrade path, so the vendor answers with its payment-update
+  portal instead of failing the downgrade.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with

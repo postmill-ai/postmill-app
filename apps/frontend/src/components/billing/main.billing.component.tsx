@@ -458,6 +458,23 @@ export const MainBillingComponent: FC<{
       const messages = [];
       const currentTier = subscription?.subscriptionTier as TierKey | undefined;
       const isDowngrade = !!currentTier && tierRank(billing) < tierRank(currentTier);
+      const selectedPeriod =
+        monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY';
+      // A deferred downgrade keeps the vendor's current billing cycle, so refuse
+      // a simultaneous period change instead of silently dropping the choice.
+      if (
+        isDowngrade &&
+        normalizePeriod(subscription?.period) !== selectedPeriod
+      ) {
+        toast.show(
+          t(
+            'billing_downgrade_change_period',
+            'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.'
+          ),
+          'warning'
+        );
+        return;
+      }
       if (isDowngrade) {
         messages.push(
           t(
@@ -480,7 +497,7 @@ export const MainBillingComponent: FC<{
       const res = await fetch('/billing/subscribe', {
         method: 'POST',
         body: JSON.stringify({
-          period: monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY',
+          period: selectedPeriod,
           utm,
           billing,
           ...(dub ? { dub } : {}),
@@ -596,17 +613,15 @@ export const MainBillingComponent: FC<{
             className="flex-1 bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[24px] gap-[16px] flex flex-col [@media(max-width:1024px)]:items-center"
           >
             <div className="text-[18px]">{name}</div>
-            {subscription?.pendingTier === name.toUpperCase() && (
-              <div className="text-[12px] font-[500] text-amber-500">
-                {subscription.cancelAt
-                  ? t('billing_downgrade_on', 'Downgrade on {{date}}', {
-                      date: newDayjs(subscription.cancelAt)
-                        .local()
-                        .format(t('billing_date_format', 'D MMM, YYYY')),
-                    })
-                  : t('billing_downgrade_at_renewal_short', 'Downgrade at renewal')}
-              </div>
-            )}
+            {subscription?.pendingTier === name.toUpperCase() &&
+              !subscription.cancelAt && (
+                <div className="text-[12px] font-[500] text-amber-500">
+                  {t(
+                    'billing_downgrade_at_renewal_short',
+                    'Downgrade at renewal'
+                  )}
+                </div>
+              )}
             <div className="text-[38px] flex gap-[2px] items-center">
               <div>
                 ${monthlyOrYearly === 'on' ? values.year_price : values.month_price}
