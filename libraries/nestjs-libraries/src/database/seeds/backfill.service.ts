@@ -498,6 +498,7 @@ export class BackfillService {
       const posts = await tx.post.findMany({
         where: {
           lastLikes: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
           integration: {
             providerIdentifier: { in: MASTODON_FAMILY_PROVIDERS },
           },
@@ -505,7 +506,6 @@ export class BackfillService {
         select: { id: true, lastLikes: true },
         orderBy: { id: 'asc' },
         take: batchSize,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
 
       if (posts.length === 0) {
