@@ -1315,7 +1315,8 @@ describe('IntegrationManager', () => {
         fakeKernel,
         fakeResolutionService(fakeKernel),
         repo as any,
-        {} as any
+        {} as any,
+        { resolve: vi.fn().mockResolvedValue(undefined) } as any
       );
 
     const boundConfigClientInfo = {
@@ -1370,8 +1371,6 @@ describe('IntegrationManager', () => {
         integration,
         expect.objectContaining({ token: 'second-bot-token' })
       );
-    });
-  });
     });
   });
 
@@ -1795,7 +1794,8 @@ describe('IntegrationManager', () => {
         'xoxb-token',
         {},
         'team-1',
-        integrationRow
+        integrationRow,
+        undefined
       );
     });
 
