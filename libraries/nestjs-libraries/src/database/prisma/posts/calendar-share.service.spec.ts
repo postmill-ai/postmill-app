@@ -56,7 +56,9 @@ describe('CalendarShareService', () => {
     repository = {
       findShare: vi.fn().mockResolvedValue(null),
       findActiveByToken: vi.fn().mockResolvedValue(share()),
-      saveShare: vi.fn(),
+      createShareIfAbsent: vi.fn(),
+      updateShare: vi.fn(),
+      rotateTokenIfDisabled: vi.fn(),
       disableShare: vi.fn(),
       listPublicPosts: vi.fn().mockResolvedValue([]),
       listPendingReviewPosts: vi.fn().mockResolvedValue([
@@ -71,10 +73,10 @@ describe('CalendarShareService', () => {
   });
 
   it('creates a CSPRNG token with approval opt-in and safe management defaults', async () => {
-    repository.saveShare.mockImplementation(async (_target, data) => share({ ...data }));
+    repository.createShareIfAbsent.mockImplementation(async (_target, data) => share({ ...data }));
 
     const result = await service.saveShare('org-1', { scope: 'ALL' });
-    const [target, input] = repository.saveShare.mock.calls[0];
+    const [target, input] = repository.createShareIfAbsent.mock.calls[0];
     expect(target).toEqual({
       organizationId: 'org-1', scope: 'ALL', scopeKey: 'all', campaignId: null, brandId: null,
     });
@@ -88,22 +90,53 @@ describe('CalendarShareService', () => {
 
   it('reuses the token for settings updates and rotates it on re-enable', async () => {
     repository.findShare.mockResolvedValue(share({ enabled: true }));
-    repository.saveShare.mockImplementation(async (_target, data) => share({ ...data }));
+    repository.updateShare.mockImplementation(async (_org, _key, data) => share({ ...data }));
+
     await service.saveShare('org-1', { scope: 'ALL', enabled: true });
-    expect(repository.saveShare.mock.calls[0][1].token).toBe('secret-token');
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('token');
+    expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
 
     repository.findShare.mockResolvedValue(share({ enabled: false }));
+    repository.rotateTokenIfDisabled.mockImplementation(async (_org, _key, data) => share({ ...data }));
     await service.saveShare('org-1', { scope: 'ALL', enabled: true });
-    const rotated = repository.saveShare.mock.calls[1][1].token;
+    const rotated = repository.rotateTokenIfDisabled.mock.calls[0][2].token;
     expect(rotated).toMatch(/^[0-9a-f]{64}$/);
     expect(rotated).not.toBe('secret-token');
+  });
+
+  it('returns the persisted token when a concurrent first save wins the create race', async () => {
+    repository.findShare
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(share({ enabled: true, token: 'winner-token' }));
+    repository.createShareIfAbsent.mockResolvedValue(null);
+    repository.updateShare.mockResolvedValue(share({ enabled: true, token: 'winner-token' }));
+
+    const result = await service.saveShare('org-1', { scope: 'ALL', enabled: true });
+
+    expect(result.token).toBe('winner-token');
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('token');
+    expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
+  });
+
+  it('returns the winner token when a concurrent re-enable rotates first', async () => {
+    repository.findShare
+      .mockResolvedValueOnce(share({ enabled: false }))
+      .mockResolvedValueOnce(share({ enabled: true, token: 'winner-token' }));
+    repository.rotateTokenIfDisabled.mockResolvedValue(null);
+
+    const result = await service.saveShare('org-1', { scope: 'ALL', enabled: true });
+
+    expect(result.token).toBe('winner-token');
+    expect(repository.updateShare).not.toHaveBeenCalled();
   });
 
   it.each([new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 366 * 86400000).toISOString()])(
     'rejects invalid expiry %s',
     async (expiresAt) => {
       await expect(service.saveShare('org-1', { scope: 'ALL', expiresAt })).rejects.toBeInstanceOf(BadRequestException);
-      expect(repository.saveShare).not.toHaveBeenCalled();
+      expect(repository.createShareIfAbsent).not.toHaveBeenCalled();
+      expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
+      expect(repository.updateShare).not.toHaveBeenCalled();
     },
   );
 

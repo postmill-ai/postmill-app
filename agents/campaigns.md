@@ -63,7 +63,7 @@ in the permission catalog.
 | `POST /:id/copy` | `posts:create` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token |
 | `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')` |
 | `POST /:id/drafts/:postId/approve` · `/reject` · `POST /:id/promote` | `posts:update` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
-| `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Mint/revoke the campaign analytics-report `shareToken` |
+| `POST /:id/share` · `DELETE /:id/share` | `posts:update` | Enable (idempotent; mints only when there is no live link, rotates on re-enable)/revoke the campaign analytics-report `shareToken` |
 | `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
 | `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` | Tagging |
 | `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
@@ -150,6 +150,11 @@ Two unrelated "utm" codepaths — do not conflate:
 - Every query path must filter `organizationId` (and `deletedAt: null` where applicable);
   the public share controller must never expose `shareToken`/`shareEnabled` or org
   internals — extend `CampaignReportService.toPublicJson`, not a new serializer.
+- Share enable/re-enable is a **conditional write**, never an unconditional token rotation:
+  campaigns go through `CampaignsRepository.enableShare` (only while disabled or tokenless)
+  and calendar shares through `createShareIfAbsent` + `rotateTokenIfDisabled`. Concurrent
+  successful replies must all return the one persisted token, or a client can copy a link
+  that already 404s.
 - `CampaignItem` has no FKs: never join it; resolve through
   `CampaignItemResolverRepository`, skip orphans, let the purge cron reap them.
 - Changing the UTM format requires editing both `post.activity.ts` and
