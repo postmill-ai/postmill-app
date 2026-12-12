@@ -27,6 +27,7 @@ export interface AuthCapability {
   generateLink(query?: unknown): Promise<string> | string;
   getToken(code: string, redirectUri?: string): Promise<string>;
   getUser(providerToken: string): Promise<AuthUserInfo | false> | false;
+  consumeToken?(providerToken: string): Promise<void>; // one-time credentials only
   postRegistration?(providerToken: string, orgId: string): Promise<void>;
 }
 ```
@@ -34,6 +35,7 @@ export interface AuthCapability {
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration — `postRegistration` is called in `apps/backend/src/services/auth/auth.service.ts`).
 
 **Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.

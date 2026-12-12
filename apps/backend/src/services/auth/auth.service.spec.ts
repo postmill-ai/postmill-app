@@ -137,6 +137,7 @@ describe('AuthService (backend)', () => {
       getUser: vi.fn(),
       getToken: vi.fn(),
       generateLink: vi.fn(),
+      consumeToken: vi.fn().mockResolvedValue(undefined),
       postRegistration: vi.fn().mockResolvedValue(undefined),
     };
     providerManager = {
@@ -852,6 +853,56 @@ describe('AuthService (backend)', () => {
           'ua'
         )
       ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('consumes a single-use provider credential before resolving the account', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: 'wallet-payload' }),
+        'ip',
+        'ua'
+      );
+
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+    });
+
+    it('rejects a replayed provider credential without opening a session', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      providerInstance.consumeToken.mockRejectedValueOnce(
+        new Error('Wallet login challenge was already used or expired')
+      );
+
+      await expect(
+        service.routeAuth(
+          Provider.WALLET,
+          makeRegisterBody({ providerToken: 'wallet-payload' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('does not require consumeToken for reuse-based providers', async () => {
+      delete (providerInstance as any).consumeToken;
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-1');
     });
 
     it('rejects new provider users when registration is disabled', async () => {
@@ -1758,6 +1809,54 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.objectContaining({ sid: 'session-1' })
       );
+    });
+
+    it('checkExists consumes a single-use credential before signing the session', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      await service.checkExists('WALLET', 'code');
+
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+      expect(authCheckerMock.signJWT).toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a replayed wallet payload with a recoverable 400 and no jwt', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      providerInstance.consumeToken.mockRejectedValueOnce(
+        new Error('Wallet login challenge was already used or expired')
+      );
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists leaves the credential for the register hop when the account is new', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'wallet_pk',
+        email: 'wallet_pk',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+
+      expect(await service.checkExists('WALLET', 'code')).toEqual({
+        token: 'wallet-payload',
+        userId: undefined,
+        addedOrg: false,
+      });
+      // /auth/register consumes it when it creates the account.
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {
