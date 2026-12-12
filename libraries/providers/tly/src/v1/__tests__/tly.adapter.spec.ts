@@ -86,15 +86,22 @@ describe('TlyAdapter', () => {
   });
 
   describe('validateCredentials', () => {
-    it('returns ok: true on successful API response', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, {}));
+    it('uses the read-only account endpoint instead of creating a link', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, { id: 1 }));
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(true);
-      expect(safeFetch).toHaveBeenCalledWith('https://t.ly/api/v1/link/shorten', expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
-      }));
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://t.ly/api/v1/account/user',
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
+        })
+      );
+      expect(safeFetch).not.toHaveBeenCalledWith(
+        'https://t.ly/api/v1/link/shorten',
+        expect.anything()
+      );
 
       fetchSpy.mockRestore();
     });

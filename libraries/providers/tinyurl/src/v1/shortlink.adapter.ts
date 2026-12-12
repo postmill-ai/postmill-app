@@ -25,13 +25,15 @@ export class TinyurlAdapter implements ShortLinkCapability {
 
   async validateCredentials(ctx: ShortLinkContext): Promise<{ ok: boolean; error?: string }> {
     try {
-      const response = await this._fetch('https://api.tinyurl.com/create', {
-        method: 'POST',
+      // Read-only account lookup. POST /create would mint a real TinyURL just to
+      // prove the token works.
+      const params = new URLSearchParams({ search: 'alias:postmill-credential-check' });
+      const response = await this._fetch(`https://api.tinyurl.com/urls/available?${params.toString()}`, {
+        method: 'GET',
         headers: {
           'Authorization': `Bearer ${ctx.credentials.apiToken}`,
-          'Content-Type': 'application/json',
+          'Accept': 'application/json',
         },
-        body: JSON.stringify({ url: 'https://example.com/validate' }),
       });
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {

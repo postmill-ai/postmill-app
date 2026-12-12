@@ -86,17 +86,33 @@ describe('CuttlyAdapter', () => {
   });
 
   describe('validateCredentials', () => {
-    it('returns ok: true when API returns status 7', async () => {
+    it('uses a non-mutating malformed-URL probe and returns ok when it is rejected as "not a link"', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        mockResponse(200, { url: { status: 7, shortLink: 'https://cutt.ly/test' } })
+        mockResponse(200, { url: { status: 2 } })
       );
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(true);
       expect(safeFetch).toHaveBeenCalledWith(
-        expect.stringContaining('cutt.ly/api/api.php?key=test-api-key&short='),
+        expect.stringContaining('cutt.ly/api/api.php?key=test-api-key&short=postmill-credential-check'),
         expect.objectContaining({ method: 'GET' })
       );
+      expect(safeFetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('short=https%3A%2F%2Fexample.com%2Fvalidate'),
+        expect.anything()
+      );
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: true when the probe is rejected by URL validation (status 5)', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        mockResponse(200, { url: { status: 5 } })
+      );
+
+      const result = await adapter.validateCredentials(mockContext);
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
 
       fetchSpy.mockRestore();
     });
@@ -113,7 +129,19 @@ describe('CuttlyAdapter', () => {
       fetchSpy.mockRestore();
     });
 
-    it('returns ok: false on non-200 HTTP response', async () => {
+    it('returns ok: false when the API rejects the key over HTTP (401)', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        mockResponse(401, { auth: false, code: '4', message: 'Invalid API key' })
+      );
+
+      const result = await adapter.validateCredentials(mockContext);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('Invalid Cutt.ly API key');
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: false on other non-200 HTTP responses', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(500, 'Server Error'));
 
       const result = await adapter.validateCredentials(mockContext);
