@@ -305,20 +305,76 @@ function lineNumberAt(text, index) {
 // PostgreSQL makes the `COLUMN` keyword optional for column operations on an
 // ALTER TABLE: `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`. When the keyword is
 // omitted, the next token must not be another object/action keyword (`DROP
-// TABLE`, `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, …) or the pattern
+// TABLE`, `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, …) or the check
 // would mislabel an unrelated operation as a column change.
-const NON_COLUMN_OBJECT =
-  '(?:TABLE|CONSTRAINT|INDEX|VIEW|SCHEMA|TYPE|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER|RULE|POLICY|EXTENSION|DOMAIN|DATABASE|ROLE|USER|TABLESPACE|OWNED|SERVER|PUBLICATION|SUBSCRIPTION|COLLATION|CONVERSION|STATISTICS|AGGREGATE|OPERATOR|CAST|LANGUAGE|ACCESS|EVENT|TRANSFORM|MATERIALIZED|FOREIGN|PRIMARY|UNIQUE|CHECK|EXCLUDE|GENERATED|ATTRIBUTE|VALUE|NOT|DEFAULT|EXPRESSION|IDENTITY)';
-
-// Masked quoted identifiers are whitespace, so a `DROP "y"` with `COLUMN`
-// omitted may have no visible object token before the clause ends. The trailing
-// lookahead accepts that form (and CASCADE/RESTRICT) while the quoted/unquoted
-// alternatives keep the same detection working inside dollar-quoted code
-// bodies, where the masking leaves the original text visible.
-const DROP_COLUMN_PATTERN = new RegExp(
-  String.raw`\bDROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?!${NON_COLUMN_OBJECT}\b)(?:"[^"]*"|[A-Z_][A-Z0-9_$]*|(?=\s*(?:[;,]|CASCADE\b|RESTRICT\b)))`,
-  'g'
+const NON_COLUMN_OBJECT = new Set(
+  'TABLE CONSTRAINT INDEX VIEW SCHEMA TYPE SEQUENCE FUNCTION PROCEDURE TRIGGER RULE POLICY EXTENSION DOMAIN DATABASE ROLE USER TABLESPACE OWNED SERVER PUBLICATION SUBSCRIPTION COLLATION CONVERSION STATISTICS AGGREGATE OPERATOR CAST LANGUAGE ACCESS EVENT TRANSFORM MATERIALIZED FOREIGN PRIMARY UNIQUE CHECK EXCLUDE GENERATED ATTRIBUTE VALUE NOT DEFAULT EXPRESSION IDENTITY'.split(
+    ' '
+  )
 );
+
+// The next token at or after `index` in the original SQL, skipping whitespace
+// and comments: `"` for a quoted identifier, an upper-cased word, or the next
+// character. Reads the original text because masking blanks quoted identifiers,
+// which would make `ADD "y" "Enum" NOT NULL` look like `ADD NOT NULL`.
+function tokenAt(sql, index) {
+  let i = index;
+  for (;;) {
+    while (i < sql.length && /\s/.test(sql[i])) i++;
+    if (sql.startsWith('--', i)) {
+      const newline = sql.indexOf('\n', i);
+      i = newline === -1 ? sql.length : newline;
+    } else if (sql.startsWith('/*', i)) {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql.startsWith('/*', i) || sql.startsWith('*/', i)) {
+          depth += sql[i] === '/' ? 1 : -1;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+    } else break;
+  }
+  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 64));
+  return word ? { token: word[0].toUpperCase(), end: i + word[0].length } : { token: sql[i] ?? '', end: i + 1 };
+}
+
+// True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
+// `COLUMN`, or an optional `IF [NOT] EXISTS` and then a column name rather than
+// another object or action keyword.
+function isColumnTarget(sql, index) {
+  let { token, end } = tokenAt(sql, index);
+  if (token === 'COLUMN') return true;
+  if (token === 'IF') {
+    ({ token, end } = tokenAt(sql, end));
+    if (token === 'NOT') ({ token, end } = tokenAt(sql, end));
+    if (token !== 'EXISTS') return false;
+    ({ token } = tokenAt(sql, end));
+  }
+  return token === '"' || (/^[A-Z_]/.test(token) && !NON_COLUMN_OBJECT.has(token));
+}
+
+// True when the DROP at `index` of the masked text starts an ALTER TABLE action:
+// it directly follows the `ALTER TABLE [IF EXISTS] [ONLY] name` head of its
+// statement, or a comma inside one. A bare DROP anywhere else (`DROP ROUTINE`,
+// `-- drop stale rows` in a DO body) is not a column drop.
+function startsAlterTableAction(masked, index) {
+  const head = masked.slice(masked.lastIndexOf(';', index - 1) + 1, index);
+  const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/.exec(head);
+  if (!alterTable) return false;
+  const rest = head.slice(alterTable.index + alterTable[0].length);
+  return /,\s*$/.test(rest) || /^[\w$\s."*]*$/.test(rest);
+}
+
+// The first match of `pattern` in a clause whose keyword acts on a column.
+function columnOperation(clause, pattern, keywordLength, base, sql) {
+  for (const match of clause.matchAll(pattern)) {
+    if (isColumnTarget(sql, base + match.index + keywordLength)) return match;
+  }
+  return null;
+}
 
 function findDestructive(sql) {
   const findings = [];
@@ -337,13 +393,20 @@ function findDestructive(sql) {
   const seen = new Set();
   const dropPatterns = [
     [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
-    [DROP_COLUMN_PATTERN, 'DROP COLUMN'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`.
+    [
+      /\bDROP\b/g,
+      'DROP COLUMN',
+      (index) => startsAlterTableAction(maskedUpper, index) && isColumnTarget(sql, index + 4),
+    ],
     [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
   ];
-  for (const [pattern, kind] of dropPatterns) {
+  for (const [pattern, kind, accept] of dropPatterns) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(maskedUpper))) {
+      if (accept && !accept(match.index)) continue;
       const line = lineNumberAt(maskedUpper, match.index);
       const key = `${line}:${kind}`;
       if (seen.has(key)) continue;
@@ -382,10 +445,8 @@ function findClauseFindings(sql, findings) {
           .trim()
           .replace(/\s+/g, ' ');
 
-      const addColumn = new RegExp(
-        String.raw`\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!${NON_COLUMN_OBJECT}\b)`,
-        'i'
-      ).exec(clause);
+      const base = stmtSpan.start + clauseSpan.start;
+      const addColumn = columnOperation(clause, /\bADD\b/gi, 3, base, sql);
       if (addColumn) {
         const definition = clause.slice(addColumn.index);
         if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
@@ -397,10 +458,7 @@ function findClauseFindings(sql, findings) {
         }
       }
 
-      const alterColumn = new RegExp(
-        String.raw`\bALTER\s+(?:COLUMN\s+)?(?!${NON_COLUMN_OBJECT}\b)`,
-        'i'
-      ).exec(clause);
+      const alterColumn = columnOperation(clause, /\bALTER\b/gi, 5, base, sql);
       if (alterColumn) {
         const definition = clause.slice(alterColumn.index);
         if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {

@@ -460,6 +460,28 @@ test('does not treat other DROP/ADD/ALTER operations as column changes', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('a bare DROP or a spaced ADD CONSTRAINT outside a column change is not flagged', () => {
+  const sql =
+    'ALTER TABLE "X"\n  ADD\n  CONSTRAINT "c" CHECK ("a" IS NOT NULL);\n' +
+    'ALTER TABLE "X" ADD /* why */ CONSTRAINT "d" CHECK ("b" IS NOT NULL);\n' +
+    'DROP ROUTINE f;\n' +
+    'DROP TEXT SEARCH CONFIGURATION c;\n' +
+    "DO $$ BEGIN\n  -- drop stale rows first\n  RAISE NOTICE 'drop shadow';\nEND $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags an enum-typed bare ADD and a bare DROP at the end of the input', () => {
+  const result = runGuard('ALTER TABLE "X" ADD "e" "MyEnum" NOT NULL;\nALTER TABLE "X" DROP "y"');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /"e" "MyEnum" NOT NULL/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+});
+
 test('optional COLUMN support does not change results for committed migrations', () => {
   const migrationsRoot = join(
     dirname(fileURLToPath(import.meta.url)),
