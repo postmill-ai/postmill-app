@@ -3,7 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = process.env.E2E_BASE || 'http://localhost:4201';
 const skipAuthSetup = process.env.E2E_SKIP_AUTH_SETUP === '1';
 const hostname = new URL(baseURL).hostname;
-const mockStorageState = skipAuthSetup && ['localhost', '127.0.0.1', '::1'].includes(hostname)
+const mockStorageState = skipAuthSetup && ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname)
   ? {
       cookies: [{
         name: 'auth',
