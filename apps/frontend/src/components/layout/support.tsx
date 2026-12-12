@@ -23,7 +23,7 @@ export const Support = () => {
       href={discordUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="bg-btnPrimary w-[194px] h-[58px] fixed inset-e-[20px] bottom-[20px] mobile:bottom-[84px] z-500 text-[16px] text-white rounded-[30px] rounded-br-none! cursor-pointer flex justify-center items-center gap-[10px] focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-btnPrimary"
+      className="bg-btnPrimary w-[194px] h-[58px] fixed inset-e-[20px] bottom-[20px] mobile:bottom-[84px] z-500 text-[16px] text-white rounded-[30px] rounded-br-none! cursor-pointer flex justify-center items-center gap-[10px] focus:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary focus-visible:ring-offset-2 focus-visible:ring-offset-newBgColor"
     >
       <div aria-hidden="true">
         <svg

@@ -25,6 +25,19 @@ describe('Support', () => {
     expect(launcher?.classList.contains('text-btnText')).toBe(false);
   });
 
+  it('uses a focus ring that stays visible against the page in both themes', () => {
+    render(<Support />);
+
+    const launcher = screen.getByRole('link', { name: 'Discord Support' });
+    expect(launcher.classList.contains('focus-visible:ring-btnPrimary')).toBe(
+      true
+    );
+    expect(
+      launcher.classList.contains('focus-visible:ring-offset-newBgColor')
+    ).toBe(true);
+    expect(launcher.classList.contains('focus-visible:ring-white')).toBe(false);
+  });
+
   it('exposes the launcher as a keyboard-focusable link to the support URL', () => {
     render(<Support />);
 
