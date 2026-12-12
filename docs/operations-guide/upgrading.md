@@ -66,8 +66,9 @@ docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 ```
 
-For a quick local reset only, you can use `pnpm run prisma-db-push` / `pnpm run prisma-reset`. Never
-use `db push` against a shared or production database.
+For a quick local reset only, use `pnpm run prisma-reset`, which drops the local database and
+replays the committed migrations. `pnpm run prisma-db-push` remains for schema-only local
+prototyping. Never run either against a shared or production database.
 
 If a release includes destructive changes (column/table drops, in-place renames), read the
 CHANGELOG carefully, take a backup, and follow the expand-contract path documented in

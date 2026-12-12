@@ -75,7 +75,7 @@ When you edit `schema.prisma`, author a new migration with:
 pnpm run prisma-migrate-dev
 ```
 
-> `pnpm run prisma-db-push` and `pnpm run prisma-reset` are **local prototyping/reset only**. They produce no migration and must never be used against a shared or production database. See [Database](./database.md) for the full migration workflow and destructive-change guard.
+> `pnpm run prisma-db-push` is **local prototyping only** and produces no migration. `pnpm run prisma-reset` is also **local only**, but rebuilds the DB by replaying the committed migrations (`prisma migrate reset --force`), so it leaves a deploy-safe migration history. Never run either against a shared or production database. See [Database](./database.md) for the full migration workflow and destructive-change guard.
 
 ---
 

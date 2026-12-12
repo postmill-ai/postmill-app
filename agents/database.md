@@ -10,7 +10,7 @@ against the production DB at boot, so every schema change must be backward-compa
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
-| `db push` | **Local prototyping/reset only — never the apply path for a shared/production DB** |
+| `db push` | **Local prototyping only — never the apply path for a shared/production DB** |
 
 ## Scripts (root `package.json`)
 
@@ -25,7 +25,28 @@ against the production DB at boot, so every schema change must be backward-compa
 | `pnpm run prisma-migrate-resolve` | `migrate resolve` — mark a failed/rolled-back migration in `_prisma_migrations`. |
 | `pnpm run prisma-db-push` | `db push --accept-data-loss` (the flag is baked in — destructive on a non-throwaway DB). Local only. |
 | `pnpm run prisma-db-pull` | Introspect an existing DB into `schema.prisma`. |
-| `pnpm run prisma-reset` | `db push --force-reset && db push` inside the prisma dir — drop-and-rebuild a local DB. |
+| `pnpm run prisma-reset` | `migrate reset --force` — drop the local DB and replay every committed migration, leaving a complete `_prisma_migrations` history. Local only. |
+
+### Reset verification
+
+`pnpm run prisma-reset` must leave a deploy-safe history, not a db-push schema with no
+migration rows. Against a throwaway local DB:
+
+```bash
+pnpm run prisma-reset
+pnpm run prisma-migrate-deploy-safe
+```
+
+The second command must exit `0` and print `No pending migrations to apply.` (no P3005
+baseline attempt). Confirm there are no failed rows:
+
+```sql
+SELECT migration_name FROM _prisma_migrations
+WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL;
+```
+
+The regression test (`TEST_DATABASE_ADMIN_URL=... node --test tools/db/prisma-reset.test.mjs`)
+performs this reset + deploy sequence against a temporary database and asserts the same result.
 
 ## Schema-change recipe
 
