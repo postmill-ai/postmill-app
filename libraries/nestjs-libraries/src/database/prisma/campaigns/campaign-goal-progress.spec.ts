@@ -151,6 +151,18 @@ describe('resolveCampaignGoalWindow', () => {
     expect(to.toISOString()).toBe('2026-06-15T23:59:59.999Z');
   });
 
+  it('caps an excessive campaign span to the shared analytics window', () => {
+    const { from, to } = resolveCampaignGoalWindow(
+      new Date('1900-01-01T00:00:00.000Z'),
+      null,
+      now,
+    );
+    expect(to.toISOString()).toBe('2026-06-15T23:59:59.999Z');
+    // 400 days before `to` — the same MAX_RANGE_DAYS cap every analytics date
+    // route enforces — so day-by-day report aggregation stays bounded.
+    expect(from.toISOString()).toBe('2025-05-11T00:00:00.000Z');
+  });
+
   it.each([
     new Date('2026-07-31T00:00:00.000Z'),
     null,
