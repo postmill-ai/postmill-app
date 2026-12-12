@@ -130,7 +130,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
     <>
       <div
         ref={containerRef}
-        className={clsx('hover:text-newTextColor', !asOpenSelect && 'relative text-[12px]')}
+        className={clsx('hover:text-newTextColor text-[12px]', !asOpenSelect && 'relative')}
         onMouseEnter={asOpenSelect ? undefined : () => setHovered(true)}
         onMouseLeave={asOpenSelect ? undefined : () => setHovered(false)}
       >
@@ -206,7 +206,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
                 role={asOpenSelect ? undefined : 'menuitem'}
                 tabIndex={asOpenSelect ? undefined : -1}
                 onClick={() => changeOrg(org)}
-                className="text-start rounded-[6px] px-[4px] py-[2px] text-textColor hover:text-textColor hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary"
+                className="text-start rounded-[6px] px-[4px] py-[2px] text-textColor hover:text-textColor hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary cursor-pointer"
               >
                 {org.name}
               </button>

@@ -45,11 +45,12 @@ describe('OrganizationSelector', () => {
 
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     const menu = screen.getByRole('menu');
-    expect(
-      within(menu)
-        .getAllByRole('menuitem')
-        .map((item) => item.textContent)
-    ).toEqual(['Alpha Studio', 'Beta Studio']);
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Alpha Studio',
+      'Beta Studio',
+    ]);
+    expect(items[0].classList.contains('cursor-pointer')).toBe(true);
   });
 
   it('opens with the keyboard and supports roving navigation, Escape and focus restoration', () => {
@@ -103,7 +104,10 @@ describe('OrganizationSelector', () => {
   });
 
   it('renders the always-visible mobile/billing list as keyboard-focusable buttons', () => {
-    render(<OrganizationSelector asOpenSelect />);
+    const { container } = render(<OrganizationSelector asOpenSelect />);
+
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.classList.contains('text-[12px]')).toBe(true);
 
     const group = screen.getByRole('group', { name: 'Select organization' });
     expect(screen.queryByRole('menu')).toBeNull();
