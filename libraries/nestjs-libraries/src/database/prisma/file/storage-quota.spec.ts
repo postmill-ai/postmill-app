@@ -335,15 +335,18 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         extraStorageGb: 0,
         gracePeriodEnd: new Date(Date.now() - 60 * 60 * 1000),
       });
-      storageRepository.findMountedByOrg.mockResolvedValue([
-        { type: StorageProviderType.S3 },
-      ]);
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
       const gb = 1024 * 1024 * 1024;
       fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
 
-      await expect(service.assertWithinQuota('org-1', gb)).rejects.toThrow(
-        'Hosted storage limit reached'
-      );
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).rejects.toThrow('Hosted storage limit reached');
       expect(fileRepository.getStorageBytes).toHaveBeenCalled();
     });
 
@@ -355,13 +358,19 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         extraStorageGb: 0,
         cancelAt: new Date(Date.now() - 60 * 60 * 1000),
       });
-      storageRepository.findMountedByOrg.mockResolvedValue([
-        { type: StorageProviderType.S3 },
-      ]);
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
       const gb = 1024 * 1024 * 1024;
       fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
 
-      await expect(service.assertWithinQuota('org-1', gb)).resolves.toBeUndefined();
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).resolves.toBeUndefined();
+      expect(storageRepository.findById).toHaveBeenCalledWith('org-1', 's3-1');
       expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
     });
 

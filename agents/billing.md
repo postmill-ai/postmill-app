@@ -78,9 +78,9 @@ immediate teardown; `getPackageOptions` treats a lapsed grace window as no subsc
 (downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
 
 The hosted storage quota (`storage.service.ts` `assertWithinQuota`) applies the same
-`isSubscriptionLive` check before resolving the plan and BYO entitlement, so a lapsed grace or
-period-end cancellation falls back to the STARTER base — add-ons, `limitOverrides`, and the BYO
-waiver do not survive the lapse.
+`isSubscriptionLive` check before resolving the plan and BYO entitlement, so a lapsed dunning
+grace window, or a row more than 24h past `cancelAt`, falls back to the STARTER base — add-ons,
+`limitOverrides`, and the BYO waiver do not survive the lapse.
 
 ## Super-admin scope
 
