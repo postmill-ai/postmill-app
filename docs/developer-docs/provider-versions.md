@@ -130,7 +130,7 @@ The table below shows each provider's registered domains. A provider that appear
 | SiliconFlow | `siliconflow` | ai, media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
 | Stability AI | `stability-ai` | media | direct; image-slide, text-to-image |
 | Suno | `suno` | media | direct; text-to-music |
-| Tavus | `tavus` | media | action; image-to-video, text-to-video, video-avatar |
+| Tavus | `tavus` | media | action; text-to-video, video-avatar |
 | Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-image, image-to-video, text-to-image, text-to-speech, text-to-video |
 | Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-image, image-to-video, text-to-image, text-to-video |
 | Wan | `wan` | media | direct; image-slide, image-to-video, text-to-image, text-to-video |
