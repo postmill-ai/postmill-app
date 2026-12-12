@@ -621,7 +621,17 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       case 'BILLING.SUBSCRIPTION.ACTIVATED':
       case 'BILLING.SUBSCRIPTION.RE-ACTIVATED':
       case 'BILLING.SUBSCRIPTION.UPDATED': {
-        const sub = resource as PaypalSubscription;
+        // RE-ACTIVATED clears the grace marker, so it must not trust a payload
+        // that may be delivered after a newer suspension: read the live
+        // subscription, as CANCELLED does. A lookup failure propagates (500)
+        // so PayPal redelivers.
+        const sub =
+          type === 'BILLING.SUBSCRIPTION.RE-ACTIVATED'
+            ? await this._api<PaypalSubscription>(
+                'GET',
+                `/v1/billing/subscriptions/${(resource as PaypalSubscription).id}`,
+              )
+            : (resource as PaypalSubscription);
         const state = await this._toState(sub);
         if (!state) {
           return [];

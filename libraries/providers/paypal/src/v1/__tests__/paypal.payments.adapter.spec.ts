@@ -267,6 +267,7 @@ describe('webhooks', () => {
 
   it('RE-ACTIVATED is a recovery update (not a fresh activation), resolved by ref alone', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub() }));
     const reactivated = await deliver({ id: 'E1b', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() });
     expect(reactivated).toEqual({
       eventId: 'E1b',
@@ -286,6 +287,17 @@ describe('webhooks', () => {
       ],
     });
     expect(reactivated.events[0]).not.toHaveProperty('orgIdHint');
+  });
+
+  it('RE-ACTIVATED reads the LIVE subscription: a late delivery after a new suspension is not a recovery', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'SUSPENDED' }) }));
+    const late = await deliver({ id: 'E1c', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub({ status: 'ACTIVE' }) });
+    expect(late.events).toEqual([
+      expect.objectContaining({ type: 'subscription.updated', customerRef: 'I-ABC', state: expect.objectContaining({ status: 'past_due' }) }),
+    ]);
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ status: 503, body: {} }));
+    await expect(deliver({ id: 'E1d', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() })).rejects.toThrow(/503/);
   });
 
   it('CANCELLED reads the LIVE subscription (never the payload) for the paid-through date', async () => {

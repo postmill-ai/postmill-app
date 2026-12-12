@@ -82,7 +82,9 @@ PayPal's `BILLING.SUBSCRIPTION.RE-ACTIVATED` (a suspended subscription restored)
 `subscription.updated`, **not** `subscription.activated`: it is dunning recovery for the org's
 already-bound subscription ref, so it clears that ref's grace marker. It carries no `orgIdHint`, so
 a re-activation for a different subscription id resolves to no org and leaves the original
-subscription's state untouched.
+subscription's state untouched. Because it clears the marker, the adapter reads the **live**
+subscription rather than trusting the payload: a late `RE-ACTIVATED` delivered after a newer
+suspension reports `past_due`, so it is not treated as a recovery.
 
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes).
