@@ -300,6 +300,27 @@ describe('DesignerCanvas crop session', () => {
     expect(store.getState().history).toHaveLength(depthAfterCrop);
   });
 
+  it('does not expose crop editing for a member of a locked group', async () => {
+    const store = imageCropStore();
+    store.getState().addElement({
+      id: 'crop-group',
+      type: 'group',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      opacity: 1,
+      locked: true,
+      hidden: false,
+    });
+    store.getState().updateElement('crop-image', { parentId: 'crop-group' });
+    store.getState().setSelectedIds(['crop-image']);
+    store.getState().setActiveTool('crop');
+    await renderCanvas(store);
+    expect(document.querySelector('[data-testid="crop-actions"]')).toBeNull();
+  });
+
   it('does not expose crop editing for frozen, locked, or non-image targets', async () => {
     const frozen = imageCropStore();
     frozen.getState().setOutputFrozen(0, true);

@@ -558,8 +558,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       ? { width: cropTarget.naturalWidth, height: cropTarget.naturalHeight }
       : getImageNaturalSize(cropTarget.src)
     : null;
+  // Crop writes geometry just like a drag or resize, so it must honor the
+  // inherited lock too. Video clips keep using their own track lock, matching
+  // release behavior.
+  const cropLocked = !!cropTarget && (isVideo
+    ? !!cropTarget.locked
+    : isEffectivelyLocked((pageOutput as DesignerOutput | undefined)?.children || [], cropTarget));
   const cropEnabled = !!cropTarget && !!cropNatural && cropNatural.width > 0 && cropNatural.height > 0 &&
-    !cropTarget.locked && !cropTarget.hidden && !outputFrozen;
+    !cropLocked && !cropTarget.hidden && !outputFrozen;
   const cropRatio = store((s) => String(s.toolOptions['crop']?.ratio ?? 'free'));
   const cropSessionKey = cropTarget
     ? `${currentOutput}:${currentPage}:${isVideo ? selectedClip?.trackId : 'element'}:${cropTarget.id}:${cropRatio}`
