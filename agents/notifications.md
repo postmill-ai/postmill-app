@@ -144,10 +144,10 @@ for the SMTP subject/header and log. In-app, push, and comms receive the raw
 title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
 
-In-app rows store the raw `message`; the frontend escapes it before rendering and
-restores only `<strong>`, `<em>` and `<br>` (KAN-1539). Do not rely on any other
-markup surviving in in-app notification content — user-controlled names and post
-text must render literally, with no elements, links or remote images.
+In-app rows store the raw `message`; `NotificationRow` renders it as plain text
+after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
+names and post text must render literally, with no elements, links or remote
+images.
 
 ### Transactional cancellation email
 

@@ -10,7 +10,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { useClickAway } from '@uidotdev/usehooks';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { renderNotificationContent } from '@postmill-ai/frontend/components/notifications/notification-content';
+import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 
 dayjs.extend(relativeTime);
 
@@ -55,12 +55,9 @@ export const NotificationRow: FC<{
               {notification.title}
             </div>
           )}
-          <div
-            className="text-[13px] text-textColor/90 wrap-break-word"
-            dangerouslySetInnerHTML={{
-              __html: renderNotificationContent(notification.content),
-            }}
-          />
+          <div className="text-[13px] text-textColor/90 wrap-break-word">
+            {decodeEntities(notification.content)}
+          </div>
           {notification.link && (
             <a
               href={notification.link}

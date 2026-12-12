@@ -39,6 +39,7 @@ import {
 import { getRetentionDays } from './analytics-aggregation';
 import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isMetricGroup } from './analytics-groups';
 
@@ -1055,7 +1056,7 @@ export class AnalyticsService {
               rootCauseByGroup.set(key, {
                 topPostId: top.postId,
                 topPostTitle: content
-                  ? stripHtmlTags(content).slice(0, 80).trim()
+                  ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
                   : undefined,
               });
             }
@@ -1089,7 +1090,7 @@ export class AnalyticsService {
                 rootCauseByGroup.set(`${fg.integrationId}::${fg.metric}`, {
                   topPostId: top.postId,
                   topPostTitle: content
-                    ? stripHtmlTags(content).slice(0, 80).trim()
+                    ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
                     : undefined,
                 });
               }
