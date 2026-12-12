@@ -101,10 +101,14 @@ export class StorageService {
     return config as StorageConfigRow;
   }
 
-  #buildAdapter(config: StorageConfigRow): IStorageAdapter {
-    const decrypted = config.credentials
+  #decryptCredentials(config: Pick<StorageConfigRow, 'credentials'>) {
+    return config.credentials
       ? (JSON.parse(this._encryptionService.decrypt(config.credentials)) as Record<string, string>)
       : {};
+  }
+
+  #buildAdapter(config: StorageConfigRow): IStorageAdapter {
+    const decrypted = this.#decryptCredentials(config);
     return this._resolution.resolveStorage(
       this.#storageTypeToKernelId(config.type),
       {
@@ -284,6 +288,28 @@ export class StorageService {
       : undefined;
   }
 
+  /**
+   * Test a candidate config that has not been persisted yet, using the config
+   * fields the same request would write. Kept separate from testConnection so a
+   * rejected edit never touches the stored row's health columns (KAN-1432).
+   */
+  async #testCandidate(
+    config: StorageConfigRow,
+    credentials: Record<string, string>,
+    extras: Pick<StorageConfigRow, 'region' | 'bucket' | 'endpoint' | 'publicUrl'>
+  ): Promise<{ ok: boolean; error?: string }> {
+    const candidate: StorageConfigRow = {
+      ...config,
+      ...extras,
+      credentials: this._encryptionService.encrypt(JSON.stringify(credentials)),
+    };
+    try {
+      return await this.#buildAdapter(candidate).testConnection();
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message || String(err) };
+    }
+  }
+
   async updateConfig(
     id: string,
     orgId: string,
@@ -301,19 +327,37 @@ export class StorageService {
   ) {
     const config = await this.#getOrgScopedConfig(id, orgId);
 
+    // KAN-1432: the edit form only submits non-empty credential fields, so an
+    // absent or empty field means "keep the stored value". Merge over the
+    // decrypted stored blob — replacing the blob with the partial submission
+    // wiped the other fields (e.g. a secret-only edit dropped the access key
+    // id) and produced a fingerprint for a credential set the row never had.
+    let mergedCredentials: Record<string, string> | undefined;
+    if (data.credentials !== undefined) {
+      mergedCredentials = {
+        ...this.#decryptCredentials(config),
+        ...Object.fromEntries(
+          Object.entries(data.credentials).filter(
+            ([, value]) => value !== undefined && value !== null && value !== ''
+          )
+        ),
+      };
+    }
+
     const updateData: any = {};
     if (data.name !== undefined) updateData.name = data.name;
-    if (data.credentials !== undefined) {
+    if (mergedCredentials) {
       updateData.credentials = this._encryptionService.encrypt(
-        JSON.stringify(data.credentials)
+        JSON.stringify(mergedCredentials)
       );
       // 3.5: recompute the account fingerprint on credential rotation. Only
       // createConfig computed it, so a rotated credential kept the stale
       // fingerprint — blocking re-adding the old account and failing to dedupe
-      // the new one. Uses the stored row's type (updateConfig can't change type).
+      // the new one. Uses the stored row's type (updateConfig can't change type)
+      // and the merged credential set, which is what the row will actually hold.
       updateData.accountFingerprint = this.#computeFingerprint(
         config.type,
-        data.credentials
+        mergedCredentials
       );
       // 3.6(a): rotating to another config's credentials collides on the
       // @@unique([organizationId, accountFingerprint]) index. Pre-check
@@ -348,6 +392,28 @@ export class StorageService {
         data.version,
         config.version ? { currentVersion: config.version } : undefined
       );
+    }
+
+    // KAN-1432: verify a credential edit before it replaces the stored blob,
+    // mirroring createAndTestConfig's "no save on a failed test". The merged
+    // credential set is tested with the config fields this same request would
+    // persist, so a combined credential + endpoint edit is exercised exactly as
+    // it will be stored. On failure nothing is written: no update, no audit,
+    // no health change.
+    if (mergedCredentials) {
+      const testResult = await this.#testCandidate(config, mergedCredentials, {
+        region: data.region !== undefined ? data.region : config.region,
+        bucket: data.bucket !== undefined ? data.bucket : config.bucket,
+        endpoint: data.endpoint !== undefined ? data.endpoint : config.endpoint,
+        publicUrl:
+          data.publicUrl !== undefined ? data.publicUrl : config.publicUrl,
+      });
+      if (!testResult.ok) {
+        throw new HttpException(
+          `Connection test failed: ${testResult.error}`,
+          400
+        );
+      }
     }
 
     let updated;
