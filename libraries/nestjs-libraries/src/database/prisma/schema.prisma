@@ -1791,10 +1791,6 @@ model AIPromptLibraryItem {
   @@index([organizationId, createdAt])
 }
 
-// RAG index — metadata + BM25-text row for each indexed chunk.
-// Embeddings live in a SEPARATE out-of-band side table AIContentEmbedding
-// created via raw SQL (§3.6). NEVER store vector here — Prisma-managed
-// tables get DROPPED by prisma db push --accept-data-loss.
 // Monotonic submission version per Knowledge source. Every index request bumps
 // `version` before it is queued; replaceSourceChunks locks this row and applies a
 // batch only when it is still the newest submitted version. This keeps concurrent
@@ -1813,6 +1809,10 @@ model AIRagSourceVersion {
   @@index([organizationId])
 }
 
+// RAG index — metadata + BM25-text row for each indexed chunk.
+// Embeddings live in a SEPARATE out-of-band side table AIContentEmbedding
+// created via raw SQL (§3.6). NEVER store vector here — Prisma-managed
+// tables get DROPPED by prisma db push --accept-data-loss.
 model AIContentIndex {
   id             String       @id @default(cuid())
   organizationId String
