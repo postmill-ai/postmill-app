@@ -359,20 +359,40 @@ export class AnalyticsInsightsService {
     return Object.entries(dayMap).map(([date, value]) => ({ date, value }));
   }
 
-  // 7.4 — content-attribute intelligence. Fetches 90-day posts + their sweep
-  // engagement counters and runs the pure bucketing/comparison (min-sample
-  // guarded). Zero posts → empty findings.
+  // 7.4 — content-attribute intelligence. Fetches 90-day posts (or the
+  // caller-supplied window for narration) + their sweep engagement counters and
+  // runs the pure bucketing/comparison (min-sample guarded). Zero posts → empty
+  // findings.
   async getContentInsights(
     org: Organization,
+    opts: {
+      from?: string | Date;
+      to?: string | Date;
+      integrationIds?: string[];
+      campaignIds?: string[];
+    } = {},
   ): Promise<{
     findings: ContentInsightFinding[];
     totalPosts: number;
     orgMean: number;
   }> {
-    const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
+    // 7.4 always looks back 90 days. Narration (7.5) passes the Overview's own
+    // window/filters so the explanation cannot cite content outside the scope
+    // the user is looking at.
+    const fromDate = opts.from
+      ? dayjs(opts.from).startOf('day').toDate()
+      : dayjs().subtract(90, 'day').startOf('day').toDate();
+    const toDate = opts.to ? dayjs(opts.to).endOf('day').toDate() : undefined;
     const rows = await this.analyticsRepository.getContentInsightPosts(
       org.id,
-      ninetyDaysAgo,
+      fromDate,
+      {
+        to: toDate,
+        integrationIds: opts.integrationIds?.length
+          ? opts.integrationIds
+          : undefined,
+        campaignIds: opts.campaignIds?.length ? opts.campaignIds : undefined,
+      },
     );
 
     const posts: ContentInsightPost[] = rows.map((p) => ({
@@ -396,6 +416,8 @@ export class AnalyticsInsightsService {
     org: Organization,
     from: string,
     to: string,
+    integrations: string[] = [],
+    opts: { campaignIds?: string[] } = {},
   ): Promise<{ narrative: string }> {
     const config = await this.aiModelProvider.resolveConfigForScope(
       'utility',
@@ -405,13 +427,50 @@ export class AnalyticsInsightsService {
       throw new ServiceUnavailableException(AI_NOT_CONFIGURED_MESSAGE);
     }
 
-    const [overview, content, anomalies] = await Promise.all([
-      this.overviewService.getOverview(org, from, to, [], false),
-      this.getContentInsights(org),
-      this.analyticsRepository.listAnomalies(org.id, { limit: 10 }),
+    const campaignIds = opts.campaignIds ?? [];
+
+    // Build every input from the same scope as the Overview: the date window,
+    // the selected integrations, and the selected campaigns. The overview is
+    // resolved first because its byChannel list is the authoritative set of
+    // valid, in-scope channels (unknown integration ids are dropped there).
+    const [overview, content] = await Promise.all([
+      this.overviewService.getOverview(org, from, to, integrations, false, {
+        campaignIds,
+      }),
+      this.getContentInsights(org, {
+        from,
+        to,
+        integrationIds: integrations,
+        campaignIds,
+      }),
     ]);
 
+    // Anomalies are channel-level rows with no campaign association. When a
+    // campaign filter is active they cannot be attributed to that campaign, so
+    // omit them rather than presenting unrelated activity as campaign data.
+    // For a channel-scoped view keep only rows for the in-scope channels and
+    // inside the selected date window.
+    const anomalyChannelIds =
+      integrations.length > 0
+        ? overview.byChannel.map((c) => c.integrationId)
+        : undefined;
+    const anomalies =
+      campaignIds.length > 0
+        ? []
+        : await this.analyticsRepository.listAnomalies(org.id, {
+            limit: 10,
+            integrationIds: anomalyChannelIds,
+            from: dayjs(from).startOf('day').toDate(),
+            to: dayjs(to).endOf('day').toDate(),
+          });
+
     const context = {
+      scope: {
+        from,
+        to,
+        integrations: integrations.length > 0 ? integrations : 'all',
+        campaigns: campaignIds.length > 0 ? campaignIds : 'all',
+      },
       range: { from, to },
       kpis: overview.kpis.map((k) => ({
         metric: k.metric,
@@ -446,7 +505,9 @@ export class AnalyticsInsightsService {
       'narrative (3-5 short paragraphs) explaining what happened and why: the ' +
       'headline movements, the best/worst channels, notable content patterns, ' +
       'and any anomalies. Be specific with numbers. Do not invent data not in ' +
-      'the JSON. Do not use markdown headers.';
+      'the JSON. Do not use markdown headers. Only describe activity inside the ' +
+      'provided scope; never present organization-wide activity as if it ' +
+      'belonged to a selected channel or campaign.';
 
     const prompt = `Analytics summary JSON:\n${JSON.stringify(context)}`;
 

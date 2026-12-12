@@ -324,13 +324,30 @@ export class AnalyticsRepository {
   // 90-day published posts + the denormalized engagement counters written by the
   // sweep, in one query (7.4 content-attribute intelligence). image/campaignId
   // ride along for the attribute derivation.
-  getContentInsightPosts(orgId: string, from: Date) {
+  getContentInsightPosts(
+    orgId: string,
+    from: Date,
+    opts: {
+      to?: Date;
+      integrationIds?: string[];
+      campaignIds?: string[];
+    } = {},
+  ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         releaseId: { not: null },
-        publishDate: { gte: from },
+        publishDate: {
+          gte: from,
+          ...(opts.to ? { lte: opts.to } : {}),
+        },
         deletedAt: null,
+        ...(opts.integrationIds !== undefined
+          ? { integrationId: { in: opts.integrationIds } }
+          : {}),
+        ...(opts.campaignIds !== undefined
+          ? { campaignId: { in: opts.campaignIds } }
+          : {}),
       },
       select: {
         id: true,
@@ -945,12 +962,29 @@ export class AnalyticsRepository {
 
   listAnomalies(
     orgId: string,
-    opts: { limit?: number; includeDismissed?: boolean } = {},
+    opts: {
+      limit?: number;
+      includeDismissed?: boolean;
+      integrationIds?: string[];
+      from?: Date;
+      to?: Date;
+    } = {},
   ) {
     return this._analyticsAnomaly.model.analyticsAnomaly.findMany({
       where: {
         organizationId: orgId,
         ...(opts.includeDismissed ? {} : { dismissedAt: null }),
+        ...(opts.integrationIds !== undefined
+          ? { integrationId: { in: opts.integrationIds } }
+          : {}),
+        ...(opts.from || opts.to
+          ? {
+              date: {
+                ...(opts.from ? { gte: opts.from } : {}),
+                ...(opts.to ? { lte: opts.to } : {}),
+              },
+            }
+          : {}),
       },
       include: {
         integration: {

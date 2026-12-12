@@ -2150,6 +2150,60 @@ describe('AnalyticsService', () => {
       );
       expect(r.narrative).toBe('Your impressions grew.');
     });
+
+    it('scopes overview, content insights and anomalies to the selected channel', async () => {
+      aiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      aiModelProvider.generateText.mockResolvedValue('Scoped narrative.');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration2]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+      (analyticsRepository.getContentInsightPosts as any).mockResolvedValue([]);
+      (analyticsRepository.listAnomalies as any).mockResolvedValue([]);
+
+      await service.narrate(mockOrg as any, '2024-01-01', '2024-01-07', ['i2']);
+
+      expect(analyticsRepository.getSnapshots).toHaveBeenCalledWith(
+        'org1', ['i2'], expect.any(Date), expect.any(Date),
+      );
+      expect(analyticsRepository.getContentInsightPosts).toHaveBeenCalledWith(
+        'org1',
+        expect.any(Date),
+        expect.objectContaining({ integrationIds: ['i2'], campaignIds: undefined }),
+      );
+      expect(analyticsRepository.listAnomalies).toHaveBeenCalledWith(
+        'org1',
+        expect.objectContaining({
+          integrationIds: ['i2'],
+          from: expect.any(Date),
+          to: expect.any(Date),
+        }),
+      );
+      const prompt = aiModelProvider.generateText.mock.calls[0][1] as string;
+      expect(prompt).toContain('"integrations":["i2"]');
+    });
+
+    it('scopes content to the selected campaign and omits channel-level anomalies', async () => {
+      aiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      aiModelProvider.generateText.mockResolvedValue('Campaign narrative.');
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getContentInsightPosts as any).mockResolvedValue([]);
+
+      const campaignId = '11111111-1111-4111-8111-111111111111';
+      await service.narrate(mockOrg as any, '2024-01-01', '2024-01-07', [], {
+        campaignIds: [campaignId],
+      });
+
+      expect(analyticsRepository.getContentInsightPosts).toHaveBeenCalledWith(
+        'org1',
+        expect.any(Date),
+        expect.objectContaining({ campaignIds: [campaignId] }),
+      );
+      // Anomalies have no campaign association, so they must not be presented
+      // as campaign activity.
+      expect(analyticsRepository.listAnomalies).not.toHaveBeenCalled();
+      const prompt = aiModelProvider.generateText.mock.calls[0][1] as string;
+      expect(prompt).toContain(campaignId);
+    });
   });
 
   // R2.5 — a provided alert-rule integrationId must belong to the org.

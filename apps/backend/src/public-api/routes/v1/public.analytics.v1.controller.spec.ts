@@ -567,8 +567,30 @@ describe('PublicAnalyticsV1Controller', () => {
     it('delegates to narrate without a budget gate', async () => {
       (service.narrate as any).mockResolvedValue({ narrative: 'text' });
       const result = await controller.narrate(mockOrg, dq());
-      expect(service.narrate).toHaveBeenCalledWith(mockOrg, '2024-01-01', '2024-01-07');
+      expect(service.narrate).toHaveBeenCalledWith(
+        mockOrg,
+        '2024-01-01',
+        '2024-01-07',
+        [],
+        { campaignIds: [] }
+      );
       expect(result).toEqual({ narrative: 'text' });
+    });
+
+    it('forwards the active channel and campaign scope', async () => {
+      (service.narrate as any).mockResolvedValue({ narrative: 'scoped' });
+      const campaignId = '11111111-1111-4111-8111-111111111111';
+      await controller.narrate(
+        mockOrg,
+        dq({ integrations: 'i1,i2', campaigns: campaignId })
+      );
+      expect(service.narrate).toHaveBeenCalledWith(
+        mockOrg,
+        '2024-01-01',
+        '2024-01-07',
+        ['i1', 'i2'],
+        { campaignIds: [campaignId] }
+      );
     });
 
     it('validates the date range', async () => {

@@ -444,8 +444,14 @@ export class AnalyticsService {
   }
 
   // ── 7.5: LLM-narrated summary (no-provider rule enforced in the service) ──
-  async narrate(org: Organization, from: string, to: string) {
-    return this.insightsService.narrate(org, from, to);
+  async narrate(
+    org: Organization,
+    from: string,
+    to: string,
+    integrations: string[] = [],
+    opts: { campaignIds?: string[] } = {}
+  ) {
+    return this.insightsService.narrate(org, from, to, integrations, opts);
   }
 
   // ── Short-link pass-throughs ──
@@ -1367,7 +1373,13 @@ export class AnalyticsService {
 
   async listAnomalies(
     orgId: string,
-    opts: { limit?: number; includeDismissed?: boolean } = {},
+    opts: {
+      limit?: number;
+      includeDismissed?: boolean;
+      integrationIds?: string[];
+      from?: Date;
+      to?: Date;
+    } = {},
   ) {
     const anomalies = await this.analyticsRepository.listAnomalies(orgId, opts);
     return anomalies.map((anomaly) => ({

@@ -352,7 +352,15 @@ export class PublicAnalyticsV1Controller {
     validateToGteFrom(query.from, query.to);
     validateWindowCap(query.from, query.to);
 
-    return this._analyticsService.narrate(org, query.from, query.to);
+    // Narration must describe the same scope as the Overview it was opened
+    // from: the date window plus the active channel/campaign filters.
+    return this._analyticsService.narrate(
+      org,
+      query.from,
+      query.to,
+      parseIntegrations(query.integrations),
+      { campaignIds: parseCampaigns(query.campaigns) }
+    );
   }
 
   @Get('/export')
