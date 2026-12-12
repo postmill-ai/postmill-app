@@ -19,6 +19,8 @@ describe('IntegrationRepository', () => {
   let repository: IntegrationRepository;
   let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
   let mockPosts: Record<string, ReturnType<typeof vi.fn>>;
+  let mockSocialComments: Record<string, ReturnType<typeof vi.fn>>;
+  let mockPostAnalyticsSnapshots: Record<string, ReturnType<typeof vi.fn>>;
   let mockPlugs: Record<string, ReturnType<typeof vi.fn>>;
   let transactionRepo: { model: Record<string, ReturnType<typeof vi.fn>> };
 
@@ -33,6 +35,14 @@ describe('IntegrationRepository', () => {
     };
 
     mockPosts = {
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    mockSocialComments = {
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    mockPostAnalyticsSnapshots = {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
@@ -55,7 +65,12 @@ describe('IntegrationRepository', () => {
     transactionRepo = new (PrismaTransaction as any)();
     transactionRepo.model = {
       $transaction: vi.fn(async (work: (tx: any) => unknown) =>
-        work({ integration: mockIntegration, post: mockPosts })
+        work({
+          integration: mockIntegration,
+          post: mockPosts,
+          socialComment: mockSocialComments,
+          postAnalyticsSnapshot: mockPostAnalyticsSnapshots,
+        })
       ),
     };
 
@@ -69,7 +84,7 @@ describe('IntegrationRepository', () => {
   });
 
   describe('updateIntegration', () => {
-    it('soft-deletes posts scoped to the organization when the integration is found', async () => {
+    it('moves the previous channel posts to the replacement instead of soft-deleting them', async () => {
       mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
 
       await repository.updateIntegration('int-1', {
@@ -80,15 +95,77 @@ describe('IntegrationRepository', () => {
       expect(mockPosts.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            integrationId: 'int-1',
+            integrationId: 'existing-id',
             organizationId: 'org-1',
+            deletedAt: null,
           }),
-          data: { deletedAt: expect.any(Date) },
+          data: { integrationId: 'int-1' },
         })
       );
     });
 
-    it('does not soft-delete posts for a cross-org integration lookup', async () => {
+    it('moves the previous channel post comments and analytics snapshots with the posts', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+      });
+
+      const movedPosts = {
+        integrationId: 'existing-id',
+        organizationId: 'org-1',
+        deletedAt: null,
+      };
+
+      expect(mockSocialComments.updateMany).toHaveBeenCalledWith({
+        where: { integrationId: 'existing-id', post: movedPosts },
+        data: { integrationId: 'int-1' },
+      });
+      expect(mockPostAnalyticsSnapshots.updateMany).toHaveBeenCalledWith({
+        where: { integrationId: 'existing-id', post: movedPosts },
+        data: { integrationId: 'int-1' },
+      });
+
+      // Per-post rows must move before the posts themselves, while their
+      // post.integrationId still points at the retired channel.
+      expect(mockSocialComments.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPosts.updateMany.mock.invocationCallOrder[0]
+      );
+      expect(
+        mockPostAnalyticsSnapshots.updateMany.mock.invocationCallOrder[0]
+      ).toBeLessThan(mockPosts.updateMany.mock.invocationCallOrder[0]);
+    });
+
+    it('treats re-selecting the same page as a refresh: keeps posts and the channel live', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'int-1' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+        name: 'Refreshed',
+      });
+
+      expect(mockPosts.updateMany).not.toHaveBeenCalled();
+      expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
+      expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'int-1', organizationId: 'org-1' },
+          data: expect.objectContaining({
+            name: 'Refreshed',
+            deletedAt: null,
+            disabled: false,
+          }),
+        })
+      );
+      expect(mockIntegration.update.mock.calls[0][0].data.internalId).toBe(
+        'internal-1'
+      );
+    });
+
+    it('does not touch posts for a cross-org integration lookup', async () => {
       mockIntegration.findUnique.mockResolvedValue(null);
 
       await repository.updateIntegration('int-1', {
@@ -97,6 +174,8 @@ describe('IntegrationRepository', () => {
       });
 
       expect(mockPosts.updateMany).not.toHaveBeenCalled();
+      expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
+      expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
     });
 
     it('runs the duplicate lookup and every write in one transaction', async () => {
@@ -109,8 +188,10 @@ describe('IntegrationRepository', () => {
       });
 
       expect(transactionRepo.model.$transaction).toHaveBeenCalledTimes(1);
-      // Within the callback: findExisting → post soft-delete → duplicate update → revival.
+      // Within the callback: findExisting → per-post move → post reassignment → duplicate update → revival.
       expect(mockIntegration.findUnique).toHaveBeenCalledTimes(1);
+      expect(mockSocialComments.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockPostAnalyticsSnapshots.updateMany).toHaveBeenCalledTimes(1);
       expect(mockPosts.updateMany).toHaveBeenCalledTimes(1);
       expect(mockIntegration.update).toHaveBeenCalledTimes(2);
     });
@@ -133,7 +214,7 @@ describe('IntegrationRepository', () => {
       expect(mockIntegration.update).toHaveBeenCalledTimes(2);
     });
 
-    it('scopes both the duplicate soft-delete and the revival update by organizationId', async () => {
+    it('scopes both the duplicate retirement and the revival update by organizationId', async () => {
       mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
 
       await repository.updateIntegration('int-1', {
