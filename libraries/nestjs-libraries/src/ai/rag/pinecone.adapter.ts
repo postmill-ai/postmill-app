@@ -1,4 +1,9 @@
-import { VectorStoreAdapter, RagHit, VectorStorePoint } from './vector-store.adapter';
+import {
+  VectorStoreAdapter,
+  RagHit,
+  VectorSourceVersionFilter,
+  VectorStorePoint,
+} from './vector-store.adapter';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
 interface PineconeConfig {
@@ -115,6 +120,7 @@ export class PineconeVectorStoreAdapter implements VectorStoreAdapter {
           sourceType: p.sourceType,
           sourceId: p.sourceId,
           ...(p.brandProfileId ? { brandProfileId: p.brandProfileId } : {}),
+          ...(p.indexVersion !== undefined ? { indexVersion: p.indexVersion } : {}),
         },
       })),
     });
@@ -128,15 +134,27 @@ export class PineconeVectorStoreAdapter implements VectorStoreAdapter {
   async removeSource(
     organizationId: string,
     sourceType: string,
-    sourceId: string
+    sourceId: string,
+    versionFilter?: VectorSourceVersionFilter,
   ): Promise<void> {
-    // Metadata-filtered delete (serverless supports filter delete).
-    try {
-      await this._dataFetch('/vectors/delete', {
-        filter: { organizationId, sourceType, sourceId },
-      });
-    } catch {
-      // Best-effort — pruning also runs through the local content-index flow.
+    // Metadata-filtered delete (serverless supports filter delete). Failures
+    // propagate so the queued removal/prune job can retry.
+    const filter: Record<string, any> = {
+      organizationId: { $eq: organizationId },
+      sourceType: { $eq: sourceType },
+      sourceId: { $eq: sourceId },
+    };
+    if (versionFilter) {
+      filter.$or = [
+        {
+          indexVersion: versionFilter.below !== undefined
+            ? { $lt: Number(versionFilter.below) }
+            : { $lte: Number(versionFilter.atOrBelow) },
+        },
+        // Points written before versioning existed have no indexVersion.
+        { indexVersion: { $exists: false } },
+      ];
     }
+    await this._dataFetch('/vectors/delete', { filter });
   }
 }

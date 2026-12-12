@@ -114,6 +114,26 @@ export class AiRagRepository {
   }
 
   /**
+   * Reads the newest submitted version for a source (null when no submission has
+   * ever allocated one). Used after an external write to detect a newer job that
+   * was submitted while this one was running, so this job can drop its own points.
+   */
+  async getSourceVersion(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<bigint | null> {
+    const row = await this._raw.aIRagSourceVersion.findUnique({
+      where: {
+        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
+      },
+      select: { version: true },
+    });
+    if (!row || row.version === null || row.version === undefined) return null;
+    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *

@@ -35,6 +35,7 @@ const mockRepo = {
   ensurePgvectorTable: vi.fn().mockResolvedValue(undefined),
   findContentHash: vi.fn().mockResolvedValue(null),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
+  getSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
@@ -160,6 +161,7 @@ describe('RagService', () => {
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
+    mockRepo.getSourceVersion.mockResolvedValue(1n);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
     mockRepo.textSearchRecent.mockResolvedValue([]);
@@ -1066,40 +1068,122 @@ describe('RagService', () => {
       expect(mockQdrantDelete).not.toHaveBeenCalled();
     });
 
-    it('upserts to Qdrant with org-scoped payload on index', async () => {
+    it('upserts to Qdrant with org-scoped payload and submission version', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).toHaveBeenCalled();
       const points = mockQdrantUpsert.mock.calls[0][0];
-      expect(points[0].payload.organizationId).toBe('org-1');
-      expect(points[0].payload.brandProfileId).toBe('brand-1');
+      expect(points[0].payload).toMatchObject({
+        organizationId: 'org-1',
+        brandProfileId: 'brand-1',
+        indexVersion: 1,
+      });
+      // Stable UUID-shaped id so a retry of the same job overwrites its points.
+      expect(points[0].id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
     });
 
-    it('prunes the previous external generation after writing the new one', async () => {
+    it('prunes older external points by version filter after writing the new generation', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
-      mockRepo.replaceSourceChunks.mockResolvedValueOnce({
-        applied: true,
-        rows: [{ id: 'new-1', chunkIndex: 0, chunk: 'only chunk.' }],
-        previousIds: ['old-1', 'old-2'],
-      });
+      mockRepo.getSourceVersion.mockResolvedValue(1n);
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
 
       expect(mockQdrantUpsert).toHaveBeenCalled();
-      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', { points: ['old-1', 'old-2'] });
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: {
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'post' } },
+            { key: 'sourceId', match: { value: 'p1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lt: 1 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        },
+      });
     });
 
-    it('removes a source from the external store when a Knowledge item is deleted', async () => {
+    it('drops its own points when a newer submission was allocated after the write', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.getSourceVersion.mockResolvedValue(2n);
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
+
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(2);
+      expect(mockQdrantDelete.mock.calls[0][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lt: 1 } }, { is_empty: { key: 'indexVersion' } }]);
+      expect(mockQdrantDelete.mock.calls[1][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lte: 1 } }, { is_empty: { key: 'indexVersion' } }]);
+    });
+
+    it('prunes the pre-failure generation when a failed upsert is retried', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantUpsert.mockRejectedValueOnce(new Error('partial write'));
+      mockRepo.getSourceVersion.mockResolvedValue(1n);
+      const service = createService();
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n),
+      ).rejects.toThrow('partial write');
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
+
+      // The worker replays the same job/version; the retry prunes by filter.
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n);
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: expect.objectContaining({
+          should: [
+            { key: 'indexVersion', range: { lt: 1 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        }),
+      });
+    });
+
+    it('enqueues a durable source-removal job when a Knowledge item is deleted', async () => {
       enableQdrant();
       const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
       await service.deleteItem('org-1', 'text', 'source-1');
 
       expect(mockRepo.deleteContentIndexEntries).toHaveBeenCalledWith(
         'org-1', 'text', 'source-1', undefined, false,
       );
+      expect(ioRedis.lpush).toHaveBeenCalledWith('rag:index:queue', JSON.stringify({
+        kind: 'delete-source',
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'source-1',
+      }));
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
+    });
+
+    it('processes a queued source-removal job against the external store', async () => {
+      enableQdrant();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          kind: 'delete-source',
+          organizationId: 'org-1',
+          sourceType: 'text',
+          sourceId: 'source-1',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
       expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
         filter: {
           must: [
@@ -1109,6 +1193,29 @@ describe('RagService', () => {
           ],
         },
       });
+      expect(ioRedis.lrem).toHaveBeenCalled();
+    });
+
+    it('requeues a source-removal job when the external delete fails', async () => {
+      enableQdrant();
+      mockQdrantDelete.mockRejectedValueOnce(new Error('store offline'));
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          kind: 'delete-source',
+          organizationId: 'org-1',
+          sourceType: 'text',
+          sourceId: 'source-1',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(ioRedis.lpush).toHaveBeenCalledWith('rag:index:queue', expect.stringContaining('delete-source'));
     });
   });
 

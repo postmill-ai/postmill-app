@@ -235,9 +235,13 @@ Invariants:
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
-  External vector stores persist and filter brand metadata natively; after a successful write they
-  prune the previous generation by chunk id, and deleting a Knowledge item removes its points from
-  the configured store (best-effort). Brand backfills include only
+  External vector stores persist and filter brand metadata natively. Each point carries its
+  submission `indexVersion`; after a successful write the service deletes older (and pre-versioning)
+  points for the same org + source by version filter, then re-reads `AIRagSourceVersion` and deletes
+  its own generation if a newer submission exists. Prune failures throw so the worker retries, and
+  retries reuse stable point ids, so concurrent or failed workers converge on the newest generation.
+  Deleting a Knowledge item enqueues a source-removal job on the RAG queue; removal failures are
+  requeued, never dropped. Brand backfills include only
   posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
