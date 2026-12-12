@@ -149,7 +149,8 @@ TELEGRAM_COMMS_TOKEN: '123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-4rI'
 one-time connect code from **Settings → Comms**, and sends it to the chat bot
 in a DM. Postmill links that Telegram user to the org member; agent chat and
 notifications land in the DM. Posting channels keep using `TELEGRAM_TOKEN`
-and a different bot.
+and a different bot. The bot only reads private chats: messages in groups,
+supergroups and channels — including connect codes posted there — are ignored.
 
 ## LINE
 
