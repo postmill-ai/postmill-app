@@ -469,6 +469,39 @@ describe('generated clip job id idempotency across peers', () => {
     expect(clipsA[0].id).toBe(clipsB[0].id);
   });
 
+  it('clears the job id on split, duplicate and paste copies so dedupe keeps them', () => {
+    const loadJobClip = () => {
+      const store = createDesignerStore();
+      const doc = makeVideoDoc();
+      const track = (doc.outputs[0] as VideoOutput).tracks[0];
+      track.clips = [{ ...track.clips[0], jobId: 'job-1' }];
+      store.getState().loadDesign(doc, 'job-copy', 'Job copy');
+      return store;
+    };
+    const clipsOf = (store: ReturnType<typeof createDesignerStore>) =>
+      (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+    const split = loadJobClip();
+    split.getState().splitClip(0, 'track-1', 'clip-a', 2500);
+    applyRemoteDoc(split, deepClone(split.getState().doc));
+    expect(clipsOf(split)).toHaveLength(2);
+    expect(clipsOf(split).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+
+    const duplicate = loadJobClip();
+    duplicate.getState().duplicateClip(0, 'track-1', 'clip-a');
+    applyRemoteDoc(duplicate, deepClone(duplicate.getState().doc));
+    expect(clipsOf(duplicate)).toHaveLength(2);
+    expect(clipsOf(duplicate).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+
+    const paste = loadJobClip();
+    paste.getState().setSelectedClip({ outputIndex: 0, trackId: 'track-1', clipId: 'clip-a' });
+    paste.getState().copySelectedClips();
+    paste.getState().pasteClips(8000);
+    applyRemoteDoc(paste, deepClone(paste.getState().doc));
+    expect(clipsOf(paste)).toHaveLength(2);
+    expect(clipsOf(paste).filter((clip) => clip.jobId === 'job-1')).toHaveLength(1);
+  });
+
   it('leaves clips without a job id and different jobs untouched', () => {
     const store = createDesignerStore();
     const doc = makeVideoDoc();
