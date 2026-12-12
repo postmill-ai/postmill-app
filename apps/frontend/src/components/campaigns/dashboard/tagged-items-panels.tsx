@@ -362,6 +362,14 @@ export const TaggedItemsPanels: FC<{
         const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
           method: 'DELETE',
         });
+        // 404 means the tag is already gone (removed in another tab, by a
+        // teammate, or with the campaign). Refresh so the stale row disappears,
+        // then warn instead of leaving a row that fails on every retry.
+        if (r.status === 404) {
+          onMutate();
+          toaster.show(t('failed_to_untag_item', 'Failed to remove item'), 'warning');
+          return;
+        }
         if (!r.ok) throw new Error();
         toaster.show(t('item_untagged', 'Item removed'), 'success');
         onMutate();

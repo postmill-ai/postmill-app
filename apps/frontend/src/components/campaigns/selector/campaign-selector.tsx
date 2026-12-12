@@ -70,6 +70,12 @@ export const CampaignSelector: FC<{
       const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
         method: 'DELETE',
       });
+      // 404 means the tag is already gone; refresh to drop the stale chip.
+      if (r.status === 404) {
+        await swrMutate(forKey);
+        toaster.show(t('campaign_untag_failed', 'Failed to remove from campaign'), 'warning');
+        return;
+      }
       if (!r.ok) throw new Error();
       await swrMutate(forKey);
     } catch {

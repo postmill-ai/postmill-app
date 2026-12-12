@@ -169,6 +169,12 @@ export const CampaignFilesSection: FC<{
         const r = await fetch(`/campaigns/${campaignId}/items/file/${fileId}`, {
           method: 'DELETE',
         });
+        // 404 means the tag is already gone; refresh to drop the stale row.
+        if (r.status === 404) {
+          refresh();
+          toaster.show(t('failed_to_untag_item', 'Failed to remove file'), 'warning');
+          return;
+        }
         if (!r.ok) throw new Error();
         toaster.show(t('item_untagged', 'File removed'), 'success');
         refresh();
