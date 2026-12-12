@@ -31,6 +31,17 @@ const BASE = 'https://dashscope.aliyuncs.com/api/v1';
 // all other native params ride into `parameters`.
 const INPUT_KEYS = new Set(['negative_prompt', 'img_url']);
 
+// Image-to-video models derive the frame from `img_url`/`sourceUrl` and declare
+// `resolution`, not `size`; only text-to-video accepts the orientation size.
+const IMAGE_TO_VIDEO_MODEL = /(?:^|[-_/])i2v(?:$|[-_/])/i;
+function isImageToVideoModel(
+  model: string,
+  input?: MediaGenerateOptions['input'],
+  sourceUrl?: string,
+): boolean {
+  return IMAGE_TO_VIDEO_MODEL.test(model) || Boolean(input?.img_url || sourceUrl);
+}
+
 // 2.1 — a 429/5xx on a status poll is transient: THROW so the lifecycle retries the render
 // rather than permanently failing a job whose generation may still be fine.
 
@@ -123,15 +134,29 @@ export class QwenMediaAdapter implements MediaProviderAdapter {
     throw new Error('Qwen image generation timed out');
   }
 
+  // Only text-to-video accepts an orientation; image-to-video is fixed by its
+  // source frame (and declares `resolution`, not `size`).
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const model = options?.model || 'wan2.2-t2v-plus';
+    return !isImageToVideoModel(model, options?.input, options?.sourceUrl);
+  }
+
   // Wan2.x text-to-video and image-to-video share one endpoint — the model id and the
   // presence of `input.img_url` (resolved server-side from the studio media picker)
   // select the mode. No webhook → completion comes from pollJob via the poll cron.
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model || 'wan2.2-t2v-plus';
+    const input = { ...(options?.input || {}) };
+    // DashScope takes explicit `size` dimensions; the caller's orientation wins
+    // over a stored default. Image-to-video must keep the source frame.
+    if (!isImageToVideoModel(model, input, options?.sourceUrl)) {
+      if (options?.aspectRatio === '9:16') input.size = '720*1280';
+      else if (options?.aspectRatio === '16:9') input.size = '1280*720';
+    }
     const res = await this._fetch(`${BASE}/services/aigc/video-generation/video-synthesis`, {
       method: 'POST',
       headers: this._headers(options, true),
-      body: JSON.stringify(this._body(model, prompt, options?.input || {})),
+      body: JSON.stringify(this._body(model, prompt, input)),
     });
     if (!res.ok) throw await mediaUpstreamError(this, res, 'video');
     const taskId = ((await res.json()) as DashScopeTaskCreate).output?.task_id;

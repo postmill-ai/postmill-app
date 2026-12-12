@@ -28,6 +28,30 @@ Key option/result types: `MediaGenerateOptions extends MediaCredentialOptions` (
 
 **Image-to-image (`sourceUrl`) contract.** A caller passes `MediaGenerateOptions.sourceUrl` (https or image data URI) to condition `generateImage` on a source image — the defaults layer routes such calls to the org's `media/image-to-image` default (`AiMediaService.generateImageResult`). An adapter that receives a `sourceUrl` MUST either route it into the model's native init-image field or **throw** — never silently drop it and return an unconditioned image (the caller treats the result as reference-matched; throwing lets it fall back to text-to-image honestly). Guards: only pass the field for models the package's `metadata.mediaModels['image-to-image']` declares. Precedents: Replicate maps the flux-kontext family → `input_image`, flux-dev → `image`; OpenRouter has no image input on its `/images` endpoint, so the gemini-image family goes through `/chat/completions` (`messages` with `image_url` content parts + `modalities: ['image','text']`) and every other model throws.
 
+**Public video orientation (`output: 'vertical' | 'horizontal'`).** The public API requires `output`; `AiMediaService` maps it once to `aspect`/`aspectRatio` (`9:16`/`16:9`) and every video adapter whose upstream API has an aspect/size parameter maps that onto its native field, with the request winning over a stored org default:
+
+| Adapter | Native parameter |
+|---|---|
+| DeepInfra | `aspect_ratio` |
+| ElevenLabs Flows (Veo) | `aspect_ratio` |
+| fal (text-to-video models that declare it) | `aspect_ratio` |
+| Gateway | AI-SDK `aspectRatio` |
+| Genviral | `params.aspect_ratio` |
+| Google AI / Vertex | `parameters.aspectRatio` |
+| Hedra | `aspect_ratio` |
+| Kling text-to-video | `settings.aspect_ratio` |
+| LTX | `resolution` (`1920x1080` / `1080x1920`) |
+| Luma | `aspect_ratio` |
+| Qwen / Wan text-to-video | `parameters.size` (`1280*720` / `720*1280`) |
+| Replicate (models whose declared schema has `aspect_ratio`) | `input.aspect_ratio` |
+| Runway image-to-video | `ratio` (`1280:720` / `720:1280`) |
+| SiliconFlow | `image_size` (`1280x720` / `720x1280`) |
+| Together AI | `width`/`height` (`1280x720` / `720x1280`) |
+
+Some adapters cannot change the frame because it is fixed by the source/avatar or the API has no aspect control. Set `capabilities.videoOrientation = false` on those adapters; `AiMediaService` then sends no aspect settings and the public response reports `outputOrientationApplied: false` instead of silently implying the request changed the output. Current fixed providers: **D-ID**, **Tavus**, **Higgsfield**, **Stability AI image-to-video** (follow their source frame), **Reel.Farm** (slideshow geometry is a local conversion setting), and **MiniMax** (no aspect/size parameter). Never add a public 400 for these — existing callers already send `output`.
+
+`outputOrientationApplied` is also `false` when the selected model or operation has no aspect parameter even though the provider supports orientation elsewhere. Implement the optional `videoOrientationApplies(options)` hook on the adapter with the same guard the body builder uses (model, input, `sourceUrl`); `AiMediaService` then sends no orientation settings for that request. Current cases: image-to-video on **Kling**, **fal**, **Wan** and **Qwen** (the source frame fixes the output), plus **Replicate**, **ElevenLabs** and **fal** models that do not declare `aspect_ratio`.
+
 Poll semantics (enforced across adapters, see `libraries/providers/kernel/src/domains/media-guards.ts`):
 - 429/5xx on a status poll is **transient** → **throw** (`isTransientStatus`); the lifecycle retries. A returned `{status:'failed'}` is terminal.
 - **Upstream failures are typed, never `throw new Error(body)`** (`libraries/providers/kernel/src/upstream-error.ts`). A non-OK submit response: `if (!res.ok) throw await mediaUpstreamError(this, res, 'image')`. A terminal poll failure: `return { status: 'failed', error: mediaUpstreamFailure(this, res.status, body) }` (also for provider-reported failures inside a 200: `mediaUpstreamFailure(this, undefined, data.error)`); a sync poll loop rethrows with `mediaUpstreamFromPoll(this, poll.error)`. SDK-backed adapters wrap the SDK call: `throw mediaUpstreamFromUnknown(this, err, 'video')`. The helper classifies by status (`auth`/`quota`/`rate_limit`/`invalid_request`/`timeout`/`unavailable`), extracts the provider's message from the usual JSON shapes, redacts + bounds it, and names the provider (`this.name`) — so the studio, the render queue and the HTTP 502 envelope all say "Google AI Studio rejected the API key…", not "Internal server error". `mediaUpstreamFromPoll` preserves the canonical kind from attributed text. JSON without a recognized human message yields no detail, never the raw document. Why the rule exists: a plain `Error` became a Postmill 500 in the UI and a Sentry issue; an SDK `APICallError` (`{statusCode, message}`) was replayed by Nest as OUR status — a provider 401 logged the user out.

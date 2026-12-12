@@ -458,3 +458,28 @@ describe('replicate media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('replicate video orientation', () => {
+  it('maps the requested orientation to a declared aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'pred-1', status: 'starting' }));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'replicate-key', version: 'google/veo-3.1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'replicate-key', version: 'google/veo-3.1', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).input.aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).input.aspect_ratio).toBe('16:9');
+  });
+
+  it('reports orientation applicability per model from the declared input schema', () => {
+    const { ctx } = makeCtx(() => res({}));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ version: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'minimax/video-01' })).toBe(false);
+    expect(adapter.videoOrientationApplies({})).toBe(false);
+  });
+});

@@ -584,6 +584,20 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
       }
     }
 
+    // Map a requested orientation onto `aspect_ratio` only for models whose
+    // declared input schema accepts it (Replicate 422s unknown inputs). The
+    // request wins over a stored org default.
+    if (modelId && options?.aspectRatio) {
+      const declared = ReplicateMediaAdapter._declaredInputFields(modelId);
+      if (declared?.has('aspect_ratio')) {
+        input.aspect_ratio = options.aspectRatio;
+        if (passthroughInput && 'aspect_ratio' in passthroughInput) {
+          passthroughInput = { ...passthroughInput };
+          delete passthroughInput.aspect_ratio;
+        }
+      }
+    }
+
     if (modelId) validateVideoInput(modelId, { ...input, ...passthroughInput });
     if (
       modelId === 'google/veo-3.1' &&
@@ -599,6 +613,15 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     const data = await this._createPrediction(opts, input);
     if (!data.id) throw new Error('Replicate returned no prediction id');
     return { jobId: data.id };
+  }
+
+  // Only models whose declared input schema has aspect_ratio can honour the
+  // orientation; everything else would 422 or silently ignore it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const modelId = options?.version || options?.model;
+    return modelId
+      ? ReplicateMediaAdapter._declaredInputFields(modelId)?.has('aspect_ratio') ?? false
+      : false;
   }
 
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {

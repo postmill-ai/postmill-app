@@ -87,3 +87,18 @@ describe('siliconflow media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('siliconflow video orientation', () => {
+  it('maps the requested orientation to image_size and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ requestId: 'req-1' }));
+    const adapter: any = siliconflowMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'sf-key', model: 'Wan-AI/Wan2.2-I2V-A14B', aspectRatio: '9:16', input: { image_size: '1280x720' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'sf-key', model: 'Wan-AI/Wan2.2-I2V-A14B', aspectRatio: '16:9', input: { image_size: '720x1280' },
+    });
+    expect(JSON.parse(recs[0].body).image_size).toBe('720x1280');
+    expect(JSON.parse(recs[1].body).image_size).toBe('1280x720');
+  });
+});

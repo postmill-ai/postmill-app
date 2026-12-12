@@ -110,6 +110,15 @@ export class RunwayAdapter implements MediaProviderAdapter {
       throw new Error('Runway video generation requires a source image');
     }
     const model = options?.model || 'gen4_turbo';
+    // Runway's ratio tokens are pixel dimensions, not `16:9`/`9:16` aspect
+    // ratios. Map the caller's orientation to its native tokens; a requested
+    // orientation must win over a stored `ratio` default.
+    const requestedRatio =
+      options?.aspectRatio === '9:16'
+        ? '720:1280'
+        : options?.aspectRatio === '16:9'
+          ? '1280:720'
+          : undefined;
     const res = await this._fetch(`${BASE}/image_to_video`, {
       method: 'POST',
       headers: this._headers(options),
@@ -119,8 +128,11 @@ export class RunwayAdapter implements MediaProviderAdapter {
         model,
         duration: options?.durationSeconds || 5,
         ratio: '1280:720',
-        ...(options?.aspectRatio ? { ratio: options.aspectRatio } : {}),
+        ...(!requestedRatio && options?.aspectRatio
+          ? { ratio: options.aspectRatio }
+          : {}),
         ...rest,
+        ...(requestedRatio ? { ratio: requestedRatio } : {}),
       }),
     });
     if (!res.ok) throw await mediaUpstreamError(this, res, 'video');

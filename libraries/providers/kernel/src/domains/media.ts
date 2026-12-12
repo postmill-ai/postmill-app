@@ -14,6 +14,21 @@ export interface MediaProviderCapabilities {
   videoBg?: boolean;
   videoUpscale?: boolean;
   videoToVideo?: boolean;
+
+  /**
+   * Whether video generation can honour a requested output orientation
+   * (`MediaGenerateOptions.aspectRatio` / `aspect`). Omitted means yes.
+   * Source/avatar-driven adapters whose frame is fixed by the input (D-ID,
+   * Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and providers with
+   * no aspect/size request parameter (MiniMax) set this to false so the public
+   * API can report `outputOrientationApplied: false` instead of silently
+   * implying the request changed the output.
+   *
+   * This is the provider-wide default; per-request exceptions (e.g. an
+   * image-to-video model that has no aspect parameter) are decided by
+   * `videoOrientationApplies()`.
+   */
+  videoOrientation?: boolean;
 }
 
 export interface MediaArtifactMetadata {
@@ -186,6 +201,17 @@ export interface MediaCapability {
   generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
   generateAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
+
+  /**
+   * Whether this adapter can honour a requested output orientation for the
+   * specific model/operation in `options`. Only consulted when the provider's
+   * `capabilities.videoOrientation` is not false. Return false for a request
+   * whose selected model/operation has no aspect/size input (e.g. Kling/fal/
+   * Wan/Qwen image-to-video, or a Replicate/ElevenLabs/fal model that does not
+   * declare `aspect_ratio`); the caller then sends no orientation settings and
+   * reports `outputOrientationApplied: false` instead of pretending it applied.
+   */
+  videoOrientationApplies?(options: MediaGenerateOptions): boolean;
 
   pollJob?(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult>;
   listModels?(operation: MediaOperation, options?: MediaCredentialOptions): Promise<MediaModelOption[]>;

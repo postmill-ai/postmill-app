@@ -67,6 +67,9 @@ export class SiliconFlowMediaAdapter extends OpenAiCompatibleMediaAdapter {
       if (k === 'image') continue;
       body[k] = v;
     }
+    // The caller's explicit orientation wins over a stored `image_size` default.
+    if (options?.aspectRatio === '9:16') body.image_size = '720x1280';
+    else if (options?.aspectRatio === '16:9') body.image_size = '1280x720';
     // i2v source frame must be base64; resolve from the public URL the studio passed.
     if (typeof input.image === 'string' && input.image) {
       body.image = await this._toBase64(input.image, options);

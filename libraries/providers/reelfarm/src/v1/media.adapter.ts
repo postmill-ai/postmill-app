@@ -70,6 +70,8 @@ export class ReelFarmAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // Slideshow geometry is a local conversion setting, not a generation input.
+    videoOrientation: false,
   };
 
   private _headers(options?: MediaCredentialOptions): Record<string, string> {

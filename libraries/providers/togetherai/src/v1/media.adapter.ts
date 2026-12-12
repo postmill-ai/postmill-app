@@ -59,10 +59,24 @@ export class TogetherAiMediaAdapter extends OpenAiCompatibleMediaAdapter {
   override async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model;
     if (!model) throw new Error('Together video generation requires a model');
+    const body: Record<string, unknown> = {
+      model,
+      prompt,
+      ...this._videoBody(options?.input),
+    };
+    // Together takes explicit frame dimensions; the caller's orientation wins
+    // over stored width/height defaults.
+    if (options?.aspectRatio === '9:16') {
+      body.width = 720;
+      body.height = 1280;
+    } else if (options?.aspectRatio === '16:9') {
+      body.width = 1280;
+      body.height = 720;
+    }
     const res = await this._fetch(`${this.baseUrl}/videos`, {
       method: 'POST',
       headers: this._headers(options),
-      body: JSON.stringify({ model, prompt, ...this._videoBody(options?.input) }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) throw await mediaUpstreamError(this, res, 'video');
     const id = ((await res.json()) as TogetherVideoCreate).id;

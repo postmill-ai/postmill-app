@@ -96,6 +96,8 @@ export class GenviralAdapter implements MediaProviderAdapter {
       if (PARAM_KEYS.has(k)) params[k] = v;
       else top[k] = v;
     }
+    // The caller's explicit orientation wins over a stored org default.
+    if (options?.aspectRatio) params.aspect_ratio = options.aspectRatio;
 
     const body: Record<string, unknown> = { model_id: model, ...top };
     if (prompt) body.prompt = prompt;

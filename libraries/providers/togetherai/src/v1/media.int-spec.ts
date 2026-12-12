@@ -92,3 +92,20 @@ describe('togetherai media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('togetherai video orientation', () => {
+  it('maps the requested orientation to width/height and beats stored defaults', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'vid-1' }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '9:16', input: { width: 1920, height: 1080 },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '16:9', input: { width: 1080, height: 1920 },
+    });
+    const vertical = JSON.parse(recs[0].body);
+    const horizontal = JSON.parse(recs[1].body);
+    expect([vertical.width, vertical.height]).toEqual([720, 1280]);
+    expect([horizontal.width, horizontal.height]).toEqual([1280, 720]);
+  });
+});
