@@ -9,15 +9,18 @@ import { defaultDesignName } from './design-name';
  * Focal detection is an async vision call; the store only consumes its
  * promise. Default to a never-resolving promise (jsdom's Image never fires
  * onload, so this mirrors the unmocked behavior) — focal tests set
- * `focalMock.result` per case. A plain factory function (not vi.fn) so
+ * `focalMock.result` per case, or `focalMock.pending` to hold the promise open
+ * across a format/page switch. A plain factory function (not vi.fn) so
  * restoreAllMocks in other describes can't neuter the default.
  */
 const focalMock = vi.hoisted(() => ({
   result: null as { x: number; y: number } | null,
+  pending: null as Promise<{ x: number; y: number }> | null,
 }));
 vi.mock('./reflow', () => ({
   detectFocalPoint: (src: string) => {
     void src;
+    if (focalMock.pending) return focalMock.pending;
     return focalMock.result
       ? Promise.resolve(focalMock.result)
       : new Promise<{ x: number; y: number }>(() => {});
@@ -792,6 +795,7 @@ describe('rich-text output reflow', () => {
 describe('format-local element insertion', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   const makeElement = (type: 'text' | 'image' | 'shape', id: string) => ({
@@ -1293,6 +1297,30 @@ describe('format-local element insertion', () => {
     expect(outputs[1].children).toHaveLength(1);
     expect(outputs[2].children).toHaveLength(2);
     expect(outputs[2].children[1].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it('keeps a late focal point on the insertion output after a format switch', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = storeWithLinkedAndIndependentOutputs();
+    store.getState().setCurrentOutput(0);
+
+    store.getState().addElement(makeElement('image', 'switched-image'));
+    // The insert seeded a linked copy on output 1. Switch to the independent
+    // output before detection resolves.
+    store.getState().setCurrentOutput(2);
+    resolveFocal({ x: 0.2, y: 0.8 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const outputs = store.getState().doc.outputs;
+    expect(outputs[0].children).toHaveLength(2);
+    expect(outputs[0].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    expect(outputs[1].children).toHaveLength(2);
+    expect(outputs[1].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    // The format the user switched to is untouched.
+    expect(outputs[2].children).toHaveLength(1);
   });
 });
 
@@ -2688,6 +2716,7 @@ describe('multi-page outputs (doc v8)', () => {
 describe('multi-page resize, variants, and focal detection', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   // Bottom-right anchored shape: reflow pins it to the new canvas corner, so
@@ -2783,6 +2812,34 @@ describe('multi-page resize, variants, and focal detection', () => {
     expect(out.children).toHaveLength(0);
     expect(out.pages[0].children).toHaveLength(1);
     expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it('image inserted on page 2 keeps its focal point after switching formats', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'x-post', name: 'Wide', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    store.getState().addPage(); // currentPage = 1 on output 0
+
+    store.getState().addElement({
+      id: '', type: 'image', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: 'https://example.com/page-two-switched.png',
+    });
+    // Switch formats before detection resolves — the write must still land on
+    // page 2 of the output the element was inserted on.
+    store.getState().setCurrentOutput(1);
+    resolveFocal({ x: 0.25, y: 0.75 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const out = store.getState().doc.outputs[0] as any;
+    expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+    const variant = store.getState().doc.outputs[1] as any;
+    expect(variant.children).toHaveLength(0);
+    expect(variant.pages).toBeUndefined();
   });
 
   it('page-1 image insert still propagates the focal point to linked copies on other outputs', async () => {
@@ -3340,6 +3397,7 @@ describe('preset preview isolation', () => {
       expect(photo.mask).toBeUndefined();
     } finally {
       focalMock.result = null;
+      focalMock.pending = null;
     }
   });
 

@@ -337,7 +337,14 @@ export interface DesignerActions {
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
   // (slider/drag), which push a single history entry on release instead.
-  updateElementsSilent: (ids: string[], updates: Partial<DesignerElement>) => boolean;
+  // `target` writes to that exact output/page instead of the active one and
+  // skips linked propagation; late async metadata uses it to land where an
+  // element was inserted even after the user switched formats.
+  updateElementsSilent: (
+    ids: string[],
+    updates: Partial<DesignerElement>,
+    target?: { outputIndex: number; pageIndex: number }
+  ) => boolean;
   previewElements: (patches: Record<string, Partial<DesignerElement>>) => void;
   clearElementPreview: () => void;
   /**
@@ -701,21 +708,23 @@ export const createDesignerStore = (
       return Math.max(0, Math.min(page, max));
     };
     /**
-     * Async focal-point attach for a freshly inserted image. `pageIndex` is
-     * recorded AT INSERT TIME — detection resolves later, and the user may
-     * have switched pages by then; the write must still land on the page the
-     * element was inserted on. `copyIds` (page-1 inserts only) propagates the
-     * focal point to the linked copies seeded on the other outputs.
+     * Async focal-point attach for a freshly inserted image. `outputIndex` and
+     * `pageIndex` are recorded AT INSERT TIME — detection resolves later, and
+     * the user may have switched formats or pages by then; the write must
+     * still land where the element was inserted. `copyIds` (page-1 inserts
+     * only) propagates the focal point to the linked copies seeded on the
+     * other outputs.
      */
     const attachFocalPoint = (
       id: string,
       src: string,
+      outputIndex: number,
       pageIndex: number,
       copyIds?: Map<number, string>
     ) => {
       detectFocalPoint(src, fetch).then((fp) => {
         const state = get();
-        const source = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
+        const source = state.doc.outputs[outputIndex] as DesignerOutput | undefined;
         if (!source || !('children' in source)) return;
         // Stale guard: the element must still be on its page with the same src.
         const sourceEl = pageChildren(source, pageIndex).find((c) => c.id === id);
@@ -723,7 +732,7 @@ export const createDesignerStore = (
         if (pageIndex > 0 || !copyIds) {
           // Page-2+ inserts exist on their page only — no linked copies.
           const outs = [...state.doc.outputs];
-          outs[state.currentOutput] = withPageChildren(
+          outs[outputIndex] = withPageChildren(
             source,
             pageIndex,
             pageChildren(source, pageIndex).map((c) =>
@@ -735,7 +744,7 @@ export const createDesignerStore = (
         }
         const nextOutputs = state.doc.outputs.map((out, i) => {
           const target = out as DesignerOutput;
-          const targetId = i === state.currentOutput ? id : copyIds.get(i);
+          const targetId = i === outputIndex ? id : copyIds.get(i);
           if (!targetId) return out;
           return {
             ...out,
@@ -890,7 +899,7 @@ export const createDesignerStore = (
           if (accepted) {
             get().pushHistory(elementCreationHistoryLabel(baseEl.type));
             if (baseEl.type === 'image' && baseEl.src) {
-              attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+              attachFocalPoint(baseEl.id, baseEl.src, currentOutput, currentPage);
             }
           }
           return result;
@@ -919,7 +928,7 @@ export const createDesignerStore = (
         if (accepted) {
           get().pushHistory(elementCreationHistoryLabel(baseEl.type));
           if (baseEl.type === 'image' && baseEl.src) {
-            attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+            attachFocalPoint(baseEl.id, baseEl.src, currentOutput, 0, copyIds);
           }
         }
         return result;
@@ -974,13 +983,38 @@ export const createDesignerStore = (
         get().pushHistory(elementPatchHistoryLabel(updates));
       },
 
-      updateElementsSilent: (ids, updates) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return false;
-        get().clearElementPreview();
-        const { doc, currentOutput, currentPage, editFormatOnly, linkedUpdateFlash } = get();
+      updateElementsSilent: (ids, updates, target) => {
+        if (isVideoMode()) return false;
+        const state = get();
         const mediaUpdates = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
+        if (target) {
+          const out = state.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+          if (!out || !('children' in out) || isOutputFrozen(out)) return false;
+          const idSet = new Set(ids);
+          state.clearElementPreview();
+          return mutate({
+            doc: {
+              ...state.doc,
+              outputs: state.doc.outputs.map((o, i) =>
+                i === target.outputIndex
+                  ? withPageChildren(
+                      out,
+                      target.pageIndex,
+                      pageChildren(out, target.pageIndex).map((el) =>
+                        idSet.has(el.id) ? applyElementPatch(el, mediaUpdates) : el
+                      )
+                    )
+                  : o
+              ),
+            },
+            isDirty: true,
+          });
+        }
+        if (isOutputFrozen(activeImage())) return false;
+        get().clearElementPreview();
+        const { doc, currentOutput, currentPage, editFormatOnly, linkedUpdateFlash } = get();
         if (currentPage > 0) {
           const idSet = new Set(ids);
           return mutate({
@@ -1284,7 +1318,7 @@ export const createDesignerStore = (
           get().pushHistory(label);
           removedIds.forEach(disposeElementBuffers);
           baseEls.forEach((el) => {
-            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
+            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentOutput, currentPage);
           });
           return;
         }
@@ -1310,7 +1344,7 @@ export const createDesignerStore = (
         get().pushHistory(label);
         removedIds.forEach(disposeElementBuffers);
         baseEls.forEach((el) => {
-          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
+          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentOutput, 0, copyIdsByEl.get(el.id));
         });
       },
 
