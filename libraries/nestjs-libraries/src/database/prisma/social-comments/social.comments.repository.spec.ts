@@ -668,15 +668,23 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getKnownCommentIds', () => {
-    it('includes soft-deleted rows when taking the webhook novelty snapshot', async () => {
+    it('matches the row unique key so a reply fetched by several posts is known, including soft-deleted rows', async () => {
       mockSocialComment.findMany.mockResolvedValue([
         { platformCommentId: 'old-1' },
       ]);
 
-      const result = await repository.getKnownCommentIds('p1', 'org1');
+      const result = await repository.getKnownCommentIds(
+        'integration-1',
+        ['old-1', 'new-1'],
+        'org1',
+      );
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
-        where: { postId: 'p1', post: { organizationId: 'org1', deletedAt: null } },
+        where: {
+          organizationId: 'org1',
+          integrationId: 'integration-1',
+          platformCommentId: { in: ['old-1', 'new-1'] },
+        },
         select: { platformCommentId: true },
       });
       expect(result).toEqual([{ platformCommentId: 'old-1' }]);

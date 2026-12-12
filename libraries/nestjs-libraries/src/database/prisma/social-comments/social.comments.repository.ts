@@ -270,9 +270,17 @@ export class SocialCommentsRepository {
     });
   }
 
-  getKnownCommentIds(postId: string, orgId: string) {
+  getKnownCommentIds(
+    integrationId: string,
+    platformCommentIds: string[],
+    orgId: string,
+  ) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, post: { organizationId: orgId, deletedAt: null } },
+      where: {
+        organizationId: orgId,
+        integrationId,
+        platformCommentId: { in: platformCommentIds },
+      },
       select: { platformCommentId: true },
     });
   }
