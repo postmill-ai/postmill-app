@@ -50,7 +50,11 @@ type Tx = {
   };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
-  post: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  post: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+    findFirst: ReturnType<typeof vi.fn>;
+  };
   analyticsSnapshot: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
@@ -73,7 +77,6 @@ type Tx = {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
-  post: { findFirst: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
   integration: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
@@ -116,6 +119,7 @@ const makeTx = (): Tx => ({
   post: {
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    findFirst: vi.fn().mockResolvedValue(null),
   },
   analyticsSnapshot: {
     findMany: vi.fn().mockResolvedValue([]),
@@ -144,7 +148,6 @@ const makeTx = (): Tx => ({
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 0 }),
   },
-  post: { findFirst: vi.fn().mockResolvedValue(null) },
   usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
   templateStoreSubmission: {
     findMany: vi.fn().mockResolvedValue([]),
@@ -2345,5 +2348,58 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
       where: { id: 'post-reactions', lastLikes: null },
       data: { lastLikes: 12 },
     });
+  });
+
+  it('repairs every post across a batch boundary when the last post of a batch is filled', async () => {
+    const posts = Array.from({ length: 501 }, (_, index) => ({
+      id: `post-${String(index).padStart(4, '0')}`,
+      lastLikes: null as number | null,
+      integration: { providerIdentifier: 'mastodon' },
+    }));
+
+    tx.post.findMany.mockImplementation(async (args: any) => {
+      let rows = posts.filter((post) => {
+        if (
+          args.where.lastLikes !== undefined &&
+          post.lastLikes !== args.where.lastLikes
+        ) {
+          return false;
+        }
+        const providers = args.where.integration?.providerIdentifier?.in;
+        if (
+          providers &&
+          !providers.includes(post.integration.providerIdentifier)
+        ) {
+          return false;
+        }
+        if (args.where.id?.gt !== undefined && !(post.id > args.where.id.gt)) {
+          return false;
+        }
+        return true;
+      });
+      if (args.cursor) {
+        rows = rows.filter((post) => post.id >= args.cursor.id);
+      }
+      if (args.skip) rows = rows.slice(args.skip);
+      return rows.slice(0, args.take);
+    });
+    tx.post.updateMany.mockImplementation(async (args: any) => {
+      const post = posts.find((candidate) => candidate.id === args.where.id);
+      if (!post || post.lastLikes !== null) return { count: 0 };
+      post.lastLikes = args.data.lastLikes;
+      return { count: 1 };
+    });
+    tx.postAnalyticsSnapshot.findMany.mockImplementation(async (args: any) =>
+      args.where.postId.in.map((postId: string) => ({
+        postId,
+        metric: 'favorites',
+        value: 7,
+      })),
+    );
+
+    await makeServiceWithLedger().backfill();
+
+    expect(posts.some((post) => post.lastLikes === null)).toBe(false);
+    expect(tx.post.updateMany).toHaveBeenCalledTimes(501);
   });
 });
