@@ -100,6 +100,20 @@ describe('DashboardKpis', () => {
     expect(labels.indexOf('Impressions')).toBeLessThan(labels.indexOf('Replies'));
   });
 
+  it('preserves engagement-rate precision and percent units in goal values', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    const dashboard = {
+      ...baseDashboard,
+      goals: [{ metric: 'engagement_rate', target: 5.5, current: 4.75, pct: 86 }],
+    };
+
+    render(<DashboardKpis dashboard={dashboard} />);
+
+    expect(screen.getByText('4.75%')).toBeTruthy();
+    expect(screen.getByText('4.75% of 5.5%')).toBeTruthy();
+    expect(screen.queryByText('5 of 6')).toBeNull();
+  });
+
   it('links status counts to the matching Posts filters', () => {
     mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
     const onSelectPosts = vi.fn();
