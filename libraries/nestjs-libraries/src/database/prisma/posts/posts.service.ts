@@ -1729,6 +1729,7 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    this._assertNotImported(getPostById);
 
     if (
       status === 'schedule' &&
