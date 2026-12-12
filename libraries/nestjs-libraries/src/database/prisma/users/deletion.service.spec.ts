@@ -15,7 +15,10 @@ function makeTx() {
 
 const makeStorageCleanup = () =>
   ({
-    eraseOrganizationObjects: vi
+    queueOrganizationObjects: vi
+      .fn()
+      .mockResolvedValue({ queued: 0, unreachable: [] }),
+    processOrganizationTasks: vi
       .fn()
       .mockResolvedValue({ removed: 0, pending: 0 }),
   }) as any;
@@ -48,7 +51,13 @@ describe('DeletionService', () => {
     const result = await service.deleteOrganization('org-1', { userId: 'u-1' });
 
     expect(result).toEqual({ id: 'org-1' });
-    expect(storageCleanup.eraseOrganizationObjects).toHaveBeenCalledWith('org-1');
+    expect(storageCleanup.queueOrganizationObjects).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1'
+    );
+    expect(storageCleanup.processOrganizationTasks).toHaveBeenCalledWith(
+      'org-1'
+    );
     expect(orgDelete).toHaveBeenCalledWith({ where: { id: 'org-1' } });
     expect(audit.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -57,6 +66,33 @@ describe('DeletionService', () => {
         entity: 'organization',
       })
     );
+  });
+
+  it('does not remove storage objects when the teardown transaction rolls back', async () => {
+    const tx = makeTx();
+    const prisma = {
+      // Simulate a callback that runs and then fails to commit.
+      $transaction: vi.fn(async (cb: any) => {
+        await cb(tx);
+        throw new Error('commit failed');
+      }),
+    } as any;
+    const audit = { create: vi.fn().mockResolvedValue({}) } as any;
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
+
+    await expect(
+      service.deleteOrganization('org-1', { userId: 'u-1' })
+    ).rejects.toThrow('commit failed');
+
+    // Targets were recorded inside the rolled-back transaction...
+    expect(storageCleanup.queueOrganizationObjects).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1'
+    );
+    // ...but no object was removed and no audit row was written.
+    expect(storageCleanup.processOrganizationTasks).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
   });
 
   it('erases only orgs the user is the SOLE MEMBER of, leaving shared orgs intact', async () => {

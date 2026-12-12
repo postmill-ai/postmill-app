@@ -67,6 +67,7 @@ Postmill prunes and rolls up data through Inngest scheduled functions. You do no
 | Blank canvases | 1 day | Soft-deleted by the retention-purge function: content-free designs that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows), with their preview files | `BLANK_DESIGN_RETENTION_DAYS` |
 | Designer version history | Newest 10 automatic + 20 named snapshots per design | Older snapshots trimmed when a new one is saved | `DESIGN_VERSIONS_KEEP_AUTO` / `DESIGN_VERSIONS_KEEP_NAMED` |
 | User/Session IP and agent | 90 days | Nulled by the retention-purge function | `IP_RETENTION_DAYS` |
+| Storage objects left behind by organization/account erasure | Retried until removed; exponential backoff capped at 7 days | `StorageCleanupTask` rows retried by the retention-purge function (up to 10 batches of 50 per run) | — (fixed) |
 | Organization export/import archives | 24 hours after a completed export finishes; running jobs after 24 hours with no progress | Job marked `expired` and spooled archive deleted by the hourly `org-portability-expiry` function | — (fixed) |
 
 See [Inngest & Cron](./inngest-and-cron.md) for how the functions operate.

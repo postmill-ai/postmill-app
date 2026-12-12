@@ -67,7 +67,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `media-jobs-poll` | Every minute | Poll pending external media-generation jobs, re-enqueue stale pending renders, and fail renders stuck in processing past their time budget |
 | `campaign-tag-purge` | Daily at 03:00 UTC | Delete `CampaignItem` tags for campaigns whose `endDate` is older than `CAMPAIGN_PURGE_DAYS` |
 | `payments-expire-canceled` | Daily at 03:15 UTC | Tear down subscriptions whose scheduled end has passed for providers that cannot keep a cancelled subscription alive until period end (e.g. PayPal); warns about Stripe subscriptions past their end with no teardown webhook |
-| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, file-usage events, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns |
+| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, file-usage events, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns, plus retries for storage objects left behind by organization/account erasure |
 | `payments-renewal-reminders` | Daily at 03:45 UTC | Sends owner reminder emails three days before a trial ends and seven days before an annual renewal for PayPal, App Store and Google Play subscriptions, syncing their trial/period end from the provider first (Stripe reminders come from its webhooks). No-op when billing is off |
 | `digest-email-daily` | Daily at 09:00 America/New_York | Fans out one `digest/send-one` event per target for daily digests |
 | `digest-email-weekly` | Mondays at 09:00 America/New_York | Fans out one `digest/send-one` event per target for weekly digests |
@@ -142,6 +142,8 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Content-free canvases that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows) soft-deleted |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |
 | `IP_RETENTION_DAYS` | 90 days | `User`/`Session` IP and user agent nulled |
+
+**Storage-object cleanup retries.** Organization and sole-member account erasure records every owned storage object in `StorageCleanupTask` inside the teardown transaction, then removes the bytes after commit. Any removal that fails (provider outage, revoked credentials) stays queued and is retried by this same daily sweep: up to 10 batches of 50 objects per run, never-attempted rows first, with exponential backoff capped at 7 days so permanently failing rows cannot crowd out new erasures. Missing objects count as removed.
 
 ### Campaign tags
 

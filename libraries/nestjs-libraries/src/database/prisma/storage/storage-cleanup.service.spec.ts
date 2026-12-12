@@ -28,12 +28,36 @@ const configSnapshot = {
   publicUrl: null,
 };
 
+const task = (
+  id: string,
+  path: string,
+  attempts = 0,
+  overrides: Record<string, unknown> = {}
+) => ({
+  id,
+  organizationId: 'org-1',
+  dedupeKey: `key-${id}`,
+  path,
+  baseStorage: true,
+  providerType: StorageProviderType.LOCAL,
+  providerVersion: 'v1',
+  credentials: null,
+  region: null,
+  bucket: null,
+  endpoint: null,
+  publicUrl: null,
+  attempts,
+  ...overrides,
+});
+
 function makeRepository(overrides: Record<string, any> = {}) {
   return {
     findOrganizationFiles: vi.fn().mockResolvedValue([]),
     findOrganizationSubmissions: vi.fn().mockResolvedValue([]),
     createTasks: vi.fn().mockResolvedValue(0),
     findPending: vi.fn().mockResolvedValue([]),
+    findOrganizationTasks: vi.fn().mockResolvedValue([]),
+    countAll: vi.fn().mockResolvedValue(0),
     deleteTask: vi.fn().mockResolvedValue({}),
     markFailed: vi.fn().mockResolvedValue({}),
     ...overrides,
@@ -53,7 +77,7 @@ function makeStorage(overrides: Record<string, any> = {}) {
 describe('StorageCleanupService', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('removes File objects, template archives, and recorded render objects before erasure', async () => {
+  it('queues File objects, template archives, and recorded render objects inside the teardown transaction', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi
         .fn()
@@ -73,39 +97,107 @@ describe('StorageCleanupService', () => {
           ],
         },
       ]),
+      createTasks: vi.fn().mockResolvedValue(3),
     });
     const storage = makeStorage();
     const service = new StorageCleanupService(repository, storage);
+    const tx = { marker: 'transaction' } as any;
 
-    const result = await service.eraseOrganizationObjects('org-1');
+    const result = await service.queueOrganizationObjects(tx, 'org-1');
 
-    expect(result).toEqual({ removed: 3, pending: 0 });
+    expect(result).toEqual({ queued: 3, unreachable: [] });
     expect(storage.snapshotForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
     expect(storage.snapshotForConfig).toHaveBeenCalledWith(
       'provider-1',
       'org-1',
     );
-    expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
-      baseSnapshot,
-      '/uploads/a.png',
+    expect(repository.findOrganizationFiles).toHaveBeenCalledWith('org-1', tx);
+    expect(repository.findOrganizationSubmissions).toHaveBeenCalledWith(
+      'org-1',
+      tx,
     );
-    expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
-      baseSnapshot,
-      '/uploads/archive.zip',
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({ path: '/uploads/a.png', baseStorage: true }),
+        expect.objectContaining({ path: '/uploads/archive.zip', baseStorage: true }),
+        expect.objectContaining({
+          path: 'cloud/stored.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+          bucket: 'bucket',
+        }),
+      ],
+      tx,
     );
-    expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
-      configSnapshot,
-      'cloud/stored.mp4',
-    );
-    expect(repository.createTasks).not.toHaveBeenCalled();
+    // Queueing never touches the objects; that happens after commit.
+    expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
   });
 
-  it('queues a durable cleanup task when removal fails, but not when the object is already gone', async () => {
+  it('does not abort erasure when an adapter snapshot is unreachable', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
-        { id: 'f1', path: '/uploads/down.png', folderId: null },
-        { id: 'f2', path: '/uploads/gone.png', folderId: null },
+        { id: 'f1', path: '/uploads/ok.png', folderId: null },
       ]),
+      findOrganizationSubmissions: vi.fn().mockResolvedValue([
+        {
+          id: 's1',
+          archivePath: null,
+          renders: [
+            {
+              fileId: 'f2',
+              storagePath: 'cloud/stale.mp4',
+              storageProviderId: 'deleted-provider',
+            },
+          ],
+        },
+      ]),
+      createTasks: vi.fn().mockResolvedValue(1),
+    });
+    const storage = makeStorage({
+      snapshotForConfig: vi
+        .fn()
+        .mockRejectedValue(new Error('Storage config not found')),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({
+      queued: 1,
+      unreachable: ['cloud/stale.mp4'],
+    });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [expect.objectContaining({ path: '/uploads/ok.png' })],
+      expect.anything(),
+    );
+  });
+
+  it('removes queued organization tasks after commit and deletes each task', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([task('t1', 'a.png'), task('t2', 'b.png')]),
+    });
+    const storage = makeStorage();
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 2, pending: 0 });
+    expect(storage.removeObjectForSnapshot).toHaveBeenCalledTimes(2);
+    expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+  });
+
+  it('keeps a durable task when removal fails, but drops it when the object is already gone', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([
+          task('t1', 'down.png'),
+          task('t2', 'gone.png'),
+          task('t3', 'locked.png'),
+        ]),
     });
     const missing = Object.assign(new Error('No such file'), {
       code: 'ENOENT',
@@ -114,48 +206,39 @@ describe('StorageCleanupService', () => {
       removeObjectForSnapshot: vi
         .fn()
         .mockRejectedValueOnce(new Error('bucket unavailable'))
-        .mockRejectedValueOnce(missing),
+        .mockRejectedValueOnce(missing)
+        .mockRejectedValueOnce(new Error('Access Denied')),
     });
     const service = new StorageCleanupService(repository, storage);
 
-    const result = await service.eraseOrganizationObjects('org-1');
+    const result = await service.processOrganizationTasks('org-1');
 
-    expect(result).toEqual({ removed: 1, pending: 1 });
-    expect(repository.createTasks).toHaveBeenCalledWith([
-      expect.objectContaining({
-        organizationId: 'org-1',
-        path: '/uploads/down.png',
-        baseStorage: true,
-        providerType: StorageProviderType.LOCAL,
-        lastError: 'bucket unavailable',
-      }),
-    ]);
+    expect(result).toEqual({ removed: 1, pending: 2 });
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+    expect(repository.deleteTask).not.toHaveBeenCalledWith('t1');
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't1',
+      'bucket unavailable',
+      expect.any(Date),
+    );
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't3',
+      'Access Denied',
+      expect.any(Date),
+    );
   });
 
   it('retries pending tasks: success and missing objects are removed, transient failures back off', async () => {
-    const task = (id: string, path: string, attempts = 0) => ({
-      id,
-      organizationId: 'org-1',
-      dedupeKey: `key-${id}`,
-      path,
-      baseStorage: true,
-      providerType: StorageProviderType.LOCAL,
-      providerVersion: 'v1',
-      credentials: null,
-      region: null,
-      bucket: null,
-      endpoint: null,
-      publicUrl: null,
-      attempts,
-    });
     const repository = makeRepository({
       findPending: vi
         .fn()
-        .mockResolvedValue([
+        .mockResolvedValueOnce([
           task('t1', 'a.png'),
           task('t2', 'b.png'),
           task('t3', 'c.png', 2),
-        ]),
+        ])
+        .mockResolvedValueOnce([]),
+      countAll: vi.fn().mockResolvedValue(1),
     });
     const missing = Object.assign(new Error('gone'), { code: 'ENOENT' });
     const storage = makeStorage({
@@ -177,5 +260,83 @@ describe('StorageCleanupService', () => {
       'still unavailable',
       expect.any(Date),
     );
+  });
+
+  it('does not treat a 404 "Bucket not found" as an already-absent object', async () => {
+    const repository = makeRepository({
+      findPending: vi
+        .fn()
+        .mockResolvedValueOnce([task('t1', 'stuck.png')])
+        .mockResolvedValueOnce([]),
+      countAll: vi.fn().mockResolvedValue(1),
+    });
+    const bucketMissing = Object.assign(new Error('Bucket not found'), {
+      statusCode: 404,
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi.fn().mockRejectedValue(bucketMissing),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processPending();
+
+    expect(result).toEqual({ removed: 0, remaining: 1 });
+    expect(repository.deleteTask).not.toHaveBeenCalled();
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't1',
+      'Bucket not found',
+      expect.any(Date),
+    );
+  });
+
+  it('drains more than one batch so new work is not starved by a full batch of failures', async () => {
+    const failing = Array.from({ length: 50 }, (_, i) =>
+      task(`old-${i}`, `old-${i}.png`, 3)
+    );
+    const fresh = task('fresh', 'fresh.png', 0);
+    const repository = makeRepository({
+      findPending: vi
+        .fn()
+        .mockResolvedValueOnce(failing)
+        .mockResolvedValueOnce([fresh])
+        .mockResolvedValueOnce([]),
+      countAll: vi.fn().mockResolvedValue(50),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi.fn(async (_snapshot, path: string) => {
+        if (path !== 'fresh.png') throw new Error('provider outage');
+      }),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processPending();
+
+    expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
+      expect.anything(),
+      'fresh.png',
+    );
+    expect(repository.deleteTask).toHaveBeenCalledWith('fresh');
+    expect(result).toEqual({ removed: 1, remaining: 50 });
+  });
+
+  it('caps retry backoff past the daily sweep interval', async () => {
+    const repository = makeRepository({
+      findPending: vi
+        .fn()
+        .mockResolvedValueOnce([task('t1', 'stuck.png', 20)])
+        .mockResolvedValueOnce([]),
+      countAll: vi.fn().mockResolvedValue(1),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi.fn().mockRejectedValue(new Error('still down')),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    await service.processPending();
+
+    const [, , nextAttemptAt] = vi.mocked(repository.markFailed).mock.calls[0];
+    const delaySeconds =
+      (nextAttemptAt as Date).getTime() - Date.now();
+    expect(delaySeconds).toBeGreaterThan(24 * 60 * 60 * 1000);
   });
 });

@@ -46,16 +46,28 @@ export class DeletionService {
     orgId: string,
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
-    // Remove the bytes first: the transaction below deletes every row that
-    // identifies them (File, TemplateStoreSubmission, storage configs). Failures
-    // are written to a durable StorageCleanupTask so they are retried after the
-    // org is gone instead of being silently orphaned.
-    const storage = await this._storageCleanup.eraseOrganizationObjects(orgId);
-
-    await this._prisma.$transaction(async (tx) => {
-      await this._teardownOrg(tx, orgId);
+    // Record cleanup targets inside the teardown transaction (while the File /
+    // TemplateStoreSubmission / config rows still exist). A rollback discards
+    // them with the organization; a commit leaves a durable record.
+    const queued = await this._prisma.$transaction(async (tx) => {
+      const result = await this._teardownOrg(tx, orgId);
       await tx.organization.delete({ where: { id: orgId } });
+      return result;
     }, DeletionService.TX_OPTIONS);
+
+    // Remove the bytes only after commit. A removal failure leaves the durable
+    // task behind for the retention sweep; it can no longer roll the erasure back.
+    let storage: { removed: number; pending: number } = {
+      removed: 0,
+      pending: queued.queued,
+    };
+    try {
+      storage = await this._storageCleanup.processOrganizationTasks(orgId);
+    } catch (err) {
+      this._logger.warn(
+        `Organization ${orgId} was deleted but its queued storage cleanup could not run yet: ${(err as Error)?.message}`
+      );
+    }
 
     // Audit is best-effort and written AFTER the transaction (the org's own
     // AuditLog rows were just deleted; this row records the erasure itself).
@@ -76,8 +88,14 @@ export class DeletionService {
 
     this._logger.log(
       `Deleted organization ${orgId} and all owned children ` +
-        `(storage objects removed: ${storage.removed}, queued: ${storage.pending})`
+        `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
+        `still pending: ${storage.pending})`
     );
+    if (queued.unreachable.length) {
+      this._logger.warn(
+        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
+      );
+    }
     return { id: orgId };
   }
 
@@ -166,7 +184,7 @@ export class DeletionService {
   private async _teardownOrg(
     tx: Prisma.TransactionClient,
     orgId: string
-  ): Promise<void> {
+  ): Promise<{ queued: number; unreachable: string[] }> {
     const org = { organizationId: orgId };
 
     // --- Post graph: post-children → posts → integration-children → integrations
@@ -242,6 +260,15 @@ export class DeletionService {
     await tx.oAuthApp.deleteMany({ where: org });
 
     // --- Files (after every file/folder reference above is gone)
+    // Record the storage objects while File / TemplateStoreSubmission / config
+    // rows still exist. This runs inside the teardown transaction so a rollback
+    // discards the tasks; the caller removes the bytes after commit. Every
+    // erasure path that reaches this method is covered, including the
+    // sole-member account path.
+    const storageQueue = await this._storageCleanup.queueOrganizationObjects(
+      tx,
+      orgId
+    );
     await tx.file.deleteMany({ where: org });
     await tx.fileFolder.deleteMany({ where: org });
     await tx.storageProviderConfig.deleteMany({ where: org });
@@ -262,5 +289,7 @@ export class DeletionService {
 
     // --- Subscription
     await tx.subscription.deleteMany({ where: org });
+
+    return storageQueue;
   }
 }

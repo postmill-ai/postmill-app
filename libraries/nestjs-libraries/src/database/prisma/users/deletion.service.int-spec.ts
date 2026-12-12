@@ -12,7 +12,11 @@ describe('DeletionService.deleteUser (integration)', () => {
         create: async () => ({}),
       } as any,
       {
-        eraseOrganizationObjects: async () => ({ removed: 0, pending: 0 }),
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
     let orgId: string | undefined;

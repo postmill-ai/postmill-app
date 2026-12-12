@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
+type CleanupDb = Prisma.TransactionClient | PrismaService;
+
 /**
  * Data access for durable storage-object cleanup (KAN-1168).
  *
@@ -14,15 +16,15 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 export class StorageCleanupRepository {
   constructor(private readonly _prisma: PrismaService) {}
 
-  findOrganizationFiles(orgId: string) {
-    return this._prisma.file.findMany({
+  findOrganizationFiles(orgId: string, db: CleanupDb = this._prisma) {
+    return db.file.findMany({
       where: { organizationId: orgId },
       select: { id: true, path: true, folderId: true },
     });
   }
 
-  findOrganizationSubmissions(orgId: string) {
-    return this._prisma.templateStoreSubmission.findMany({
+  findOrganizationSubmissions(orgId: string, db: CleanupDb = this._prisma) {
+    return db.templateStoreSubmission.findMany({
       where: { organizationId: orgId },
       select: { id: true, archivePath: true, renders: true },
     });
@@ -30,21 +32,38 @@ export class StorageCleanupRepository {
 
   async createTasks(
     tasks: Prisma.StorageCleanupTaskCreateManyInput[],
+    db: CleanupDb = this._prisma,
   ): Promise<number> {
     if (!tasks.length) return 0;
-    const result = await this._prisma.storageCleanupTask.createMany({
+    const result = await db.storageCleanupTask.createMany({
       data: tasks,
       skipDuplicates: true,
     });
     return result.count;
   }
 
+  /**
+   * Due retries, newest work first. Ordering by `attempts` puts never-attempted
+   * rows ahead of rows that keep failing (revoked BYO credentials), so permanent
+   * failures cannot crowd out fresh erasures for days.
+   */
   findPending(now: Date, limit: number) {
     return this._prisma.storageCleanupTask.findMany({
       where: { nextAttemptAt: { lte: now } },
-      orderBy: { nextAttemptAt: 'asc' },
+      orderBy: [{ attempts: 'asc' }, { nextAttemptAt: 'asc' }],
       take: limit,
     });
+  }
+
+  findOrganizationTasks(orgId: string) {
+    return this._prisma.storageCleanupTask.findMany({
+      where: { organizationId: orgId },
+      orderBy: [{ attempts: 'asc' }, { nextAttemptAt: 'asc' }],
+    });
+  }
+
+  countAll() {
+    return this._prisma.storageCleanupTask.count();
   }
 
   deleteTask(id: string) {
