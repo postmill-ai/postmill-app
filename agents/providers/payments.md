@@ -79,7 +79,11 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 `NormalizedSubscriptionState` also carries optional `trialEndsAt`, `currentPeriodEnd`, `upcomingAmountCents`, and `upcomingCurrency`. Stripe maps `customer.subscription.trial_will_end` plus `invoice.upcoming` (with invoice preview for the trial amount); PayPal, Apple, and Google expose schedule/price state for the daily `payments-renewal-reminders` fallback. The fallback refreshes live state before sending and reconciles null or elapsed schedules on existing rows.
 
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
-verbatim to the vendor (Pub/Sub, challenge handshakes).
+verbatim to the vendor (Pub/Sub, challenge handshakes). A signature only proves vendor origin,
+not subscription ownership: invoice objects carry no `service` metadata, so the Stripe adapter
+retrieves the invoice's subscription and returns `skipRecord` for every invoice whose
+subscription is not `postmill`-tagged. A foreign app's invoice on a shared Stripe customer must
+never clear grace, open dunning, track a purchase, or apply a pending tier.
 
 ## Env keys
 

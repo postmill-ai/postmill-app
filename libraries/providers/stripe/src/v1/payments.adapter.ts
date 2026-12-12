@@ -107,7 +107,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       event.type === 'invoice.upcoming';
 
     // Maybe it comes from another app on the same Stripe account — ignore and
-    // don't even ledger it (invoice events carry no metadata and always pass).
+    // don't even ledger it. Invoice objects carry no metadata, so their cases
+    // below load the subscription and apply the same ownership check.
     if (metadata.service !== SERVICE_TAG && !isInvoiceEvent) {
       return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
     }
@@ -155,12 +156,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       case 'invoice.upcoming': {
         const invoice = event.data.object as Stripe.Invoice;
-        const subscriptionId = this._invoiceSubscriptionId(invoice);
-        if (!subscriptionId) {
-          break;
-        }
-        const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
-        if (sub.metadata?.service !== SERVICE_TAG) {
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
           return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
         // Trials are covered by customer.subscription.trial_will_end at the
@@ -177,11 +174,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       case 'invoice.payment_succeeded': {
         const invoice = event.data.object as Stripe.Invoice;
-        const subscriptionId = this._invoiceSubscriptionId(invoice);
-        if (!subscriptionId) {
-          break;
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
-        const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
         events.push({
           type: 'payment.succeeded',
           customerRef: sub.customer as string,
@@ -201,10 +197,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         if (!invoice.customer) {
           break;
         }
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
         events.push({
           type: 'payment.failed',
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
-          providerSubscriptionRef: this._invoiceSubscriptionId(invoice),
+          providerSubscriptionRef: sub.id,
         });
         break;
       }
@@ -256,6 +256,26 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       tier,
       period,
     };
+  }
+
+  /**
+   * An invoice object carries no `service` metadata — that tag lives on the
+   * subscription. Retrieve it and treat the invoice as foreign unless the
+   * subscription is Postmill-tagged. Verifying the signature proves the event
+   * came from Stripe, not that the subscription is ours: one Stripe customer
+   * can carry subscriptions for several applications, so acting on a foreign
+   * invoice would clear grace, open dunning, track a purchase, or apply a
+   * pending tier on the Postmill row that shares the customer id.
+   */
+  private async _ownedInvoiceSubscription(
+    invoice: Stripe.Invoice,
+  ): Promise<Stripe.Subscription | null> {
+    const subscriptionId = this._invoiceSubscriptionId(invoice);
+    if (!subscriptionId) {
+      return null;
+    }
+    const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
+    return sub.metadata?.service === SERVICE_TAG ? sub : null;
   }
 
   private _invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
