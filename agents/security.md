@@ -292,12 +292,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `NEXT_PUBLIC_EPURE_DSN` are public ingest keys, never PATs; unset/invalid means Sentry-only. Roll back
   by unsetting both and redeploying. The Epure origin is separately allowlisted in frontend CSP.
 - Capture is disabled at source where possible; the scrubber is the backstop:
-  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`).
-  Enforcement points: `SENSITIVE_FIELDS` set (:8-13) redacting headers/cookies/body
-  fields via `beforeSend` / `beforeSendTransaction` (:158-164) and `beforeBreadcrumb`
-  (:166-176); `user.email`/`user.username` always `[REDACTED]` (:95-100); Inngest
-  request bodies dropped (:89-92); `openAIIntegration({ recordInputs: false,
-  recordOutputs: false })` (:146-149).
+  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`) wires
+  the helpers in `sentry-scrubber.ts` into `beforeSend` / `beforeSendTransaction`
+  (:78-88) and `beforeBreadcrumb` (:90-100), and sets `openAIIntegration({ recordInputs:
+  false, recordOutputs: false })` (:66-69). Enforcement points in
+  `sentry-scrubber.ts`: the `SENSITIVE_FIELDS` set (:4-9) redacts header, cookie, body,
+  extra and breadcrumb-data keys, matched case-insensitively (`isSensitiveField`,
+  :13-14) because Sentry stores Node's lowercased header names; `user.email`/`user.username`
+  always `[REDACTED]` (:87-92); Inngest request bodies dropped (:82-84).
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
