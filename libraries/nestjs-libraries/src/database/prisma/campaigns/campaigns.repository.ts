@@ -266,6 +266,7 @@ export class CampaignsRepository {
       where: {
         organizationId,
         deletedAt: null,
+        archived: false,
         OR: [{ endDate: null }, { endDate: { gte: now } }],
       },
       orderBy: { createdAt: 'desc' },
