@@ -672,14 +672,14 @@ describe('AIModelProvider', () => {
       const primaryAdapter = {
         identifier: 'anthropic',
         name: 'Anthropic',
-        credentialFields: [{ key: 'apiKey' }],
+        credentialFields: [{ key: 'apiKey', required: true }],
         createLanguageModel: vi.fn(),
         createLangchainModel: vi.fn(),
       };
       const fallbackAdapter = {
         identifier: 'openai',
         name: 'OpenAI',
-        credentialFields: [{ key: 'apiKey' }],
+        credentialFields: [{ key: 'apiKey', required: true }],
         createImageModel: createFallbackImageModel,
       };
       (resolution.resolveAI as any).mockImplementation((id: string) => {
