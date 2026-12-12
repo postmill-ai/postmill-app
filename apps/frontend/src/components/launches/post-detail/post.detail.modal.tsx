@@ -974,10 +974,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     rejected: { cls: 'text-red-500', label: t('rejected', 'Rejected') },
   };
   const approval = approvalStyles[activePost?.approvalStatus || ''] || null;
+  // The draft rail schedules the stored post, not the synthetic calendar
+  // occurrence, so it must show the date Schedule will actually queue.
   const selectedDraftDateValue =
     draftDateSelection && draftDateSelection.postId === activePost?.id
       ? draftDateSelection.date
-      : displayPublishDate;
+      : activePost?.publishDate;
   const selectedDraftDate = selectedDraftDateValue
     ? newDayjs(selectedDraftDateValue)
     : newDayjs();

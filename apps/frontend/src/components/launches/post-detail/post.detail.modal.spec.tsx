@@ -1077,6 +1077,38 @@ describe('PostDetailModal', () => {
       ).toBe(false);
     });
 
+    it('shows the stored draft date in the schedule rail when opened from a recurring occurrence', async () => {
+      stubData({ postData: draftPostData() });
+      render(
+        <PostDetailModal
+          postId="post-1"
+          occurrenceDate="2024-02-15T12:00:00.000Z"
+        />
+      );
+
+      const rootDate = dayjs('2024-01-15T12:00:00.000Z').format(
+        'MMM D, YYYY HH:mm'
+      );
+      const occurrenceDate = dayjs('2024-02-15T12:00:00.000Z').format(
+        'MMM D, YYYY HH:mm'
+      );
+
+      const rail = screen.getByTestId('draft-task-rail');
+      expect(rail.textContent).toContain(rootDate);
+      expect(rail.textContent).not.toContain(occurrenceDate);
+
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockFetchFn).toHaveBeenCalledWith(
+          '/public/v1/posts/post-1/status',
+          {
+            method: 'PUT',
+            body: JSON.stringify({ status: 'schedule' }),
+          }
+        )
+      );
+    });
+
     it('schedules through the existing status endpoint and closes on success', async () => {
       stubData({ postData: draftPostData() });
       render(<PostDetailModal postId="post-1" />);
