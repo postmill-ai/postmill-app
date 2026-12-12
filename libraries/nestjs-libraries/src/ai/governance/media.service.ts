@@ -1034,6 +1034,7 @@ export class AiMediaService {
     model: string,
     orgId?: string,
     reservationId?: string,
+    chargeId?: string,
   ): Promise<number> {
     const usd = OPERATION_COST_USD[operation] ?? 0;
     const ledger = await this._getCostLedger();
@@ -1064,6 +1065,9 @@ export class AiMediaService {
     if (this._budget) {
       try {
         await this._budget.recordSpend({
+          // A tracked async job gets a deterministic charge id so the lifecycle
+          // can reverse exactly this charge (and only if the row exists).
+          ...(chargeId ? { id: chargeId } : {}),
           scope: 'media',
           organizationId: orgId,
           provider,
@@ -1337,6 +1341,7 @@ export class AiMediaService {
             candidate.adapter.identifier,
             options.orgId,
             reservationId,
+            `media-charge-${job.id}`,
           );
           await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
 
@@ -1995,21 +2000,24 @@ export class AiMediaService {
           scale: options?.scale,
         });
         if (options?.orgId && this._lifecycle) {
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            provider: candidate.adapter.identifier,
+            operation: 'video-upscale',
+            creditType: OPERATION_CREDIT_TYPE['video-upscale'],
+            version: candidate.version ?? 'v1',
+          });
+          // Create the row first so the charge carries a job-derived ledger id
+          // that a later failure can reverse (KAN-1549).
           const costUsd = await this._chargeCost(
             'video-upscale',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
             options.orgId,
             reservationId,
+            `media-charge-${job.id}`,
           );
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
-            provider: candidate.adapter.identifier,
-            operation: 'video-upscale',
-            costUsd,
-            creditType: OPERATION_CREDIT_TYPE['video-upscale'],
-            version: candidate.version ?? 'v1',
-          });
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);
@@ -2065,21 +2073,22 @@ export class AiMediaService {
           input: candidate.settings as MediaGenerateOptions['input'],
         });
         if (options?.orgId && this._lifecycle) {
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            provider: candidate.adapter.identifier,
+            operation: 'video-bg',
+            creditType: OPERATION_CREDIT_TYPE['video-bg'],
+            version: candidate.version ?? 'v1',
+          });
           const costUsd = await this._chargeCost(
             'video-bg',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
             options.orgId,
             reservationId,
+            `media-charge-${job.id}`,
           );
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
-            provider: candidate.adapter.identifier,
-            operation: 'video-bg',
-            costUsd,
-            creditType: OPERATION_CREDIT_TYPE['video-bg'],
-            version: candidate.version ?? 'v1',
-          });
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);

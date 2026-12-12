@@ -173,10 +173,12 @@ super-admin branch to the billing path.
   work the provider did not accept — and an all-failed run has zero net spend.
 - **Reverse async media spend when the accepted job fails or times out.**
   `MediaJobLifecycleService.failJob` posts a compensating negative `AISpendLog` row
-  (`BudgetService.creditSpend`) for an accepted job that never produced an artifact. The
-  credit row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or sweep
-  re-run a no-op, so a job is reversed at most once. A storage failure *after* the provider
-  completed keeps the charge — the provider did the work.
+  (`BudgetService.creditSpend`) for an accepted job that never produced an artifact.
+  Reversal is keyed to the job's charge row (`media-charge-<jobId>`): if no such row
+  exists — the job was never charged, or the ledger write failed — nothing is credited.
+  The refund row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or
+  sweep re-run a no-op, so a job is reversed at most once. A storage failure *after*
+  the provider completed keeps the charge — the provider did the work.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

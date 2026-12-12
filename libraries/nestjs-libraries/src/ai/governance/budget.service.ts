@@ -744,6 +744,7 @@ export class BudgetService {
   }
 
   private async _persistSpend(spend: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;
@@ -858,49 +859,68 @@ export class BudgetService {
    * `AISpendLog` row so every DB aggregate (org budget, provider cap, usage
    * report) nets to zero, and decrements the in-process accumulator.
    *
-   * `idempotencyKey` becomes the ledger row's primary key: a webhook replay or
+   * The reversal is keyed to the charge row (`chargeId`) rather than to a job
+   * estimate: rows written outside the charge funnels (Replicate Studio, HeyGen,
+   * caption/slide pipelines) leave the ledger untouched when they fail, and a
+   * charge whose write was swallowed is not credited either. The refund copies
+   * the charge row's amount, provider, model and scope, so it can never hand
+   * back more headroom than was actually spent.
+   *
+   * `idempotencyKey` becomes the refund row's primary key: a webhook replay or
    * sweep re-run collides with the existing credit (P2002) and is a no-op, so a
    * job can only ever be reversed once.
    */
   async creditSpend(data: {
     organizationId: string;
-    userId?: string;
-    provider: string;
-    model: string;
-    scope: string;
-    costUsd: number;
+    chargeId: string;
     idempotencyKey: string;
   }): Promise<boolean> {
-    const amount = Math.abs(data.costUsd);
-    if (!amount) return false;
-
-    const log = {
-      id: data.idempotencyKey,
-      organizationId: data.organizationId,
-      userId: data.userId,
-      provider: data.provider,
-      model: data.model,
-      scope: data.scope,
-      inputTokens: 0,
-      outputTokens: 0,
-      costUsd: -amount,
-    };
+    let refund: {
+      id: string;
+      organizationId: string;
+      userId?: string;
+      provider: string;
+      model: string;
+      scope: string;
+      inputTokens: number;
+      outputTokens: number;
+      costUsd: number;
+    } | null = null;
 
     try {
       await this._transaction.model.$transaction(async (tx: any) => {
-        await this._lockOrganization(tx, log.organizationId);
-        await tx.aISpendLog.create({ data: log });
+        await this._lockOrganization(tx, data.organizationId);
+        const charge = await tx.aISpendLog.findUnique({ where: { id: data.chargeId } });
+        // No charge row for this job (never charged, or the write failed) — a
+        // refund would be free budget headroom the org never spent.
+        if (!charge || charge.organizationId !== data.organizationId) return;
+        if (!(charge.costUsd > 0)) return;
+
+        refund = {
+          id: data.idempotencyKey,
+          organizationId: data.organizationId,
+          userId: charge.userId ?? undefined,
+          provider: charge.provider,
+          model: charge.model,
+          scope: charge.scope,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: -charge.costUsd,
+        };
+        await tx.aISpendLog.create({ data: refund });
       });
     } catch (err) {
       if ((err as { code?: string })?.code === 'P2002') return false;
       throw err;
     }
 
-    await this._trackInAccumulator(log);
+    if (!refund) return false;
+    await this._trackInAccumulator(refund);
     return true;
   }
 
   async recordSpend(data: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;

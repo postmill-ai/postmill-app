@@ -655,24 +655,21 @@ export class MediaJobLifecycleService {
   }
 
   // Compensate the charge recorded when the provider accepted this job. The
-  // deterministic ledger id makes this idempotent per job: a webhook replay or a
-  // sweep re-run collides with the credit already written and is a no-op.
+  // charge row is the source of truth: the budget service only refunds it when
+  // `media-charge-<jobId>` exists, so failures from jobs that were never
+  // charged (Replicate Studio, HeyGen, caption/slide pipelines) leave the
+  // ledger untouched. The deterministic refund id makes this idempotent per
+  // job: a webhook replay or sweep re-run collides with the credit already
+  // written and is a no-op.
   private async _reverseSpend(job: AIMediaJob): Promise<void> {
-    if (!job.costUsd || job.costUsd <= 0) return;
     try {
       const credited = await this._budget.creditSpend({
         organizationId: job.organizationId,
-        userId: job.userId ?? undefined,
-        provider: job.provider,
-        model: job.model || job.provider,
-        scope: 'media',
-        costUsd: job.costUsd,
+        chargeId: `media-charge-${job.id}`,
         idempotencyKey: `media-refund-${job.id}`,
       });
       if (credited) {
-        this._logger.warn(
-          `Reversed $${job.costUsd.toFixed(4)} media spend for failed job ${job.id}`,
-        );
+        this._logger.warn(`Reversed media spend for failed job ${job.id}`);
       }
     } catch (err) {
       // A failed compensation must never prevent the terminal job state.

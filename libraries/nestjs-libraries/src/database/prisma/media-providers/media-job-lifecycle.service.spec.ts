@@ -671,11 +671,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(budget.creditSpend).toHaveBeenCalledTimes(1);
       expect(budget.creditSpend).toHaveBeenCalledWith({
         organizationId: 'org-1',
-        userId: 'user-1',
-        provider: 'luma',
-        model: 'luma',
-        scope: 'media',
-        costUsd: 0.5,
+        chargeId: 'media-charge-job-1',
         idempotencyKey: 'media-refund-job-1',
       });
     });
@@ -693,8 +689,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(budget.creditSpend).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: 'org-1',
-          costUsd: 0.5,
-          scope: 'media',
+          chargeId: 'media-charge-old-1',
           idempotencyKey: 'media-refund-old-1',
         }),
       );
@@ -741,13 +736,36 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
-    it('does not reverse a zero-cost job', async () => {
+    it('keys the reversal to the job charge row even for providers that never charged', async () => {
       const { service, jobs, budget } = makeService();
-      jobs.set('job-1', makeJob({ costUsd: 0 }));
+      // Replicate Studio writes `costUsd` on its job row without a spend row;
+      // the budget service skips the refund because `media-charge-<id>` is absent.
+      budget.creditSpend.mockResolvedValue(false);
+      const job = makeJob({ provider: 'replicate', operation: 'image', costUsd: 0.05 });
+      jobs.set(job.id, job);
 
-      await service.failJob(makeJob({ costUsd: 0 }), 'provider down', { notify: false });
+      await service.failJob(job, 'prediction failed', { notify: false });
 
-      expect(budget.creditSpend).not.toHaveBeenCalled();
+      expect(budget.creditSpend).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        chargeId: 'media-charge-job-1',
+        idempotencyKey: 'media-refund-job-1',
+      });
+    });
+
+    it('does not let a failed compensation block the terminal state', async () => {
+      const { service, jobs, budget, aiSettings } = makeService();
+      budget.creditSpend.mockRejectedValue(new Error('ledger down'));
+      const job = makeJob();
+      jobs.set(job.id, job);
+
+      await expect(service.failJob(job, 'provider down', { notify: false })).resolves.toBeUndefined();
+
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        'org-1',
+        'job-1',
+        expect.objectContaining({ status: 'failed' }),
+      );
     });
   });
 
