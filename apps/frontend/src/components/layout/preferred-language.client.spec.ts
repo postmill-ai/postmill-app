@@ -13,13 +13,15 @@ describe('preferred language client', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     document.documentElement.removeAttribute('dir');
+    document.documentElement.removeAttribute('lang');
   });
 
-  it('applies the language, cookie, and RTL direction', async () => {
+  it('applies the language, cookie, RTL direction, and document language', async () => {
     await applyPreferredLanguage('ar');
     expect(changeLanguage).toHaveBeenCalledWith('ar');
     expect(document.cookie).toContain('i18next=ar');
     expect(document.documentElement.getAttribute('dir')).toBe('rtl');
+    expect(document.documentElement.getAttribute('lang')).toBe('ar');
   });
 
   it('serializes preference writes so the latest choice is saved last', async () => {
