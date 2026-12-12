@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Speed up the publish-status poll loop so bounded-loop tests finish instantly.
 vi.mock('@postmill-ai/helpers/utils/timer', () => ({
@@ -7,7 +7,9 @@ vi.mock('@postmill-ai/helpers/utils/timer', () => ({
 
 // Video bytes arrive via readOrFetch (safeFetch for URLs, readFileSync for
 // local-storage disk paths) — stub it at the module boundary.
-const readOrFetchMock = vi.fn(async () => Buffer.from([1, 2, 3, 4]));
+const readOrFetchMock = vi.fn(async (..._args: unknown[]) =>
+  Buffer.from([1, 2, 3, 4])
+);
 vi.mock('@postmill-ai/helpers/utils/read.or.fetch', () => ({
   readOrFetch: (...args: unknown[]) => readOrFetchMock(...args),
 }));
@@ -267,7 +269,7 @@ describe('TiktokProvider', () => {
   describe('post(): video uploads use FILE_UPLOAD bytes', () => {
     it('downloads the video, inits with FILE_UPLOAD sizes, and PUTs bytes to the upload URL', async () => {
       const provider = new TiktokProvider();
-      const fetchSpy = vi.spyOn(provider as any, 'fetch');
+      const fetchSpy: any = vi.spyOn(provider as any, 'fetch');
       fetchSpy
         // init → publish id + upload url
         .mockResolvedValueOnce({
@@ -352,7 +354,7 @@ describe('TiktokProvider', () => {
     it('returns an empty result for a successful response with no comments', async () => {
       const provider = new TiktokProvider();
       vi.spyOn(provider as any, 'fetch').mockResolvedValue({
-        json: async () => ({ data: { comments: [] } }),
+        json: async () => ({ data: { comments: [] as any[] } }),
       } as any);
 
       await expect(
