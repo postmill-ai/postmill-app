@@ -43,7 +43,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipTransitions } from './timeline-split';
 import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -3038,8 +3038,17 @@ export const createDesignerStore = (
               splitPoint - original.startMs,
               original.endMs - original.startMs
             );
+            // Transitions belong to the clip edges: each half keeps only the
+            // edge that is still external to it, so the new internal boundary
+            // stays a plain cut instead of pairing the inherited in/out edges.
+            const transitions = splitClipTransitions(original, splitPoint);
+            const {
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
+              ...inherited
+            } = original;
             const first: VideoClip = {
-              ...original,
+              ...inherited,
               id: genId(),
               endMs: splitPoint,
               // The freeze tail hangs off the clip's end, so it belongs to the
@@ -3050,14 +3059,16 @@ export const createDesignerStore = (
               motionPath: motionSplit.first,
               trimInMs: sourceSplit.first.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
+              ...transitions.first,
             };
             const second: VideoClip = {
-              ...original,
+              ...inherited,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
               trimInMs: sourceSplit.second.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
+              ...transitions.second,
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
