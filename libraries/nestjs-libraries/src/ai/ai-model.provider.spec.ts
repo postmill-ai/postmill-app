@@ -1406,7 +1406,9 @@ describe('AIModelProvider', () => {
 
       await provider.languageModel('generator', 'org-123');
 
-      expect(budget.checkBudget).toHaveBeenCalledWith('generator', 'org-123', 'anthropic');
+      expect(budget.checkBudget).toHaveBeenCalledWith('generator', 'org-123', 'anthropic', {
+        checkOnly: true,
+      });
     });
 
     it('falls back to SURFACE_DEFAULTS when no candidate is resolved', async () => {
