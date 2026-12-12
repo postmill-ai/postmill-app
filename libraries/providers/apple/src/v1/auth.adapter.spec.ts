@@ -396,6 +396,8 @@ describe('appleAuthModule', () => {
       })}.`;
 
       expect(await appleAuthModule.create(ctx).getUser(unsigned)).toBe(false);
+      // Rejected on the header, before any key lookup or JWKS fetch.
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('rejects a token whose kid is not in Apple JWKS', async () => {
@@ -415,6 +417,8 @@ describe('appleAuthModule', () => {
       expect(await appleAuthModule.create(ctx).getUser(unknownKid)).toBe(
         false
       );
+      // Rejected by the kid lookup, not by jwt.verify throwing on a missing key.
+      expect(ctx.logger.warn).not.toHaveBeenCalled();
     });
 
     it('refetches JWKS for an unknown kid at most once a minute and accepts a rotated key', async () => {
