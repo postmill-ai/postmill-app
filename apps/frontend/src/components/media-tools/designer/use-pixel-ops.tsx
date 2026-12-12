@@ -403,6 +403,9 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     const track = out?.tracks?.find((tr) => tr.id === sel.trackId);
     const clip = track?.clips.find((c) => c.id === sel.clipId);
     if (!clip || !track) return null;
+    // A filter stack is a clip write like any other — the shared store guard
+    // refuses it on a locked track (and a frozen output) before any bake runs.
+    if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return null;
     const moving =
       track.type === 'video' || clipIsVideo(clip);
     if (moving) return null;
@@ -450,6 +453,10 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
   const rebakeClip = useCallback(
     async (sel: { outputIndex: number; trackId: string; clipId: string }) => {
       const st = store.getState();
+      // The signature watcher can reach here long after the menu did; refuse
+      // a locked/frozen target before spending a bake on pixels that cannot
+      // be written back.
+      if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return;
       const out = st.doc.outputs[sel.outputIndex] as { tracks?: VideoTrack[] } | undefined;
       const clip = out?.tracks
         ?.find((tr) => tr.id === sel.trackId)
@@ -479,14 +486,16 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           toaster.show(t('designer_filter_failed', "Couldn't apply that filter"), 'warning');
           return;
         }
-        store
+        const landed = store
           .getState()
           .updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
             src: result.src,
             fileId: result.fileId,
             qr: clip.qr,
           });
-        store.getState().pushHistory();
+        // The stack patch and its bake share one history entry; a refused
+        // write (track locked while the bake ran) adds none.
+        if (landed) store.getState().pushHistory();
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);
       }
@@ -512,6 +521,21 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         // covering both the stack change and its bake.
         store.getState().updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, patch);
         await rebakeClip(sel);
+        return;
+      }
+
+      // A selected clip that refuses writes (locked track, frozen output) is
+      // read-only: stop here instead of falling through to the layer path,
+      // which would warn about selecting a layer and still change nothing.
+      const selectedClipRef = store.getState().selectedClip;
+      if (
+        selectedClipRef &&
+        !store.getState().canWriteClip(
+          selectedClipRef.outputIndex,
+          selectedClipRef.trackId,
+          selectedClipRef.clipId
+        )
+      ) {
         return;
       }
 

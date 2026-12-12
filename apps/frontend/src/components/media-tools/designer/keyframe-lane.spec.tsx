@@ -117,6 +117,37 @@ describe('KeyframeLane', () => {
     expect(clipOf(store).keyframes!.find((kf) => kf.props.x !== undefined)!.tMs).toBe(1000);
   });
 
+  it('leaves a clip on a locked track untouched with no history entry', () => {
+    const { store, trackId } = storeWithClip();
+    store.getState().setTrackLocked(0, trackId, true);
+    renderLane(store);
+    const depth = store.getState().history.length;
+
+    const diamond = screen.getByTestId('kf-diamond-x-1000');
+    expect(diamond.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.mouseDown(diamond, { button: 0, clientX: 500 });
+    fireEvent.mouseMove(window, { clientX: 700 });
+    fireEvent.mouseUp(window);
+
+    expect(clipOf(store).keyframes!.find((kf) => kf.props.x !== undefined)!.tMs).toBe(1000);
+    expect(store.getState().history.length).toBe(depth);
+  });
+
+  it('does not push a retime entry for a frozen output', () => {
+    const { store } = storeWithClip();
+    store.getState().setOutputFrozen(0, true);
+    renderLane(store);
+    const depth = store.getState().history.length;
+
+    const diamond = screen.getByTestId('kf-diamond-x-1000');
+    fireEvent.mouseDown(diamond, { button: 0, clientX: 500 });
+    fireEvent.mouseMove(window, { clientX: 700 });
+    fireEvent.mouseUp(window);
+
+    expect(clipOf(store).keyframes!.find((kf) => kf.props.x !== undefined)!.tMs).toBe(1000);
+    expect(store.getState().history.length).toBe(depth);
+  });
+
   it('clamps a retime drag into the clip duration', () => {
     const { store } = storeWithClip();
     renderLane(store);
