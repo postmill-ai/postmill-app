@@ -155,7 +155,14 @@ export class OrganizationService {
     return { url };
   }
 
-  async deleteTeamMember(org: Organization, userId: string) {
+  async deleteTeamMember(org: Organization, userId: string, actorId: string) {
+    // Self-removal is not a team-management action: only an explicit leave
+    // flow may remove the caller's own membership, so clearing a bulk selection
+    // can never delete the caller — or, for an owner, the last owner.
+    if (actorId === userId) {
+      throw new ForbiddenException('You cannot remove your own membership');
+    }
+
     const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
     const findOrgToDelete = userOrgs.find((orgUser) => orgUser.id === org.id);
     if (!findOrgToDelete) {

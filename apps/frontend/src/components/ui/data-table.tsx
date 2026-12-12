@@ -26,6 +26,12 @@ interface DataTableProps<T> {
   onSort?: (key: string, dir: 'asc' | 'desc') => void;
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
+  /**
+   * Per-row predicate for offering selection. Rows that return false render no
+   * checkbox and are skipped by Select all; omit the prop to keep every row
+   * selectable.
+   */
+  isSelectable?: (item: T) => boolean;
   page?: number;
   total?: number;
   limit?: number;
@@ -115,6 +121,7 @@ export function DataTable<T>({
   onSort,
   selectedIds = [],
   onSelectionChange,
+  isSelectable,
   page,
   total,
   limit = 10,
@@ -128,19 +135,24 @@ export function DataTable<T>({
   const t = useT();
   const totalPages = total !== undefined ? Math.ceil(total / limit) : 0;
 
+  const selectableData = useMemo(
+    () => (isSelectable ? data.filter((item) => isSelectable(item)) : data),
+    [data, isSelectable],
+  );
+
   const allSelected = useMemo(() => {
-    if (!data.length) return false;
-    return data.every((item) => selectedIds.includes(keyExtractor(item)));
-  }, [data, selectedIds, keyExtractor]);
+    if (!selectableData.length) return false;
+    return selectableData.every((item) => selectedIds.includes(keyExtractor(item)));
+  }, [selectableData, selectedIds, keyExtractor]);
 
   const handleSelectAll = useCallback(() => {
     if (!onSelectionChange) return;
     if (allSelected) {
       onSelectionChange([]);
     } else {
-      onSelectionChange(data.map((item) => keyExtractor(item)));
+      onSelectionChange(selectableData.map((item) => keyExtractor(item)));
     }
-  }, [onSelectionChange, allSelected, data, keyExtractor]);
+  }, [onSelectionChange, allSelected, selectableData, keyExtractor]);
 
   const handleSelect = useCallback(
     (id: string) => {
@@ -250,13 +262,15 @@ export function DataTable<T>({
             <tr className="bg-newTableHeader">
               {onSelectionChange && (
                 <th className="w-[40px] py-[14px] px-[16px] text-left">
-                  <input
-                    type="checkbox"
-                    aria-label={t('select_all_rows', 'Select all rows')}
-                    checked={allSelected && data.length > 0}
-                    onChange={handleSelectAll}
-                    className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
-                  />
+                  {selectableData.length > 0 && (
+                    <input
+                      type="checkbox"
+                      aria-label={t('select_all_rows', 'Select all rows')}
+                      checked={allSelected}
+                      onChange={handleSelectAll}
+                      className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
+                    />
+                  )}
                 </th>
               )}
               {columns.map((col) => (
@@ -314,13 +328,15 @@ export function DataTable<T>({
                 >
                   {onSelectionChange && (
                     <td className="py-[14px] px-[16px] mobile:hidden" onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        aria-label={t('select_row', 'Select row')}
-                        checked={isSelected}
-                        onChange={() => handleSelect(id)}
-                        className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
-                      />
+                      {(!isSelectable || isSelectable(item)) && (
+                        <input
+                          type="checkbox"
+                          aria-label={t('select_row', 'Select row')}
+                          checked={isSelected}
+                          onChange={() => handleSelect(id)}
+                          className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
+                        />
+                      )}
                     </td>
                   )}
                   {columns.map((col) => (

@@ -8,7 +8,7 @@ The Team page is available when your subscription tier includes team members. Fr
 
 - **Invite by email** (`POST /settings/team`) — sends a registration link. You can also choose to copy the link instead of emailing it. The invitation link is valid for one hour and can be used once.
 - **Create a user directly** (`POST /settings/team/create-user`) — creates an activated local account with a password and assigns a role immediately. If an account with that email already exists, the request is refused (HTTP 409) — invite the existing user instead.
-- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection.
+- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection and only selects rows you can manage. You cannot remove your own membership through this route: it returns **403**, so clearing a selection can never delete the caller (or an owner the caller cannot manage).
 - **Change a member's role** via the per-row selector or `PUT /settings/roles/team/:userId/role`.
 
 ### Accepting an invitation

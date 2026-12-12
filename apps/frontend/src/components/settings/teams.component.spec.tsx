@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   deleteDialog: vi.fn(),
   hasPermission: vi.fn(),
+  isOwner: true,
+  currentUserId: 'owner-id',
   members: [] as Array<{
     roleId: string | null;
     user: {
@@ -26,7 +28,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mocks.fetch,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ id: 'owner-id' }),
+  useUser: () => ({ id: mocks.currentUserId }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mocks.openModal, closeAll: mocks.closeAll }),
@@ -49,7 +51,7 @@ vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () =>
   useRoles: () => ({ data: mocks.roles }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ hasPermission: mocks.hasPermission, isOwner: true }),
+  usePermissions: () => ({ hasPermission: mocks.hasPermission, isOwner: mocks.isOwner }),
 }));
 vi.mock('swr', () => ({
   default: () => ({
@@ -90,6 +92,8 @@ describe('TeamsComponent', () => {
     mocks.deleteDialog.mockResolvedValue(true);
     mocks.hasPermission.mockReset();
     mocks.hasPermission.mockReturnValue(true);
+    mocks.isOwner = true;
+    mocks.currentUserId = 'owner-id';
     mocks.members = [];
     mocks.roles = [];
   });
@@ -243,5 +247,38 @@ describe('TeamsComponent', () => {
     expect(screen.queryByLabelText('Select all rows')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove Selected' })).toBeNull();
+  });
+
+  it('only offers selection for rows the actor can manage', async () => {
+    mocks.isOwner = false;
+    mocks.currentUserId = 'owner-id';
+    mocks.roles = [
+      { id: 'role-owner', key: 'owner', name: 'Owner' },
+      { id: 'role-member', key: 'member', name: 'Member' },
+    ];
+    mocks.members = [
+      // The actor's own row, a second owner the actor cannot manage, and a
+      // regular member.
+      member('owner-id', 'me@example.com', 'role-member'),
+      member('owner-2', 'other-owner@example.com', 'role-owner'),
+      member('user-1', 'alice@example.com', 'role-member'),
+    ];
+    mocks.fetch.mockResolvedValue(response({ ok: true }));
+
+    render(<TeamsComponent />);
+
+    expect(screen.getAllByLabelText('Select row')).toHaveLength(1);
+
+    // Select all skips the self and owner rows, so only the member is selected.
+    fireEvent.click(screen.getByLabelText('Select all rows'));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Selected' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/user-1', { method: 'DELETE' })
+    );
+    expect(mocks.fetch).not.toHaveBeenCalledWith('/settings/team/owner-id', { method: 'DELETE' });
+    expect(mocks.fetch).not.toHaveBeenCalledWith('/settings/team/owner-2', { method: 'DELETE' });
   });
 });
