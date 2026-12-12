@@ -547,13 +547,26 @@ export class TemplateStoreService {
     }
   }
 
-  async request(orgId: string, path: string, init: Parameters<typeof safeFetch>[1] = {}) {
+  async request(
+    orgId: string,
+    path: string,
+    init: Parameters<typeof safeFetch>[1] = {},
+    expectedDestination?: { storeOrigin: string; storeAccountId: string }
+  ) {
     if (!path.startsWith('/') || path.startsWith('//')) throw new BadRequestException('Invalid store path');
-    const [{ accessToken }, registration] = await Promise.all([
+    const [{ accessToken, pairing }, registration] = await Promise.all([
       this.validAccessToken(orgId),
       this.ensureRegistration(),
     ]);
     if (!registration) throw new ServiceUnavailableException('Store registration is unavailable');
+    if (
+      expectedDestination &&
+      (pairing.storeOrigin !== expectedDestination.storeOrigin ||
+        pairing.storeAccountId !== expectedDestination.storeAccountId ||
+        registration.storeOrigin !== expectedDestination.storeOrigin)
+    ) {
+      throw new BadRequestException({ error: 'destination_mismatch' });
+    }
     const response = await this.storeFetch(`${registration.apiBase}${path}`, {
       ...init,
       headers: { ...(init.headers || {}), authorization: `Bearer ${accessToken}` },
