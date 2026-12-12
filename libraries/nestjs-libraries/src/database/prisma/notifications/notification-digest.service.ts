@@ -10,6 +10,15 @@ export interface DigestItem {
   category: NotificationCategory;
 }
 
+/** Render queued digest rows into the HTML body of a single digest email. */
+export function formatDigestBody(
+  items: Array<{ title: string; message: string; html?: string | null }>
+): string {
+  return items
+    .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
+    .join('');
+}
+
 @Injectable()
 export class NotificationDigestService {
   constructor(
@@ -89,6 +98,12 @@ export class NotificationDigestService {
   async deleteForUser(userId: string, organizationId: string): Promise<void> {
     await this._digestQueue.model.notificationDigestQueue.deleteMany({
       where: { userId, organizationId },
+    });
+  }
+
+  async deleteForUserAcrossOrganizations(userId: string): Promise<void> {
+    await this._digestQueue.model.notificationDigestQueue.deleteMany({
+      where: { userId },
     });
   }
 

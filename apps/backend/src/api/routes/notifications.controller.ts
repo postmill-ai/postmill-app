@@ -122,7 +122,7 @@ export class NotificationsController {
     @GetUserFromRequest() user: User,
     @Body() body: UpdateNotificationPreferenceDto
   ) {
-    return this._preferenceService.updatePreferences(user.id, body);
+    return this._notificationsService.updatePreferences(user.id, body);
   }
 
   @Post('/push-tokens')

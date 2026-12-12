@@ -128,6 +128,21 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
     A category whose email toggle is now off is omitted from the email, and its
     withheld items are deleted together with the claimed batch. This prevents mail to
     former members or to users who opted out after the item was queued.
+- **Frequency transitions reconcile the queue** (`NotificationService.updatePreferences`,
+  the preference POST route): switching daily/weekly → instant flushes pending rows as a
+  final digest email per organization through the same claim protocol and drain-time
+  gates as `sendOneDigest` (no email master discards the queue; disabled categories are
+  withheld and deleted with the batch). It sends synchronously through `sendEmailSync`
+  with the `digest_delivery_{deliveryId}` delivery key, so a batch an in-flight cron
+  delivery already claimed is reused and sent once, repeating until no rows are left;
+  a skipped send keeps the claimed batch and stops for that organization. Switching
+  any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
+  instant/never → daily/weekly deletes stale rows so old content cannot resurface.
+  Reconciliation runs before the new frequency is persisted, so a delivery failure
+  leaves the old frequency in place and is retryable. `NotificationDigestQueue`
+  deliberately stores no frequency: rows are always interpreted under the user's
+  current cadence, and a batched→instant switch is the only transition that consumes
+  them immediately.
 
 ## Email delivery path
 

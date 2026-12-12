@@ -11,14 +11,19 @@ import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.servi
 // here is a deliberate, behaviour-neutral leaf lookup.
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
+import type { NotificationPreferenceData } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
-import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
+import {
+  formatDigestBody,
+  NotificationDigestService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
   DigestFrequency,
   NotificationCategory,
+  UpdateNotificationPreferenceDto,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 
 export interface NotifyOptions {
@@ -114,6 +119,126 @@ export class NotificationService {
 
   async deleteNotification(id: string, organizationId: string) {
     return this._notificationRepository.deleteNotification(id, organizationId);
+  }
+
+  /**
+   * Persist notification preferences and keep the digest queue consistent with a
+   * frequency transition. This lives on the chokepoint (not the preference
+   * service) because flushing a queue sends user-facing email.
+   */
+  async updatePreferences(
+    userId: string,
+    body: UpdateNotificationPreferenceDto
+  ): Promise<NotificationPreferenceData> {
+    const before = await this._preferenceService.getPreferences(userId);
+
+    if (body.digestFrequency && body.digestFrequency !== before.digestFrequency) {
+      // Reconcile before persisting the new frequency: if delivery or cleanup
+      // fails, the old frequency remains and a retry can still reconcile.
+      await this._reconcileDigestQueue(userId, before, body.digestFrequency);
+    }
+
+    return this._preferenceService.updatePreferences(userId, body);
+  }
+
+  /**
+   * Already-queued digest rows must not be stranded or delivered under a stale
+   * schedule after a frequency change:
+   * - daily/weekly -> instant: flush the pending queue now.
+   * - any -> never: discard it (the user opted out of digest email).
+   * - daily <-> weekly: keep it; the newly selected cadence delivers it.
+   * - instant/never -> daily/weekly: drop rows left by the old behaviour so
+   *   stale content cannot resurface later.
+   */
+  private async _reconcileDigestQueue(
+    userId: string,
+    before: NotificationPreferenceData,
+    to: DigestFrequency
+  ): Promise<void> {
+    const from = before.digestFrequency;
+
+    if (to === 'instant') {
+      if (from === 'daily' || from === 'weekly') {
+        await this._flushPendingDigests(userId, before);
+      } else {
+        // A user who was on `never` opted out of the queued content; do not
+        // resurface legacy rows when they switch to instant.
+        await this._digestService.deleteForUserAcrossOrganizations(userId);
+      }
+      return;
+    }
+
+    if (to === 'never' || from === 'instant' || from === 'never') {
+      await this._digestService.deleteForUserAcrossOrganizations(userId);
+    }
+  }
+
+  private async _flushPendingDigests(
+    userId: string,
+    preferences: NotificationPreferenceData
+  ): Promise<void> {
+    // Same discard as DigestActivity.sendOneDigest: a disabled email master
+    // means the user no longer receives digest mail, so pending rows must not
+    // be delivered under the old schedule.
+    if (!preferences.masters.email) {
+      await this._digestService.deleteForUserAcrossOrganizations(userId);
+      return;
+    }
+
+    const email = await this._preferenceService.getUserEmail(userId);
+    if (!email) return;
+
+    const subject = `[Postmill] ${
+      preferences.digestFrequency === 'weekly' ? 'Weekly' : 'Daily'
+    } digest`;
+    const organizationIds = await this._digestService.getOrganizationIdsForUser(userId);
+    for (const organizationId of organizationIds) {
+      // Same claim protocol and drain-time gates as DigestActivity.sendOneDigest.
+      // A batch an in-flight cron delivery already claimed comes back first and
+      // keeps its delivery key, so the email is sent once; the next claim takes
+      // the rows outside it. Repeat until nothing is left for this organization.
+      for (;;) {
+        const pending = await this._digestService.claimPendingForUser(
+          userId,
+          organizationId
+        );
+        if (pending.length === 0) break;
+
+        const deliveryId = pending[0].deliveryId;
+        if (!deliveryId) {
+          throw new Error('Claimed digest batch is missing its delivery id');
+        }
+
+        if (!pending[0].deliveryEnqueuedAt) {
+          // Withhold categories whose email toggle is off; they are deleted
+          // with the claimed batch, matching the drain-time gate.
+          const deliverable = pending.filter((item) =>
+            this._channelEnabled(
+              preferences,
+              item.category as NotificationCategory,
+              'email',
+              false
+            )
+          );
+
+          if (deliverable.length > 0) {
+            const result = await this._emailService.sendEmailSync(
+              email,
+              subject,
+              formatDigestBody(deliverable),
+              undefined,
+              undefined,
+              `digest_delivery_${deliveryId}`
+            );
+            // A skipped send keeps the batch claimed for the retry or the next
+            // sweep; stop instead of re-claiming the same batch forever.
+            if (result?.status !== 'sent') break;
+            await this._digestService.markDeliveryEnqueued(deliveryId);
+          }
+        }
+        await this._digestService.deleteByDeliveryId(deliveryId);
+      }
+    }
   }
 
   private _defaultChannels(): ChannelToggles {

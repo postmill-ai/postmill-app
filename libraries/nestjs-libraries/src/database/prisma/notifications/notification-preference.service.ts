@@ -75,6 +75,16 @@ export class NotificationPreferenceService {
     return this.toData(row);
   }
 
+  /** Recipient address for digest reconciliation; null if the user has no preference row. */
+  async getUserEmail(userId: string): Promise<string | null> {
+    const row = await this._preferences.model.notificationPreference.findUnique({
+      where: { userId },
+      select: { user: { select: { email: true } } },
+    });
+
+    return row?.user.email ?? null;
+  }
+
   async ensureDefaults(userId: string): Promise<NotificationPreferenceData> {
     const existing = await this._preferences.model.notificationPreference.findUnique({
       where: { userId },
