@@ -550,7 +550,32 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(write).not.toHaveBeenCalled();
     });
 
-    it('skips the lock for a BYO-entitled org with a non-LOCAL provider mounted', async () => {
+    it('skips the lock when the write is destined to an entitled BYO config', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const write = vi.fn().mockResolvedValue('saved');
+
+      await expect(
+        service.withHostedStorageQuota('org-1', gb, write, 's3-1')
+      ).resolves.toBe('saved');
+
+      expect(storageRepository.findById).toHaveBeenCalledWith('org-1', 's3-1');
+      expect(write).toHaveBeenCalledWith();
+      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
+    });
+
+    it('still locks and returns 402 for a root write while a BYO bucket is mounted', async () => {
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
       const { service, subscriptionService, storageRepository, fileRepository } =
         buildStorageService();
@@ -561,14 +586,17 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       storageRepository.findMountedByOrg.mockResolvedValue([
         { type: StorageProviderType.S3 },
       ]);
-      const write = vi.fn().mockResolvedValue('saved');
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+      const write = vi.fn();
 
-      await expect(
-        service.withHostedStorageQuota('org-1', gb, write)
-      ).resolves.toBe('saved');
+      const err = await service
+        .withHostedStorageQuota('org-1', gb, write)
+        .catch((e) => e);
 
-      expect(write).toHaveBeenCalledWith();
-      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(402);
+      expect(fileRepository.withOrgQuotaLock).toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
     });
   });
 
@@ -610,7 +638,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       });
     });
 
-    it('is waived for a BYO-entitled mounted org and in self-host mode', async () => {
+    it('stays metered for a platform write on a BYO-entitled mounted org, but is waived in self-host mode', async () => {
       const { service, subscriptionService, storageRepository, fileRepository } =
         buildStorageService();
       subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
@@ -623,8 +651,10 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       const gb = 1024 * 1024 * 1024;
       fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
 
-      await expect(service.assertStorageHeadroom('org-1')).resolves.toBeUndefined();
-      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+      await expect(service.assertStorageHeadroom('org-1')).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
 
       delete process.env.STRIPE_PUBLISHABLE_KEY;
       const selfHost = buildStorageService();

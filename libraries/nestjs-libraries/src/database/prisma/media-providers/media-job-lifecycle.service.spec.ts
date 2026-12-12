@@ -706,7 +706,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
         expect(await service.processJob('job-1')).toBe('pending');
 
-        expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 3);
+        expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 3, 'sp-1');
         expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
       });
 
@@ -958,7 +958,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(await service.processJob('job-1')).toBe('completed');
 
-      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4);
+      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4, null);
       expect(storageService.assertWithinQuota.mock.invocationCallOrder[0]).toBeLessThan(
         storageAdapter.writeBuffer.mock.invocationCallOrder[0],
       );
@@ -2228,7 +2228,7 @@ describe('MediaJobLifecycleService artifact quota refusal (KAN-1696)', () => {
     // KAN-1241's retry contract defers a storage refusal while the artifact retry
     // budget remains, without writing any bytes.
     expect(await service.processJob('job-1')).toBe('pending');
-    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4);
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4, null);
     expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
     expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
 

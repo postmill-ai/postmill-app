@@ -1493,3 +1493,82 @@ describe('FileService — discarding a refused import', () => {
     ).resolves.toBe(false);
   });
 });
+
+describe('FileService — storage destination forwarding (KAN-1175)', () => {
+  function makeForwardingService() {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      storageService,
+      model,
+    };
+  }
+
+  it('forwards the destination config through saveFile, saveGeneratedMedia and bulkSave', async () => {
+    const { service, storageService, model } = makeForwardingService();
+
+    await service.saveFile(
+      'org-1',
+      'a.png',
+      'https://cdn.example.com/a.png',
+      'a.png',
+      undefined,
+      5,
+      { storageConfigId: 'r2-1' }
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[0][0].data.metadata).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    await service.saveGeneratedMedia('org-1', {
+      name: 'b.png',
+      path: 'https://cdn.example.com/b.png',
+      type: 'image',
+      fileSize: 7,
+      storageConfigId: 'r2-1',
+    });
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      7,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[1][0].data).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    const saveSpy = vi
+      .spyOn(service, 'saveFile')
+      .mockResolvedValue({ id: 'bulk-file' } as any);
+    await service.bulkSave('org-1', [
+      {
+        name: 'c.png',
+        path: 'https://cdn.example.com/c.png',
+        fileSize: 3,
+        storageConfigId: 'r2-2',
+      },
+    ]);
+    expect(saveSpy).toHaveBeenCalledWith(
+      'org-1',
+      'c.png',
+      'https://cdn.example.com/c.png',
+      undefined,
+      undefined,
+      3,
+      { storageConfigId: 'r2-2' }
+    );
+  });
+});
