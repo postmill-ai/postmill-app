@@ -160,7 +160,7 @@ export class PushNotificationService {
         try {
           await messaging.send(message);
         } catch (err) {
-          if (this._isInvalidTokenCode(this._errorCode(err))) {
+          if (this._isInvalidTokenError(err)) {
             try {
               await this._deactivateTokens([tokens[0].token]);
             } catch (cleanupError) {
@@ -187,13 +187,18 @@ export class PushNotificationService {
   }
 
   private async _handleMulticastResponse(
-    response: { responses: Array<{ success: boolean; error?: { code: string } }> },
+    response: {
+      responses: Array<{
+        success: boolean;
+        error?: { code: string; message?: string };
+      }>;
+    },
     tokens: string[]
   ): Promise<void> {
     const invalidTokens: string[] = [];
     for (let i = 0; i < response.responses.length; i++) {
       const r = response.responses[i];
-      if (!r.success && r.error && this._isInvalidTokenCode(r.error.code)) {
+      if (!r.success && r.error && this._isInvalidTokenError(r.error)) {
         invalidTokens.push(tokens[i]);
       }
     }
@@ -201,16 +206,29 @@ export class PushNotificationService {
     await this._deactivateTokens(invalidTokens);
   }
 
-  private _isInvalidTokenCode(code: string | undefined): boolean {
-    return (
+  private _isInvalidTokenError(err: unknown): boolean {
+    const { code, message } = (err ?? {}) as {
+      code?: unknown;
+      message?: unknown;
+    };
+    if (typeof code !== 'string') {
+      return false;
+    }
+    if (
       code === 'messaging/invalid-registration-token' ||
       code === 'messaging/registration-token-not-registered'
+    ) {
+      return true;
+    }
+    // FCM HTTP v1 reports a malformed token as INVALID_ARGUMENT
+    // ("The registration token is not a valid FCM registration token").
+    // INVALID_ARGUMENT also covers payload faults, so require the message to
+    // name the registration token before deactivating anything.
+    return (
+      code === 'messaging/invalid-argument' &&
+      typeof message === 'string' &&
+      /registration token/i.test(message)
     );
-  }
-
-  private _errorCode(err: unknown): string | undefined {
-    const code = (err as { code?: unknown } | null)?.code;
-    return typeof code === 'string' ? code : undefined;
   }
 
   private async _deactivateTokens(tokens: string[]): Promise<void> {

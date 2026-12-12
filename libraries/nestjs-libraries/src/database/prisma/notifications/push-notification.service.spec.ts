@@ -44,6 +44,38 @@ describe('PushNotificationService', () => {
     vi.clearAllMocks();
   });
 
+  const configureFcm = () => {
+    process.env.FCM_PROJECT_ID = 'proj';
+    process.env.FCM_CLIENT_EMAIL = 'email@example.com';
+    process.env.FCM_PRIVATE_KEY = 'key';
+  };
+
+  const failSend = (
+    mode: 'single' | 'multicast',
+    error: { code: string; message: string }
+  ) => {
+    if (mode === 'single') {
+      pushTokens.model.pushToken.findMany.mockResolvedValue([
+        { token: 'token-1' },
+      ]);
+      mockSend.mockRejectedValueOnce(
+        Object.assign(new Error(error.message), { code: error.code })
+      );
+      return;
+    }
+
+    pushTokens.model.pushToken.findMany.mockResolvedValue([
+      { token: 'token-1' },
+      { token: 'token-2' },
+    ]);
+    mockSendEachForMulticast.mockResolvedValueOnce({
+      responses: [
+        { success: false, error },
+        { success: true },
+      ],
+    });
+  };
+
   it('registers a token', async () => {
     await service.registerToken('user-1', 'token-1', 'ios', 'Phone');
     expect(pushTokens.model.pushToken.findUnique).toHaveBeenCalledWith({
@@ -190,6 +222,39 @@ describe('PushNotificationService', () => {
 
     expect(pushTokens.model.pushToken.updateMany).not.toHaveBeenCalled();
   });
+
+  it.each(['single', 'multicast'] as const)(
+    'deactivates token-1 when a %s send rejects a malformed token as INVALID_ARGUMENT',
+    async (mode) => {
+      configureFcm();
+      failSend(mode, {
+        code: 'messaging/invalid-argument',
+        message: 'The registration token is not a valid FCM registration token',
+      });
+
+      await service.sendPushNotification('user-1', { title: 'T', body: 'B' });
+
+      expect(pushTokens.model.pushToken.updateMany).toHaveBeenCalledWith({
+        where: { token: { in: ['token-1'] } },
+        data: { active: false },
+      });
+    }
+  );
+
+  it.each(['single', 'multicast'] as const)(
+    'keeps tokens active when a %s send rejects an unrelated INVALID_ARGUMENT',
+    async (mode) => {
+      configureFcm();
+      failSend(mode, {
+        code: 'messaging/invalid-argument',
+        message: 'Invalid data payload key: from',
+      });
+
+      await service.sendPushNotification('user-1', { title: 'T', body: 'B' });
+
+      expect(pushTokens.model.pushToken.updateMany).not.toHaveBeenCalled();
+    }
+  );
 
   it('sends multicast and deactivates invalid tokens', async () => {
     process.env.FCM_PROJECT_ID = 'proj';
