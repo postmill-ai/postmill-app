@@ -1455,6 +1455,59 @@ describe('AuthService (backend)', () => {
       });
     });
 
+    it('checkExists upgrades an existing account when the provider asserts a verified matching address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'Gh@Example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: false,
+      });
+      usersService.verifyUserEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: true,
+      });
+
+      expect(await service.checkExists('GITHUB', 'code')).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+      });
+      expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+    });
+
+    it('checkExists never upgrades an existing account from a different or unverified address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'attacker@example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.checkExists('GITHUB', 'code');
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.checkExists('GITHUB', 'code');
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
     it('checkExists consumes a single-use credential before signing the session', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });

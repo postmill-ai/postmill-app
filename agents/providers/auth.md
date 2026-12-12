@@ -18,6 +18,7 @@ Defined in `libraries/providers/kernel/src/domains/auth.ts`:
 ```ts
 export interface AuthUserInfo {
   email?: string; // see "Missing-email providers" below
+  emailVerified?: boolean; // true only when the provider itself asserts it verified this address
   id: string;
   picture?: string | null;
   name?: string | null;
@@ -34,7 +35,7 @@ export interface AuthCapability {
 
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
-- `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `getUser` — fetch the user's identity; must return at least `id`. May return `false`. Set `emailVerified: true` only from the provider's own verification flag for the address it returned (Google `verified_email`, GitHub `emails[].verified`, OIDC/Apple/LinkedIn `email_verified`, X `confirmed_email`). Leave it false for synthetic `*.login.postmill.local`/wallet/Farcaster ids and for providers with no flag (Facebook). `AuthService` ignores it when the address was typed by the user.
 - `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService.checkExists` calls it after verifying the credential and before it returns anything: before the session JWT for an existing account, and before the login ticket for a new one. `loginOrRegisterProvider` never calls it, because it only redeems the ticket. The adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so a signed payload can pass `checkExists` at most once.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`). It receives the Postmill login ticket, not a provider credential.
 

@@ -418,6 +418,24 @@ export class AuthService {
     }
   }
 
+  // Existing provider accounts created before the explicit flag existed (or
+  // before the provider started asserting verification) get it upgraded on a
+  // later sign-in, but only when the provider-supplied address is the one
+  // already on the account. Never trust a typed address.
+  private async _upgradeProviderEmailVerification(
+    user: User,
+    providerUser: { email?: string; emailVerified?: boolean }
+  ): Promise<User> {
+    if (
+      user.emailVerified !== true &&
+      isProviderVerifiedEmail(providerUser.email, providerUser.emailVerified) &&
+      providerUser.email?.toLowerCase() === user.email.toLowerCase()
+    ) {
+      return this._userService.verifyUserEmail(user.id);
+    }
+    return user;
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -454,22 +472,10 @@ export class AuthService {
       provider
     );
     if (user) {
-      // Existing provider accounts created before the explicit flag existed (or
-      // before the provider started asserting verification) get it upgraded on
-      // a later sign-in, but only when the provider-supplied address is the one
-      // already on the account. Never trust a typed address.
-      if (
-        user.emailVerified !== true &&
-        isProviderVerifiedEmail(
-          providerUser.email,
-          providerUser.emailVerified
-        ) &&
-        providerUser.email?.toLowerCase() === user.email.toLowerCase()
-      ) {
-        const verified = await this._userService.verifyUserEmail(user.id);
-        return { user: verified, addedOrg: false as const };
-      }
-      return { user, addedOrg: false as const };
+      return {
+        user: await this._upgradeProviderEmailVerification(user, providerUser),
+        addedOrg: false as const,
+      };
     }
 
     if (!(await this.canRegister(provider))) {
@@ -730,8 +736,14 @@ export class AuthService {
       // minted — so replaying the same callback payload cannot mint a second
       // session while the provider-side TTL is still running.
       await this._consumeProviderToken(providerInstance, token);
-      const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id };
+      // Existing users sign in through this shorter path (not routeAuth), so
+      // the upgrade has to happen here too.
+      const verified = await this._upgradeProviderEmailVerification(
+        checkExists,
+        user
+      );
+      const jwt = await this.jwt(verified);
+      return { jwt, userId: verified.id };
     }
 
     // No account yet: this exchange is the only chance to verify the provider
