@@ -739,6 +739,11 @@ export class SocialCommentsService {
           clientInformation,
         );
 
+        // A provider may return the comments it could fetch while reporting
+        // that the thread traversal was incomplete (pagination/depth/budget).
+        // Keep those rows, but never reconcile deletions against a partial set.
+        if (result.complete === false) fullySynced = false;
+
         const comments = result.comments ?? [];
         cursor = result.nextCursor;
 

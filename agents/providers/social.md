@@ -192,7 +192,7 @@ To let the deployment operator ship a platform OAuth app via env vars, add a row
 Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter class:
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
-- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
+- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor?, complete? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
   Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
@@ -210,6 +210,8 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 Every `SocialCommentDTO.author.id` must be the platform's stable author identity, not a comment/post id or a display name — sync compares it with `Integration.internalId` to mark the connected account's own comments as `isOwn`. LinkedIn actor URNs (`urn:li:person:<id>` / `urn:li:organization:<id>`), Reddit's `t2_` fullname prefix and TikTok's dashes are normalized before the comparison. Only Threads falls back to matching the profile handle, because its replies expose no author id; WordPress author ids are `<domain>_<user id>`, so guest comments never count as own. When the provider's own author id genuinely differs from `internalId` (Discord stores the guild id there while its messages carry the bot user id), the adapter must set `SocialCommentDTO.isOwn` after proving the author is the connected account (`author.bot` and the `/users/@me` id); sync treats it as authoritative and still stores `true` without ever clearing it. Own comments never fire the `comment.new` webhook. `isOwn` is one-way: an upsert marks a row own but never clears it.
 
 Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned, so an empty page is authoritative only when it returns no cursor. An empty page with a cursor continues the listing rather than reconciling deletions.
+
+A provider that cannot return the complete supported thread in one call must keep paging with `nextCursor` and/or set `complete: false` when a depth, page, or request budget is hit. `complete: false` means the returned set is partial: the sync service still upserts the comments it received but skips deletion reconciliation, so omitted replies are never soft-deleted as if they had been removed on the platform. Providers that omit/return `complete: true` are treated as authoritative.
 
 ## 8. Outbound HTTP and error semantics
 
