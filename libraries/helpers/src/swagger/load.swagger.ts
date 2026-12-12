@@ -28,11 +28,23 @@ export const buildSwaggerDocument = (
     // `Authorization` header. The same header also accepts an OAuth bearer token,
     // so both schemes are documented for a usable generated client.
     .addApiKey(
-      { type: 'apiKey', name: 'Authorization', in: 'header' },
+      {
+        type: 'apiKey',
+        name: 'Authorization',
+        in: 'header',
+        description:
+          'Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.',
+      },
       'api-key'
     )
     .addBearerAuth(
-      { type: 'http', scheme: 'bearer', bearerFormat: 'Token' },
+      {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'Token',
+        description:
+          'OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted.',
+      },
       'bearer'
     )
     .build();

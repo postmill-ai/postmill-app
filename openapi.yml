@@ -11309,10 +11309,12 @@ components:
       type: apiKey
       in: header
       name: Authorization
+      description: Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.
     bearer:
       scheme: bearer
       bearerFormat: Token
       type: http
+      description: "OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted."
   schemas:
     CreateOrgUserDto:
       type: object

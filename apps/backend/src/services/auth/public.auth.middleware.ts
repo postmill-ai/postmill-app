@@ -15,6 +15,16 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 //   the app routes, mutations protected by CsrfMiddleware.
 export type PublicAuthSource = 'api-key' | 'oauth' | 'cookie';
 
+// RFC 7235 auth-schemes are case-insensitive. The published OpenAPI contract
+// declares an HTTP bearer scheme, so generated clients present OAuth access
+// tokens as `Authorization: Bearer pos_...`; the human docs also allow the raw
+// header form. Strip the scheme (when present) and resolve the credential the
+// same way in both cases, for API keys as well as OAuth tokens.
+const BEARER_SCHEME = /^Bearer[ \t]+/i;
+
+const stripBearerScheme = (header: string): string =>
+  header.replace(BEARER_SCHEME, '').trim();
+
 @Injectable()
 export class PublicAuthMiddleware implements NestMiddleware {
   constructor(
@@ -32,8 +42,10 @@ export class PublicAuthMiddleware implements NestMiddleware {
       return this.useCookieSession(req, res, next);
     }
     try {
-      if (auth.startsWith('pos_')) {
-        const authorization = await this._oauthService.getOrgByOAuthToken(auth);
+      const credential = stripBearerScheme(auth);
+      if (credential.startsWith('pos_')) {
+        const authorization =
+          await this._oauthService.getOrgByOAuthToken(credential);
         if (!authorization) {
           res
             .status(HttpStatus.UNAUTHORIZED)
@@ -89,7 +101,7 @@ export class PublicAuthMiddleware implements NestMiddleware {
           ],
         };
       } else {
-        const hash = crypto.createHash('sha256').update(auth).digest('hex');
+        const hash = crypto.createHash('sha256').update(credential).digest('hex');
         const apiKey = await this._apiKeysService.findActiveByHash(hash);
         if (!apiKey) {
           res

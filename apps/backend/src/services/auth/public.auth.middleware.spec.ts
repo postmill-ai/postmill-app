@@ -78,6 +78,25 @@ function makeApiKey(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeOAuthGrant(overrides: Record<string, unknown> = {}) {
+  return {
+    organizationId: 'org-1',
+    scope: 'mcp:read',
+    organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+    user: {
+      id: 'user-1',
+      organizations: [
+        {
+          organizationId: 'org-1',
+          roleId: 'role-member',
+          roleRef: { id: 'role-member', key: 'member' },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
 describe('PublicAuthMiddleware', () => {
   let oauthService: { getOrgByOAuthToken: ReturnType<typeof vi.fn> };
   let apiKeysService: {
@@ -375,6 +394,64 @@ describe('PublicAuthMiddleware', () => {
     expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
     expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid OAuth token' });
     expect(next).not.toHaveBeenCalled();
+  });
+
+  // The published OpenAPI security scheme for the public API is HTTP bearer,
+  // so standards-compliant generated clients send `Authorization: Bearer …`.
+  // The middleware must accept that presentation for OAuth tokens (the ticket
+  // that introduced this block) and keep the raw header form working.
+  describe('Bearer-prefixed credentials', () => {
+    it('authenticates a Bearer pos_ OAuth token', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(makeOAuthGrant());
+      const req = mockReq('Bearer pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // The scheme is stripped before the token is resolved.
+      expect(oauthService.getOrgByOAuthToken).toHaveBeenCalledWith('pos_oauthtoken');
+      expect(apiKeysService.findActiveByHash).not.toHaveBeenCalled();
+      expect(req.org.users[0].users.role).toBe('member');
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('accepts a lowercase bearer scheme (RFC 7235 schemes are case-insensitive)', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(makeOAuthGrant());
+      const req = mockReq('bearer pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(oauthService.getOrgByOAuthToken).toHaveBeenCalledWith('pos_oauthtoken');
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('authenticates a Bearer-prefixed API key', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(makeApiKey());
+      const req = mockReq('Bearer pm_live_goodkey');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // The key is hashed without the scheme, exactly like the raw form.
+      expect(apiKeysService.findActiveByHash).toHaveBeenCalledWith(
+        sha256('pm_live_goodkey'),
+      );
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('does not route a Bearer posf_ federation token to the OAuth resolver', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(null);
+      const req = mockReq('Bearer posf_' + 'a'.repeat(40));
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(oauthService.getOrgByOAuthToken).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+    });
   });
 
   it('returns 401 "No subscription found" when STRIPE_PUBLISHABLE_KEY is set and the org has no subscription', async () => {
