@@ -2,6 +2,8 @@ import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common'
 import * as Sentry from '@sentry/nestjs';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { OutputParserException } from '@langchain/core/output_parsers';
+import { ensureConfig, mergeConfigs } from '@langchain/core/runnables';
+import { ChatOpenAI } from '@langchain/openai';
 import { interopSafeParse, isInteropZodSchema } from '@langchain/core/utils/types';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import {
@@ -1207,13 +1209,39 @@ export class AIModelProvider {
   }
 
   private _withStructuredCallbacks(options: any, handler: any): any {
-    const existing = options?.callbacks;
-    const callbacks = Array.isArray(existing)
-      ? [...existing, handler]
-      : existing
-        ? [existing, handler]
-        : [handler];
-    return { ...(options ?? {}), callbacks };
+    // `mergeConfigs` copies a caller's `CallbackManager` (rather than nesting it
+    // as a handler) and adds ours as inheritable, so traced/streaming callers keep
+    // their full callback tree. `ensureConfig` keeps an implicit parent config.
+    return mergeConfigs(ensureConfig(options), { callbacks: [handler] });
+  }
+
+  /** ChatOpenAI's default structured-output method is `jsonSchema` for every
+   * model except the legacy `gpt-3*` / `gpt-4-*` / `gpt-4` ids. */
+  private _usesOpenAiJsonSchema(model: any): boolean {
+    if (!(model instanceof ChatOpenAI)) return false;
+    const modelId = String((model as any).model ?? '');
+    return !modelId.startsWith('gpt-3') && !modelId.startsWith('gpt-4-') && modelId !== 'gpt-4';
+  }
+
+  /**
+   * Build the `withStructuredOutput` args for one attempt. The Standard Schema
+   * adapter moves validation after the model call; `strict: true` keeps the
+   * constrained-decoding `json_schema` request that the Zod schema produced
+   * before the adapter. It is only added on OpenAI's `jsonSchema` path — a
+   * function-calling/tool request (OpenAI legacy models, Anthropic) must not
+   * receive it. Per-attempt so a cross-provider fallback gets its own args.
+   */
+  private _structuredBoundArgs(schema: any, config: any, model: any): any[] {
+    const structuredConfig: any = { ...(config ?? {}), includeRaw: true };
+    if (
+      structuredConfig.strict === undefined &&
+      isInteropZodSchema(schema) &&
+      this._usesOpenAiJsonSchema(model) &&
+      (structuredConfig.method === undefined || structuredConfig.method === 'jsonSchema')
+    ) {
+      structuredConfig.strict = true;
+    }
+    return [this._toStructuredOutputSchema(schema), structuredConfig];
   }
 
   private _wrapLangchainModelWithBudget(
@@ -1309,10 +1337,7 @@ export class AIModelProvider {
           return (...args: any[]) => {
             const [schema, structuredConfig] = args;
             const structuredResult = structuredConfig?.includeRaw === true ? 'raw' : 'parsed';
-            const boundArgs = [
-              this._toStructuredOutputSchema(schema),
-              { ...(structuredConfig ?? {}), includeRaw: true },
-            ];
+            const boundArgs = this._structuredBoundArgs(schema, structuredConfig, target);
             return this._wrapLangchainRunnable(
               (target as any).withStructuredOutput(...boundArgs),
               config,
@@ -1322,6 +1347,7 @@ export class AIModelProvider {
               scope,
               orgId,
               structuredResult,
+              { schema, config: structuredConfig },
             );
           };
         }
@@ -1354,13 +1380,17 @@ export class AIModelProvider {
     scope: AIScope,
     orgId: string | undefined,
     structuredResult?: 'raw' | 'parsed',
+    structured?: { schema: any; config: any },
   ): any {
     const runnableFor = (attempt: ResolvedConfig): any => {
       if (attempt === config) return runnable;
       const model = attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
         temperature: attempt.defaultSurface?.temperature,
       });
-      return (model as any)[boundMethod](...boundArgs);
+      const args = structured
+        ? this._structuredBoundArgs(structured.schema, structured.config, model)
+        : boundArgs;
+      return (model as any)[boundMethod](...args);
     };
 
     const invoke = async (input: any, options?: any) => {
