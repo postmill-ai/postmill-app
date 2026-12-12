@@ -67,6 +67,59 @@ describe('proxy federation discovery', () => {
   });
 });
 
+describe('proxy shared /settings login callback', () => {
+  it('exchanges a GitHub callback as GitHub even when generic OAuth is enabled', async () => {
+    process.env.POSTMILL_GENERIC_OAUTH = 'true';
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/settings?code=gh-code&state=postmill:github:nonce-1'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GITHUB');
+    expect(location.searchParams.get('code')).toBe('gh-code');
+    expect(location.searchParams.get('state')).toBe('postmill:github:nonce-1');
+  });
+
+  it('exchanges a generic OIDC callback as generic when only a DB config enables it', async () => {
+    delete process.env.POSTMILL_GENERIC_OAUTH;
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/settings?code=oidc-code&state=postmill:generic:nonce-2'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GENERIC');
+    expect(location.searchParams.get('code')).toBe('oidc-code');
+    expect(location.searchParams.get('state')).toBe('postmill:generic:nonce-2');
+  });
+
+  it.each([
+    [undefined, 'GITHUB'],
+    ['true', 'GENERIC'],
+  ])(
+    'routes an untagged callback through the env fallback (the adapter then refuses it) when generic OAuth is %s',
+    async (generic, expected) => {
+      if (generic === undefined) {
+        delete process.env.POSTMILL_GENERIC_OAUTH;
+      } else {
+        process.env.POSTMILL_GENERIC_OAUTH = generic;
+      }
+      const response = await proxy(
+        new NextRequest('https://app.example.com/settings?code=legacy-code')
+      );
+      const location = new URL(response.headers.get('location')!);
+
+      expect(location.pathname).toBe('/auth');
+      expect(location.searchParams.get('provider')).toBe(expected);
+    }
+  );
+});
+
 describe('proxy template-store callback', () => {
   it.each([undefined, 'true'])(
     'preserves the callback through login without a login provider when generic OAuth is %s',

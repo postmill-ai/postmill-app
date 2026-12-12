@@ -20,6 +20,7 @@ import {
 } from '@postmill-ai/frontend/components/auth/login';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
 import i18next from 'i18next';
 import useCookie from 'react-use-cookie';
 import {
@@ -60,10 +61,20 @@ export function Register() {
   const getQuery = useSearchParams();
   const fetch = useFetch();
   const t = useT();
-  const [provider] = useState(getQuery?.get('provider')?.toUpperCase());
-  const [code, setCode] = useState(getQuery?.get('code') || '');
-  // OAuth state echoed by the provider (X binds its PKCE verifier to it).
+  // OAuth state echoed by the provider (X binds its PKCE verifier to it;
+  // GitHub and generic OIDC tag it with the login provider).
   const [state] = useState(getQuery?.get('state') || '');
+  const [provider] = useState(
+    () =>
+      getQuery?.get('provider')?.toUpperCase() ||
+      // GitHub / generic OIDC callbacks tag their state with the provider that
+      // started the login. The proxy normally forwards it as ?provider=, but
+      // fall back to the tag so a direct /auth callback never exchanges
+      // against LOCAL by accident.
+      oauthProviderFromState(state) ||
+      undefined
+  );
+  const [code, setCode] = useState(getQuery?.get('code') || '');
   const [show, setShow] = useState(false);
   // Set when the provider returned no email (e.g. Apple with a hidden relay
   // address) — RegisterAfter then re-prompts for one alongside Company.

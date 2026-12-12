@@ -49,6 +49,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
 }));
 
 import { AuthService } from './auth.service';
+import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -1234,6 +1235,26 @@ describe('AuthService (backend)', () => {
       await expect(service.checkExists('GOOGLE', 'expired-code')).rejects.toBeInstanceOf(
         BadRequestException
       );
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns a missing, forged or reused login state into the same recoverable 400', async () => {
+      providerInstance.getToken.mockRejectedValue(
+        new OAuthLoginStateError('GitHub login state is missing — restart the login')
+      );
+
+      await expect(
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      await expect(
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+      ).rejects.toBeInstanceOf(BadRequestException);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 

@@ -5,6 +5,7 @@ import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -493,6 +494,16 @@ export class AuthService {
     } catch (error) {
       const providerError = (error as { response?: { data?: { error?: string } } })
         ?.response?.data?.error;
+      // A callback whose one-time login state is missing, forged, expired or
+      // reused is a recoverable user error, not a 500.
+      if (
+        error instanceof OAuthLoginStateError ||
+        (error as { code?: string })?.code === 'OAUTH_LOGIN_STATE_INVALID'
+      ) {
+        throw new BadRequestException(
+          'Sign-in could not be completed. Please restart the sign-in and try again.'
+        );
+      }
       if (
         providerError === 'invalid_grant' ||
         (error instanceof Error && error.message === 'invalid_grant')
