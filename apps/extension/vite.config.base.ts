@@ -11,7 +11,6 @@ import { providers } from './src/providers/provider.registry';
 import { buildHostPermissions } from './src/manifest.host-permissions';
 
 const isDev = process.env.NODE_ENV === 'development';
-const frontendUrl = process.env.FRONTEND_URL;
 const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL;
 
 // The service worker POSTs JSON to `${backendUrl}/integrations/extension-refresh`.
@@ -31,7 +30,6 @@ const merge = isDev ? devManifest : ({} as ManifestV3Export);
 export const baseManifest = {
   ...manifest,
   host_permissions: buildHostPermissions({
-    frontendUrl,
     backendUrl,
     providerPermissions: providers.map((p) => p.hostPermission),
   }),

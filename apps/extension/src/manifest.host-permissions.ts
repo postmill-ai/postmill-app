@@ -1,5 +1,4 @@
 export interface HostPermissionSources {
-  frontendUrl?: string;
   backendUrl?: string;
   providerPermissions?: string[];
 }
@@ -17,11 +16,10 @@ function toHostPermission(value: string | undefined): string | undefined {
 }
 
 export function buildHostPermissions({
-  frontendUrl,
   backendUrl,
   providerPermissions = [],
 }: HostPermissionSources): string[] {
-  const permissions = [frontendUrl, backendUrl, ...providerPermissions]
+  const permissions = [backendUrl, ...providerPermissions]
     .map(toHostPermission)
     .filter((permission): permission is string => !!permission);
 

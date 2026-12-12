@@ -92,7 +92,7 @@ describe('background message listener', () => {
 
   it('responds to PING with version and ok status', async () => {
     const response = await sendMessage({ type: 'PING' });
-    expect(response).toMatchObject({ status: 'ok', version: '2.0.0' });
+    expect(response).toMatchObject({ status: 'ok', version: '2.0.1' });
   });
 
   it('rejects messages from unauthorized origins', async () => {
