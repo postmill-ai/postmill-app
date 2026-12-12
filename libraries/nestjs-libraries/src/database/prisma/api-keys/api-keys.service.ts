@@ -34,7 +34,11 @@ export class ApiKeysService {
   }
 
   async revokeKey(id: string, userId: string, orgId: string) {
-    return this.repo.revoke(id, userId, orgId);
+    const revoked = await this.repo.revoke(id, userId, orgId);
+    if (revoked.count !== 1) {
+      throw new NotFoundException('API key not found or already revoked');
+    }
+    return revoked;
   }
 
   /**

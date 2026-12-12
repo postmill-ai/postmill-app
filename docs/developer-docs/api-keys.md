@@ -100,6 +100,9 @@ unchanged.
 DELETE /user/api-keys/:id
 ```
 
+Only an active key owned by the caller can be revoked. A key that is already revoked, or that
+does not belong to the caller, returns `404` and nothing is changed.
+
 Response:
 
 ```json
