@@ -4782,6 +4782,7 @@
   "views": "Просмотры",
   "likes": "Лайки",
   "could_not_load_posts": "Не удалось загрузить посты",
+  "could_not_load_undated_drafts": "Не удалось загрузить черновики без даты",
   "retry_or_check_connection": "Проверьте подключение и повторите попытку",
   "open_on_platform": "Открыть на платформе",
   "analytics_vs_range": "vs {{range}}",

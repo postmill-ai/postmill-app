@@ -86,6 +86,10 @@ export const CalendarContext = createContext({
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
+  undatedError: null as any,
+  reloadUndatedDrafts: () => {
+    /** empty **/
+  },
   reloadCalendarView: () => {
     /** empty **/
   },
@@ -431,6 +435,7 @@ export const CalendarWeekProvider: FC<{
   const {
     data: undatedDraftData,
     isLoading: undatedIsLoading,
+    error: undatedError,
     mutate: mutateUndatedDrafts,
   } = useSWR('undated-drafts', loadUndatedDrafts, {
     refreshWhenOffline: false,
@@ -841,6 +846,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
+  const reloadUndatedDrafts = useCallback(
+    () => mutateUndatedDrafts(),
+    [mutateUndatedDrafts]
+  );
+
   const reloadCalendarView = useCallback(() => {
     mutateCalendar();
     mutateUndatedDrafts();
@@ -864,6 +874,8 @@ export const CalendarWeekProvider: FC<{
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
         undatedLoading: undatedIsLoading,
         undatedLimitReached: undatedPosts.length >= 100,
+        undatedError,
+        reloadUndatedDrafts,
         loading,
         error: calendarError,
         brands,

@@ -4772,6 +4772,7 @@
   "views": "Vues",
   "likes": "J'aime",
   "could_not_load_posts": "Impossible de charger les publications",
+  "could_not_load_undated_drafts": "Impossible de charger les brouillons sans date",
   "retry_or_check_connection": "Vérifiez votre connexion et réessayez",
   "open_on_platform": "Ouvrir sur la plateforme",
   "analytics_vs_range": "vs {{range}}",

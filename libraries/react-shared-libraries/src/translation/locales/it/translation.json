@@ -4772,6 +4772,7 @@
   "views": "Visualizzazioni",
   "likes": "Mi piace",
   "could_not_load_posts": "Impossibile caricare i post",
+  "could_not_load_undated_drafts": "Impossibile caricare le bozze senza data",
   "retry_or_check_connection": "Controlla la connessione e riprova",
   "open_on_platform": "Apri sulla piattaforma",
   "analytics_vs_range": "vs {{range}}",

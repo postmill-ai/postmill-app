@@ -4796,6 +4796,7 @@
   "views": "المشاهدات",
   "likes": "الإعجابات",
   "could_not_load_posts": "تعذر تحميل المنشورات",
+  "could_not_load_undated_drafts": "تعذر تحميل المسودات بدون تاريخ",
   "retry_or_check_connection": "تحقق من اتصالك وحاول مرة أخرى",
   "open_on_platform": "فتح على المنصة",
   "analytics_vs_range": "vs {{range}}",

@@ -4784,6 +4784,7 @@
   "views": "Wyświetlenia",
   "likes": "Polubienia",
   "could_not_load_posts": "Nie udało się wczytać postów",
+  "could_not_load_undated_drafts": "Nie udało się wczytać szkiców bez daty",
   "retry_or_check_connection": "Sprawdź połączenie i spróbuj ponownie",
   "open_on_platform": "Otwórz na platformie",
   "analytics_vs_range": "vs {{range}}",

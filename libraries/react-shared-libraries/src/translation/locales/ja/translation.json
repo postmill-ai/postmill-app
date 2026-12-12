@@ -4768,6 +4768,7 @@
   "views": "表示",
   "likes": "いいね",
   "could_not_load_posts": "投稿を読み込めませんでした",
+  "could_not_load_undated_drafts": "日付のない下書きを読み込めませんでした",
   "retry_or_check_connection": "接続を確認して再試行してください",
   "open_on_platform": "プラットフォームで開く",
   "analytics_vs_range": "vs {{range}}",

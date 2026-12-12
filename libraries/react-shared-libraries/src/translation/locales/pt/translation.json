@@ -4772,6 +4772,7 @@
   "views": "Visualizações",
   "likes": "Curtidas",
   "could_not_load_posts": "Não foi possível carregar as publicações",
+  "could_not_load_undated_drafts": "Não foi possível carregar os rascunhos sem data",
   "retry_or_check_connection": "Verifique sua conexão e tente novamente",
   "open_on_platform": "Abrir na plataforma",
   "analytics_vs_range": "vs {{range}}",

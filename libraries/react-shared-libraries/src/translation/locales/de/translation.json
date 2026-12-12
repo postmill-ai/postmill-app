@@ -4768,6 +4768,7 @@
   "views": "Aufrufe",
   "likes": "Likes",
   "could_not_load_posts": "Beiträge konnten nicht geladen werden",
+  "could_not_load_undated_drafts": "Entwürfe ohne Datum konnten nicht geladen werden",
   "retry_or_check_connection": "Überprüfe deine Verbindung und versuche es erneut",
   "open_on_platform": "Auf Plattform öffnen",
   "analytics_vs_range": "vs {{range}}",
