@@ -86,6 +86,10 @@ const sanitizedError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+const archiveCleanupFailure = (error: unknown): string => {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return `Expired organization archive could not be removed${code ? ` (${code})` : ''}`;
+};
 
 @Injectable()
 export class OrgPortabilityService {
@@ -210,20 +214,50 @@ export class OrgPortabilityService {
 
   async purgeExpired(): Promise<number> {
     const now = new Date();
-    const jobs = await this._repository.expireJobs(now);
-    const removed = new Set<string>();
+    await this._repository.expireJobs(now);
+    // Read expired rows that still point at an archive rather than only the rows
+    // this sweep just transitioned. A previous sweep may have marked the row
+    // expired and then failed to unlink the file (transient filesystem error) or
+    // died between the status write and the unlink; without this backlog those
+    // archives would never be selected again.
+    const jobs = await this._repository.expiredArchives();
+    const alreadyRemoved = new Set<string>();
+    let removed = 0;
+    const failures: string[] = [];
     for (const job of jobs) {
       if (!job.spoolPath) continue;
       const resolved = path.resolve(job.spoolPath);
-      rmSync(resolved, { force: true });
-      removed.add(resolved);
+      try {
+        rmSync(resolved, { force: true });
+        alreadyRemoved.add(resolved);
+        const cleared = await this._repository.clearExpiredArchive(job.id, job.spoolPath);
+        if (cleared.count === 1) removed += 1;
+      } catch (error) {
+        const message = archiveCleanupFailure(error);
+        this._logger.warn(
+          `Organization archive ${job.id} could not be removed; will retry (${message})`,
+        );
+        try {
+          await this._repository.recordExpiredArchiveFailure(job.id, job.spoolPath, message);
+        } catch (recordError) {
+          this._logger.error(
+            `Could not record cleanup failure for organization archive ${job.id}: ${sanitizedError(recordError)}`,
+          );
+        }
+        failures.push(job.id);
+      }
     }
     // A job row can disappear without this sweep seeing it (for example an
     // organization cascade from an older release, or a race with completion).
     // Sweep the private spool independently so an unreferenced archive cannot
     // outlive the documented 24-hour retention window.
-    await this._purgeOrphanedSpoolFiles(now, removed);
-    return jobs.length;
+    await this._purgeOrphanedSpoolFiles(now, alreadyRemoved);
+    if (failures.length) {
+      throw new Error(
+        `Failed to purge ${failures.length} expired organization archive${failures.length === 1 ? '' : 's'}`,
+      );
+    }
+    return removed;
   }
 
   private async _purgeOrphanedSpoolFiles(
