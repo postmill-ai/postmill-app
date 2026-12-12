@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import { internalFetch } from '@postmill-ai/helpers/utils/internal.fetch';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -13,6 +14,12 @@ acceptLanguage.languages(languages);
 // This function can be marked `async` if using `await` inside
 export async function proxy(request: NextRequest) {
   const nextUrl = request.nextUrl;
+  // A stray production NOT_SECURED must not drop Secure/HttpOnly from these
+  // cookies; only the documented development relaxation may do that.
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   if (nextUrl.pathname === '/.well-known/postmill-identity') {
     const backendUrl = process.env.BACKEND_INTERNAL_URL!.replace(/\/+$/, '');
     return NextResponse.rewrite(
@@ -75,7 +82,7 @@ export async function proxy(request: NextRequest) {
     );
     response.cookies.set('auth', '', {
       path: '/',
-      ...(!process.env.NOT_SECURED
+      ...(!notSecuredDev
         ? {
             secure: true,
             httpOnly: true,
@@ -155,7 +162,7 @@ export async function proxy(request: NextRequest) {
     if (org) {
       const redirect = NextResponse.redirect(new URL(`/`, nextUrl.href));
       redirect.cookies.set('org', org, {
-        ...(!process.env.NOT_SECURED
+        ...(!notSecuredDev
           ? {
               path: '/',
               secure: true,
@@ -188,7 +195,7 @@ export async function proxy(request: NextRequest) {
       );
       if (id) {
         redirect.cookies.set('showorg', id, {
-          ...(!process.env.NOT_SECURED
+          ...(!notSecuredDev
             ? {
                 path: '/',
                 secure: true,
