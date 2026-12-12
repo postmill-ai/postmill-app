@@ -118,15 +118,13 @@ describe('LocalStorage', () => {
       expect(readFileSync).toHaveBeenCalledWith('/uploads/org-1/2026/01/15/abc.png');
     });
 
-    it('keeps a foreign tenant key under this tenant root', async () => {
+    it('rejects a foreign tenant key instead of mapping it into this tenant', async () => {
       const adapter = new LocalStorage(logger, uploadDir, 'org-1');
 
-      await adapter.removeFile('http://localhost:4200/uploads/org-2/secret.png');
-
-      expect(fs.unlink).toHaveBeenCalledWith(
-        '/uploads/org-1/org-2/secret.png',
-        expect.any(Function),
-      );
+      await expect(
+        adapter.removeFile('http://localhost:4200/uploads/org-2/secret.png'),
+      ).rejects.toThrow(/does not belong/i);
+      expect(fs.unlink).not.toHaveBeenCalled();
     });
 
     it('blocks traversal from one tenant into another', async () => {
