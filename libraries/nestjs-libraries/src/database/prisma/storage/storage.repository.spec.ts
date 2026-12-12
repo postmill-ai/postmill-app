@@ -108,6 +108,28 @@ describe('StorageRepository', () => {
       expect(result.count).toBe(3);
       expect(result.totalBytes).toBe(BigInt(2048));
     });
+
+    // KAN-1244: a descendant folder inherits its mount root's provider. The
+    // File row records that backend, so selecting by `Folder.storageProviderId`
+    // would omit every nested file and silently finish the migration early.
+    it('selects a cloud source by the File provenance, not the folder relation', async () => {
+      mockModel.file.count.mockResolvedValue(2);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 20 } });
+      const repo = makeRepo();
+
+      await repo.countSourceMedia('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: 'cloud-1',
+        },
+      });
+    });
   });
 
   describe('LOCAL source selection (KAN-1171)', () => {
@@ -214,18 +236,48 @@ describe('StorageRepository', () => {
       expect(call).not.toHaveProperty('cursor');
       expect(call).not.toHaveProperty('skip');
     });
+
+    // KAN-1244: nested folders are not part of the predicate, so a file in a
+    // descendant folder is paged as long as its File row carries the source id.
+    it('pages a cloud source by File provenance without a folder filter', async () => {
+      mockModel.file.findMany.mockResolvedValue([]);
+      const repo = makeRepo();
+
+      await repo.findSourceMediaPage('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      }, undefined, 25);
+
+      const call = mockModel.file.findMany.mock.calls[0][0];
+      expect(call.where).toEqual({
+        organizationId: 'org-1',
+        deletedAt: null,
+        storageProviderId: 'cloud-1',
+      });
+      expect(call.where).not.toHaveProperty('folder');
+    });
   });
 
   describe('updateMediaLocation', () => {
-    it('updates a media item path and folder scoped by org', async () => {
+    it('stamps the destination provider on the migrated file', async () => {
       mockModel.file.update.mockResolvedValue({ id: 'm1' });
       const repo = makeRepo();
 
-      await repo.updateMediaLocation('org-1', 'm1', 'new-path', 'folder-1');
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
 
       expect(mockModel.file.update).toHaveBeenCalledWith({
         where: { id: 'm1', organizationId: 'org-1' },
-        data: { path: 'new-path', folderId: 'folder-1' },
+        data: {
+          path: 'new-path',
+          folderId: 'folder-1',
+          storageProviderId: 'target-provider',
+        },
       });
     });
   });
