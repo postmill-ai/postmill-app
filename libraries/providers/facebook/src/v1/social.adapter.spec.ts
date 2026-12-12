@@ -88,6 +88,61 @@ describe('FacebookProvider.generateAuthUrl — FBfB config_id', () => {
   });
 });
 
+describe('FacebookProvider.fetchComments', () => {
+  it('requests a valid Graph nested field selection and maps the author', async () => {
+    const requests: string[] = [];
+    setupPorts((url) => {
+      requests.push(url);
+      return mockResponse({
+        data: [
+          {
+            id: 'comment-1',
+            message: 'Hello',
+            from: {
+              id: 'user-1',
+              name: 'Ada Lovelace',
+              picture: { data: { url: 'https://cdn.example.com/ada.jpg' } },
+            },
+            created_time: '2024-01-01T00:00:00+0000',
+            like_count: 2,
+            comment_count: 0,
+            user_likes: false,
+          },
+        ],
+        paging: { cursors: { after: 'cursor-2' } },
+      });
+    });
+
+    const provider = new FacebookProvider();
+    const result = await provider.fetchComments(
+      'page-id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain(
+      'fields=id,message,from{id,name,picture},created_time,like_count,comment_count,user_likes'
+    );
+    expect(requests[0]).not.toContain('from{{');
+    expect(result.nextCursor).toBe('cursor-2');
+    expect(result.comments).toEqual([
+      expect.objectContaining({
+        platformCommentId: 'comment-1',
+        content: 'Hello',
+        likeCount: 2,
+        author: {
+          id: 'user-1',
+          name: 'Ada Lovelace',
+          picture: 'https://cdn.example.com/ada.jpg',
+        },
+      }),
+    ]);
+  });
+});
+
 describe('FacebookProvider pagination caps and fetch routing', () => {
   beforeEach(() => {
     // each test gets a fresh port setup inside the test body
