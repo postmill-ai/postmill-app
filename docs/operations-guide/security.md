@@ -287,7 +287,8 @@ is unchanged.
 ## Shared provider login identities
 
 Facebook and LinkedIn login can fall back to a synthetic identity when the provider rejects a
-token. Releases before v2.0.0 (`v1.6.0` and earlier) could mint `providerId = 'undefined'` and the
+token. Releases without the v2.0.0 identity guard (production `v1.6.0`, and the `v1.7.0` line until
+#1823 merges) could mint `providerId = 'undefined'` and the
 e-mail `fb_undefined@facebook.login.postmill.local`, so every caller with a rejected token resolved
 to one shared account — even with registration disabled. The adapters and the central identity
 guard are fixed in v2.0.0; older deployments must audit and unlink any account created through
@@ -319,7 +320,7 @@ DATABASE_URL=... node tools/db/disable-shared-undefined-login-accounts.mjs \
   --apply --yes --evidence ./shared-identity-audit.json --report ./shared-identity-audit.md
 ```
 
-**Version caveat.** On v1.6.0 and earlier, disabling an `AuthProviderConfig` row or
+**Version caveat.** On those releases, disabling an `AuthProviderConfig` row or
 `FACEBOOK_SSO_ENABLED` / `LINKEDIN_SSO_ENABLED` does **not** stop `POST /auth/register|login` from
 resolving a provider token: those releases never checked provider configuration, and the adapters'
 `getUser()` calls the provider with the supplied token without requiring configured credentials.

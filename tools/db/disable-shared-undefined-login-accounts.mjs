@@ -19,7 +19,7 @@
  *
  * Read-only by default. Nothing is written unless --apply --yes is supplied.
  *
- * IMPORTANT — v1.6.0 and earlier:
+ * IMPORTANT — releases without the v2.0.0 identity guard:
  *   Disabling an AuthProviderConfig row (or FACEBOOK_SSO_ENABLED /
  *   LINKEDIN_SSO_ENABLED) does NOT by itself stop POST /auth/register|login
  *   from resolving a provider token: those releases never checked provider
@@ -742,7 +742,7 @@ export function renderMarkdown(result) {
     );
     lines.push('');
     lines.push(
-      'On v1.6.0 and earlier, these gates do **not** block the direct provider-token register/login path. ' +
+      'On those releases, these gates do **not** block the direct provider-token register/login path. ' +
         'The provider-identity unlink is what makes the shared account unreachable until #1823 ships.',
     );
   }
