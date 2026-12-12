@@ -1,5 +1,6 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -104,8 +105,22 @@ export class FileService {
 
   constructor(
     private _fileRepository: FileRepository,
-    private _storageService: StorageService
+    private _storageService: StorageService,
+    @Optional() private _fileUsageRepository?: FileUsageRepository
   ) {}
+
+  async recordUsage(
+    org: string,
+    fileId: string,
+    action: FileUsageAction,
+    actionId: string
+  ) {
+    if (!this._fileUsageRepository) throw new Error('File usage repository is unavailable');
+    const result = await this._fileUsageRepository.record(org, fileId, action, actionId);
+    if (result === 'missing') throw new HttpException('File not found', 404);
+    if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
+    return { success: true, recorded: result === 'recorded' };
+  }
 
   /**
    * Permanently delete a file: remove the underlying storage object, then
@@ -142,6 +157,10 @@ export class FileService {
 
   getByIds(org: string, ids: string[]) {
     return this._fileRepository.getByIds(org, ids);
+  }
+
+  getDesignExportFiles(org: string, designId: string) {
+    return this._fileRepository.findDesignExportFiles(org, designId);
   }
 
   getSubmissionFileByJob(org: string, jobId: string) {
@@ -250,6 +269,11 @@ export class FileService {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
     await this._storageService.assertWithinQuota(org, fileSize ?? 0);
@@ -450,16 +474,16 @@ export class FileService {
       throw new HttpException('Folder not found', 404);
     }
     if (!force) {
-      const { files, children } =
+      const { files, designs, children } =
         await this._fileRepository.countFolderActiveContents(org, id);
-      if (files > 0 || children > 0) {
+      if (files > 0 || designs > 0 || children > 0) {
         // BadRequest (not a bare 500) so the message actually reaches the
         // user's toast.
         throw new BadRequestException('Folder is not empty');
       }
     }
-    // force: FKs are ON DELETE SET NULL — the row's files unfile and its child
-    // folders re-parent to root; the files themselves are never deleted.
+    // force: FKs are ON DELETE SET NULL — the row's files/designs unfile and its child
+    // folders re-parent to root; the contents themselves are never deleted.
     return this._fileRepository.deleteFolder(org, id);
   }
 
@@ -503,8 +527,9 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only (same trade-off as
+   * deleteFile — the row already points at the destination).
    */
   async #migrateFileBytes(
     org: string,
@@ -544,7 +569,24 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -555,6 +597,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {

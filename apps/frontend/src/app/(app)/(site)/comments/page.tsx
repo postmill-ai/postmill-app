@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 
-// Legacy URL: the comment inbox is now "Replies" at `/replies`. Keep this as a
+// Legacy URL: the comment inbox is now "Inbox" at `/replies`. Keep this as a
 // backward-compatible redirect (preserving any query string) for bookmarks.
 export default async function CommentsRedirect({
   searchParams,

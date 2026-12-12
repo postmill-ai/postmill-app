@@ -31,6 +31,10 @@ export const TEMPLATE_STORE_SUBMIT_EVENT = 'template-store/submit';
 export const TEMPLATE_STORE_MAX_PART_BYTES = 200 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_SUBMISSION_BYTES = 600 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS = 8;
+// A queued submission whose handler never claims it stays at the indeterminate
+// progress bar forever. Bounding the wait turns that into an actionable failure
+// instead of an endless redispatch loop. Override with the env var if needed.
+export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
 
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
@@ -311,6 +315,35 @@ export class TemplateStoreSubmissionService {
     });
   }
 
+  private queuedTimeoutMs() {
+    const configured = Number(process.env.TEMPLATE_STORE_QUEUED_TIMEOUT_MS);
+    return configured > 0 ? configured : TEMPLATE_STORE_QUEUED_TIMEOUT_MS;
+  }
+
+  private async failStalledQueued() {
+    const stalled = await this._repository.stalledQueuedSubmissions(
+      new Date(Date.now() - this.queuedTimeoutMs())
+    );
+    for (const submission of stalled) {
+      const failed = await this._repository.transitionSubmission(
+        submission.organizationId,
+        submission.id,
+        ['queued'],
+        {
+          status: 'failed',
+          errorCode: 'handler_unavailable',
+          errorMessage: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+          nextAttemptAt: null,
+        }
+      );
+      if (!failed.count) continue;
+      this._logger.warn(
+        `Submission ${submission.id} was not consumed after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
+      );
+      await this.cleanup(submission.organizationId, submission.id, 'failed');
+    }
+  }
+
   async processPending() {
     for (const cleanup of await this._repository.cleanupPendingSubmissions()) {
       await this.cleanup(cleanup.organizationId, cleanup.id, cleanup.status);
@@ -324,6 +357,7 @@ export class TemplateStoreSubmissionService {
       );
       if (transitioned.count) await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
     }
+    await this.failStalledQueued();
     const pending = await this._repository.pendingSubmissions();
     for (const submission of pending) await this.dispatch(submission.id);
     return { dispatched: pending.length };
@@ -910,6 +944,14 @@ export class TemplateStoreSubmissionService {
         throw new BadRequestException({ error: 'pairing_repair_required' });
       }
       const resumed = await this._repository.transitionSubmission(org.id, id, ['ready'], { nextAttemptAt: null });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+    } else if (submission.status === 'failed' && submission.errorCode === 'handler_unavailable') {
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['failed'], {
+        status: 'queued',
+        errorCode: null,
+        errorMessage: null,
+        nextAttemptAt: null,
+      });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else {
       throw new BadRequestException('Create a new intent after a terminal refusal');

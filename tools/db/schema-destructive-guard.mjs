@@ -43,6 +43,75 @@ function readInput() {
   }
 }
 
+/**
+ * Split `sql` on `delimiter` (',' or ';') at the top level only. Delimiters inside
+ * parentheses (e.g. DECIMAL(10,2), VARCHAR(255)), quoted identifiers, string
+ * literals, or comments do not split.
+ */
+function splitTopLevel(sql, delimiter) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (char === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (char === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === quote) {
+        // Doubled quote = escaped quote inside the literal/identifier.
+        if (next === quote) i++;
+        else quote = null;
+      }
+      continue;
+    }
+
+    if (char === '-' && next === '-') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === '(') {
+      depth++;
+      continue;
+    }
+    if (char === ')') {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (char === delimiter && depth === 0) {
+      parts.push(sql.slice(start, i));
+      start = i + 1;
+    }
+  }
+
+  parts.push(sql.slice(start));
+  return parts;
+}
+
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
@@ -65,17 +134,25 @@ function findDestructive(sql) {
     }
   }
 
-  // ADD COLUMN ... NOT NULL without DEFAULT — evaluate per statement so a DEFAULT
-  // on a following clause of the same statement is honoured.
-  const statements = sql.split(';');
-  for (const stmt of statements) {
-    const upper = stmt.toUpperCase();
-    if (/\bADD\s+COLUMN\b/.test(upper) && /\bNOT\s+NULL\b/.test(upper) && !/\bDEFAULT\b/.test(upper)) {
-      findings.push({
-        line: null,
-        kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
-        text: stmt.trim().replace(/\s+/g, ' '),
-      });
+  // ADD COLUMN ... NOT NULL without DEFAULT — evaluate per ADD COLUMN clause, not
+  // per statement: Prisma folds many clauses into one ALTER TABLE, and a
+  // `DROP NOT NULL` / `SET NOT NULL` on an ALTER COLUMN clause must not make an
+  // unrelated nullable ADD COLUMN look unsafe (and vice versa).
+  for (const stmt of splitTopLevel(sql, ';')) {
+    if (!/\bADD\s+COLUMN\b/i.test(stmt)) continue;
+
+    for (const clause of splitTopLevel(stmt, ',')) {
+      const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
+      if (!addColumn) continue;
+
+      const definition = clause.slice(addColumn.index);
+      if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
+        findings.push({
+          line: null,
+          kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
+          text: definition.trim().replace(/\s+/g, ' '),
+        });
+      }
     }
   }
 

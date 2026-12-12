@@ -630,9 +630,10 @@ export class StorageService {
 
     for (const media of page) {
       lastId = media.id;
+      let newPath: string | undefined;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
-        const newPath = await targetAdapter.writeBuffer(buffer, media.type);
+        newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);
@@ -646,12 +647,33 @@ export class StorageService {
           newPath,
           targetFolderId
         );
-        await sourceAdapter.removeFile(media.path);
-        migrated++;
       } catch (err: any) {
+        // Any target object written before the row was repointed is untracked;
+        // remove it so retries don't accumulate duplicate copies.
+        if (newPath) {
+          try {
+            await targetAdapter.removeFile(newPath);
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Storage migration: could not remove untracked target object ${newPath} for media ${media.id}: ${(cleanupErr as Error).message}`
+            );
+          }
+        }
         failed++;
         errors.push(`${media.name || media.id}: ${err.message}`);
+        continue;
       }
+
+      // The row now points at newPath. A source-delete failure is post-commit
+      // and warn-only: the move itself already succeeded.
+      try {
+        await sourceAdapter.removeFile(media.path);
+      } catch (err) {
+        this._logger.warn(
+          `Storage migration: repointed media ${media.id} but could not remove source object ${media.path}: ${(err as Error).message}`
+        );
+      }
+      migrated++;
     }
 
     const done = page.length < limit;

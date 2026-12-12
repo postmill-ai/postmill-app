@@ -168,7 +168,7 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery })
+              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_sticker', 'Find the perfect sticker')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">

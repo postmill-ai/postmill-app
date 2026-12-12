@@ -20,6 +20,9 @@ function makeModel() {
       count: vi.fn(),
       aggregate: vi.fn(),
     },
+    design: {
+      count: vi.fn(),
+    },
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -274,6 +277,18 @@ describe('FileService — deleteFolder', () => {
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
+  it('rejects a folder containing only a live design', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
+    model.file.count.mockResolvedValue(0);
+    model.design.count.mockResolvedValue(1);
+    model.fileFolder.count.mockResolvedValue(0);
+
+    const service = makeService(fileRepo);
+    await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(BadRequestException);
+    expect(model.fileFolder.delete).not.toHaveBeenCalled();
+  });
+
   it('treats a folder holding only trashed files as empty', async () => {
     const { fileRepo, model } = makeRepo();
     model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
@@ -490,6 +505,48 @@ describe('FileService — cross-provider move', () => {
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
   });
 
+  it('a failed DB repoint removes the untracked destination and keeps the source', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('a cleanup failure on a failed repoint does not mask the DB error', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    dstAdapter.removeFile.mockRejectedValue(new Error('cleanup denied'));
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('bulkMove: same-provider files batch-move with no byte transfer', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockImplementation(({ where }: any) =>
@@ -554,6 +611,30 @@ describe('FileService — cross-provider move', () => {
     expect(srcAdapter.removeFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-c');
+  });
+
+  it("bulkMove: a failed repoint cleans up that file's destination copy", async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'b',
+      folderId: 'src-folder',
+      path: 'p-b',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.bulkMove('org-1', ['b'], 'dst-folder');
+
+    expect(result).toEqual({ count: 0 });
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
   });
 });
 
