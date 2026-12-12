@@ -128,6 +128,24 @@ describe('SelectCurrent', () => {
     expect(useLaunchStore.getState().current).toBe('instagram-1');
   });
 
+  it('supports arrow-key navigation between channel tabs', () => {
+    render(<SelectCurrent onEditChannels={vi.fn()} />);
+    const global = screen.getByRole('tab', { name: 'Global (all channels)' });
+    const channel = screen.getByRole('tab', {
+      name: 'Instagram · Postmill AI',
+    });
+
+    expect(global.tabIndex).toBe(0);
+    expect(channel.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(global, { key: 'ArrowRight' });
+
+    expect(useLaunchStore.getState().current).toBe('instagram-1');
+    expect(document.activeElement).toBe(channel);
+    expect(channel.tabIndex).toBe(0);
+    expect(global.tabIndex).toBe(-1);
+  });
+
   it('shows the exact removal copy and keeps the channel on cancel', async () => {
     render(<SelectCurrent onEditChannels={vi.fn()} />);
     fireEvent.click(

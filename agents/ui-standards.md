@@ -80,7 +80,7 @@ container-width folding with `containerAware`, without changing the default beha
   maxVisible={7}             // optional desktop cap; mobile always keeps 3
   containerAware             // opt-in: fold from this bar's inline size, not the viewport
   wrap                       // pill variant only: wrap every desktop chip onto additional rows
-  renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
+  renderItem={…}             // only for a bespoke selected style; apply `slotProps` and, for tabs, `tabProps`
 />
 ```
 
@@ -98,7 +98,10 @@ container-width folding with `containerAware`, without changing the default beha
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
   which can carry 14–47 entries). Pass an **already-translated** label.
 - Using `renderItem`? You must spread `slotProps` (class + `data-overflow-slot`) or your overflow
-  items stay visible on mobile and the component does nothing.
+  items stay visible on mobile and the component does nothing. For `semantics="tabs"`, also spread
+  `tabProps` onto the `role="tab"` element — that is what wires up the roving tab stop and
+  ArrowLeft/ArrowRight/Home/End selection and focus, including when the active tab moves out of or
+  into the responsive fold.
 - **Testing:** jsdom applies no CSS, so both the inline and desktop-only copies are queryable. Assert
   on `[data-overflow-slot="inline"]` or the exported pure `splitOverflowItems` — never mock
   `matchMedia`, the component deliberately doesn't use it.
