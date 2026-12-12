@@ -66,8 +66,8 @@ in the permission catalog.
 | `POST /:id/promote` | `posts:update` + **Create, `POSTS_PER_MONTH`** | Only campaign action that consumes post allowance — it moves approved drafts into the scheduled queue |
 | `POST /:id/share` · `DELETE /:id/share` | `posts:update` + Update, `POSTS_PER_MONTH` | Mint/revoke the campaign analytics-report `shareToken` |
 | `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
-| `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` + Read/Update, `POSTS_PER_MONTH` | Tagging |
-| `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` + Read/Update, `POSTS_PER_MONTH` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
+| `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` + Update, `POSTS_PER_MONTH` | Tagging |
+| `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` + Update, `POSTS_PER_MONTH` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
 
 Public client calendar (unauthenticated): `public.calendar-share.controller.ts` serves
 `GET /public/calendar-share/:token` plus token/opaque-reference approve and request-changes mutations.
@@ -145,11 +145,13 @@ Two unrelated "utm" codepaths — do not conflate:
 - Campaign logic belongs in `libraries/nestjs-libraries/src/database/prisma/campaigns/`;
   the controller composes services (`PostsService`, `AnalyticsService`,
   `CampaignReportService`) and stays thin. Repositories are the only Prisma touchpoints.
-- Routes that create a campaign (`POST /`, `POST /:id/copy`) use `Sections.CAMPAIGNS`.
-  Every other route uses `POSTS_PER_MONTH` with its real action; the post cap blocks only
-  `Create`, which is reserved for routes that create posts (`POST /:id/drafts`,
-  `POST /:id/promote`). Never gate a campaign read on `CAMPAIGNS`: the calendar, inbox and
-  analytics load `GET /campaigns` for every org, and a 402 opens the payment dialog.
+- New campaign routes need **both** gates: `@CheckPolicies` and
+  `@RequirePermission('posts', ...)` for mutations. Routes that create a campaign (`POST /`,
+  `POST /:id/copy`) use `Sections.CAMPAIGNS`. Every other route uses `POSTS_PER_MONTH` with its
+  real action; the post cap blocks only `Create`, which is reserved for routes that create posts
+  (`POST /:id/drafts`, `POST /:id/promote`). Never gate a campaign read on `CAMPAIGNS`: the
+  calendar, inbox and analytics load `GET /campaigns` for every org, and a 402 opens the payment
+  dialog.
 - Every query path must filter `organizationId` (and `deletedAt: null` where applicable);
   the public share controller must never expose `shareToken`/`shareEnabled` or org
   internals — extend `CampaignReportService.toPublicJson`, not a new serializer.
