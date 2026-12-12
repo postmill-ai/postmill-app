@@ -97,9 +97,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
-    it('validates assigneeId as cuid', () => {
+    it('accepts a real user UUID as assigneeId', () => {
+      const assigneeId = '123e4567-e89b-42d3-a456-426614174000';
+      const result = service.parseInboxFilters({ assigneeId } as any);
+      expect(result.assigneeId).toBe(assigneeId);
+    });
+
+    it('rejects malformed assigneeId values', () => {
       expect(() =>
-        service.parseInboxFilters({ assigneeId: 'not-a-cuid' } as any)
+        service.parseInboxFilters({ assigneeId: 'not-a-uuid' } as any)
       ).toThrow(BadRequestException);
     });
 
