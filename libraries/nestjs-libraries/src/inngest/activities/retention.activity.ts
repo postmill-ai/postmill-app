@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
 
+const MS_PER_DAY = 86_400_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 /**
  * RetentionActivity (ENHANCEMENTS_2 I3 + I4c) — bounded, logged, non-fatal retention
  * for the tables that otherwise grow unbounded, plus the IP/agent retention bound.
@@ -24,7 +27,7 @@ export class RetentionActivity {
   async runRetention(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
     const now = Date.now();
-    const before = (days: number) => new Date(now - days * 86_400_000);
+    const before = (days: number) => new Date(now - days * MS_PER_DAY);
 
     await this._safe('errors', counts, async () =>
       this._retentionRepository.deleteErrorsOlderThan(
@@ -102,17 +105,31 @@ export class RetentionActivity {
     return counts;
   }
 
+  /**
+   * Parse a retention window in days. Fractional days are valid (0.5 = 12h)
+   * and must not be floored to zero: a zero-day cutoff is "now", which makes
+   * rows deleted moments ago eligible for a hard purge. Values that cannot
+   * produce a usable Date cutoff (including sub-millisecond windows) fall back
+   * to the documented default instead.
+   */
   private _days(envKey: string, fallback: number): number {
     const raw = process.env[envKey];
     if (raw === undefined || raw === '') return fallback;
     const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    const windowMs = parsed * MS_PER_DAY;
+    if (
+      !Number.isFinite(parsed) ||
+      parsed <= 0 ||
+      !Number.isFinite(windowMs) ||
+      windowMs < 1 ||
+      windowMs > MAX_DATE_MS
+    ) {
       this._logger.warn(
         `RetentionActivity: invalid ${envKey}="${raw}", falling back to ${fallback}`
       );
       return fallback;
     }
-    return Math.floor(parsed);
+    return parsed;
   }
 
   private async _safe(
