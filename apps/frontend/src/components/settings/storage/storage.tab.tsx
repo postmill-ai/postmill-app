@@ -414,8 +414,10 @@ export const StorageTab: React.FC<{ activeSubTab?: SubTab }> = ({
           // The whole row opens the config modal — no Edit/Configure buttons.
           // Local (Postmill Storage) is the built-in store: display-only row,
           // no settings modal and no test.
+          isRowClickable={(provider) =>
+            !(localProvider && provider.id === localProvider.id)
+          }
           onRowClick={(provider) => {
-            if (localProvider && provider.id === localProvider.id) return;
             const p = instanceMap.get(provider.id);
             if (p) {
               openStorageModal(p);

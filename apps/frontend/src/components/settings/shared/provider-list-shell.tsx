@@ -59,8 +59,12 @@ export interface ProviderListShellProps {
   renderDetails?: (provider: ProviderConfigItem) => ReactNode;
   renderActions?: (provider: ProviderConfigItem) => ReactNode;
   /** Opt-in whole-row click (e.g. open the config modal). Nested controls and
-   *  disclosures keep their own behavior. */
+   *  disclosures keep their own behavior, and the row also renders a focusable,
+   *  named button for keyboard activation. */
   onRowClick?: (provider: ProviderConfigItem) => void;
+  /** Optional per-row override for whether the row is clickable. Defaults to
+   *  `true` when `onRowClick` is set (e.g. display-only rows opt out). */
+  isRowClickable?: (provider: ProviderConfigItem) => boolean;
   addProviderButton?: ReactNode;
   toolbar?: ReactNode;
 }
@@ -129,6 +133,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
   renderDetails,
   renderActions,
   onRowClick,
+  isRowClickable,
   addProviderButton,
   toolbar,
 }) => {
@@ -162,33 +167,60 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
             </span>
           </div>
         ) : (
-          providers.map((provider) => (
+          providers.map((provider) => {
+            const rowClick =
+              onRowClick && (isRowClickable?.(provider) ?? true)
+                ? onRowClick
+                : undefined;
+            return (
             <React.Fragment key={provider.id || provider.identifier}>
               {provider.separatorBefore && (
                 <hr className="my-[8px] border-0 border-t border-newTableBorder" />
               )}
               <div
-                className={`bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[16px] flex items-center gap-[12px]${
-                  onRowClick ? ' cursor-pointer hover:bg-boxHover transition-colors' : ''
+                className={`relative bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[16px] flex items-center gap-[12px]${
+                  rowClick ? ' cursor-pointer hover:bg-boxHover transition-colors' : ''
                 }${renderDetails ? ' mobile:flex-col mobile:items-start' : ''}`}
-                {...(onRowClick
+                {...(rowClick
                   ? {
                       onClick: (e: React.MouseEvent) => {
-                        // Nested buttons/links (row actions, banners) keep their
-                        // own behavior — only "empty" row clicks open the row.
-                        if ((e.target as HTMLElement).closest('button, a, details')) return;
-                        onRowClick(provider);
+                        // Nested controls (row actions, banner buttons, the
+                        // On/Off toggle, disclosures) keep their own behavior —
+                        // only clicks on inert row content open the row.
+                        if (
+                          (e.target as HTMLElement).closest(
+                            'button, a, details, label, input',
+                          )
+                        )
+                          return;
+                        rowClick(provider);
                       },
                     }
                   : {})}
               >
+                {rowClick && (
+                  // Keyboard equivalent of the pointer-clickable row: a real
+                  // button behind the content, so it is a tab stop with an
+                  // accessible name and native Enter/Space activation. The
+                  // content layers sit above it and keep their own controls.
+                  <button
+                    type="button"
+                    aria-label={t(
+                      'configure_provider_name',
+                      'Configure {{provider}}',
+                      { provider: provider.name },
+                    )}
+                    onClick={() => rowClick(provider)}
+                    className="absolute inset-0 z-0 rounded-[12px] cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-designerAccent/60"
+                  />
+                )}
                 <ProviderIconComponent
                 identifier={provider.identifier}
                 name={provider.name}
                 size={36}
               />
 
-              <div className="flex flex-col gap-[4px] flex-1 min-w-0">
+              <div className="relative z-10 flex flex-col gap-[4px] flex-1 min-w-0">
                 <div className="flex items-center gap-[8px] flex-wrap">
                   {(() => {
                     const href = getProviderHref?.(provider);
@@ -345,7 +377,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-[8px] shrink-0">
+              <div className="relative z-10 flex items-center gap-[8px] shrink-0">
                 {provider.versionStatus === 'retired' ? (
                   // Retired = non-functional: only allow reconfigure (banner) or remove.
                   provider.isConfigured && (
@@ -400,7 +432,8 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
               </div>
               </div>
             </React.Fragment>
-          ))
+            );
+          })
         )}
       </div>
     </div>
