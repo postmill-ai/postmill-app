@@ -417,6 +417,30 @@ describe('PostDetailModal', () => {
     );
   });
 
+  it('shows the selected recurring occurrence date instead of the root date', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal
+        postId="post-1"
+        occurrenceDate="2024-02-15T12:00:00.000Z"
+      />
+    );
+
+    const occurrenceDate = dayjs('2024-02-15T12:00:00.000Z').format(
+      'MMM D, YYYY HH:mm'
+    );
+    const rootDate = dayjs('2024-01-15T12:00:00.000Z').format(
+      'MMM D, YYYY HH:mm'
+    );
+
+    expect(screen.getAllByText(occurrenceDate).length).toBeGreaterThan(0);
+    expect(screen.queryByText(rootDate)).toBeNull();
+    const preview = screen.getByTestId('general-preview');
+    expect(new Date(preview.getAttribute('data-date')!).toISOString()).toBe(
+      '2024-02-15T12:00:00.000Z'
+    );
+  });
+
   it('shows "no content" in the preview when main post content is empty', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], content: '' }],
