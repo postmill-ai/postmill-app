@@ -198,6 +198,41 @@ describe('TeamsComponent', () => {
     expect(mocks.mutate).toHaveBeenCalled();
   });
 
+  it('removes selected members one at a time', async () => {
+    mocks.members = [
+      member('user-1', 'alice@example.com'),
+      member('user-2', 'bob@example.com'),
+    ];
+    let resolveFirst!: (value: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/settings/team/user-1') return firstResponse;
+      return response({ ok: true });
+    });
+
+    render(<TeamsComponent />);
+    const rowCheckboxes = screen.getAllByLabelText('Select row');
+    fireEvent.click(rowCheckboxes[0]);
+    fireEvent.click(rowCheckboxes[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Selected' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/user-1', { method: 'DELETE' })
+    );
+    expect(mocks.fetch).not.toHaveBeenCalledWith('/settings/team/user-2', { method: 'DELETE' });
+    expect(mocks.mutate).not.toHaveBeenCalled();
+
+    resolveFirst(response({ ok: true }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/user-2', { method: 'DELETE' })
+    );
+    await waitFor(() => expect(mocks.mutate).toHaveBeenCalled());
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
   it('does not offer row selection without members:manage', () => {
     mocks.members = [member('user-1', 'alice@example.com')];
     mocks.hasPermission.mockReturnValue(false);

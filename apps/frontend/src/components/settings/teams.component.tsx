@@ -271,7 +271,10 @@ export const TeamsComponent = () => {
     const failed = new Set<string>();
     let firstError: string | null = null;
 
-    await Promise.all(ids.map(async (id) => {
+    // Sequential, not parallel: the server's last-owner guard counts owners and
+    // then deletes without a lock, so concurrent removals could delete every
+    // owner of the organization at once.
+    for (const id of ids) {
       try {
         const res = await fetch(`/settings/team/${id}`, { method: 'DELETE' });
         if (!res.ok) {
@@ -281,7 +284,7 @@ export const TeamsComponent = () => {
       } catch {
         failed.add(id);
       }
-    }));
+    }
 
     // Keep failed members selected so the user can identify and retry them.
     setSelected(failed);
