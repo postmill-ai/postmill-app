@@ -168,7 +168,9 @@ super-admin branch to the billing path.
   wrapped in an interactive transaction that a long render would outlive).
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
-  overrides, not to the bare plan: add-ons survive a downgrade.
+  overrides, not to the bare plan: add-ons survive a downgrade. Seat pruning never disables
+  owners and re-checks `roleId`/`disabled` in the disable write, so a membership promoted to
+  owner after the candidate read stays enabled.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with

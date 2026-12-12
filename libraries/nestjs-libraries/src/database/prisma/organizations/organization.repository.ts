@@ -792,9 +792,15 @@ export class OrganizationRepository {
     const excess = members.slice(nonOwnerSeats);
     if (!excess.length) return;
 
+    // Re-check the role and enabled state at write time. A member selected above
+    // can be promoted to owner before this write runs; filtering on the current
+    // role keeps a just-promoted owner enabled instead of trusting the stale read.
     await this._userOrg.model.userOrganization.updateMany({
       where: {
         id: { in: excess.map((m) => m.id) },
+        organizationId: orgId,
+        roleId: { not: ownerRoleId },
+        disabled: false,
       },
       data: { disabled: true },
     });
