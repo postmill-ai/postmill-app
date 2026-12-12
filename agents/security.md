@@ -209,13 +209,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `auth` cookie is expired or missing, and `CsrfMiddleware` keys off `auth`, so neither guard
   covers the `refresh_token` cookie flow. `AuthRefreshMiddleware`
   (`apps/backend/src/services/auth/auth-refresh.middleware.ts`) is applied to
-  `POST /auth/refresh` in `api.module.ts` and, whenever the token comes from the
-  `refresh_token` cookie, requires either a valid double-submit CSRF token or a same-site
-  browser request — a trusted `Origin` from `FRONTEND_URL`/`MAIN_URL`, or (when Origin is
-  absent) `Sec-Fetch-Site` `same-origin`/`same-site`/`none`; otherwise 403. Body-token
-  refreshes are not cookie-authenticated and are exempt. This closes the cross-site
-  rotation/denial vector without putting `/auth/login`, `/auth/register` or the OAuth
-  callbacks behind the session middleware.
+  `POST /auth/refresh` in `api.module.ts` and requires either a valid double-submit CSRF
+  token or a same-site browser request — a trusted `Origin` from `FRONTEND_URL`/`MAIN_URL`,
+  or (when Origin is absent) `Sec-Fetch-Site` `same-origin`/`same-site`/`none`; otherwise
+  403. A cross-site browser request is refused whatever the token source, because a body
+  token from the attacker's own session would otherwise sign the victim into that session.
+  Only a client that sends neither `Origin` nor `Sec-Fetch-Site` may refresh with a body
+  token without the check. This closes the cross-site rotation/denial vector without putting
+  `/auth/login`, `/auth/register` or the OAuth callbacks behind the session middleware.
 
 ## Global ValidationPipe
 

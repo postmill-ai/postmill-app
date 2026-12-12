@@ -46,17 +46,24 @@ export function isSameSiteBrowserRequest(req: Request): boolean {
 @Injectable()
 export class AuthRefreshMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction) {
-    const cookieToken = req.cookies?.refresh_token;
-    const bodyToken = (req.body as { refreshToken?: unknown } | undefined)?.refreshToken;
-
-    // Body-token refreshes are not cookie-authenticated (a cross-site attacker
-    // cannot know the token) and the controller prefers the body over the cookie.
-    if (!cookieToken || bodyToken) {
+    // A valid CSRF token or a same-site browser request is always allowed, and
+    // those checks run before the token-source exemptions below.
+    if (hasValidCsrfToken(req) || isSameSiteBrowserRequest(req)) {
       next();
       return;
     }
 
-    if (hasValidCsrfToken(req) || isSameSiteBrowserRequest(req)) {
+    const cookieToken = req.cookies?.refresh_token;
+    const bodyToken = (req.body as { refreshToken?: unknown } | undefined)?.refreshToken;
+
+    // Only a client that sends neither Origin nor Fetch Metadata is treated as a
+    // non-browser client. It may refresh with a body token or with no token, so
+    // the controller's 400 for a missing token stays. A cross-site browser
+    // request is refused whatever the token source: a body token from the
+    // attacker's own session would otherwise sign the victim into that session.
+    const fromBrowser =
+      req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined;
+    if (!fromBrowser && (bodyToken || !cookieToken)) {
       next();
       return;
     }
