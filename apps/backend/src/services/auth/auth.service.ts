@@ -190,7 +190,17 @@ export class AuthService {
       }
 
       if (!existingUser.activated) {
-        throw new Error('User is not activated');
+        // Email delivery can be switched off after a LOCAL account was created
+        // pending activation. In that mode there is no activation mail to
+        // send, and resend fails closed (#1578), so the account would be
+        // permanently unreachable. Match how new signups behave with email
+        // off: a correct password activates the account on login.
+        if (this._notificationService.hasEmailProvider()) {
+          throw new Error('User is not activated');
+        }
+
+        await this._userService.activateUser(existingUser.id);
+        existingUser.activated = true;
       }
 
       user = existingUser;
