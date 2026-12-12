@@ -1332,6 +1332,21 @@ export class PostsService {
     creationMethod: CreationMethod,
     createdById?: string
   ): Promise<any[]> {
+    if (body.type === 'schedule' || body.type === 'now') {
+      const existingPostIds = billingEnabled()
+        ? body.posts
+            .map((post) => post.value?.[0]?.id)
+            .filter((id): id is string => !!id)
+        : [];
+      const existingPostCount = existingPostIds.length
+        ? await this._postRepository.countExistingPostsByIds(orgId, existingPostIds)
+        : 0;
+      await this._enforcePostsBudget(
+        orgId,
+        body.posts.length - existingPostCount,
+      );
+    }
+
     const postList = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
@@ -1886,6 +1901,18 @@ export class PostsService {
   }
 
   async promoteDrafts(orgId: string, campaignId: string, postIds: string[], promotedById?: string) {
+    const posts = [];
+    for (const id of postIds) {
+      posts.push(await this._postRepository.getPostById(id, orgId));
+    }
+    const eligibleCount = posts.filter(
+      (post) =>
+        post?.state === 'DRAFT' &&
+        post.campaignId === campaignId &&
+        post.approvalStatus === 'approved'
+    ).length;
+    await this._enforcePostsBudget(orgId, eligibleCount);
+
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
     for (const id of postIds) {
       const post = await this._postRepository.getPostById(id, orgId);
@@ -2436,39 +2463,31 @@ export class PostsService {
   }
 
   /**
-   * Enforce the remaining POSTS_PER_MONTH quota for a batch that creates
-   * `requestedCount` posts up front (e.g. bulk create). The PoliciesGuard only
-   * fires once per request, so a large batch would otherwise blow past the
-   * monthly cap.
+   * Enforce the remaining POSTS_PER_MONTH quota for a queue-producing batch,
+   * mirroring the PermissionsService POSTS_PER_MONTH computation — which only
+   * fires once per request, so a large batch would otherwise blow past the cap.
    *
    * Uses the same grace-aware effective limits as the guard — baseline tier +
-   * add-on extras + manual overrides — so a batch the guard admitted is never
-   * rejected here against a raw plan cap (and a missing subscription falls back
-   * to STARTER instead of crashing). No-op when billing is disabled.
+   * add-on extras + manual overrides — and the same billing-month anchor, so a
+   * batch the guard admitted is never rejected here against a raw plan cap or a
+   * different window. No-op when billing is disabled.
    */
-  private async _enforcePostsBudget(
-    orgId: string,
-    requestedCount: number,
-    orgCreatedAt?: Date
-  ) {
+  private async _enforcePostsBudget(orgId: string, requestedCount: number) {
     if (!billingEnabled() || requestedCount <= 0) {
       return;
     }
 
-    const subscription =
+    const stored =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
-    const { subscription: entitled, options } = effectivePlanLimits(
-      subscription,
+    const { subscription, options } = effectivePlanLimits(
+      stored,
       billingEnabled()
     );
 
-    // Same cycle anchor as the guard: the subscription's billing anniversary,
-    // else the organization's creation date (fallback: start of this month).
-    const anchor = entitled?.createdAt
-      ? dayjs(entitled.createdAt)
-      : orgCreatedAt
-        ? dayjs(orgCreatedAt)
-        : dayjs().startOf('month');
+    const anchor = dayjs(
+      subscription?.createdAt ??
+        (await this._subscriptionService.getOrganizationCreatedAt(orgId))
+    );
     const totalMonthPast = Math.abs(anchor.diff(dayjs(), 'month'));
     const checkFrom = anchor.add(totalMonthPast, 'month');
     const used = await this._postRepository.countPostsFromDay(
@@ -2501,7 +2520,6 @@ export class PostsService {
   async bulkCreate(
     orgId: string,
     body: BulkCreatePostsDto,
-    orgCreatedAt?: Date,
   ): Promise<{ rows: Array<{ index: number; success: boolean; postId?: string; error?: string; warnings?: string[] }> }> {
     const results: Array<{ index: number; success: boolean; postId?: string; error?: string; warnings?: string[] }> = [];
 
@@ -2511,7 +2529,7 @@ export class PostsService {
       (sum, r) => sum + (r.channels?.length || 0),
       0
     );
-    await this._enforcePostsBudget(orgId, requestedCount, orgCreatedAt);
+    await this._enforcePostsBudget(orgId, requestedCount);
 
     const integrations = await this._integrationService.getIntegrationsList(orgId);
     const activeIntegrations = integrations.filter((f) => !f.disabled && !f.deletedAt);

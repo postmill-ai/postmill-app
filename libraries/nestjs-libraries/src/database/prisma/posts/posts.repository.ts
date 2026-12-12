@@ -1058,6 +1058,20 @@ export class PostsRepository {
     });
   }
 
+  countExistingPostsByIds(orgId: string, ids: string[]) {
+    if (!ids.length) {
+      return 0;
+    }
+    return this._post.model.post.count({
+      where: {
+        id: { in: ids },
+        organizationId: orgId,
+        deletedAt: null,
+        state: { in: ['QUEUE', 'PUBLISHED'] },
+      },
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {

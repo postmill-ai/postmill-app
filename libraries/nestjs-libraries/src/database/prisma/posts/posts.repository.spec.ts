@@ -655,6 +655,24 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     });
   });
 
+  it('countExistingPostsByIds scopes budget edit detection to live org posts', async () => {
+    const count = vi.fn().mockResolvedValue(2);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { count } } };
+
+    await expect(
+      repository.countExistingPostsByIds('org-1', ['post-1', 'post-2']),
+    ).resolves.toBe(2);
+    expect(count).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['post-1', 'post-2'] },
+        organizationId: 'org-1',
+        deletedAt: null,
+        state: { in: ['QUEUE', 'PUBLISHED'] },
+      },
+    });
+  });
+
   describe('getPosts calendar payload (thumb)', () => {
     const basePost = {
       id: 'post-1',

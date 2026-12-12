@@ -42,7 +42,7 @@ Stripe adapter.
 | `SubscriptionException` | `apps/backend/src/services/auth/permissions/permission.exception.class.ts` | `HttpException` with `HttpStatus.PAYMENT_REQUIRED` (**402**), body `{section, action}` |
 | `Sections` enum (14) | same file | `CHANNEL`, `POSTS_PER_MONTH`, `TEAM_MEMBERS`, `BRANDS`, `CAMPAIGNS`, `API`, `MCP`, `COMPETITORS`, `ADMIN`, `WEBHOOKS`, `MEDIA`, `VIDEO_EXPORTS`, `STORAGE`, `BYO_STORAGE` |
 | `AuthorizationActions` enum | same file | `Create` / `Read` / `Update` / `Delete` |
-| `PermissionsService` | `apps/backend/src/services/auth/permissions/permissions.service.ts` | Builds the CASL ability per request: `getPackageOptions` (delegates tier + grace-lapse downgrade to `resolvePlanOptions`) → `getEffectiveLimits` (merges add-on extras + `limitOverrides` via `mergeEffectiveLimits`, detects `byoStorageActive`) → per-section limit checks |
+| `PermissionsService` | `apps/backend/src/services/auth/permissions/permissions.service.ts` | Builds the CASL ability per request: `getPackageOptions` (delegates tier + liveness downgrade (`isSubscriptionLive`) to `resolvePlanOptions`) → `getEffectiveLimits` (merges add-on extras + `limitOverrides` via `mergeEffectiveLimits`, detects `byoStorageActive`) → per-section limit checks |
 
 Effective limits merge in exactly one place: **`mergeEffectiveLimits(base, subscription)`**
 (`libraries/nestjs-libraries/src/database/prisma/subscriptions/effective.limits.ts`) — base plan +
@@ -73,8 +73,9 @@ Per-section enforcement inside `check()`:
   async render completes, so in-flight jobs count toward the cap).
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
-immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
+window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
+via `isSubscriptionLive`. Recovery clears the marker in `PaymentsService.applyEvent`.
 
 ## Super-admin scope
 

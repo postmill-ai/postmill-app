@@ -136,4 +136,19 @@ describe('entitledSubscription', () => {
     });
     expect(entitledSubscription(live)).toBe(live);
   });
+
+  it('treats a period-end cancellation as lapsed only past the 24h slack', () => {
+    const now = new Date('2026-12-28T12:00:00.000Z');
+    const lapsed = subscription({
+      subscriptionTier: 'PRO',
+      cancelAt: new Date('2026-12-26T12:00:00.000Z'),
+    });
+    const live = subscription({
+      subscriptionTier: 'PRO',
+      cancelAt: new Date('2026-12-28T00:00:00.000Z'),
+    });
+
+    expect(entitledSubscription(lapsed, now)).toBeNull();
+    expect(entitledSubscription(live, now)).toBe(live);
+  });
 });

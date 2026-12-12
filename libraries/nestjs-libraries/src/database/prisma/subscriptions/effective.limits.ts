@@ -1,5 +1,8 @@
-import dayjs from 'dayjs';
 import { ADDONS, PlanInterface, pricing, SELF_HOST_PLAN } from './pricing';
+import {
+  isSubscriptionLive,
+  SubscriptionLivenessColumns,
+} from './subscription.liveness';
 
 /**
  * Numeric PlanInterface limits a super-admin may override via
@@ -33,31 +36,27 @@ export interface SubscriptionLimitColumns {
   limitOverrides?: unknown;
 }
 
-/** Baseline-plan inputs: the tier column plus the dunning-grace marker. */
-export interface SubscriptionPlanColumns extends SubscriptionLimitColumns {
+/** Baseline-plan inputs: the tier column plus the liveness markers. */
+export interface SubscriptionPlanColumns
+  extends SubscriptionLimitColumns,
+    SubscriptionLivenessColumns {
   subscriptionTier?: string | null;
-  gracePeriodEnd?: Date | string | null;
   createdAt?: Date | string | null;
 }
 
 /**
- * The subscription row that currently entitles its org. A lapsed dunning grace
- * window means the org is treated as unsubscribed — the same rule the billing
- * guard has always applied.
+ * The subscription row that currently entitles its org. Liveness lives in
+ * `isSubscriptionLive`: a lapsed dunning grace window, a soft-deleted row, or a
+ * row more than a day past `cancelAt` means the org is treated as unsubscribed —
+ * the same rule the billing guard has always applied.
  */
-export function entitledSubscription<
-  T extends { gracePeriodEnd?: Date | string | null },
->(subscription: T | null | undefined, now: Date = new Date()): T | null {
-  if (!subscription) {
-    return null;
-  }
-  if (
-    subscription.gracePeriodEnd &&
-    dayjs(subscription.gracePeriodEnd).isBefore(dayjs(now))
-  ) {
-    return null;
-  }
-  return subscription;
+export function entitledSubscription<T extends SubscriptionLivenessColumns>(
+  subscription: T | null | undefined,
+  now: Date = new Date()
+): T | null {
+  return subscription && isSubscriptionLive(subscription, now)
+    ? subscription
+    : null;
 }
 
 /**
