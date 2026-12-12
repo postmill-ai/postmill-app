@@ -943,6 +943,7 @@ export class OrgImportService {
       notificationId: maps.ids.Notifications.get(source.notificationId),
       userId: maps.users.get(source.userId) || maps.ownerId,
       readAt: source.readAt ? new Date(source.readAt) : undefined,
+      deletedAt: source.deletedAt ? new Date(source.deletedAt) : undefined,
     }));
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));

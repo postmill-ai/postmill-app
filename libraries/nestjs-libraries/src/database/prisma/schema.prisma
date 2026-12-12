@@ -732,16 +732,23 @@ model Notifications {
   @@index([deletedAt])
 }
 
+// Per-user delivery + read state for the shared in-app Notification row. A row
+// is created for every user the notification was delivered to (after target and
+// preference gating); readAt is null until that recipient reads it, and
+// deletedAt is the recipient's own soft delete so one member cannot dismiss the
+// notification for anyone else.
 model NotificationRead {
   id             String        @id @default(uuid())
   notificationId String
   userId         String
-  readAt         DateTime      @default(now())
+  readAt         DateTime?
+  deletedAt      DateTime?
   notification   Notifications @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([notificationId, userId])
   @@index([userId, readAt])
+  @@index([userId, deletedAt])
 }
 
 model NotificationPreference {

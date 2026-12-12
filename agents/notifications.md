@@ -45,8 +45,10 @@ Fan-out mechanics (`notify`, :105-194):
 3. Per member per channel: enabled iff `channels[ch] && masters[ch] &&
    categories[category][ch]` (`_channelEnabled`, :92-103); `override: true` short-
    circuits to enabled; an unknown/legacy category gates on the master only.
-4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient
-   (:160-171). Email: immediate or digest-routed. Push: per-user FCM send.
+4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
+   with one `NotificationRead` delivery row per recipient (:160-171; see
+   "Recipient-scoped in-app state"). Email: immediate or digest-routed. Push:
+   per-user FCM send.
 5. **Comms (4th bucket)**: when `channels.comms`, the active-member ids are handed to
    `CommsDeliveryService.sendToUsers` (`libraries/nestjs-libraries/src/comms/`), which DMs
    linked chat apps (Slack/Telegram/Discord/Matrix/LINE). Gating is **only** each
@@ -54,6 +56,19 @@ Fan-out mechanics (`notify`, :105-194):
    `NotificationPreference` masters/categories deliberately play NO part; `override` bypasses
    the checkboxes (broadcasts). Delivery failures are logged redacted and swallowed — a dead
    bot never fails `notify()`. See `agents/providers/comms.md`.
+
+### Recipient-scoped in-app state
+
+`NotificationRead` is the per-user delivery boundary, not just a read marker:
+`notify()` inserts one row for every `inAppUserIds` entry (after target and
+preference gating) with `readAt = NULL`. `readAt` is set only by that recipient's
+mark-read/read-all call, and `deletedAt` is that recipient's own soft delete.
+List, paginated list and unread-count queries require a live delivery row for the
+current user, so targeted alerts (e.g. owner-only quota warnings) and alerts a
+member opted out of never appear in another member's bell. Deleting a notification
+never hides it for other recipients. The public API's organization-wide
+`/notifications` list deliberately ignores per-user delivery state — its API key
+is the authorization boundary.
 
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),

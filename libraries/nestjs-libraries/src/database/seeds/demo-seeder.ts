@@ -1729,16 +1729,25 @@ export class DemoSeeder {
         },
         update: {},
       });
-      if (n.read) {
-        const existing = await this._prisma.notificationRead.findFirst({
-          where: { notificationId: n.id, userId: mainUserId },
-        });
-        if (!existing) {
-          await this._prisma.notificationRead.create({
-            data: { notificationId: n.id, userId: mainUserId },
-          });
-        }
-      }
+      // Every demo notification is delivered to its reader; read ones also
+      // carry readAt. Unread rows must exist too, or they are invisible now
+      // that in-app listing is recipient-scoped.
+      await this._prisma.notificationRead.upsert({
+        where: {
+          notificationId_userId: {
+            notificationId: n.id,
+            userId: mainUserId,
+          },
+        },
+        create: {
+          notificationId: n.id,
+          userId: mainUserId,
+          readAt: n.read
+            ? dayjs().subtract(n.hoursAgo, 'hour').toDate()
+            : null,
+        },
+        update: {},
+      });
     }
   }
 
