@@ -370,6 +370,47 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
     });
 
+    it('does not clear another attempt’s state cookie when a callback mismatches', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          checkExists: vi.fn().mockRejectedValue(
+            new BadRequestException('Sign-in could not be completed. Please restart the sign-in and try again.')
+          ),
+        } as any,
+      });
+      const res = mockResponse();
+      const req = {
+        cookies: {
+          [OAUTH_STATE_COOKIE]: 'postmill:google:newerattempt-0000',
+        },
+      } as any;
+
+      await expect(
+        controller.oauthExists(
+          'code-1',
+          'https://app.example.com/integrations/social/youtube',
+          'postmill:google:olderattempt-0000',
+          'GOOGLE',
+          req,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(authService.checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        'https://app.example.com/integrations/social/youtube',
+        'postmill:google:olderattempt-0000',
+        'postmill:google:newerattempt-0000'
+      );
+      expect(res.clearCookie).not.toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        expect.anything()
+      );
+    });
+
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
       const { controller } = makeController({
         authService: {

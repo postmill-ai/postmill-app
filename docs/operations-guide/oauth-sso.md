@@ -256,9 +256,11 @@ X_CLIENT_SECRET: '<oauth-2.0-client-secret>'
 by the login flow.
 
 Each login attempt gets its own PKCE verifier, bound to a nonce inside the OAuth `state`
-(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so concurrent logins never collide. The
-same state is also stored in an HttpOnly, `SameSite=Lax` browser cookie when the login starts,
-and the callback must echo it, so a callback URL cannot be replayed into another browser. Login
+(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so logins in different browsers never
+collide. In one browser only the most recent sign-in can finish: starting another replaces the
+cookie, and an earlier unfinished tab must restart. The same state is also stored in an HttpOnly,
+`SameSite=Lax` browser cookie when the login starts, and the callback must echo it, so a callback
+URL cannot be replayed into another browser. Login
 requests the `tweet.read users.read users.email` scopes: X's `/2/users/me` needs the first two
 (with `users.read` alone the profile lookup is refused), and `users.email` returns the user's
 `confirmed_email` when the app has **Request email from users** enabled. Without it the account

@@ -28,6 +28,7 @@ import {
   OAUTH_STATE_COOKIE,
   OAUTH_STATE_TTL_SECONDS,
   oauthStateFromAuthorizeUrl,
+  oauthStateMatchesCookie,
   requiresBrowserBoundOAuthState,
 } from '@postmill-ai/helpers/auth/oauth.state';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
@@ -380,10 +381,14 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
-    // Read the browser binding before clearing it, then consume it for both
-    // success and failure so a stale attempt cannot be retried.
+    // Read the browser binding before clearing it. Only the attempt this
+    // callback belongs to may consume the cookie: clearing a different
+    // attempt's cookie would cancel a second sign-in started in another tab,
+    // or one the victim started before opening a foreign callback link.
     const stateCookie = req.cookies?.[OAUTH_STATE_COOKIE];
-    clearOAuthStateCookie(response);
+    if (oauthStateMatchesCookie(state, stateCookie)) {
+      clearOAuthStateCookie(response);
+    }
 
     const { jwt, token, userId, emailRequired } = await this._authService.checkExists(
       provider,
