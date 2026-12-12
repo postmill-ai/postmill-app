@@ -6,6 +6,9 @@ import { renderHook, act, cleanup } from '@testing-library/react';
 // test — two editors must own two independent pending-operation keys.
 const h = vi.hoisted(() => ({
   instances: [] as any[],
+  transloadit: [] as string[],
+  fetch: null as null | ((url: string, init?: any) => Promise<any>),
+  saveRequests: [] as Array<{ resolve: (value: any) => void }>,
 }));
 
 vi.mock('@uppy/core', () => {
@@ -61,7 +64,12 @@ vi.mock('@uppy/core', () => {
     }
 
     removeFile(id: string) {
+      const file = this.files[id];
+      if (!file) return;
       delete this.files[id];
+      // Real Uppy emits `file-removed` synchronously, which is what makes the
+      // save-phase lock race reproducible.
+      this.emit('file-removed', file);
     }
   }
 
@@ -84,7 +92,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: h.transloadit,
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -97,7 +105,7 @@ vi.mock(
   })
 );
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(async () => ({ json: async () => ({}) })),
+  useFetch: () => h.fetch,
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -116,8 +124,46 @@ const file = (name: string) => ({
   type: 'image/png',
 });
 
+// Shape Uppy hands to the `complete` handler after a Transloadit batch.
+const transloaditComplete = (id: string, name: string, order = 0) => ({
+  successful: [{ id, meta: { addedOrder: String(order) }, response: { body: {} } }],
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        ':original': [
+          {
+            url: `https://cdn.test/${name}`,
+            name,
+            user_meta: { addedOrder: String(order) },
+          },
+        ],
+      },
+    },
+  ],
+});
+
+const savedMedia = (id: string, name: string) => ({
+  id,
+  name,
+  originalName: name,
+  path: `/uploads/${name}`,
+  thumbnail: null,
+  type: 'image',
+});
+
 beforeEach(() => {
   h.instances = [];
+  h.transloadit = [];
+  h.saveRequests = [];
+  h.fetch = vi.fn((url: string) => {
+    if (url === '/files/save-media') {
+      return new Promise((resolve) => {
+        h.saveRequests.push({ resolve });
+      });
+    }
+    return Promise.resolve({ json: async () => ({}) });
+  });
   useLaunchStore.getState().reset();
 });
 
@@ -203,6 +249,100 @@ describe('useUppyUploader pending-operation locking', () => {
     await act(async () => {
       await uppyB.emit('error', new Error('upload failed'));
     });
+    expect(useLaunchStore.getState().pendingOperations).toEqual({});
+    expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('keeps the composer locked while a transloadit batch is still saving media', async () => {
+    h.transloadit = ['transloadit-key'];
+    const onUploadSuccess = vi.fn();
+    renderHook(() => useUppyUploader(props(onUploadSuccess)));
+    const uppy = h.instances[0];
+
+    let fileId = '';
+    act(() => {
+      fileId = uppy.addFile(file('a.png'));
+    });
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('complete', transloaditComplete(fileId, 'a.png'));
+      await Promise.resolve();
+    });
+
+    // Uppy removed the uploaded file (firing `file-removed`) before the
+    // save-media request resolved; the composer must stay locked regardless.
+    expect(h.saveRequests).toHaveLength(1);
+    expect(uppy.getState().files[fileId]).toBeUndefined();
+    expect(useLaunchStore.getState().locked).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve({ json: async () => savedMedia('media-a', 'a.png') });
+      await completion;
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a' }),
+    ]);
+    expect(useLaunchStore.getState().pendingOperations).toEqual({});
+    expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('keeps the lock until every overlapping transloadit save resolves', async () => {
+    h.transloadit = ['transloadit-key'];
+    const onUploadSuccess = vi.fn();
+    renderHook(() => useUppyUploader(props(onUploadSuccess)));
+    const uppy = h.instances[0];
+
+    let firstId = '';
+    act(() => {
+      firstId = uppy.addFile(file('a.png'));
+    });
+
+    let firstCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      firstCompletion = uppy.emit(
+        'complete',
+        transloaditComplete(firstId, 'a.png', 0)
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+    expect(useLaunchStore.getState().locked).toBe(true);
+
+    // Drop a second batch while the first batch's save-media is still running.
+    let secondId = '';
+    act(() => {
+      secondId = uppy.addFile(file('b.png'));
+    });
+
+    let secondCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      secondCompletion = uppy.emit(
+        'complete',
+        transloaditComplete(secondId, 'b.png', 1)
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(2);
+    expect(useLaunchStore.getState().locked).toBe(true);
+
+    // The second batch's save resolves first; the first save still holds it.
+    await act(async () => {
+      h.saveRequests[1].resolve({
+        json: async () => savedMedia('media-b', 'b.png'),
+      });
+      await secondCompletion;
+    });
+    expect(useLaunchStore.getState().locked).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve({
+        json: async () => savedMedia('media-a', 'a.png'),
+      });
+      await firstCompletion;
+    });
+    expect(onUploadSuccess).toHaveBeenCalledTimes(2);
     expect(useLaunchStore.getState().pendingOperations).toEqual({});
     expect(useLaunchStore.getState().locked).toBe(false);
   });
