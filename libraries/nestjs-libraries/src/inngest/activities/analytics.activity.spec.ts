@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -85,6 +86,8 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+
+dayjs.extend(utc);
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
@@ -1365,9 +1368,63 @@ describe('AnalyticsActivity', () => {
       const cutoff = dayjs(call[2]);
       expect(dayjs().diff(cutoff, 'day')).toBeGreaterThanOrEqual(89);
       expect(dayjs().diff(cutoff, 'day')).toBeLessThanOrEqual(91);
-      expect(cutoff.diff(floor, 'day')).toBe(30);
+      // The floor is rounded down to its ISO week start so no boundary week
+      // straddles it (KAN-1137); 30 days back is within one week of a Monday.
+      expect(cutoff.diff(floor, 'day')).toBeGreaterThanOrEqual(30);
+      expect(cutoff.diff(floor, 'day')).toBeLessThanOrEqual(36);
+      const utcFloor = dayjs.utc(call[1]);
+      expect(utcFloor.isoWeekday()).toBe(1); // Monday
+      expect(utcFloor.format('HH:mm:ss.SSS')).toBe('00:00:00.000');
       // Post snapshots are rolled up now, not deleted.
       expect(analyticsRepository.deletePostSnapshotsBefore).not.toHaveBeenCalled();
+    });
+
+    it('aligns the post rollup floor to the ISO week start so no weekly row falls below it (KAN-1137)', async () => {
+      vi.useFakeTimers();
+      try {
+        // 2026-12-11 minus 90 days is 2026-09-12; the old floor (minus 30
+        // days) was Thursday 2026-08-13. Rounding down to the ISO week start
+        // moves it to Monday 2026-08-10 so the Tue/Fri rows below are in-window
+        // and their weekly row is dated on/after the floor.
+        vi.setSystemTime(new Date('2026-12-11T12:00:00.000Z'));
+        (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValue([
+          {
+            postId: 'p1',
+            integrationId: 'int-1',
+            metric: 'likes',
+            value: 5,
+            date: new Date('2026-08-11T00:00:00.000Z'),
+          },
+          {
+            postId: 'p1',
+            integrationId: 'int-1',
+            metric: 'likes',
+            value: 9,
+            date: new Date('2026-08-14T00:00:00.000Z'),
+          },
+        ]);
+
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const findCall = (analyticsRepository.findPostSnapshotsBefore as any)
+          .mock.calls[0];
+        expect(findCall[1].toISOString()).toBe('2026-08-10T00:00:00.000Z');
+
+        const [orgArg, floorArg, , weeklyRows] = (
+          analyticsRepository.replaceRolledUpPostSnapshots as any
+        ).mock.calls[0];
+        expect(orgArg).toBe('org-1');
+        expect(floorArg.toISOString()).toBe('2026-08-10T00:00:00.000Z');
+        expect(weeklyRows).toHaveLength(1);
+        expect(weeklyRows[0].value).toBe(9); // week's latest level (Fri)
+        for (const row of weeklyRows) {
+          expect(row.date.getTime()).toBeGreaterThanOrEqual(
+            floorArg.getTime()
+          );
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('honors env overrides for the retention windows', async () => {
@@ -1494,7 +1551,11 @@ describe('AnalyticsActivity', () => {
         analyticsRepository.replaceRolledUpPostSnapshots as any
       ).mock.calls[0];
       expect(orgArg).toBe('org-1');
-      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBe(30);
+      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBeGreaterThanOrEqual(30);
+      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBeLessThanOrEqual(36);
+      const utcFloor = dayjs.utc(floorArg);
+      expect(utcFloor.isoWeekday()).toBe(1); // Monday
+      expect(utcFloor.format('HH:mm:ss.SSS')).toBe('00:00:00.000');
       expect(weeklyRows).toHaveLength(2);
 
       // R1.7: post-snapshot values are cumulative LEVELS, so a weekly row is the
