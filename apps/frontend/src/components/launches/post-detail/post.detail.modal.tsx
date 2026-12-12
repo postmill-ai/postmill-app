@@ -1077,7 +1077,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     }
     setPendingAction('schedule');
     try {
-      const res = await fetch(`/public/v1/posts/${activePost.id}/status`, {
+      const res = await fetch(`/posts/${activePost.id}/status`, {
         method: 'PUT',
         body: JSON.stringify({ status: 'schedule' }),
       });

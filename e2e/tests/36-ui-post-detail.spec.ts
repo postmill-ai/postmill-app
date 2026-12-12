@@ -172,7 +172,7 @@ async function installPostDetailMocks(page: Page, initialPost: MockPost) {
       state.post.publishDate = new Date(`${body.date}Z`).toISOString();
       return json(route, state.post);
     }
-    if (method === 'PUT' && pathname === `/public/v1/posts/${POST_ID}/status`) {
+    if (method === 'PUT' && pathname === `/posts/${POST_ID}/status`) {
       const body = request.postDataJSON();
       state.scheduleUpdates.push(body);
       state.post.state = body.status === 'schedule' ? 'QUEUE' : 'DRAFT';

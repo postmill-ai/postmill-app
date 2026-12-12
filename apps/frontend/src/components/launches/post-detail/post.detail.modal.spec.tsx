@@ -1053,17 +1053,21 @@ describe('PostDetailModal', () => {
       ).toBe(false);
     });
 
-    it('schedules through the existing status endpoint and closes on success', async () => {
+    it('schedules through the internal session status endpoint and closes on success', async () => {
       stubData({ postData: draftPostData() });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
       expect(mockFetchFn).toHaveBeenCalledWith(
-        '/public/v1/posts/post-1/status',
+        '/posts/post-1/status',
         {
           method: 'PUT',
           body: JSON.stringify({ status: 'schedule' }),
         },
+      );
+      expect(mockFetchFn).not.toHaveBeenCalledWith(
+        '/public/v1/posts/post-1/status',
+        expect.anything(),
       );
       expect(mockToastShowFn).toHaveBeenCalledWith(
         'Draft scheduled',

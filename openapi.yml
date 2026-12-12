@@ -3423,6 +3423,26 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{id}/status:
+    put:
+      operationId: PostsController_changePostStatus
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostStatusDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
   /posts/preflight:
     post:
       operationId: PostsController_preflightCheck
@@ -12534,6 +12554,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PostMetadataTagDto"
+    ChangePostStatusDto:
+      type: object
+      properties:
+        status:
+          enum:
+            - draft
+            - schedule
+          type: string
+          description: New status for the post.
+      required:
+        - status
     BulkCreatePostRowDto:
       type: object
       properties:
@@ -14910,17 +14941,6 @@ components:
       required:
         - type
         - output
-    ChangePostStatusDto:
-      type: object
-      properties:
-        status:
-          enum:
-            - draft
-            - schedule
-          type: string
-          description: New status for the post.
-      required:
-        - status
     TriggerIntegrationToolDto:
       type: object
       properties:
