@@ -7,6 +7,13 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (url: string, init?: RequestInit) => mockSafeFetch(url, init),
 }));
 
+const { mockResolveClipsToFiles } = vi.hoisted(() => ({
+  mockResolveClipsToFiles: vi.fn(),
+}));
+vi.mock('./video-merge', () => ({
+  resolveClipsToFiles: (...args: unknown[]) => mockResolveClipsToFiles(...args),
+}));
+
 import { ReplicateRunnerService } from './replicate-runner.service';
 import { ReplicateCatalogService } from './replicate-catalog.service';
 
@@ -33,6 +40,7 @@ describe('ReplicateRunnerService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSafeFetch.mockReset();
+    mockResolveClipsToFiles.mockReset().mockResolvedValue([]);
 
     mockCatalog = {
       getReplicateKey: vi.fn().mockResolvedValue('test-key'),
@@ -595,6 +603,66 @@ describe('ReplicateRunnerService', () => {
       expect(body.input).not.toHaveProperty('reference_images');
       expect(body.input.aspect_ratio).toBe('9:16');
       expect(body.input.duration).toBe(6);
+    });
+  });
+
+  describe('runMerge', () => {
+    const params = {
+      clips: [{ fileId: 'file-1', trimStart: 0, trimEnd: 1000 }],
+      transitions: [{ type: 'fade', duration: 250 }],
+      folderId: 'folder-1',
+    };
+
+    it('creates a chargeable video_export job and enqueues the merge', async () => {
+      mockResolveClipsToFiles.mockResolvedValue([
+        { path: '/tmp/raw_0.mp4', trimStart: 0, trimEnd: 1000 },
+      ]);
+
+      const result = await runner.runMerge('org1', 'user1', params);
+
+      expect(mockLifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org1',
+          userId: 'user1',
+          provider: 'replicate',
+          operation: 'video',
+          model: 'local/ffmpeg-merge',
+          folderId: 'folder-1',
+          creditType: 'video_export',
+          costUsd: 0,
+        }),
+      );
+      expect(mockResolveClipsToFiles).toHaveBeenCalledWith(
+        params.clips,
+        'org1',
+        mockStorage,
+        expect.any(Function),
+        expect.stringContaining('job-1'),
+      );
+      expect(mockVideoRender.enqueueMerge).toHaveBeenCalledWith(
+        'org1',
+        { id: 'job-1' },
+        [{ trimStart: 0, trimEnd: 1000 }],
+        params.transitions,
+        'folder-1',
+      );
+      expect(result).toEqual({ jobId: 'merge-job-1' });
+    });
+
+    it('fails the pending job and does not enqueue when clip resolution fails', async () => {
+      mockResolveClipsToFiles.mockRejectedValue(
+        new Error('At least one clip is required'),
+      );
+
+      await expect(runner.runMerge('org1', 'user1', params)).rejects.toThrow(
+        'At least one clip is required',
+      );
+
+      expect(mockLifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        'At least one clip is required',
+      );
+      expect(mockVideoRender.enqueueMerge).not.toHaveBeenCalled();
     });
   });
 

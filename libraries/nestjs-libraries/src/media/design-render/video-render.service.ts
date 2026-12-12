@@ -48,10 +48,11 @@ export const TEMPLATE_PREVIEW_SCALE = 0.5;
 
 /**
  * Credit sentinel for renders that must never consume a `video_export`
- * credit (template previews). Distinct from NULL on purpose: merge jobs run
- * with a NULL creditType and ARE charged — a null-means-free rule would
- * silently unmeter them. The VIDEO_EXPORTS in-flight gate counts only
- * `creditType: 'video_export'` rows, so 'none' jobs never hold a slot either.
+ * credit (template previews). Kept distinct from NULL on purpose:
+ * `processRenderJob` charges every job whose creditType is not this sentinel,
+ * so a null-means-free rule would silently unmeter any null-credit render.
+ * The VIDEO_EXPORTS in-flight gate counts only `creditType: 'video_export'`
+ * rows, so 'none' jobs never hold a slot either.
  */
 export const NO_CREDIT = 'none';
 

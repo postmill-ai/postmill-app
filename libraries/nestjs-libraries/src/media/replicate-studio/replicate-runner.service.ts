@@ -617,7 +617,10 @@ export class ReplicateRunnerService {
       operation: 'video',
       model: 'local/ffmpeg-merge',
       folderId: params.folderId,
-      creditType: undefined,
+      // Merge is a charged local render: tag it like a Designer export so the
+      // VIDEO_EXPORTS admission gate counts it while in flight and
+      // processRenderJob charges it after completion (never NO_CREDIT).
+      creditType: 'video_export',
       costUsd: 0,
     });
 
