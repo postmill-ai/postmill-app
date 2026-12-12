@@ -119,6 +119,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('TextInspector type tool', () => {
+  it('puts Horizontal/Vertical first and activates the tool without editing text', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(textElement('copy', 'Keep me'));
+    const before = store.getState().doc;
+    await renderInspector(store);
+
+    const vertical = screen.getByRole('radio', { name: 'Vertical', exact: true });
+    expect(vertical.compareDocumentPosition(screen.getByText('Text Styles'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(vertical);
+
+    expect(store.getState().activeTool).toBe('type-vertical');
+    expect(store.getState().lastToolPerGroup.type).toBe('type-vertical');
+    expect(store.getState().doc).toBe(before);
+  });
+});
+
 describe('TextInspector paged text', () => {
   it('keeps page 1 controls and linked-output edits unchanged', async () => {
     const store = createDesignerStore();
@@ -377,7 +394,7 @@ describe('TextInspector paged text', () => {
 
     await clickStyle(/Heading 1/);
     expect(output(store, 0).children[0].fontSize).toBe(40);
-    await clickStyle('B Body');
+    await clickStyle('Body');
 
     const current = output(store, 0).children[0];
     expect(current.fontSize).toBe(13);
@@ -459,7 +476,7 @@ describe('TextInspector paged text', () => {
 
     await clickStyle(/Heading 1/);
     expect(output(store, 0).children[0].height).toBe(159);
-    await clickStyle('B Body');
+    await clickStyle('Body');
     expect(output(store, 0).children[0].height).toBe(60);
     await clickStyle(/Heading 1/);
     expect(output(store, 0).children[0].height).toBe(159);
@@ -480,7 +497,7 @@ describe('TextInspector paged text', () => {
     const depth = store.getState().history.length;
 
     fireEvent.click(screen.getByRole('button', { name: /Heading 1/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'B Body' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Body' }));
     resolveBody();
     await waitFor(() => expect(output(store, 0).children[0].fontSize).toBe(16));
     expect(store.getState().history).toHaveLength(depth + 1);
@@ -489,5 +506,66 @@ describe('TextInspector paged text', () => {
     await act(async () => { await Promise.resolve(); });
     expect(output(store, 0).children[0].fontSize).toBe(16);
     expect(store.getState().history).toHaveLength(depth + 1);
+  });
+
+  it('shows the real Heading 2 hierarchy and highlights only the active base preset', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(textElement('hierarchy', 'Hierarchy'));
+    store.getState().setSelectedIds(['hierarchy']);
+    await renderInspector(store);
+
+    const heading1 = screen.getByRole('button', { name: 'Heading 1' });
+    const heading2 = screen.getByRole('button', { name: 'Heading 2' });
+    const subheading = screen.getByRole('button', { name: 'Subheading' });
+    expect(heading1.querySelector('span')?.style.fontSize).toBe('22px');
+    expect(heading2.querySelector('span')?.style.fontSize).toBe('18px');
+    expect(subheading.querySelector('span')?.style.fontSize).toBe('16px');
+    expect(heading2.querySelector('span')?.style.fontFamily).toBe('"Inter"');
+
+    await clickStyle('Heading 2');
+    expect(output(store, 0).children[0]).toMatchObject({ fontSize: 36, fontWeight: 700 });
+    expect(heading2.getAttribute('aria-pressed')).toBe('true');
+    expect(subheading.getAttribute('aria-pressed')).toBe('false');
+
+    await clickStyle('Subheading');
+    expect(output(store, 0).children[0]).toMatchObject({ fontSize: 24, fontWeight: 600 });
+    expect(heading2.getAttribute('aria-pressed')).toBe('false');
+    expect(subheading.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps an active preset highlighted when rich-run typography intentionally differs', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...textElement('rich-active', 'Rich active'),
+      richText: [{ text: 'Rich', fontFamily: 'Georgia', fontSize: 18 }, { text: ' active', fontWeight: 700 }],
+    });
+    store.getState().setSelectedIds(['rich-active']);
+    await renderInspector(store);
+
+    await clickStyle('Heading 2');
+    expect(screen.getByRole('button', { name: 'Heading 2' }).getAttribute('aria-pressed')).toBe('true');
+    expect(output(store, 0).children[0].richText?.map((run) => run.fontFamily)).toEqual(['Georgia', undefined]);
+  });
+
+  it('uses real pairing font previews and explicit independent heading/body actions', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement(textElement('paired', 'Pairing'));
+    store.getState().setSelectedIds(['paired']);
+    await renderInspector(store);
+
+    const heading = screen.getByRole('button', { name: 'Apply Editorial heading' });
+    const body = screen.getByRole('button', { name: 'Apply Editorial body' });
+    const preview = heading.querySelectorAll('span')[1];
+    expect(preview.style.fontFamily).toBe('"Playfair Display"');
+    expect(preview.textContent).toBe('Editorial Heading');
+    expect(body.querySelectorAll('span')[1].style.fontFamily).toBe('"Inter"');
+
+    await clickStyle('Apply Editorial body');
+    expect(output(store, 0).children[0]).toMatchObject({ fontFamily: 'Inter', fontSize: 16, lineHeight: 1.55 });
+    expect(body.getAttribute('aria-pressed')).toBe('true');
+    await clickStyle('Apply Editorial heading');
+    expect(output(store, 0).children[0]).toMatchObject({ fontFamily: 'Playfair Display', fontSize: 48, fontWeight: 700 });
+    expect(heading.getAttribute('aria-pressed')).toBe('true');
+    expect(body.getAttribute('aria-pressed')).toBe('false');
   });
 });

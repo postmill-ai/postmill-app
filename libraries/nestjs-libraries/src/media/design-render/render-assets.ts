@@ -44,6 +44,7 @@ import * as path from 'path';
 import { remuxVideoToFaststart } from '../video-artifact';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { verifyMediaJobWebhookToken } from '../media-job-token';
 import { renderPayloadKey } from './render-progress';
 import { renderWorkDir } from './render-job-spec';
@@ -191,18 +192,23 @@ export async function preloadRenderMedia(opts: {
     if (!res.ok) {
       throw new Error(`Render media download failed (${res.status}): ${url}`);
     }
+    // Content-Length is advisory (absent on chunked responses, spoofable), so
+    // it is only an early-out. The body itself is read with a running byte cap
+    // that also accounts for the remaining total budget, and the transfer is
+    // aborted as soon as either ceiling is crossed — never after buffering the
+    // whole oversized body.
+    const remainingTotal = RENDER_ASSETS_MAX_TOTAL_BYTES - totalBytes;
+    const limit = Math.min(RENDER_ASSET_MAX_BYTES, remainingTotal);
+    const limitReason =
+      remainingTotal < RENDER_ASSET_MAX_BYTES
+        ? 'Render media exceeds the 1 GB total limit'
+        : `Render media exceeds the 500 MB per-clip limit: ${url}`;
     const declared = Number(res.headers.get('content-length') || 0);
-    if (declared > RENDER_ASSET_MAX_BYTES) {
-      throw new Error(`Render media exceeds the 500 MB per-clip limit: ${url}`);
+    if (declared > limit) {
+      throw new Error(limitReason);
     }
-    const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.length > RENDER_ASSET_MAX_BYTES) {
-      throw new Error(`Render media exceeds the 500 MB per-clip limit: ${url}`);
-    }
+    const buffer = await readResponseCapped(res, limit, limitReason);
     totalBytes += buffer.length;
-    if (totalBytes > RENDER_ASSETS_MAX_TOTAL_BYTES) {
-      throw new Error('Render media exceeds the 1 GB total limit');
-    }
     const contentType = (res.headers.get('content-type') || '')
       .split(';')[0]
       .trim()
