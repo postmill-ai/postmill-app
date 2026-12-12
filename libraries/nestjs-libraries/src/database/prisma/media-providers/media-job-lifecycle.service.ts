@@ -849,12 +849,14 @@ export class MediaJobLifecycleService {
    *    output died with the worker) → fail now instead of waiting for the 24h timeout.
    */
   private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+    let lookupFailed = false;
     const artifact = await this._fileService
       .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
       .catch((err) => {
         this._logger.warn(
           `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
         );
+        lookupFailed = true;
         return null;
       });
 
@@ -901,6 +903,9 @@ export class MediaJobLifecycleService {
     }
 
     if (!this.providerJobRef(job)) {
+      // A failed lookup is not proof the output is gone: leave the row in `landing`
+      // so the next sweep retries instead of failing a job whose File may exist.
+      if (lookupFailed) return false;
       // A synchronous buffer job (slide/caption/transcript) never externalized a
       // provider job, and its in-memory output died with the crashed process. There is
       // nothing to poll or resume, so report the loss now instead of parking the row in

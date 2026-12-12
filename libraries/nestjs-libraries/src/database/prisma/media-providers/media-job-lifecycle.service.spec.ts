@@ -1539,6 +1539,30 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('keeps a stale buffer job in landing when the artifact lookup fails', async () => {
+      const { service, aiSettings, mediaRepository, jobs, notificationService } = makeService();
+      const job = makeJob({
+        id: 'slide-2',
+        provider: 'replicate',
+        operation: 'slide',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      jobs.set(job.id, job);
+      aiSettings.getStaleLandingJobs.mockResolvedValue([job]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockRejectedValue(new Error('db unavailable'));
+
+      const reclaimed = await service.reclaimStaleLandingJobs();
+
+      // A failed lookup is not proof the output is gone; the row must stay in landing
+      // so the next sweep retries it instead of failing a job whose File may exist.
+      expect(reclaimed).toBe(0);
+      expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+      expect(jobs.get('slide-2')!.status).toBe('landing');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
     it('leaves a row another sweeper already resumed untouched', async () => {
       const { service, aiSettings, mediaRepository, jobs } = makeService();
       const job = makeJob({ id: 'render-3', provider: 'chromium-ffmpeg', status: 'landing' });
