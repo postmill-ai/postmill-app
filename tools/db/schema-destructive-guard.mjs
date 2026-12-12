@@ -112,16 +112,98 @@ function splitTopLevel(sql, delimiter) {
   return parts;
 }
 
+/**
+ * Replace the contents of SQL comments and quoted string literals/identifiers
+ * with spaces, preserving newlines so findings still report the original line.
+ * The DROP keyword checks must not match text that PostgreSQL treats as data
+ * (`SET DEFAULT 'DROP TABLE'`) or as a comment (`-- DROP TABLE`).
+ */
+function maskCommentsAndQuotes(sql) {
+  const chars = sql.split('');
+  let quote = null;
+  let inLineComment = false;
+  let blockCommentDepth = 0;
+
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (char === '\n') inLineComment = false;
+      else chars[i] = ' ';
+      continue;
+    }
+    if (blockCommentDepth > 0) {
+      // PostgreSQL block comments nest, so track the depth instead of closing
+      // on the first `*/`.
+      if (char === '/' && next === '*') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth++;
+      } else if (char === '*' && next === '/') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+        blockCommentDepth--;
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === quote) {
+        // Doubled quote = escaped quote inside the literal/identifier.
+        chars[i] = ' ';
+        if (next === quote) {
+          chars[i + 1] = ' ';
+          i++;
+        } else {
+          quote = null;
+        }
+      } else if (char !== '\n') {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+
+    if (char === '-' && next === '-') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      inLineComment = true;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+      blockCommentDepth = 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      chars[i] = ' ';
+      quote = char;
+    }
+  }
+
+  return chars.join('');
+}
+
 function findDestructive(sql) {
   const findings = [];
   const lines = sql.split(/\r?\n/);
+  // Mask comments and quoted content so a DROP keyword inside them is not a
+  // finding, while real DROP statements (including Prisma's generated
+  // formatting) still match.
+  const maskedLines = maskCommentsAndQuotes(sql).split(/\r?\n/);
 
   // ADD COLUMN ... NOT NULL without DEFAULT may span lines; normalise statements
   // by splitting on ';' for the ADD COLUMN check while keeping per-line detection
   // for the DROP checks (which are line-scoped in Prisma's generated SQL).
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const upper = line.toUpperCase();
+    const upper = maskedLines[i].toUpperCase();
 
     if (/\bDROP\s+TABLE\b/.test(upper)) {
       findings.push({ line: i + 1, kind: 'DROP TABLE', text: line.trim() });

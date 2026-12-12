@@ -95,6 +95,73 @@ test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
   assert.match(result.stderr, /DROP CONSTRAINT/);
 });
 
+test('ignores DROP keywords in SQL comments', () => {
+  const sql =
+    '-- DROP TABLE is only a comment\n' +
+    '/* DROP COLUMN "gone"; DROP TABLE "gone" */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in nested block comments', () => {
+  const sql =
+    '/* outer /* inner */ DROP TABLE "Gone"; */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "DROP COLUMN" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in escaped string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'it\'\'s a DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "weird""DROP CONSTRAINT" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks real DROP statements next to comments and quoted content', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'keep\'; -- DROP TABLE "not-real"\n' +
+    '/* note */ DROP TABLE "Gone";\n' +
+    'ALTER TABLE "X" DROP COLUMN "gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('reports the real DROP line after a comment line', () => {
+  const sql = '-- DROP TABLE "fake";\nDROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
   const result = runGuard('ALTER TABLE "User" ADD COLUMN "required" TEXT NOT NULL;', {
     ALLOW_DESTRUCTIVE_SCHEMA: 'true',
