@@ -66,6 +66,7 @@ import {
   UpdateTemplateFolderDto,
 } from '@postmill-ai/nestjs-libraries/dtos/design/template-folder.dto';
 import { ValidateDocDto } from '@postmill-ai/nestjs-libraries/dtos/design/validate-doc.dto';
+import { GetFilesByIdsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { ApplyOpsDto } from '@postmill-ai/nestjs-libraries/dtos/design/apply-ops.dto';
 import { RenderProgressDto } from '@postmill-ai/nestjs-libraries/dtos/design/render-progress.dto';
 import { reportRenderProgress, renderPayloadKey } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
@@ -107,6 +108,14 @@ const galleryLimit = (value?: string, fallback = 24) => {
 const galleryQuery = (value?: string) => value?.trim().slice(0, 200) || undefined;
 const gallerySort = (value?: string): DesignerGallerySort | undefined =>
   value === 'newest' || value === 'name' || value === 'recent' ? value : undefined;
+const previewOutputIndex = (value?: string) => {
+  if (value === undefined) return 0;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new BadRequestException('Invalid template output index');
+  }
+  return parsed;
+};
 
 @ApiTags('Design')
 @Controller('/media/designs')
@@ -172,6 +181,28 @@ export class DesignController {
     const batch = await this._designService.getBatch(org.id, id);
     if (!batch) throw new NotFoundException('Design batch not found');
     return batch;
+  }
+
+  @Get('/exported-formats')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  async getExportedFormatsBatch(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: GetFilesByIdsQueryDto,
+  ) {
+    const ids = [...new Set((query.ids || '').split(',').map((id) => id.trim()).filter(Boolean))];
+    if (ids.length > 100) throw new BadRequestException('At most 100 file ids may be requested');
+    return { results: await this._designService.getExportedFormatsBatch(org.id, ids) };
+  }
+
+  @Get('/exported-formats/:fileId')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  getExportedFormats(
+    @GetOrgFromRequest() org: Organization,
+    @Param('fileId') fileId: string,
+  ) {
+    return this._designService.getExportedFormats(org.id, fileId);
   }
 
   @Get('/:id')
@@ -777,6 +808,27 @@ export class DesignTemplateController {
       scope,
       options,
     );
+  }
+
+  @Get('/:id/preview')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  @ApiQuery({ name: 'outputIndex', required: false, schema: { type: 'integer', minimum: 0, default: 0 } })
+  @ApiOkResponse({ content: { 'image/png': { schema: { type: 'string', format: 'binary' } } } })
+  async preview(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Res() res: Response,
+    @Query('outputIndex') outputIndex?: string,
+  ): Promise<void> {
+    const png = await this._designService.renderTemplatePreview(
+      org.id,
+      id,
+      previewOutputIndex(outputIndex),
+    );
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.end(png);
   }
 
   @Get('/:id')

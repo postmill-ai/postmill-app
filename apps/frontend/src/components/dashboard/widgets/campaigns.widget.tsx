@@ -4,9 +4,10 @@ import { FC, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
 import { useDashboardCampaigns, CampaignSummary } from '../hooks/useDashboardCampaigns';
-import { Button } from '@postmill-ai/react/form/button';
 import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const BAR_COLORS: Record<string, string> = {
   queue: 'bg-(--chart-5,#ffac30)',
@@ -66,15 +67,19 @@ export const CampaignsWidget: FC = () => {
   if (!campaigns?.length) {
     return (
       <EmptyState
+        icon={<TagIcon />}
         title={t('no_active_campaigns_title', 'No active campaigns')}
         description={t(
           'no_active_campaigns_description',
           'Create a campaign to group posts, channels, and goals.'
         )}
         action={
-          <Button onClick={() => router.push('/campaigns?new=1')}>
+          <EmptyStateAction
+            permission={['posts', 'create']}
+            onClick={() => router.push('/campaigns?new=1')}
+          >
             {t('create_campaign', 'Create campaign')}
-          </Button>
+          </EmptyStateAction>
         }
       />
     );

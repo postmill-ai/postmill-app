@@ -28,6 +28,7 @@ const mockBulkMove = vi.fn();
 const mockSearchFiles = vi.fn();
 const mockGetFilesByFolder = vi.fn();
 const mockGetFiles = vi.fn();
+const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     searchFiles = mockSearchFiles;
     getFilesByFolder = mockGetFilesByFolder;
     getFiles = mockGetFiles;
+    recordUsage = mockRecordUsage;
     importFromUrl = mockImportFromUrl;
   },
 }));
@@ -130,6 +132,19 @@ function makeController() {
 }
 
 describe('FilesController', () => {
+  it('delegates successful file usage with the organization scope', async () => {
+    const controller = makeController();
+    mockRecordUsage.mockResolvedValue({ success: true, recorded: true });
+
+    await expect(controller.recordUsage(org, 'file-1', {
+      action: 'insert',
+      actionId: '123e4567-e89b-42d3-a456-426614174000',
+    })).resolves.toEqual({ success: true, recorded: true });
+    expect(mockRecordUsage).toHaveBeenCalledWith(
+      'org-1', 'file-1', 'insert', '123e4567-e89b-42d3-a456-426614174000'
+    );
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockListManifests.mockReturnValue([]);
@@ -161,6 +176,7 @@ describe('FilesController', () => {
       'getFilesByFolder',
       'getFolderContents',
       'bulkSaveFiles',
+      'recordUsage',
       'softDelete',
       'restore',
       'getTrash',
@@ -257,6 +273,46 @@ describe('FilesController', () => {
         undefined,
         100,
         { internal: 'design-asset' },
+      );
+    });
+
+    it.each(['uploadSimple', 'uploadServer'] as const)('forwards Designer provenance from %s', async (method) => {
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname: 'launch.png', mimetype: 'image/png', size: 100 } as any,
+        { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 } as any,
+      );
+
+      expect(mockSaveFile.mock.calls[0][6]).toEqual(expect.objectContaining({
+        designId: 'design-1',
+        outputId: 'output-1',
+        formatId: 'ig-portrait',
+        pageNumber: 0,
+      }));
+    });
+
+    it('forwards source design provenance for small and large Designer exports', async () => {
+      const controller = makeController();
+      const file = { originalname: 'feed.png', mimetype: 'image/png', size: 100 } as any;
+      const body = { sourceDesignName: 'Summer Launch' } as any;
+
+      await controller.uploadSimple(org, file, body);
+      await controller.uploadServer(org, file, body);
+
+      const options = {
+        internal: undefined,
+        source: 'designer',
+        sourceDesignName: 'Summer Launch',
+      };
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        1, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        expect.objectContaining(options),
+      );
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        2, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
+        options,
       );
     });
 

@@ -45,6 +45,7 @@ Technical documentation for developers working on the Postmill codebase. This di
 | [MCP](./mcp.md) | Model Context Protocol server entrypoints, auth, rate limiting. |
 | [OAuth Apps](./oauth-apps.md) | OAuth application registration and management. |
 | [Postmill ID](./postmill-id.md) | "Sign in with Postmill" — the first-party SSO federation relying-party contract. |
+| [Template Store Integration](./template-store-integration.md) | Template installs from the Postmill template store, outbound store pairing, and selling designs. |
 | [API Keys](./api-keys.md) | Per-user, per-organization API keys (`pm_live_…`) for the Public API and MCP. |
 | [Payment Providers](./payment-providers.md) | Writing a payment provider for the `payments` kernel domain. |
 | [Plugs](./plugs.md) | Automation hooks (auto plugs and post plugs) for social channel providers. |
@@ -101,4 +102,4 @@ openapi.yml          Generated from the controllers — never hand-edited
 Root `scripts/` is maintainer-local and gitignored; a fresh clone does not have it. Anything CI or a
 documented workflow needs lives in `tools/`.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
