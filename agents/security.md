@@ -327,8 +327,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
-  `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
-  Mastra tools run in `access.mode: 'user'`, which permits writes.
+  `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` to admit the route;
+  each Mastra tool then enforces its own resource/action (`TOOL_PERMISSIONS`, above).
 
 ## Brand Kits and Knowledge isolation
 

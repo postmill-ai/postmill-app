@@ -46,7 +46,7 @@ const write = (
 
 /**
  * Every tool registered in `tool.list.ts` must have an entry here. A missing
- * entry fails closed at runtime, and `tool-permissions.spec.ts` keeps this map
+ * entry fails closed at runtime, and `__tests__/guard-coverage.spec.ts` keeps this map
  * in sync with the registry.
  */
 export const TOOL_PERMISSIONS: Record<string, ToolPolicy> = {
