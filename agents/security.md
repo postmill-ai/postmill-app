@@ -309,6 +309,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.
+- Sentry Replay is masked at capture: the client `replayIntegration`
+  (`libraries/react-shared-libraries/src/sentry/initialize.sentry.client.ts`) sets
+  `maskAllText: true` and `maskAllInputs: true`, and `beforeAddRecordingEvent` runs
+  `scrubReplayEvent` from the shared helper to redact `code`/`state`/`token` query values
+  in replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
+  through `beforeSend`, so they need this separate hook.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)

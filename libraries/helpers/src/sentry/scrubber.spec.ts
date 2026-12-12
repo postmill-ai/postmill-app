@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   scrubBreadcrumb,
   scrubEvent,
+  scrubReplayEvent,
   scrubRequestBody,
   scrubUrl,
 } from './scrubber';
@@ -180,5 +181,112 @@ describe('shared Sentry scrubber', () => {
     });
 
     expect(event.request.data).toBeUndefined();
+  });
+
+  it('redacts OAuth code/state/token query values from replay navigation spans', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 1,
+      data: {
+        tag: 'performanceSpan',
+        payload: {
+          op: 'navigation.push',
+          description:
+            'https://app.example.test/integrations/social/facebook?code=oauth-code&state=oauth-state&keep=visible',
+          startTimestamp: 1,
+          endTimestamp: 1,
+          data: {
+            previous:
+              '/integrations/social/facebook?code=old-code&state=old-state&page=2',
+          },
+        },
+      },
+    });
+
+    expect(frame.data.payload.description).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(frame.data.payload.data.previous).toBe(
+      '/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&page=2'
+    );
+    expect(JSON.stringify(frame)).not.toContain('oauth-code');
+    expect(JSON.stringify(frame)).not.toContain('old-code');
+  });
+
+  it('redacts sensitive query values from replay breadcrumbs', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 2,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'ui.slowClickDetected',
+          message: 'slow click on /posts?access_token=raw-token&keep=1',
+          data: {
+            url: 'https://app.example.test/integrations/social/x?token=raw-url-token&keep=1',
+            route: '/integrations/social/x?code=raw-code',
+          },
+        },
+      },
+    });
+
+    expect(frame.data.payload.message).toBe(
+      'slow click on /posts?access_token=[REDACTED]&keep=1'
+    );
+    expect(frame.data.payload.data.url).toBe(
+      'https://app.example.test/integrations/social/x?token=[REDACTED]&keep=1'
+    );
+    expect(frame.data.payload.data.route).toBe(
+      '/integrations/social/x?code=[REDACTED]'
+    );
+    expect(JSON.stringify(frame)).not.toContain('raw-token');
+    expect(JSON.stringify(frame)).not.toContain('raw-code');
+  });
+
+  it('redacts platform tokens and inline secrets from replay console frames', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 4,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'console',
+          message: 'created key pm_live_abc123456789',
+          data: {
+            arguments: ['created key pm_live_abc123456789', 'token=raw-secret'],
+          },
+        },
+      },
+    });
+
+    expect(frame.data.payload.message).not.toContain('pm_live_abc123456789');
+    expect(frame.data.payload.data.arguments[0]).not.toContain(
+      'pm_live_abc123456789'
+    );
+    expect(frame.data.payload.data.arguments[1]).not.toContain('raw-secret');
+    expect(frame.data.payload.data.arguments[1]).toContain('[REDACTED]');
+  });
+
+  it('leaves replay text without URL secrets untouched', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 3,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'console',
+          message: 'why? because the request failed',
+          data: { arguments: ['plain text', 'keep=1'] },
+        },
+      },
+    });
+
+    expect(frame.data.payload.message).toBe(
+      'why? because the request failed'
+    );
+    expect(frame.data.payload.data.arguments).toEqual([
+      'plain text',
+      'keep=1',
+    ]);
   });
 });

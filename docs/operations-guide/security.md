@@ -301,11 +301,13 @@ scrubbing, so Epure receives the same scrubbed events (no replays, traces, profi
 | Passwords      | Any field named `password`                             |
 | Prompt bodies  | Full AI prompt/response text                           |
 | Request data   | Request body and query string                          |
+| Replay frames  | Page text/inputs masked; `code`, `state` and token query values in navigation spans and breadcrumb URLs |
 
 ### PII capture
 
 - OpenAI integration: `recordInputs: false`, `recordOutputs: false`
 - Frontend: `sendDefaultPii: false`
+- Sentry Replay: `maskAllText: true`, `maskAllInputs: true`, replay URL frames scrubbed
 - `consoleLoggingIntegration` gated behind `allowLogs` flag; only `warn`/`error` when enabled
 
 ## Throttling

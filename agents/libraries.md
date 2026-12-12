@@ -121,7 +121,7 @@ is the inventory (`libraries/react-shared-libraries/src/`):
 | `helpers/` | `delete.dialog.tsx`, `safe.image.tsx`, `image.with.fallback.tsx`, `uppy.upload.ts`, `mantine.wrapper.tsx`, `use.track.tsx`, `utc.date.render.tsx`, `variable.context.tsx`, `use.is.visible.tsx`, `use.media.directory.ts`, `use.prevent.window.unload.tsx`, `use.state.callback.ts`, `posthog.tsx`, `video.frame.tsx`, `video.or.image.tsx`, `is.general.tsx`, `testomonials.tsx` (filename typo is real). |
 | `toaster/toaster.tsx` | `Toaster` + `useToaster` — the toast surface. |
 | `translation/` | i18next setup: `i18next.ts`, `i18n.config.ts`, `locales/`, `translated-label.tsx`, `get.translation.service.backend.ts`, and `get.transation.service.client.ts` (**filename typo "transation" is real** — import it as spelled). |
-| `sentry/` | Client/server Sentry init: `initialize.sentry.client.ts`, `initialize.sentry.next.basic.ts`, `initialize.sentry.server.ts`. All runtimes scrub events, logs and breadcrumbs with the shared `libraries/helpers/src/sentry/scrubber.ts` helper (case-insensitive keys, cookie/auth redaction, URL query redaction). |
+| `sentry/` | Client/server Sentry init: `initialize.sentry.client.ts`, `initialize.sentry.next.basic.ts`, `initialize.sentry.server.ts`. All runtimes scrub events, logs and breadcrumbs with the shared `libraries/helpers/src/sentry/scrubber.ts` helper (case-insensitive keys, cookie/auth redaction, URL query redaction). Replay masks all text/inputs and scrubs navigation/breadcrumb URLs via `beforeAddRecordingEvent`. |
 
 ## `libraries/providers`
 
