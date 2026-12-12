@@ -113,28 +113,38 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   }, [fetch, toast, t, campaign, onMutate]);
 
   const shareCampaign = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-    if (!r.ok) {
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!r.ok) {
+        toast.show(t('share_failed', 'Failed to create share link'), 'warning');
+        return;
+      }
+      const updated = await r.json();
+      setShareEnabled(true);
+      setShareToken(updated.shareToken || '');
+      onMutate();
+      toast.show(t('share_enabled', 'Public share link created'), 'success');
+    } catch {
+      // A rejected request (offline, DNS, connection reset) must not escape as
+      // an unhandled rejection or leave the user without feedback.
       toast.show(t('share_failed', 'Failed to create share link'), 'warning');
-      return;
     }
-    const updated = await r.json();
-    setShareEnabled(true);
-    setShareToken(updated.shareToken || '');
-    onMutate();
-    toast.show(t('share_enabled', 'Public share link created'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
   const deleteShare = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
-    if (!r.ok) {
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
+      if (!r.ok) {
+        toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
+        return;
+      }
+      setShareEnabled(false);
+      setShareToken('');
+      onMutate();
+      toast.show(t('share_removed', 'Public share link removed'), 'success');
+    } catch {
       toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
-      return;
     }
-    setShareEnabled(false);
-    setShareToken('');
-    onMutate();
-    toast.show(t('share_removed', 'Public share link removed'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
   const copyPublicUrl = useCallback(() => {
