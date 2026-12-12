@@ -125,6 +125,9 @@ plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
 The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
+Before the import transaction may write, it locks the destination `Organization` row and revalidates
+the setup-incomplete/empty rules; an ordinary write that committed during staging fails the import
+instead of merging with it, and writes that arrive after the lock wait until the import commits.
 
 ---
 

@@ -24,6 +24,21 @@ export const orgPortabilityModelNames = (): string[] => Prisma.dmmf.datamodel.mo
   .map((model) => model.name)
   .sort();
 
+/**
+ * Destination rows in these tables are not protected by the foreign-key lock a
+ * setup import takes on the Organization row. The import locks the tables
+ * themselves while it revalidates and commits the destination.
+ */
+export const orgPortabilityTablesWithoutOrganizationForeignKey = (): string[] => {
+  const included = new Set(orgPortabilityModelNames());
+  return Prisma.dmmf.datamodel.models
+    .filter((model) => included.has(model.name))
+    .filter((model) => !model.fields.some(
+      (field) => field.type === 'Organization' && field.relationFromFields?.length,
+    ))
+    .map((model) => model.dbName || model.name);
+};
+
 export const ORG_PORTABILITY_SPECIAL_DOMAINS = [
   'organization',
   'members',
