@@ -1534,7 +1534,7 @@
   "provider_field_secretAccessKey": "Chiave di accesso segreta",
   "provider_field_region": "Regione",
   "provider_field_bucket": "Bucket",
-  "provider_field_endpoint": "Endpoint personalizzato (opzionale)",
+  "provider_field_endpoint": "Endpoint personalizzato",
   "provider_field_publicUrl": "URL pubblico (opzionale)",
   "provider_field_placeholder_name": "Il mio storage",
   "provider_field_placeholder_accessKeyId": "AKIA...",

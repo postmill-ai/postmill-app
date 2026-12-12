@@ -1531,7 +1531,7 @@
   "provider_field_secretAccessKey": "Secret Access Key",
   "provider_field_region": "Khu vực",
   "provider_field_bucket": "Bucket",
-  "provider_field_endpoint": "Điểm cuối tùy chỉnh (không bắt buộc)",
+  "provider_field_endpoint": "Điểm cuối tùy chỉnh",
   "provider_field_publicUrl": "URL công khai (không bắt buộc)",
   "provider_field_placeholder_name": "Lưu trữ của tôi",
   "provider_field_placeholder_accessKeyId": "AKIA...",

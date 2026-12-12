@@ -1531,7 +1531,7 @@
   "provider_field_secretAccessKey": "보안 액세스 키",
   "provider_field_region": "리전",
   "provider_field_bucket": "버킷",
-  "provider_field_endpoint": "사용자 지정 엔드포인트(선택 사항)",
+  "provider_field_endpoint": "사용자 지정 엔드포인트",
   "provider_field_publicUrl": "공개 URL(선택 사항)",
   "provider_field_placeholder_name": "내 스토리지",
   "provider_field_placeholder_accessKeyId": "AKIA...",

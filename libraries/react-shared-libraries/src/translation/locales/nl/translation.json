@@ -1558,7 +1558,7 @@
   "provider_field_secretAccessKey": "Secret Access Key",
   "provider_field_region": "Regio",
   "provider_field_bucket": "Bucket",
-  "provider_field_endpoint": "Aangepast endpoint (optioneel)",
+  "provider_field_endpoint": "Aangepast endpoint",
   "provider_field_publicUrl": "Openbare URL (optioneel)",
   "provider_field_placeholder_name": "Mijn opslag",
   "provider_field_placeholder_accessKeyId": "AKIA...",
