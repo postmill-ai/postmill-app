@@ -437,8 +437,20 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
     switch (n.notificationType) {
       case 'SUBSCRIBED':
         return activated();
-      case 'DID_RENEW':
-        return [
+      case 'DID_RENEW': {
+        // Notifications are historical snapshots: Apple can replay an older
+        // DID_RENEW after a newer DID_FAIL_TO_RENEW opened a grace window. The
+        // signed renewal still says `active`, so never clear grace (or emit an
+        // active update) from the payload alone. Prefer the live subscription
+        // status; when the lookup returns no state (`null`), the signed
+        // transaction expiry is the fallback — an expired renewal is not a
+        // recovery.
+        const live = await this.fetchSubscriptionState({ customerRef });
+        const renewed = live
+          ? live.status === 'active' || live.status === 'trialing'
+          : transaction.expiresDate != null && transaction.expiresDate > Date.now();
+        const renewedState = live ?? (state ? { ...state, status: 'active' as const } : null);
+        const events: NormalizedPaymentEvent[] = [
           {
             type: 'payment.succeeded',
             ...byRef,
@@ -448,10 +460,14 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
             currency: (transaction.currency || 'USD').toLowerCase(),
             isAddon: false,
             providerSubscriptionRef: customerRef,
-            subscriptionStatus: 'active',
+            subscriptionStatus: live?.status ?? (renewed ? 'active' : 'past_due'),
           },
-          ...updated({ status: 'active' }),
         ];
+        if (renewed && renewedState) {
+          events.push({ type: 'subscription.updated', ...byRef, state: renewedState });
+        }
+        return events;
+      }
       case 'DID_CHANGE_RENEWAL_PREF':
       case 'DID_CHANGE_RENEWAL_STATUS':
       case 'RENEWAL_EXTENDED':

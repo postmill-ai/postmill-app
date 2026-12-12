@@ -232,6 +232,32 @@ describe('receiveWebhook (App Store Server Notifications V2)', () => {
     expect(await deliver({ notificationType: 'TEST', notificationUUID: 'n6' })).toEqual({ eventId: 'n6', eventType: 'TEST', events: [] });
   });
 
+  it('a stale DID_RENEW replayed after a newer failure reports the live state, leaving grace set', async () => {
+    // The notification is the old Apple-signed renewal (its payload still says
+    // active), but the subscription has since moved to billing retry. It must
+    // not look like a recovery, or the orchestrator clears the open grace.
+    lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(3)); // BILLING_RETRY → past_due
+    const stale = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-stale', data: data(1) });
+    expect(stale.events).toEqual([
+      { type: 'payment.succeeded', customerRef: 'otx_1', amountCents: 2999, currency: 'usd', isAddon: false, providerSubscriptionRef: 'otx_1', subscriptionStatus: 'past_due' },
+    ]);
+  });
+
+  it('falls back to the signed transaction expiry when the live lookup reports no subscription', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue({ data: [] });
+    lib.decodeTransaction.mockImplementation(async () => tx({ expiresDate: Date.parse('2020-01-01T00:00:00Z') }));
+    const stale = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-expired', data: data(1) });
+    expect(stale.events).toEqual([
+      { type: 'payment.succeeded', customerRef: 'otx_1', amountCents: 2999, currency: 'usd', isAddon: false, providerSubscriptionRef: 'otx_1', subscriptionStatus: 'past_due' },
+    ]);
+
+    // A genuine renewal has an unexpired signed transaction, so it still recovers.
+    lib.decodeTransaction.mockImplementation(async () => tx());
+    const genuine = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-genuine', data: data(1) });
+    expect(genuine.events[0]).toMatchObject({ type: 'payment.succeeded', subscriptionStatus: 'active' });
+    expect(genuine.events.some((event: any) => event.type === 'subscription.updated')).toBe(true);
+  });
+
   it('ignores sandbox notifications for orgs outside the sandbox allowlist', async () => {
     process.env.APPLE_IAP_ALLOW_SANDBOX = 'true';
     process.env.APPLE_IAP_SANDBOX_ORG_IDS = 'someone-else';
