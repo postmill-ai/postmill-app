@@ -12,6 +12,11 @@ import { Organization } from '@prisma/client';
 // daily backfill retries it (see findSubscriptionsMissingSchedule).
 const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
 
+// `Subscription.provider` for operator/lifetime grants (same value as
+// MANUAL_PROVIDER in payments.service.ts; imported from there it would create a
+// payments.service → subscription.service → repository import cycle).
+const MANUAL_PROVIDER_ID = 'manual';
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -147,6 +152,13 @@ export class SubscriptionRepository {
         cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
         deletedAt: null,
         provider,
+        // A manual/lifetime grant is a fresh entitlement: clear a stale dunning
+        // marker left by an earlier vendor row, or `isSubscriptionLive` keeps
+        // the org on STARTER limits (and public credentials 401) despite the
+        // grant (KAN-1354). Vendor events keep their own grace handling in
+        // PaymentsService.applyEvent, which deliberately preserves the marker
+        // on unpaid states, so only manual grants clear it here.
+        ...(provider === MANUAL_PROVIDER_ID ? { gracePeriodEnd: null } : {}),
         ...(schedule
           ? {
               trialEndsAt: schedule.trialEndsAt,
