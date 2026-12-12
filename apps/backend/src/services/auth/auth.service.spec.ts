@@ -452,7 +452,8 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
         expect.objectContaining({ preferredLanguage: 'de' }),
         '1.2.3.4',
-        'UA'
+        'UA',
+        { enforceBootstrapLimit: false }
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'new@example.com',
@@ -502,6 +503,26 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
       ).rejects.toThrow('Registration is disabled');
+    });
+
+    it('marks the empty-instance bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      usersService.getUserByEmail.mockResolvedValue(null);
+
+      await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'new@example.com' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
     });
 
     it('rejects plus-addressed emails when DISALLOW_PLUS is set', async () => {
@@ -705,7 +726,8 @@ describe('AuthService (backend)', () => {
           preferredLanguage: 'fr',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('gh@example.com');
       expect(providerInstance.postRegistration).toHaveBeenCalledWith(
@@ -889,7 +911,8 @@ describe('AuthService (backend)', () => {
           password: '',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('prompted@example.com');
       expect(result.jwt).toBe('jwt:user-4');

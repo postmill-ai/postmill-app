@@ -1,4 +1,4 @@
-import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -9,6 +9,11 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
 export const TOS_VERSION = '1.0';
+
+// Serialises the empty-instance bootstrap exception around DISABLE_REGISTRATION.
+// The transaction-scoped advisory lock is released on commit/rollback, so the
+// organization count and the first organization insert form one atomic step.
+const FIRST_REGISTRATION_LOCK_KEY = 'postmill:first-registration';
 
 @Injectable()
 export class OrganizationRepository {
@@ -436,62 +441,77 @@ export class OrganizationRepository {
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
     });
-    return this._organization.model.organization.create({
-      data: {
-        name: body.company,
-        allowTrial: true,
-        isTrailing: true,
-        users: {
-          create: {
-            roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
-            user: {
-              create: {
-                activated: body.provider !== 'LOCAL' || !hasEmail,
-                email: body.email,
-                password: body.password
-                  ? AuthService.hashPassword(body.password)
-                  : '',
-                providerName: body.provider,
-                providerId: body.providerId || '',
-                ip,
-                agent: userAgent,
-                tosAcceptedAt: new Date(),
-                tosVersion: TOS_VERSION,
-                profile: {
-                  create: {
-                    name: body.name || null,
-                    lastName: body.lastName || null,
-                    preferredLanguage: body.preferredLanguage || null,
-                  },
+    const data = {
+      name: body.company,
+      allowTrial: true,
+      isTrailing: true,
+      users: {
+        create: {
+          roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
+          user: {
+            create: {
+              activated: body.provider !== 'LOCAL' || !hasEmail,
+              email: body.email,
+              password: body.password
+                ? AuthService.hashPassword(body.password)
+                : '',
+              providerName: body.provider,
+              providerId: body.providerId || '',
+              ip,
+              agent: userAgent,
+              tosAcceptedAt: new Date(),
+              tosVersion: TOS_VERSION,
+              profile: {
+                create: {
+                  name: body.name || null,
+                  lastName: body.lastName || null,
+                  preferredLanguage: body.preferredLanguage || null,
                 },
               },
             },
           },
         },
-        storageProviders: {
-          create: {
-            type: StorageProviderType.LOCAL,
-            name: 'Local Storage',
-          },
+      },
+      storageProviders: {
+        create: {
+          type: StorageProviderType.LOCAL,
+          name: 'Local Storage',
         },
       },
-      select: {
-        id: true,
-        users: {
-          select: {
-            user: {
-              include: {
-                profile: true,
-              },
+    };
+    const select = {
+      id: true,
+      users: {
+        select: {
+          user: {
+            include: {
+              profile: true,
             },
           },
         },
       },
+    };
+    const create = (client: Pick<PrismaService, 'organization'>) =>
+      client.organization.create({ data, select });
+
+    if (!options.enforceBootstrapLimit) {
+      return create(this._organization.model);
+    }
+
+    return this._transaction.model.$transaction(async (tx) => {
+      // Wait for any concurrent bootstrap transaction to commit before counting:
+      // the second caller then sees the tenant created by the first and refuses.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${FIRST_REGISTRATION_LOCK_KEY}))::text`;
+      if ((await tx.organization.count()) > 0) {
+        throw new Error('Registration is disabled');
+      }
+      return create(tx);
     });
   }
 

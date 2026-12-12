@@ -384,6 +384,8 @@ To restrict who can sign up, set `DISABLE_REGISTRATION=true`. New users cannot s
 exceptions: the very first
 user of an empty instance can always register (so the operator can bootstrap), and **`GENERIC`
 OIDC sign-ins are exempt** (users authenticated by your identity provider still provision).
+The empty-instance exception is atomic: if several bootstrap attempts race, exactly one creates
+the first organization and the others are refused as registration-disabled.
 Existing users can still log in. Create new users through the Teams settings page.
 
 ## Related

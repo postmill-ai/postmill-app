@@ -117,6 +117,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
+## Registration bootstrap
+
+- With `DISABLE_REGISTRATION=true`, non-`GENERIC` sign-ups are allowed only while the deployment
+  has no organization (the first-user bootstrap); `GENERIC` OIDC stays exempt. `AuthService.canRegister`
+  is the early refusal, but the authoritative check lives in
+  `OrganizationRepository.createOrgAndUser({ enforceBootstrapLimit: true })`: the organization count
+  and the first insert run in one transaction under a Postgres transaction-scoped advisory lock, so
+  concurrent bootstrap attempts cannot create more than one tenant.
+
 ## Federation (Postmill ID)
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key
