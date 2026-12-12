@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ClientInformation,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
@@ -772,8 +773,7 @@ export class InstagramProvider
 
     if (isStory && medias.length > 1) {
       // Stories don't support carousels - publish each media as a separate story
-      let lastMediaId = '';
-      let lastPermalink = '';
+      const storyReleases: PostRelease[] = [];
       for (const mediaCreationId of medias) {
         const { id: mediaId } = await (
           await this.fetch(
@@ -783,7 +783,6 @@ export class InstagramProvider
             }
           )
         ).json();
-        lastMediaId = mediaId;
 
         const { permalink } = await (
           await this.fetch(
@@ -792,15 +791,19 @@ export class InstagramProvider
             }`
           )
         ).json();
-        lastPermalink = permalink;
+        storyReleases.push({ postId: mediaId, releaseURL: permalink ?? null });
       }
 
+      const finalRelease = storyReleases[storyReleases.length - 1];
       return [
         {
           id: firstPost.id,
-          postId: lastMediaId,
-          releaseURL: lastPermalink,
+          postId: finalRelease?.postId ?? '',
+          releaseURL: finalRelease?.releaseURL ?? '',
           status: 'success',
+          ...(storyReleases.length > 1
+            ? { additionalReleases: storyReleases.slice(0, -1) }
+            : {}),
         },
       ];
     } else if (medias.length === 1) {

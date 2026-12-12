@@ -38,6 +38,7 @@ import { GetPostsListDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.po
 import { shuffle } from 'lodash';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
+import type { PostRelease } from '@postmill-ai/provider-kernel';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -152,8 +153,20 @@ export class PostsService {
     return this._postRepository.resetStalePublishingToQueue();
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    return this._postRepository.updatePost(id, postId, releaseURL, orgId);
+  updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    additionalReleases?: PostRelease[]
+  ) {
+    return this._postRepository.updatePost(
+      id,
+      postId,
+      releaseURL,
+      orgId,
+      additionalReleases
+    );
   }
 
   updatePostSettings(id: string, settings: string, orgId: string) {

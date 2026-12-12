@@ -157,11 +157,22 @@ export interface ISocialMediaIntegration {
   ): Promise<PostResponse[]>; // Schedules a new post
 }
 
+export type PostRelease = {
+  postId: string; // The ID of one platform object created by this publish
+  releaseURL?: string | null; // The URL of that platform object, when known
+};
+
 export type PostResponse = {
   id: string; // The db internal id of the post
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  /**
+   * Every other platform object created by this publish, when one local post
+   * fans out to multiple remote objects (e.g. a multi-media Facebook or
+   * Instagram story). `postId`/`releaseURL` describe the final/primary object.
+   */
+  additionalReleases?: PostRelease[];
 };
 
 export type PostDetails<T = any> = {

@@ -946,4 +946,52 @@ describe('group date changes', () => {
     });
     expect(update.mock.calls[0][0].where.state).toBeUndefined();
   });
+
+  describe('updatePost', () => {
+    it('persists every additional release alongside the primary release', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.updatePost(
+        'post-1',
+        'final-story',
+        'https://facebook.com/stories/final-story',
+        'org-1',
+        [
+          {
+            postId: 'earlier-story',
+            releaseURL: 'https://facebook.com/stories/earlier-story',
+          },
+        ]
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          state: 'PUBLISHED',
+          releaseId: 'final-story',
+          releaseURL: 'https://facebook.com/stories/final-story',
+          additionalReleases: [
+            {
+              postId: 'earlier-story',
+              releaseURL: 'https://facebook.com/stories/earlier-story',
+            },
+          ],
+        },
+      });
+    });
+
+    it('clears previously stored additional releases for a single-release publish', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.updatePost('post-1', 'only-post', 'https://x.com/1', 'org-1');
+
+      expect(update.mock.calls[0][0].data.additionalReleases).toEqual(
+        Prisma.DbNull
+      );
+    });
+  });
 });

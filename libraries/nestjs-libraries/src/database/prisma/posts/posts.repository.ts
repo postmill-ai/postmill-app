@@ -18,7 +18,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
-import type { SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -661,7 +661,13 @@ export class PostsRepository {
     return decryptPostIntegrationTokens(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
+  updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    additionalReleases?: PostRelease[]
+  ) {
     return this._post.model.post.update({
       where: {
         id,
@@ -673,6 +679,12 @@ export class PostsRepository {
         state: 'PUBLISHED',
         releaseURL,
         releaseId: postId,
+        additionalReleases: additionalReleases?.length
+          ? (additionalReleases.map((release) => ({
+              postId: release.postId,
+              releaseURL: release.releaseURL ?? null,
+            })) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
       },
     });
   }

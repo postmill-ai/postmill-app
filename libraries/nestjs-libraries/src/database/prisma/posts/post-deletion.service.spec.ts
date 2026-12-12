@@ -234,6 +234,87 @@ describe('PostDeletionService', () => {
     );
   });
 
+  it('deletes every stored additional release before soft-deleting locally', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        releaseId: 'final-story',
+        releaseURL: 'https://facebook.com/stories/final-story',
+        additionalReleases: [
+          {
+            postId: 'earlier-story-1',
+            releaseURL: 'https://facebook.com/stories/earlier-story-1',
+          },
+          {
+            postId: 'earlier-story-2',
+            releaseURL: 'https://facebook.com/stories/earlier-story-2',
+          },
+        ],
+      }),
+    ]);
+
+    const preview = await service.getCapabilities('org-1', 'group-1');
+    expect(preview.releaseCount).toBe(3);
+    expect(preview.channels[0].releaseCount).toBe(3);
+    expect(preview.canDelete).toBe(true);
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(3);
+    expect(
+      provider.deletePost.mock.calls.map((call) => call[2].releaseId)
+    ).toEqual(['final-story', 'earlier-story-1', 'earlier-story-2']);
+    expect(provider.deletePost).toHaveBeenNthCalledWith(
+      2,
+      'account-1',
+      'token-1',
+      expect.objectContaining({
+        releaseId: 'earlier-story-1',
+        releaseURL: 'https://facebook.com/stories/earlier-story-1',
+      }),
+      expect.any(Object),
+      { client_id: 'client' }
+    );
+    expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(result).toMatchObject({ outcome: 'deleted', localDeleted: true });
+    expect(result.channels[0].status).toBe('deleted');
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          releaseCount: 3,
+          deletedCount: 3,
+          failedCount: 0,
+        }),
+      })
+    );
+  });
+
+  it('keeps the local group when an earlier story cannot be deleted', async () => {
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({
+        releaseId: 'final-story',
+        additionalReleases: [
+          { postId: 'earlier-story', releaseURL: 'https://facebook.com/stories/earlier-story' },
+        ],
+      }),
+    ]);
+    provider.deletePost
+      .mockResolvedValueOnce({ status: 'deleted' })
+      .mockRejectedValueOnce(new BadBodyError('x', '{}', '{}', 'denied', 403));
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(provider.deletePost).toHaveBeenCalledTimes(2);
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ outcome: 'partial', localDeleted: false });
+    expect(result.channels[0].status).toBe('partial');
+    expect(result.channels[0].releases[1]).toMatchObject({
+      postId: 'post-1',
+      releaseId: 'earlier-story',
+      status: 'failed',
+      code: 'permission_denied',
+    });
+  });
+
   it('continues after failures, preserves local posts, and returns sanitized errors', async () => {
     const other = post({
       id: 'post-2',

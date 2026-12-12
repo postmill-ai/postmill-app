@@ -222,6 +222,35 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
   });
 
+  it('persists every additional release returned by a multi-story publish', async () => {
+    const additionalReleases = [
+      {
+        postId: 'earlier-story',
+        releaseURL: 'https://facebook.com/stories/earlier-story',
+      },
+    ];
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'final-story',
+          releaseURL: 'https://facebook.com/stories/final-story',
+          additionalReleases,
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'final-story',
+      'https://facebook.com/stories/final-story',
+      'org-1',
+      additionalReleases
+    );
+  });
+
   it('0.7 — repeat events skip the claim entirely', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);

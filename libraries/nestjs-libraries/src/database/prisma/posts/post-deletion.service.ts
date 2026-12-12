@@ -52,9 +52,16 @@ export type RemoteDeletionPreview = {
 
 type ReleaseResult = {
   postId: string;
+  releaseId?: string;
+  releaseURL?: string | null;
   status: 'deleted' | 'already_deleted' | 'failed';
   code?: RemoteDeletionErrorCode;
   message?: string;
+};
+
+type ReleaseTarget = {
+  releaseId: string;
+  releaseURL?: string | null;
 };
 
 type ChannelResult = RemoteDeletionChannel & {
@@ -138,12 +145,19 @@ export class PostDeletionService {
       for (const post of posts.filter(
         (candidate) =>
           candidate.integrationId === channel.integrationId &&
-          !candidate.deletedAt &&
-          this._hasReleaseId(candidate)
+          !candidate.deletedAt
       )) {
-        releases.push(
-          await this._deleteRelease(post, posts, provider, dispatcher)
-        );
+        for (const release of this._releasesForPost(post)) {
+          releases.push(
+            await this._deleteRelease(
+              post,
+              posts,
+              provider,
+              dispatcher,
+              release
+            )
+          );
+        }
       }
 
       const failed = releases.filter((release) => release.status === 'failed').length;
@@ -211,12 +225,14 @@ export class PostDeletionService {
         (post) => post.integrationId === integrationId
       );
       const integration = integrationPosts[0].integration;
-      const releases = integrationPosts.filter(
-        (post) => !post.deletedAt && this._hasReleaseId(post)
-      );
+      const releases = integrationPosts
+        .filter((post) => !post.deletedAt)
+        .flatMap((post) => this._releasesForPost(post));
       const missingRelease = integrationPosts.some(
         (post) =>
-          !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
+          !post.deletedAt &&
+          post.state === 'PUBLISHED' &&
+          this._releasesForPost(post).length === 0
       );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
@@ -264,11 +280,54 @@ export class PostDeletionService {
     return !!post.releaseId && post.releaseId !== 'missing';
   }
 
+  private _releasesForPost(post: Post): ReleaseTarget[] {
+    const releases: ReleaseTarget[] = [];
+    if (this._hasReleaseId(post)) {
+      releases.push({
+        releaseId: post.releaseId!,
+        releaseURL: post.releaseURL,
+      });
+    }
+
+    for (const release of this._parseAdditionalReleases(post.additionalReleases)) {
+      if (release.releaseId === 'missing') continue;
+      if (releases.some((existing) => existing.releaseId === release.releaseId)) {
+        continue;
+      }
+      releases.push(release);
+    }
+
+    return releases;
+  }
+
+  private _parseAdditionalReleases(value: unknown): ReleaseTarget[] {
+    if (!Array.isArray(value)) return [];
+    const releases: ReleaseTarget[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object') continue;
+      const record = entry as Record<string, unknown>;
+      const releaseId =
+        typeof record.postId === 'string'
+          ? record.postId
+          : typeof record.releaseId === 'string'
+            ? record.releaseId
+            : '';
+      if (!releaseId) continue;
+      releases.push({
+        releaseId,
+        releaseURL:
+          typeof record.releaseURL === 'string' ? record.releaseURL : null,
+      });
+    }
+    return releases;
+  }
+
   private async _deleteRelease(
     post: PostWithIntegration,
     posts: PostWithIntegration[],
     provider: SocialProvider,
     dispatcher: Dispatcher | undefined,
+    release: ReleaseTarget,
     hasRefreshed = false
   ): Promise<ReleaseResult> {
     try {
@@ -318,20 +377,32 @@ export class PostDeletionService {
           integration.token,
           {
             id: post.id,
-            releaseId: post.releaseId!,
+            releaseId: release.releaseId,
             parentReleaseId,
             settings: this._parseSettings(post.settings),
-            releaseURL: post.releaseURL,
+            releaseURL: release.releaseURL,
           },
           integration,
           clientInformation
         );
       });
 
-      return { postId: post.id, status: result.status };
+      return {
+        postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
+        status: result.status,
+      };
     } catch (error) {
       if (error instanceof RefreshTokenError && !hasRefreshed) {
-        return this._deleteRelease(post, posts, provider, dispatcher, true);
+        return this._deleteRelease(
+          post,
+          posts,
+          provider,
+          dispatcher,
+          release,
+          true
+        );
       }
       const code = this._errorCode(error);
       this._logger.warn(
@@ -339,6 +410,8 @@ export class PostDeletionService {
       );
       return {
         postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
         status: 'failed',
         code,
         message: ERROR_MESSAGES[code],
