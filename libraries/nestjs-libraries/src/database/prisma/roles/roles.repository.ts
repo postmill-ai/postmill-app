@@ -143,23 +143,37 @@ export class RolesRepository {
     });
   }
 
-  async getOwnerRoleId(): Promise<string | null> {
-    const role = await this._appRole.model.appRole.findFirst({
+  // All system owner roles. Normal operation has exactly one (migration
+  // 20261212000000_reconcile_system_roles deduplicates legacy rows and a partial
+  // unique index prevents new ones), but owner checks read every id so a
+  // pre-reconciliation duplicate cannot hide an actual Owner from counting,
+  // downgrade pruning, or the last-owner guard.
+  async getOwnerRoleIds(): Promise<string[]> {
+    const roles = await this._appRole.model.appRole.findMany({
       where: { organizationId: null, key: 'owner', isSystem: true },
       select: { id: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return role?.id ?? null;
+    return roles.map((role) => role.id);
   }
 
-  // Enabled members holding the system owner role — the input to the
-  // last-owner guard (a zero-owner org is never valid).
+  // Canonical (oldest) system owner role id, for assignment paths.
+  async getOwnerRoleId(): Promise<string | null> {
+    const [roleId] = await this.getOwnerRoleIds();
+    return roleId ?? null;
+  }
+
+  // Enabled members holding any system owner role — the input to the
+  // last-owner guard (a zero-owner org is never valid). Filtering by the role
+  // relation (rather than one role id) counts every enabled Owner even if
+  // duplicate system roles predate reconciliation.
   async countOwners(orgId: string): Promise<number> {
-    const ownerRoleId = await this.getOwnerRoleId();
-    if (!ownerRoleId) {
-      return 0;
-    }
     return this._userOrganization.model.userOrganization.count({
-      where: { organizationId: orgId, roleId: ownerRoleId, disabled: false },
+      where: {
+        organizationId: orgId,
+        disabled: false,
+        roleRef: { organizationId: null, key: 'owner', isSystem: true },
+      },
     });
   }
 

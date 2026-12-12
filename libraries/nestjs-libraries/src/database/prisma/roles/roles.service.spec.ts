@@ -13,6 +13,7 @@ interface MockRolesRepository {
   getMemberEffectivePermissions: ReturnType<typeof vi.fn>;
   getMemberRoleId: ReturnType<typeof vi.fn>;
   getOwnerRoleId: ReturnType<typeof vi.fn>;
+  getOwnerRoleIds: ReturnType<typeof vi.fn>;
   countOwners: ReturnType<typeof vi.fn>;
 }
 
@@ -93,9 +94,11 @@ describe('RolesService', () => {
       getMemberEffectivePermissions: vi.fn(),
       getMemberRoleId: vi.fn(),
       getOwnerRoleId: vi.fn(),
+      getOwnerRoleIds: vi.fn(),
       countOwners: vi.fn(),
     };
     service = new RolesService(repository as never, { create: vi.fn() } as never);
+    repository.getOwnerRoleIds.mockResolvedValue([]);
   });
 
   describe('getEffectivePermissions', () => {
@@ -340,7 +343,29 @@ describe('RolesService', () => {
         membershipFromEff(OWNER_EFF)
       );
       repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      repository.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.assignRoleToMember('o1', ownerActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Cannot remove the last owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('treats a duplicate system owner role as an owner for the last-owner guard', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue([
+        'role-owner',
+        'role-owner-legacy',
+      ]);
+      repository.getMemberRoleId.mockResolvedValue({
+        roleId: 'role-owner-legacy',
+      });
       repository.countOwners.mockResolvedValue(1);
 
       await expect(
@@ -352,6 +377,7 @@ describe('RolesService', () => {
     it('applies the last-owner guard even to a superadmin', async () => {
       repository.getRole.mockResolvedValue(adminRole);
       repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
       repository.countOwners.mockResolvedValue(1);
 
@@ -367,6 +393,7 @@ describe('RolesService', () => {
         membershipFromEff(OWNER_EFF)
       );
       repository.getOwnerRoleId.mockResolvedValue('role-owner');
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
       repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
       repository.countOwners.mockResolvedValue(2);
       repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });

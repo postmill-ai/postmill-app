@@ -5,6 +5,7 @@ const mockRepo = {
   markSetupCompleted: vi.fn(),
   getOrgsByUserId: vi.fn(),
   getOwnerRoleId: vi.fn(),
+  getOwnerRoleIds: vi.fn(),
   deleteTeamMember: vi.fn(),
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
@@ -176,12 +177,28 @@ describe('OrganizationService', () => {
 
   describe('deleteTeamMember', () => {
     beforeEach(() => {
-      mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
     });
 
     it('rejects deleting the sole owner', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+      ).rejects.toThrow('Cannot remove the last owner');
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('treats a duplicate system owner role as an owner when pruning', async () => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue([
+        'role-owner',
+        'role-owner-legacy',
+      ]);
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner-legacy' }] },
       ]);
       mockRolesService.countOwners.mockResolvedValue(1);
 
@@ -227,7 +244,7 @@ describe('OrganizationService', () => {
 
   describe('changeTeamMemberRole', () => {
     beforeEach(() => {
-      mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
     });
 
     it('rejects changing a user outside the organization as a 404', async () => {

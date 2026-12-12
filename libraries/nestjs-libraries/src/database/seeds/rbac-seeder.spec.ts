@@ -1,26 +1,34 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { RbacSeeder } from './rbac-seeder';
 
 // Mock the Prisma client. `permission.upsert` returns id === "resource:action"
 // so the assertions below read in human-readable permission strings.
-const makePrisma = () => ({
-  permission: {
-    upsert: vi.fn(({ where }: any) => {
-      const { resource, action } = where.resource_action;
-      return Promise.resolve({ id: `${resource}:${action}` });
-    }),
-  },
-  appRole: {
-    // Role already exists → exercises the reconcile (delete-stale) path, which is
-    // what fixes existing deployments (a fresh create would never carry stale grants).
-    findFirst: vi.fn(({ where }: any) => Promise.resolve({ id: where.key })),
-    create: vi.fn(),
-  },
-  appRolePermission: {
-    deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
-    createMany: vi.fn().mockResolvedValue({ count: 0 }),
-  },
-});
+const makePrisma = () => {
+  const prisma: any = {
+    // The seeder wraps the whole write set in one interactive transaction so the
+    // advisory lock and the reads/writes it protects share a connection.
+    $transaction: vi.fn(async (fn: any) => fn(prisma)),
+    $queryRaw: vi.fn().mockResolvedValue([{ pg_advisory_xact_lock: null }]),
+    permission: {
+      upsert: vi.fn(({ where }: any) => {
+        const { resource, action } = where.resource_action;
+        return Promise.resolve({ id: `${resource}:${action}` });
+      }),
+    },
+    appRole: {
+      // Role already exists → exercises the reconcile (delete-stale) path, which is
+      // what fixes existing deployments (a fresh create would never carry stale grants).
+      findFirst: vi.fn(({ where }: any) => Promise.resolve({ id: where.key })),
+      create: vi.fn(),
+    },
+    appRolePermission: {
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+  };
+  return prisma;
+};
 
 const idsFor = (prisma: ReturnType<typeof makePrisma>, roleKey: string) => {
   const call = prisma.appRolePermission.createMany.mock.calls
@@ -36,6 +44,36 @@ describe('RbacSeeder', () => {
   beforeEach(() => {
     prisma = makePrisma();
     seeder = new RbacSeeder(prisma as any);
+  });
+
+  it('serializes the seed with a transaction-scoped advisory lock', async () => {
+    await seeder.seed();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    // The lock is taken before the first role lookup/create or permission write.
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.permission.upsert.mock.invocationCallOrder[0]
+    );
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.appRole.findFirst.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('retries once when a concurrent insert wins the unique-index race', async () => {
+    prisma.$transaction.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('duplicate system role', {
+        code: 'P2002',
+        clientVersion: '6.5.0',
+      }),
+    );
+    await seeder.seed();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry unrelated failures', async () => {
+    prisma.$transaction.mockRejectedValueOnce(new Error('connection reset'));
+    await expect(seeder.seed()).rejects.toThrow('connection reset');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('grants admin organization create/read/update but NOT the manage wildcard or delete', async () => {

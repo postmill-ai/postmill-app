@@ -24,6 +24,7 @@ export class OrganizationRepository {
   async createMaxUser(id: string, name: string, saasName: string, email: string) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return this._organization.model.organization.create({
       select: {
@@ -440,6 +441,7 @@ export class OrganizationRepository {
   ) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return this._organization.model.organization.create({
       data: {
@@ -722,22 +724,30 @@ export class OrganizationRepository {
     return role;
   }
 
-  async getOwnerRoleId() {
-    const role = await this._appRole.model.appRole.findFirst({
+  // Every system owner role id. Normal operation has one; reading all of them
+  // keeps pruning consistent even if duplicate owner roles predate the
+  // reconciliation migration, so an actual Owner is never disabled/pruned.
+  async getOwnerRoleIds(): Promise<string[]> {
+    const roles = await this._appRole.model.appRole.findMany({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      select: { id: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return role?.id || '';
+    return roles.map((role) => role.id);
+  }
+
+  async getOwnerRoleId() {
+    const [roleId] = await this.getOwnerRoleIds();
+    return roleId || '';
   }
 
   async disableOrEnableNonSuperAdminUsers(orgId: string, disable: boolean) {
-    const ownerRole = await this._appRole.model.appRole.findFirst({
-      where: { organizationId: null, key: 'owner', isSystem: true },
-    });
+    const ownerRoleIds = await this.getOwnerRoleIds();
     return this._userOrg.model.userOrganization.updateMany({
       where: {
         organizationId: orgId,
         roleId: {
-          not: ownerRole?.id || '',
+          notIn: ownerRoleIds,
         },
       },
       data: {
@@ -751,15 +761,12 @@ export class OrganizationRepository {
    * `keep` includes the owner, so keep=1 leaves only the owner enabled.
    */
   async disableExcessNonOwnerUsers(orgId: string, keep: number) {
-    const ownerRole = await this._appRole.model.appRole.findFirst({
-      where: { organizationId: null, key: 'owner', isSystem: true },
-    });
-    const ownerRoleId = ownerRole?.id || '';
+    const ownerRoleIds = await this.getOwnerRoleIds();
 
     const members = await this._userOrg.model.userOrganization.findMany({
       where: {
         organizationId: orgId,
-        roleId: { not: ownerRoleId },
+        roleId: { notIn: ownerRoleIds },
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true },
