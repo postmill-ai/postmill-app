@@ -54,6 +54,32 @@ describe('i18n guard', () => {
     }
   });
 
+  it('has every notification category label used by the notification preferences panel', () => {
+    const panel = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../../apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx'
+      ),
+      'utf8'
+    );
+    const used = [
+      ...new Set(
+        [...panel.matchAll(/'(notification_cat_[a-z_]+)'/g)].map((match) => match[1])
+      ),
+    ];
+    expect(used.length).toBeGreaterThan(0);
+
+    const en = load('en');
+    for (const key of used) {
+      expect(en[key], `en ${key}`).toBeTruthy();
+      for (const locale of UI_LOCALES) {
+        const catalog = load(locale);
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(en[key]);
+      }
+    }
+  });
+
   it('keeps dayjs date-format values made of dayjs tokens, not translated letters', () => {
     // A translator once localized the tokens themselves (JJJJ, AAAA, ГГГГ) and left
     // literal words unescaped ("D de MMMM" — dayjs reads the d as a weekday).
