@@ -481,6 +481,10 @@ export class MediaJobLifecycleService {
       return winner?.status === 'completed';
     }
 
+    // Track every File row written by this attempt so a later failure in the
+    // completion chain (poster metadata, terminal status write) can remove the
+    // partial artifacts instead of leaving unowned media in the library.
+    const createdMediaIds: string[] = [];
     try {
       const stored = await this._writeToTenantStorage({
         organizationId: current.organizationId,
@@ -498,6 +502,7 @@ export class MediaJobLifecycleService {
           source: metadata?.source || 'ai-media',
         },
       });
+      createdMediaIds.push(stored.mediaId);
 
       let thumbnailPath: string | undefined;
       if (thumbnailBuffer) {
@@ -515,6 +520,7 @@ export class MediaJobLifecycleService {
             source: 'ai-media-thumbnail',
           },
         });
+        createdMediaIds.push(thumbStored.mediaId);
         thumbnailPath = thumbStored.path;
       }
 
@@ -553,6 +559,14 @@ export class MediaJobLifecycleService {
       }
       return true;
     } catch (err) {
+      // Compensation: the job is about to become terminally failed, so the
+      // objects and File rows written above have no owning job and must not
+      // keep consuming storage or appear in the media library.
+      await this._discardStoredMedia(
+        current.organizationId,
+        current.id,
+        createdMediaIds,
+      );
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
       });
@@ -567,8 +581,9 @@ export class MediaJobLifecycleService {
     folderId?: string | null,
     options?: { notify?: boolean; retryable?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
-      const stored = await this.storeArtifact({
+      stored = await this.storeArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -579,6 +594,19 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored, options);
     } catch (err) {
+      // The update can commit and still throw (e.g. the connection drops before
+      // the reply arrives). If the job row already points at this artifact, the
+      // completion landed: keep the File row/object and finish the success path.
+      if (stored && (await this._completionLanded(job, stored))) {
+        return this._afterJobCompletion(job, stored, options);
+      }
+      // The artifact was written but the terminal completion did not land. A
+      // retry will store the artifact again, so remove this attempt's File row
+      // and storage object before deferring/failing — otherwise the retry
+      // leaves a second, unowned copy in the library and quota.
+      if (stored) {
+        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -672,12 +700,13 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata,
     options?: { retryable?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
       const transformed = await transformReelFarmSlideshow(
         slides,
         reelFarmSlideshowOptions(job.inputJson),
       );
-      const stored = await this._storeBufferArtifact({
+      stored = await this._storeBufferArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -689,6 +718,14 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
+      // Same compensation as the URL-artifact path, and the same commit-then-throw
+      // guard: if the row already points at this artifact, completion landed.
+      if (stored && (await this._completionLanded(job, stored))) {
+        return this._afterJobCompletion(job, stored);
+      }
+      if (stored) {
+        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -704,13 +741,31 @@ export class MediaJobLifecycleService {
       error: null,
     });
 
+    return this._afterJobCompletion(job, stored, options);
+  }
+
+  // Runs after the terminal `completed` write. Must never throw: the job already
+  // reached success, so a thumbnail or notification failure must not flip it to
+  // failed or discard the artifact its row now points at. Also used when the
+  // completed write committed but threw before replying.
+  private async _afterJobCompletion(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+    options?: { notify?: boolean },
+  ): Promise<boolean> {
     if (stored.mediaType === 'video') {
-      const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
-      const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-        ? file.metadata as Record<string, unknown>
-        : {};
-      if (metadata.internal !== 'design-submission') {
-        this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      try {
+        const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
+        const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+          ? file.metadata as Record<string, unknown>
+          : {};
+        if (metadata.internal !== 'design-submission') {
+          this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion thumbnail setup failed for job ${job.id}: ${(err as Error).message}`,
+        );
       }
     }
 
@@ -1021,36 +1076,78 @@ export class MediaJobLifecycleService {
     const mediaType = classifyStoredMedia(mime, params.operation);
     const path = await adapter.writeBuffer(params.buffer, mime);
 
-    // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
-      params.organizationId,
-      params.folderId,
-    );
+    try {
+      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
+      // only honour it when the caller's org owns it, else fall through to the
+      // org's standard folder resolution below.
+      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+        params.organizationId,
+        params.folderId,
+      );
 
-    const folderName = OPERATION_FOLDER[mediaType] || 'other';
-    const folderId =
-      ownedFolderId ??
-      (config?.storageRootFolderId
-        ? await this._orgMediaProviderSettings.getStandardFolderId(
-            params.organizationId,
-            config.storageRootFolderId,
-            folderName,
-          )
-        : null);
+      const folderName = OPERATION_FOLDER[mediaType] || 'other';
+      const folderId =
+        ownedFolderId ??
+        (config?.storageRootFolderId
+          ? await this._orgMediaProviderSettings.getStandardFolderId(
+              params.organizationId,
+              config.storageRootFolderId,
+              folderName,
+            )
+          : null);
 
-    const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
-    const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
-      name: `${params.baseName}.${ext}`,
-      path,
-      type: mediaType,
-      folderId,
-      fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
-    });
+      const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
+      const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
+        name: `${params.baseName}.${ext}`,
+        path,
+        type: mediaType,
+        folderId,
+        fileSize: params.buffer.length,
+        metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
+      });
 
-    return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+      return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+    } catch (err) {
+      // The object is already in storage but no File row references it. Remove
+      // it before surfacing the failure so quota usage cannot silently grow.
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to remove orphaned storage object ${path}: ${(cleanupErr as Error).message}`,
+        );
+      }
+      throw err;
+    }
+  }
+
+  // Did the terminal `completed` write land? `updateMediaJob` can commit and
+  // still throw, so a failed write is not proof the job did not complete. Re-read
+  // the row and compare the artifact it points at with this attempt's artifact.
+  private async _completionLanded(job: AIMediaJob, stored: StoredArtifact): Promise<boolean> {
+    const latest = await this._latestJobOrNull(job);
+    return latest?.status === 'completed' && latest.artifactUrl === stored.path;
+  }
+
+  /**
+   * Best-effort compensation for a failed completion: delete the File rows (and
+   * their storage objects) written by this attempt. Never throws — the job must
+   * still reach its terminal `failed` state.
+   */
+  private async _discardStoredMedia(
+    organizationId: string,
+    jobId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    for (const mediaId of [...mediaIds].reverse()) {
+      try {
+        await this._fileService.deleteFile(organizationId, mediaId);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to discard media ${mediaId} for failed job ${jobId}: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   private async _notify(
