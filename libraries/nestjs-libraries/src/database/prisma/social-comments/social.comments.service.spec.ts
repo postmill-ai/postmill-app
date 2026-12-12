@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 
 const { mockRedisSet, mockRedisDel } = vi.hoisted(() => ({
@@ -692,6 +692,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    afterEach(() => {
+      delete process.env.SOCIAL_COMMENT_RETENTION_DAYS;
+    });
+
     it('restores a comment seen again in an authoritative sync', async () => {
       provider.fetchComments.mockResolvedValue({
         comments: [
@@ -699,7 +703,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
             platformCommentId: 'platform-restored',
             author: { id: 'a1', name: 'Author' },
             content: 'back again',
-            createdAt: '2024-01-01T00:00:00.000Z',
+            createdAt: new Date(Date.now() - 60_000).toISOString(),
           },
         ],
       });
@@ -710,6 +714,32 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({ platformCommentId: 'platform-restored' }),
         { restoreDeleted: true },
       );
+    });
+
+    it('does not create or restore a comment older than the retention window', async () => {
+      process.env.SOCIAL_COMMENT_RETENTION_DAYS = '7';
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-expired', platformCommentId: 'platform-expired' },
+      ]);
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-expired',
+            author: { id: 'a1', name: 'Author' },
+            content: 'too old',
+            createdAt: new Date(
+              Date.now() - 8 * 24 * 60 * 60 * 1000,
+            ).toISOString(),
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).not.toHaveBeenCalled();
+      // Seen upstream, so the stale row is not mistaken for an on-platform
+      // deletion; the retention sweep remains responsible for pruning it.
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith([], 'org-1');
     });
 
     it('does not reconcile deletions after a transient fetch failure', async () => {

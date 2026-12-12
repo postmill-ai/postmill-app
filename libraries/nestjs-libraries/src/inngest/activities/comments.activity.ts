@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
+import { getCommentRetentionCutoff } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.retention';
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import dayjs from 'dayjs';
@@ -117,9 +118,10 @@ export class CommentsActivity {
   }
 
   async pruneComments(orgId: string): Promise<void> {
-    const days = parseInt(process.env.SOCIAL_COMMENT_RETENTION_DAYS || '90', 10);
-    const validatedDays = Number.isFinite(days) && days > 0 ? days : 90;
-    const cutoff = dayjs().subtract(validatedDays, 'day').toDate();
+    // Single source of truth for the retention window: sync skips comments
+    // older than the same cutoff, so the sweep never prunes a row that the next
+    // sync would restore (KAN-1420).
+    const cutoff = getCommentRetentionCutoff();
 
     let batch = await this._socialCommentsService.findCommentsToPrune(
       orgId,
