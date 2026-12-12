@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
-import { BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { BudgetExceeded, GuardrailViolation, AiConfigurationError } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
@@ -385,6 +385,90 @@ describe('AIModelProvider', () => {
       const resolved = await provider.resolveConfigForScope('utility', 'org-123');
 
       expect(resolved?.creds).toEqual({ apiKey: 'sk-org-key' });
+    });
+  });
+
+  describe('resolution retry policy', () => {
+    it('fails immediately, with no retry sleep, when the org has no AI provider', async () => {
+      mockGetActiveProvider.mockResolvedValue(null);
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toBe(
+          'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+        );
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('fails immediately when the active provider adapter is not registered', async () => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'ghost',
+        defaultModel: 'ghost-1',
+        credentials: { apiKey: 'sk-ghost' },
+      });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toContain('is not registered');
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('fails immediately when the active provider is missing required credentials', async () => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        credentials: {},
+      });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toContain('missing required credentials');
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('still retries a transient resolution failure', async () => {
+      // First settings read fails like a transient DB blip; the second succeeds.
+      (settingsManager.getSettings as any)
+        .mockRejectedValueOnce(new Error('database temporarily unavailable'))
+        .mockResolvedValue(mockSettings);
+      // Skip the exponential backoff without depending on fake timers.
+      const setTimeoutSpy = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((callback: () => void) => {
+          callback();
+          return 0 as any;
+        }) as any);
+
+      try {
+        const model = await provider.languageModel('utility', 'org-123');
+
+        expect(model).toBeDefined();
+        expect(settingsManager.getSettings).toHaveBeenCalledTimes(2);
+        expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
     });
   });
 
