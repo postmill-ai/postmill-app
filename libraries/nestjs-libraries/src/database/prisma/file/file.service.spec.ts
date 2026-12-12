@@ -729,10 +729,12 @@ describe('FileService — design metadata backfill', () => {
         return Promise.resolve({ count: 1 });
       }),
     };
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+    };
     const storage = {
-      resolveAdapterForFolder: vi.fn().mockResolvedValue({
-        readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
-      }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
     };
     const service = new FileService(repository as any, storage as any);
 
@@ -775,6 +777,7 @@ describe('FileService — design metadata backfill', () => {
     );
     const storage = {
       resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
     };
     const service = new FileService(repository as any, storage as any);
 
