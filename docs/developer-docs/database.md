@@ -26,7 +26,7 @@ pnpm run prisma-migrate-deploy
 
 `migrate deploy` is the canonical apply path — it runs the committed `migrations/` in order and is what CI, the backend boot (`pm2-run`), and production use. It is **forward-only**; to undo an applied migration you author a new contract/down migration (see [Schema rollback](../operations-guide/schema-rollback.md)).
 
-`prisma db push --accept-data-loss` (`pnpm run prisma-db-push`) is for **local prototyping only** — it diffs the schema straight onto a scratch DB without producing a migration, so it must **never** be the apply path for a shared/production database. `pnpm run prisma-reset` rebuilds a local DB through the committed migrations (`prisma migrate reset --force`), so it leaves a complete `_prisma_migrations` history and a following `prisma-migrate-deploy-safe` is a no-op. Anything you intend to ship must still be captured as a migration via `prisma-migrate-dev`.
+`prisma db push --accept-data-loss` (`pnpm run prisma-db-push`) is for **local prototyping only** — it diffs the schema straight onto a scratch DB without producing a migration, so it must **never** be the apply path for a shared/production database. `pnpm run prisma-reset` rebuilds a local DB through the committed migrations (`prisma migrate reset --force`), so it leaves a complete `_prisma_migrations` history and a following `prisma-migrate-deploy-safe` is a no-op. It refuses a non-loopback `DATABASE_URL` or `NODE_ENV=production`; `PRISMA_RESET_ALLOW_HOST=<host>` overrides. Anything you intend to ship must still be captured as a migration via `prisma-migrate-dev`.
 
 After editing the schema, always regenerate the Prisma client:
 

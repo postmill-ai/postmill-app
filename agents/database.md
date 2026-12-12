@@ -25,7 +25,7 @@ against the production DB at boot, so every schema change must be backward-compa
 | `pnpm run prisma-migrate-resolve` | `migrate resolve` — mark a failed/rolled-back migration in `_prisma_migrations`. |
 | `pnpm run prisma-db-push` | `db push --accept-data-loss` (the flag is baked in — destructive on a non-throwaway DB). Local only. |
 | `pnpm run prisma-db-pull` | Introspect an existing DB into `schema.prisma`. |
-| `pnpm run prisma-reset` | `migrate reset --force` — drop the local DB and replay every committed migration, leaving a complete `_prisma_migrations` history. Local only. |
+| `pnpm run prisma-reset` | `migrate reset --force` — drop the local DB and replay every committed migration, leaving a complete `_prisma_migrations` history. Local only: refuses a non-loopback `DATABASE_URL` or `NODE_ENV=production`; `PRISMA_RESET_ALLOW_HOST=<host>` overrides. |
 
 ### Reset verification
 

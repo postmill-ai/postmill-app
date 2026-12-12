@@ -42,7 +42,7 @@
     "prisma-migrate-deploy-safe": "node tools/db/migrate-deploy-safe.mjs",
     "openapi:generate": "node tools/codegen/generate-openapi.mjs",
     "sourcemaps:upload-epure": "node tools/codegen/upload-epure-sourcemaps.mjs",
-    "prisma-reset": "pnpm dlx prisma@6.5.0 migrate reset --force --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma",
+    "prisma-reset": "node tools/db/prisma-reset.mjs",
     "docker-build": "./docker/docker-build.sh",
     "docker-create": "./docker/docker-create.sh",
     "postinstall": "pnpm run prisma-generate",

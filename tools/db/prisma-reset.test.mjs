@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { resetRefusal } from './prisma-reset.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(here));
@@ -37,13 +38,53 @@ function runPnpm(script, env) {
 }
 
 test('prisma-reset replays committed migrations instead of db push', () => {
-  assert.match(resetScript, /\bmigrate reset\b/);
-  assert.match(resetScript, /--force/);
+  assert.equal(resetScript, 'node tools/db/prisma-reset.mjs');
+  const wrapper = readFileSync(join(here, 'prisma-reset.mjs'), 'utf8');
+  assert.match(wrapper, /'migrate', 'reset', '--force', '--schema', SCHEMA/);
+  assert.doesNotMatch(wrapper, /\bdb push\b/);
+});
+
+test('prisma-reset only resets a loopback database', () => {
+  const local = 'postgresql://u:p@localhost:5432/db';
+  assert.equal(resetRefusal({ DATABASE_URL: local }), null);
+  assert.equal(resetRefusal({ DATABASE_URL: 'postgresql://u:p@127.0.0.1/db' }), null);
+  assert.equal(resetRefusal({ DATABASE_URL: 'postgresql://u:p@[::1]:5432/db' }), null);
+  assert.equal(resetRefusal({}, { DATABASE_URL: local }), null);
   assert.match(
-    resetScript,
-    /--schema\s+\.\/libraries\/nestjs-libraries\/src\/database\/prisma\/schema\.prisma/
+    resetRefusal({ DATABASE_URL: 'postgresql://u:p@postmill-postgres:5432/db' }),
+    /postmill-postgres/
   );
-  assert.doesNotMatch(resetScript, /\bdb push\b/);
+  assert.match(resetRefusal({ DATABASE_URL: 'postgresql://u:p@db.example.com/db' }), /loopback/);
+  assert.match(
+    resetRefusal({}, { DATABASE_URL: 'postgresql://u:p@db.example.com/db' }),
+    /loopback/
+  );
+  assert.match(
+    resetRefusal({ DATABASE_URL: 'postgresql://u:p@db.example.com/db' }, { DATABASE_URL: local }),
+    /loopback/,
+    'the process environment wins over .env, as it does for Prisma'
+  );
+  assert.match(resetRefusal({ DATABASE_URL: local, NODE_ENV: 'production' }), /production/);
+  assert.match(resetRefusal({ DATABASE_URL: local }, { NODE_ENV: 'production' }), /production/);
+  assert.match(resetRefusal({}), /not set/);
+  assert.equal(
+    resetRefusal({
+      DATABASE_URL: 'postgresql://u:p@scratch-db:5432/db',
+      PRISMA_RESET_ALLOW_HOST: 'scratch-db',
+    }),
+    null
+  );
+});
+
+test('prisma-reset exits before running prisma for a remote database', () => {
+  const run = spawnSync(process.execPath, [join(here, 'prisma-reset.mjs')], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: { ...process.env, DATABASE_URL: 'postgresql://u:p@db.example.com:5432/prod' },
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /refusing to drop the database/);
+  assert.doesNotMatch(run.stdout, /Prisma schema loaded/);
 });
 
 test(
