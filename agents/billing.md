@@ -69,7 +69,9 @@ Per-section enforcement inside `check()`:
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`. A manual
+or lifetime grant (`provider: 'manual'`) clears it in
+`SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it.
 
 ## Super-admin scope
 
