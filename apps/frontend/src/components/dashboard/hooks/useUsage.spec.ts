@@ -83,14 +83,15 @@ describe('useUsage', () => {
     expect(options.revalidateOnReconnect).toBe(false);
   });
 
-  it('load function throws when the response is not ok', async () => {
-    fetchMock.mockResolvedValue({ ok: false });
+  it('load function throws with the response status attached', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 403 });
     renderHook(() => useUsage());
     const [, load] = (useSWR as unknown as ReturnType<typeof vi.fn>).mock
       .lastCall as [string, (url: string) => Promise<unknown>];
-    await expect(load('/dashboard/usage')).rejects.toThrow(
-      'Failed to load usage'
-    );
+    await expect(load('/dashboard/usage')).rejects.toMatchObject({
+      message: 'Failed to load usage',
+      status: 403,
+    });
     expect(fetchMock).toHaveBeenCalledWith('/dashboard/usage');
   });
 

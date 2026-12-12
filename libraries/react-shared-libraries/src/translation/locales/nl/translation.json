@@ -1232,6 +1232,8 @@
   "schedule_fetch_failed": "Planning laden mislukt",
   "usage_fetch_failed": "Gebruik laden mislukt",
   "ai_usage_fetch_failed": "AI-gebruik laden mislukt",
+  "usage_load_failed_title": "Gebruiksgegevens konden niet worden geladen",
+  "usage_load_failed_description": "We konden de gebruiksgegevens niet laden. Controleer je verbinding en probeer het opnieuw.",
   "dashboard_date_format": "dddd D MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

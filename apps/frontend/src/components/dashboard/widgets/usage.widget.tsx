@@ -3,7 +3,12 @@
 import { FC } from 'react';
 import { useUsage } from '../hooks/useUsage';
 import { useAiUsage } from '../hooks/useAiUsage';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import {
+  EmptyState,
+  ErrorState,
+  TabSkeleton,
+} from '@postmill-ai/frontend/components/analytics/kit/states';
+import { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   AiSpendByProvider,
@@ -12,12 +17,28 @@ import {
   hasPlanUsage,
 } from './usage.sections';
 
+/** Only a real authorization failure should point at billing permissions. */
+const isAuthorizationFailure = (error: unknown): boolean => {
+  const status = (error as FetchError | undefined)?.status;
+  return status === 401 || status === 403;
+};
+
 // The card summary. The full picture — including spend by scope — is the Usage
 // tab in /analytics, which this card's "View all" opens.
 export const UsageWidget: FC = () => {
   const t = useT();
-  const { data: usage, error: usageError, isLoading: usageLoading } = useUsage();
-  const { data: aiUsage, error: aiError, isLoading: aiLoading } = useAiUsage();
+  const {
+    data: usage,
+    error: usageError,
+    isLoading: usageLoading,
+    mutate: retryUsage,
+  } = useUsage();
+  const {
+    data: aiUsage,
+    error: aiError,
+    isLoading: aiLoading,
+    mutate: retryAiUsage,
+  } = useAiUsage();
 
   if (usageLoading) return <TabSkeleton variant="list" />;
 
@@ -27,11 +48,38 @@ export const UsageWidget: FC = () => {
   const hasAi = !aiError && aiUsage;
 
   if (!hasPlan && !hasAi) {
+    const failures = [usageError, aiError].filter(Boolean);
+    const authorizationOnly =
+      failures.length > 0 && failures.every(isAuthorizationFailure);
+
+    // A failed request is not the same as a forbidden one. Server and network
+    // failures get a load-error panel (with a retry) so users are not told to
+    // chase billing access for an outage.
+    if (failures.length > 0 && !authorizationOnly) {
+      return (
+        <ErrorState
+          title={t('usage_load_failed_title', 'Usage data could not be loaded')}
+          message={t(
+            'usage_load_failed_description',
+            "We couldn't load usage data. Check your connection and try again."
+          )}
+          onRetry={() => {
+            if (usageError && !isAuthorizationFailure(usageError)) {
+              void retryUsage();
+            }
+            if (aiError && !isAuthorizationFailure(aiError)) {
+              void retryAiUsage();
+            }
+          }}
+        />
+      );
+    }
+
     return (
       <EmptyState
         title={t('usage_data_unavailable_title', 'Usage data unavailable')}
         description={
-          usageError || aiError
+          authorizationOnly
             ? t(
                 'usage_tab_forbidden_description',
                 'Plan usage and AI spend need billing access. Ask an admin for it.'

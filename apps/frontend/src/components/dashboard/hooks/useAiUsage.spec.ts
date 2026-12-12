@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
+import useSWR from 'swr';
+import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useAiUsage, AiUsageResponse } from './useAiUsage';
 
 vi.mock('next/navigation', () => ({
@@ -7,7 +9,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: vi.fn(),
 }));
 
 const swrState = {
@@ -22,8 +24,12 @@ vi.mock('swr', () => ({
 }));
 
 describe('useAiUsage', () => {
+  const fetchMock = vi.fn();
+
   beforeEach(() => {
     vi.clearAllMocks();
+    fetchMock.mockReset();
+    (useFetch as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fetchMock);
     swrState.data = undefined;
     swrState.error = undefined;
     swrState.isLoading = false;
@@ -123,5 +129,18 @@ describe('useAiUsage', () => {
     const { result } = renderHook(() => useAiUsage());
 
     expect(result.current.mutate).toBe(mutate);
+  });
+
+  it('load function throws with the response status attached', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500 });
+    renderHook(() => useAiUsage());
+    const [, load] = (useSWR as unknown as ReturnType<typeof vi.fn>).mock
+      .lastCall as [string, (url: string) => Promise<unknown>];
+
+    await expect(load('/ai/usage')).rejects.toMatchObject({
+      message: 'Failed to load AI usage',
+      status: 500,
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/ai/usage');
   });
 });

@@ -4368,6 +4368,8 @@
   "schedule_fetch_failed": "Zeitplan konnte nicht geladen werden",
   "usage_fetch_failed": "Nutzung konnte nicht geladen werden",
   "ai_usage_fetch_failed": "KI-Nutzung konnte nicht geladen werden",
+  "usage_load_failed_title": "Nutzungsdaten konnten nicht geladen werden",
+  "usage_load_failed_description": "Wir konnten die Nutzungsdaten nicht laden. Prüfe deine Verbindung und versuche es erneut.",
   "dashboard_date_format": "dddd, D. MMMM",
   "schedule_day_abbrev_format": "ddd",
   "schedule_day_number_format": "D",

@@ -1,9 +1,10 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { UsageWidget } from './usage.widget';
 import { useUsage } from '../hooks/useUsage';
 import { useAiUsage } from '../hooks/useAiUsage';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -31,6 +32,25 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
     <div data-testid="empty-state">
       {title && <div data-testid="empty-title">{title}</div>}
       {description && <div data-testid="empty-desc">{description}</div>}
+    </div>
+  ),
+  ErrorState: ({
+    title,
+    message,
+    onRetry,
+  }: {
+    title?: string;
+    message?: string;
+    onRetry?: () => void;
+  }) => (
+    <div data-testid="error-state">
+      {title && <div data-testid="error-title">{title}</div>}
+      {message && <div data-testid="error-msg">{message}</div>}
+      {onRetry && (
+        <button type="button" onClick={onRetry}>
+          Try again
+        </button>
+      )}
     </div>
   ),
 }));
@@ -73,12 +93,12 @@ describe('UsageWidget', () => {
     mockedUseUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
-      error: new Error('403'),
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 403),
     });
     mockedUseAiUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
-      error: new Error('ai unavailable'),
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 403),
     });
 
     render(<UsageWidget />);
@@ -88,6 +108,73 @@ describe('UsageWidget', () => {
     expect(screen.getByTestId('empty-desc').textContent).toBe(
       'Plan usage and AI spend need billing access. Ask an admin for it.'
     );
+    expect(screen.queryByTestId('error-state')).toBeNull();
+  });
+
+  it('reports a server failure as a load error, not a permission problem', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 500),
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 500),
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('error-title').textContent).toBe(
+      'Usage data could not be loaded'
+    );
+    expect(screen.getByTestId('error-msg').textContent).toContain(
+      "couldn't load usage data"
+    );
+    expect(screen.queryByText(/billing access/)).toBeNull();
+  });
+
+  it('offers a retry that revalidates only the failed non-authorization halves', () => {
+    const retryUsage = vi.fn();
+    const retryAiUsage = vi.fn();
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 500),
+      mutate: retryUsage,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 403),
+      mutate: retryAiUsage,
+    });
+
+    render(<UsageWidget />);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(retryUsage).toHaveBeenCalledTimes(1);
+    expect(retryAiUsage).not.toHaveBeenCalled();
+  });
+
+  it('treats a network failure without a status as a load error', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('Network request failed'),
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('Network request failed'),
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('error-title').textContent).toBe(
+      'Usage data could not be loaded'
+    );
+    expect(screen.queryByText(/billing access/)).toBeNull();
   });
 
   it('renders the empty state when there is genuinely no plan data and no AI data', () => {
