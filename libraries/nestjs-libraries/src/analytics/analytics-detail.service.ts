@@ -441,8 +441,9 @@ export class AnalyticsDetailService {
         channelTotals[row.integrationId] =
           (channelTotals[row.integrationId] || 0) + c;
       }
-    } else if (scoped) {
-      // Percent metric: average the day's levels, never sum/difference.
+    } else if (def.format === 'percent') {
+      // Percent metrics average, never sum/difference — both campaign levels
+      // and unscoped channel dailies (two channels at 50% and 70% = 60%).
       totalValue = valueRows.length
         ? valueRows.reduce((a, b) => a + b.value, 0) / valueRows.length
         : 0;

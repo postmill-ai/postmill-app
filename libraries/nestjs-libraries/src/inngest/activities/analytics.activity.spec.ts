@@ -41,6 +41,11 @@ vi.mock(
     normalizeMetric: vi.fn(),
     METRIC_REGISTRY: {
       impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
+      avg_view_percentage: {
+        label: 'Average View Percentage',
+        format: 'percent',
+        kind: 'flow',
+      },
       followers: { label: 'Followers', format: 'count', kind: 'stock' },
     },
   })
@@ -1974,6 +1979,46 @@ describe('AnalyticsActivity', () => {
 
       const impressions = summary!.metrics.find((m) => m.metric === 'impressions');
       expect(impressions).toMatchObject({ thisWeek: 200, lastWeek: 0, changePct: null });
+    });
+
+    it('averages percent flow metrics for both weeks instead of summing them', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 50),
+          snap('i2', 'avg_view_percentage', 70),
+        ])
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 40),
+          snap('i2', 'avg_view_percentage', 60),
+        ]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      // avg(50, 70) = 60, never 120; avg(40, 60) = 50
+      expect(percent).toMatchObject({ thisWeek: 60, lastWeek: 50 });
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.metrics[0]).toMatchObject({ thisWeek: 60 });
+    });
+
+    it('leaves percent metrics out of the best-channel total', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'impressions', 100),
+          snap('i2', 'impressions', 50),
+          snap('i2', 'avg_view_percentage', 90),
+        ])
+        .mockResolvedValueOnce([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      // i2's 90% is a level, not 90 extra events, so i1 still wins.
+      expect(summary!.bestChannel).toMatchObject({
+        integrationId: 'i1',
+        total: 100,
+      });
     });
 
     it('adds an anomaly recap line when anomalies were flagged this week', async () => {
