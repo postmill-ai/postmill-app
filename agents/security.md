@@ -315,6 +315,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   HTTP **403** (`org-rbac.guard.ts:98`). Question: "is this member allowed?"
 - `User.isSuperAdmin` bypasses RBAC (`org-rbac.guard.ts:75`) — **not** billing. A route
   may carry both decorators.
+- **Last-enabled-Owner invariant:** member removal and role changes reject demoting/removing
+  the sole enabled Owner. Self-service `DELETE /user/me` applies the same rule to shared
+  organizations: it returns **409** and changes nothing when the caller is the only enabled
+  Owner, so ownership must be transferred first. Sole-member organizations are still erased
+  with the account.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
