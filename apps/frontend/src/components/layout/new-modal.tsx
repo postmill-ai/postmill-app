@@ -308,9 +308,10 @@ export const Component: FC<{
                 'bg-newBgColorInner border border-newTableBorder mx-auto flex flex-col w-fit rounded-[12px] relative',
                 modal.flush && 'overflow-hidden',
                 modal.size
-                  ? 'max-w-[calc(100vw-24px)]'
-                  : 'max-w-[calc(100vw-24px)] md:min-w-[600px] md:max-w-none',
-                modal.fullScreen && 'h-full'
+                  ? 'modal-card-viewport-cap'
+                  : 'modal-card-viewport-cap md:min-w-[600px] md:max-w-none',
+                modal.fullScreen && 'h-full',
+                modal.classNames?.modal
               )}
               {...((!!modal.size || !!modal.height || !!modal.maxSize) && {
                 style: {

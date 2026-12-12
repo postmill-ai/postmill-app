@@ -141,7 +141,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       closeOnClickOutside: true,
       closeOnEscape: true,
       withCloseButton: true,
-      classNames: { modal: 'w-[100%] max-w-[600px] text-textColor' },
+      classNames: { modal: 'w-[100%] max-w-[min(600px,calc(100vw-24px))] text-textColor' },
       children: (
         <SaveToFilesModal
           url={item.url}
