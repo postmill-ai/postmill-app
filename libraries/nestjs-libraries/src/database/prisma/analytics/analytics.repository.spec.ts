@@ -137,6 +137,7 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     const args = findMany.mock.calls[0][0];
     expect(args.where.campaignId).toEqual({ in: ['A'] });
     expect(args.where.organizationId).toBe('org1');
+    expect(args.where.integrationId).toBeUndefined();
     expect(args.where.releaseId).toEqual({ not: null });
     expect(args.where.deletedAt).toBeNull();
     expect(args.where.OR).toEqual([
@@ -188,6 +189,53 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
         },
       ],
     });
+    expect(count.mock.calls[0][0].where.integrationId).toBeUndefined();
+  });
+
+  it('getPostsByCampaigns intersects campaigns with the selected channels', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.getPostsByCampaigns(
+      'org1',
+      ['A'],
+      from,
+      to,
+      0,
+      20,
+      from,
+      to,
+      ['i1'],
+    );
+
+    expect(findMany.mock.calls[0][0].where.integrationId).toEqual({
+      in: ['i1'],
+    });
+
+    // An explicit filter that resolved to no channels must match nothing, not
+    // silently widen to every campaign channel.
+    await repo.getPostsByCampaigns('org1', ['A'], from, to, 0, 20, from, to, []);
+
+    expect(findMany.mock.calls[1][0].where.integrationId).toEqual({ in: [] });
+  });
+
+  it('countPostsByCampaigns counts only the selected channels', async () => {
+    const count = vi.fn().mockResolvedValue(0);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { count } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.countPostsByCampaigns('org1', ['A'], from, to, from, to, ['i1']);
+
+    expect(count.mock.calls[0][0].where.integrationId).toEqual({ in: ['i1'] });
+
+    await repo.countPostsByCampaigns('org1', ['A'], from, to, from, to, []);
+
+    expect(count.mock.calls[1][0].where.integrationId).toEqual({ in: [] });
   });
 });
 

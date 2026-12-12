@@ -1157,6 +1157,39 @@ describe('AnalyticsService', () => {
         expect(args[3].toISOString()).toBe('2024-01-03T23:59:59.999Z');
       }
     );
+
+    it('intersects campaign posts, totals, and metrics with the selected channels', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getPostsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.countPostsByCampaigns as any).mockResolvedValue(0);
+
+      await service.getPosts(
+        mockOrg as any,
+        from,
+        to,
+        ['i1', 'i2'],
+        undefined,
+        undefined,
+        1,
+        25,
+        { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).toHaveBeenCalledWith(
+        'org1',
+        ['A'],
+        expect.any(Date),
+        expect.any(Date),
+        ['i1']
+      );
+      const postsArgs = (analyticsRepository.getPostsByCampaigns as any).mock.calls[0];
+      expect(postsArgs[1]).toEqual(['A']);
+      expect(postsArgs[8]).toEqual(['i1']);
+      const countArgs = (analyticsRepository.countPostsByCampaigns as any).mock.calls[0];
+      expect(countArgs[1]).toEqual(['A']);
+      expect(countArgs[6]).toEqual(['i1']);
+    });
   });
 
   describe('getPostDetail', () => {

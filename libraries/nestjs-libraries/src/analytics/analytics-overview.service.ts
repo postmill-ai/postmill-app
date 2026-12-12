@@ -853,7 +853,8 @@ export class AnalyticsOverviewService {
           hasValidSort ? undefined : (p - 1) * l,
           hasValidSort ? undefined : l,
           snapshotFromDate,
-          snapshotToDate
+          snapshotToDate,
+          filterIds
         )
       : await this.analyticsRepository.findPosts(
           org.id,
@@ -901,7 +902,8 @@ export class AnalyticsOverviewService {
           fromDate,
           toDate,
           snapshotFromDate,
-          snapshotToDate
+          snapshotToDate,
+          filterIds
         )
       : await this.analyticsRepository.countPosts(
           org.id,
