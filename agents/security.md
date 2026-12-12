@@ -236,6 +236,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   model }) } })` on `AIModelProvider.governedLanguageModel('agent', orgId)`, which carries the
   budget check + usage recording and prompt/output guardrails + telemetry for both
   `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
+  Guardrails honour the `GuardrailService` master switch: `guardrailSettings.enabled === false`
+  disables all input and output guardrails (unset/`true` keeps per-guardrail flags authoritative).
   **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
