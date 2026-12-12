@@ -65,6 +65,53 @@ describe('PagesPanel Carousel', () => {
     expect(store.getState().doc.outputs[0].pages).toBeUndefined();
   });
 
+  it('moves a slide from the actions menu with drag parity for order, undo and selection', () => {
+    const store = createDesignerStore();
+    store.getState().addPage('Slide B');
+    store.getState().addPage('Slide C');
+    store.getState().setCurrentPage(1);
+    store.getState().setSelectedIds(['el-1']);
+    const historyLength = store.getState().history.length;
+    render(<PagesPanel store={store} visible />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Page 2 actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move later' }));
+
+    const pages = store.getState().doc.outputs[0].pages!;
+    expect(pages.map((page) => page.name)).toEqual(['Slide C', 'Slide B']);
+    expect(store.getState().currentPage).toBe(2);
+    expect(store.getState().selectedIds).toEqual([]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().historyLabels[store.getState().historyLabels.length - 1])
+      .toBe('Reorder pages');
+
+    act(() => store.getState().undo());
+    expect(store.getState().doc.outputs[0].pages!.map((page) => page.name))
+      .toEqual(['Slide B', 'Slide C']);
+  });
+
+  it('disables move commands at the strip edges and while the format is frozen', () => {
+    const store = createDesignerStore();
+    store.getState().addPage('Page two');
+    render(<PagesPanel store={store} visible />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Page 1 actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Move earlier' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('menuitem', { name: 'Move later' })).toHaveProperty('disabled', false);
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Page 2 actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Move earlier' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('menuitem', { name: 'Move later' })).toHaveProperty('disabled', true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    act(() => store.getState().setOutputFrozen(0, true));
+    fireEvent.click(screen.getByRole('button', { name: 'Page 2 actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Move earlier' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('menuitem', { name: 'Move later' })).toHaveProperty('disabled', true);
+  });
+
   it('disables every page mutation while the format is frozen', () => {
     const store = createDesignerStore();
     store.getState().addPage();
@@ -72,6 +119,8 @@ describe('PagesPanel Carousel', () => {
     render(<PagesPanel store={store} visible />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Page 2 actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Move earlier' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('menuitem', { name: 'Move later' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('menuitem', { name: 'Duplicate page' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('menuitem', { name: 'Rename page' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('menuitem', { name: 'Delete page' })).toHaveProperty('disabled', true);
