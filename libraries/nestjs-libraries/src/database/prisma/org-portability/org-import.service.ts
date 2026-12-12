@@ -927,14 +927,33 @@ export class OrgImportService {
     for (let offset = 0; offset < tagRows.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'tagsPosts', tagRows.slice(offset, offset + INSERT_BATCH_SIZE));
     }
-    const commentReads = (await readOrgDomainRows(extraction, 'postCommentRead')).map((source) => ({
-      id: randomUUID(),
-      postId: maps.ids.Post.get(source.postId),
-      userId: maps.users.get(source.userId) || maps.ownerId,
-      lastReadAt: new Date(source.lastReadAt),
-      lastReadCount: source.lastReadCount,
-      updatedAt: source.updatedAt ? new Date(source.updatedAt) : undefined,
-    }));
+    // Every archive member maps to the destination owner, so several members'
+    // read rows for one post collapse onto the same (userId, postId) unique
+    // key. Keep the earliest read state for each mapped target.
+    const commentReadsByKey = new Map<string, {
+      id: string;
+      postId: string | null | undefined;
+      userId: string;
+      lastReadAt: Date;
+      lastReadCount: number;
+      updatedAt: Date | undefined;
+    }>();
+    for (const source of await readOrgDomainRows(extraction, 'postCommentRead')) {
+      const row = {
+        id: randomUUID(),
+        postId: maps.ids.Post.get(source.postId),
+        userId: maps.users.get(source.userId) || maps.ownerId,
+        lastReadAt: new Date(source.lastReadAt),
+        lastReadCount: source.lastReadCount,
+        updatedAt: source.updatedAt ? new Date(source.updatedAt) : undefined,
+      };
+      const key = `${row.postId}:${row.userId}`;
+      const existing = commentReadsByKey.get(key);
+      if (!existing || row.lastReadAt < existing.lastReadAt) {
+        commentReadsByKey.set(key, row);
+      }
+    }
+    const commentReads = [...commentReadsByKey.values()];
     for (let offset = 0; offset < commentReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'postCommentRead', commentReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }
