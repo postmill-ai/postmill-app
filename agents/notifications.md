@@ -99,6 +99,12 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
+- Org-wide eligibility checks (`NotificationPreferenceService.orgHasCategoryEnabled`,
+  used by the weekly agent digest) mirror delivery eligibility: they count only
+  activated users with a non-disabled membership, and a linked comms app whose
+  per-link `categories[category]` is on counts as an opt-in even when every
+  `NotificationPreference` toggle is off. Conversely, inactive/disabled members or
+  undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
   `NotificationPreferenceService.getDigestFrequencies`):

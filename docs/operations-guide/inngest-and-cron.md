@@ -205,7 +205,7 @@ The weekly agent digest (`agent-digest` → `agent/digest-org`) is **disabled by
 Behaviour:
 
 - The main cron fans out one `agent/digest-org` event per organisation.
-- The per-org handler (`concurrency: 2`) runs only if at least one organisation member has enabled the **Agent briefs** notification category in Settings → Notifications.
+- The per-org handler (`concurrency: 2`) runs only if at least one active organisation member (activated account, membership not disabled) has **Agent briefs** enabled: either the notification category in Settings → Notifications, or ticked under **Send these notifications** on a linked chat-app member in Settings → Comms.
 - The run is skipped if the organisation's AI budget is exhausted.
 - The agent runs in **headless, read-only mode** (`access.mode: 'headless'`): it can only call analytics/comments/read tools and cannot schedule posts or create media jobs.
 - A finished digest creates a thread and sends an in-app notification linking to `/agents/<threadId>`.
