@@ -11,6 +11,9 @@ const model: any = {
     deleteMany: vi.fn(),
     create: vi.fn(),
   },
+  aIRagSourceVersion: {
+    createMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   $queryRawUnsafe: vi.fn().mockResolvedValue([]),
   $executeRawUnsafe: vi.fn(),
   $transaction: vi.fn(async (fn: any) => fn(model)),
