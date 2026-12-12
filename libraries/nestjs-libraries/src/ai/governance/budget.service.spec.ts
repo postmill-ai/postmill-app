@@ -511,9 +511,9 @@ describe('BudgetService', () => {
         checkOnly: true,
       });
 
-      // A spend at 02:00 UTC is inside the same UTC day, so the daily window
-      // must start at 00:00 UTC — not at the server's local midnight (08:00 UTC
-      // on Dec 11, the previous date in Los Angeles).
+      // At 07:00 UTC it is still Dec 11 in Los Angeles. The daily window must
+      // start at 00:00 UTC on Dec 12, not at the server-local midnight (08:00
+      // UTC on Dec 11), which would also count Dec 11 spend.
       expect(windowStarts()[1].toISOString()).toBe(
         '2026-12-12T00:00:00.000Z',
       );
@@ -528,9 +528,9 @@ describe('BudgetService', () => {
         checkOnly: true,
       });
 
-      // At 07:00 UTC on Dec 1 it is still Nov 30 in Los Angeles, so the
-      // server-local month start is 08:00 UTC on Nov 1, which would miss spend
-      // recorded at 02:00 UTC on Dec 1.
+      // At 07:00 UTC on Dec 1 it is still Nov 30 in Los Angeles. A server-local
+      // month window would start at 08:00 UTC on Nov 1 and count November's
+      // spend against December's cap.
       expect(windowStarts()[0].toISOString()).toBe(
         '2026-12-01T00:00:00.000Z',
       );
