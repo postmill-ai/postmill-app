@@ -99,12 +99,32 @@ describe('EmailService', () => {
     expect(service.hasProvider()).toBe(false);
   });
 
+  it('returns false when EMAIL_FROM_ADDRESS is missing', () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    delete process.env.EMAIL_FROM_ADDRESS;
+    expect(service.hasProvider()).toBe(false);
+  });
+
+  it('returns false when EMAIL_FROM_NAME is missing', () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    delete process.env.EMAIL_FROM_NAME;
+    expect(service.hasProvider()).toBe(false);
+  });
+
+  it('returns false when Inngest is disabled', () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    vi.mocked(isInngestEnabled).mockReturnValue(false);
+    expect(service.hasProvider()).toBe(false);
+  });
+
   // --- sendEmail ---
 
   it('delegates to inngest.send with correct args when addTo is top', async () => {
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
 
-    await service.sendEmail('a@b.com', 'Subject', '<p>Hi</p>', 'top', 'reply@b.com');
+    await expect(
+      service.sendEmail('a@b.com', 'Subject', '<p>Hi</p>', 'top', 'reply@b.com')
+    ).resolves.toEqual({ status: 'queued' });
 
     expect(inngest.send).toHaveBeenCalledWith({
       name: 'email/send',
@@ -135,7 +155,39 @@ describe('EmailService', () => {
     vi.mocked(isInngestEnabled).mockReturnValue(false);
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
 
-    await service.sendEmail('a@b.com', 'S', '<p>H</p>', 'top');
+    await expect(
+      service.sendEmail('a@b.com', 'S', '<p>H</p>', 'top')
+    ).resolves.toEqual({
+      status: 'skipped',
+      reason: 'Inngest is disabled',
+    });
+
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('skips inngest.send when the sender identity is incomplete', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    delete process.env.EMAIL_FROM_NAME;
+
+    await expect(
+      service.sendEmail('a@b.com', 'S', '<p>H</p>', 'top')
+    ).resolves.toEqual({
+      status: 'skipped',
+      reason: 'EMAIL_FROM_ADDRESS / EMAIL_FROM_NAME are not set',
+    });
+
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('skips inngest.send when no provider is configured', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockEmptyAdapter);
+
+    await expect(
+      service.sendEmail('a@b.com', 'S', '<p>H</p>', 'top')
+    ).resolves.toEqual({
+      status: 'skipped',
+      reason: 'email provider is not configured',
+    });
 
     expect(inngest.send).not.toHaveBeenCalled();
   });
