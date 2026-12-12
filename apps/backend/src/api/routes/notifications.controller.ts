@@ -94,10 +94,15 @@ export class NotificationsController {
 
   @Delete('/:id')
   async deleteNotification(
+    @GetUserFromRequest() user: User,
     @GetOrgFromRequest() organization: Organization,
     @Param('id') id: string
   ) {
-    await this._notificationsService.deleteNotification(id, organization.id);
+    await this._notificationsService.deleteNotification(
+      id,
+      user.id,
+      organization.id
+    );
     return { success: true };
   }
 

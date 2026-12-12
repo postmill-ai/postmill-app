@@ -7920,7 +7920,7 @@
   "not_configured": "Yapılandırılmadı",
   "not_configured_add_another": "Yapılandırılmadı — bir bucket ekleyin",
   "not_run_yet": "Henüz çalıştırılmadı",
-  "notifications_page_description": "Bu çalışma alanı için tüm bildirimler — okuyun, kapatın veya teslimat tercihlerini yönetin.",
+  "notifications_page_description": "Bu çalışma alanındaki bildirimleriniz — okuyun, kapatın veya teslimat tercihlerini yönetin.",
   "number_of_variants": "Varyant Sayısı",
   "oauth_app_note_line1": "Diğer Postmill kullanıcılarının, ürününüzün kendi adlarına gönderi paylaşmasına yetki vermesini sağlamak için bir OAuth Uygulaması oluşturun.",
   "oauth_app_note_line2": "Bir kullanıcı OAuth2 akışını tamamladıktan sonra, API Anahtarının çalıştığı her yerde (API, MCP ve CLI) çalışan pos_ önekli bir belirteç alırsınız.",

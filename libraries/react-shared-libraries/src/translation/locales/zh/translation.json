@@ -7920,7 +7920,7 @@
   "not_configured": "未配置",
   "not_configured_add_another": "未配置 — 添加存储桶",
   "not_run_yet": "尚未运行",
-  "notifications_page_description": "此工作区的所有通知 — 可阅读、忽略或管理接收偏好。",
+  "notifications_page_description": "此工作区中你的通知 — 可阅读、忽略或管理接收偏好。",
   "number_of_variants": "变体数量",
   "oauth_app_note_line1": "创建 OAuth 应用，让其他 Postmill 用户授权您的产品代其发布帖子。",
   "oauth_app_note_line2": "用户完成 OAuth2 流程后，您会收到一个带 pos_ 前缀的令牌，其适用范围与 API 密钥完全相同 — API、MCP 和 CLI。",

@@ -7920,7 +7920,7 @@
   "not_configured": "Niet geconfigureerd",
   "not_configured_add_another": "Niet geconfigureerd — voeg een bucket toe",
   "not_run_yet": "Nog niet uitgevoerd",
-  "notifications_page_description": "Elke melding voor deze werkruimte — lees, sluit of beheer bezorgvoorkeuren.",
+  "notifications_page_description": "Uw meldingen voor deze werkruimte — lees, sluit of beheer bezorgvoorkeuren.",
   "number_of_variants": "Aantal varianten",
   "oauth_app_note_line1": "Maak een OAuth-app zodat andere Postmill-gebruikers je product kunnen autoriseren om namens hen te posten.",
   "oauth_app_note_line2": "Nadat een gebruiker de OAuth2-flow heeft voltooid, ontvang je een token met het voorvoegsel pos_ dat overal werkt waar een API-sleutel werkt — API, MCP en CLI.",

@@ -29,7 +29,7 @@
 | `Sets` | Named, reusable post templates (serialized composer payload) | FK → `Organization` |
 | `Signatures` | Per-org post signatures — content, channel scope (`channels[]`), auto-add, usage count, optional logo/sticker | FK → `Organization`, FK → `File` (`pictureId`) |
 | `Notifications` | Per-org notification feed entries | FK → `Organization` |
-| `NotificationRead` | Per-user read state for notification feed entries | FK → `Notifications`, `User` |
+| `NotificationRead` | Per-recipient delivery, read and dismissal state for notification feed entries | FK → `Notifications`, `User` |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
 | `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |

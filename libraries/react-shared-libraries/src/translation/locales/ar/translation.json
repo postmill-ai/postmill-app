@@ -8212,7 +8212,7 @@
   "not_configured": "غير مهيأ",
   "not_configured_add_another": "غير مهيأ — أضف حاوية",
   "not_run_yet": "لم يُشغّل بعد",
-  "notifications_page_description": "كل إشعارات مساحة العمل هذه — اقرأها أو تجاهلها أو أدر تفضيلات التسليم.",
+  "notifications_page_description": "إشعاراتك لمساحة العمل هذه — اقرأها أو تجاهلها أو أدر تفضيلات التسليم.",
   "number_of_variants": "عدد المتغيرات",
   "oauth_app_note_line1": "أنشئ تطبيق OAuth للسماح لمستخدمي Postmill الآخرين بتخويل منتجك للنشر نيابة عنهم.",
   "oauth_app_note_line2": "بعد إكمال المستخدم لتدفق OAuth2، تستلم رمزًا مبدوءًا بـ pos_ يعمل في كل مكان يعمل فيه مفتاح API — API وMCP وCLI.",
