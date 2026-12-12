@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCanvas } from 'canvas';
 import { applyTextReveal } from './text-reveal';
-import { drawVideoText, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
+import { drawVideoText, layoutCaptionWords, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
 import { stripExportsNamespace } from '../design-render/frame-renderer-script';
 
 const tenPx = (text: string) => [...text].length * 10;
@@ -27,6 +27,54 @@ describe('layoutVideoText', () => {
       '',
       'b',
     ]);
+  });
+});
+
+describe('layoutCaptionWords', () => {
+  it('keeps an oversized first word unsplit and reports it as overflow', () => {
+    const layout = layoutCaptionWords([{ word: 'abcdefgh' }], 40, 100, 10, tenPx);
+    expect(layout.words).toEqual([
+      { word: 'abcdefgh', x: 0, y: 0, width: 80, fontSize: 10 },
+    ]);
+    expect(layout.contentWidth).toBe(80);
+    expect(layout.contentHeight).toBe(10);
+    expect(layout.overflowX).toBe(true);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('wraps only after the line holds a word, using caption line height', () => {
+    const layout = layoutCaptionWords(
+      [{ word: 'one' }, { word: 'two' }, { word: 'three' }],
+      65,
+      100,
+      10,
+      tenPx
+    );
+    expect(layout.words.map((word) => [word.word, word.x, word.y])).toEqual([
+      ['one', 0, 0],
+      ['two', 0, 13.5],
+      ['three', 0, 27],
+    ]);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('reports a line below the authored box and measures scaled words', () => {
+    const layout = layoutCaptionWords(
+      [
+        { word: 'a' },
+        { word: 'b', scale: 1.18 },
+        { word: 'c' },
+      ],
+      25,
+      20,
+      10,
+      (text, size) => [...text].length * size
+    );
+    expect(layout.words[1]).toMatchObject({ word: 'b' });
+    expect(layout.words[1].fontSize).toBeCloseTo(11.8);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(true);
   });
 });
 
