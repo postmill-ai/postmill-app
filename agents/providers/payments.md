@@ -81,6 +81,14 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes).
 
+The same ownership rule applies to customer-scoped charge reads: `listCharges` and
+`checkDiscount` only include a charge when its invoice subscription (or, for a one-off charge,
+its payment intent) carries `metadata.service === 'postmill'`. Another application's charge on a
+shared Stripe customer must never appear in the org's billing history or satisfy the discount
+threshold. `refund` applies the rule before creating a refund: the charge must belong to the
+resolved customer **and** resolve to a Postmill-owned invoice subscription or payment intent, so a
+foreign charge id on a shared customer is returned as failed instead of refunded.
+
 ## Env keys
 
 Every provider's keys live in **two lockstep places**: the adapter's `requiredEnvKeys` (first =

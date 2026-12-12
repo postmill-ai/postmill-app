@@ -661,8 +661,21 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!process.env.STRIPE_DISCOUNT_ID) {
       return false;
     }
-    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 1 });
-    if (!charges.data.filter((f) => f.amount > 1000).length) {
+    // A customer can be shared with another application on the same Stripe
+    // account. Only Postmill-owned charges may satisfy the discount threshold;
+    // the foreign charge may be the newest one on the customer.
+    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
+    let hasQualifyingOwnedCharge = false;
+    for (const charge of charges.data) {
+      if (charge.amount <= 1000) {
+        continue;
+      }
+      if (await this._chargeIsOwned(charge)) {
+        hasQualifyingOwnedCharge = true;
+        break;
+      }
+    }
+    if (!hasQualifyingOwnedCharge) {
       return false;
     }
     const current = (
@@ -755,9 +768,133 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- charges
 
+  /**
+   * `Charge.invoice` was removed in API 2025-03-31.basil, and a subscription's
+   * `service` tag lives on the subscription (copied to the invoice's
+   * `parent.subscription_details.metadata`). A one-off charge may carry the tag
+   * on its payment intent instead. Treat anything we cannot prove is ours as
+   * foreign: one Stripe customer can carry charges from several applications,
+   * so showing or counting an unowned charge would leak another app's billing
+   * into this org.
+   */
+  private async _chargeIsOwned(charge: Stripe.Charge): Promise<boolean> {
+    const invoice = await this._resolveInvoice((charge as any).invoice);
+    if (invoice && (await this._invoiceIsOwned(invoice))) {
+      return true;
+    }
+
+    const paymentIntentId = this._chargePaymentIntentId(charge);
+    if (!paymentIntentId) {
+      return false;
+    }
+    const paymentIntent = await this._resolvePaymentIntent((charge as any).payment_intent);
+    if (paymentIntent?.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
+
+    // Current API: follow the charge's payment intent to its invoice payment,
+    // then apply the subscription ownership rule the webhook path uses.
+    const linkedInvoice = await this._invoiceForPaymentIntent(paymentIntentId);
+    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice));
+  }
+
+  private _chargePaymentIntentId(charge: Stripe.Charge): string | undefined {
+    const ref = (charge as any).payment_intent;
+    if (!ref) {
+      return undefined;
+    }
+    return typeof ref === 'string' ? ref : ref.id;
+  }
+
+  private async _resolveInvoice(ref: unknown): Promise<Stripe.Invoice | null> {
+    if (!ref) {
+      return null;
+    }
+    if (typeof ref === 'object') {
+      return (ref as Stripe.DeletedInvoice).deleted ? null : (ref as Stripe.Invoice);
+    }
+    if (typeof ref !== 'string') {
+      return null;
+    }
+    try {
+      const invoice = await this.stripe.invoices.retrieve(ref);
+      return (invoice as any)?.deleted ? null : invoice;
+    } catch {
+      return null;
+    }
+  }
+
+  private async _resolvePaymentIntent(ref: unknown): Promise<Stripe.PaymentIntent | null> {
+    if (!ref) {
+      return null;
+    }
+    if (typeof ref === 'object') {
+      return ref as Stripe.PaymentIntent;
+    }
+    if (typeof ref !== 'string') {
+      return null;
+    }
+    try {
+      return await this.stripe.paymentIntents.retrieve(ref);
+    } catch {
+      return null;
+    }
+  }
+
+  private async _invoiceIsOwned(invoice: Stripe.Invoice): Promise<boolean> {
+    const details = (invoice as any).parent?.subscription_details;
+    if (details?.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
+    const ref = details?.subscription ?? (invoice as any).subscription;
+    if (!ref) {
+      return false;
+    }
+    if (typeof ref === 'object') {
+      return ref.metadata?.service === SERVICE_TAG;
+    }
+    try {
+      const subscription = await this.stripe.subscriptions.retrieve(ref as string);
+      return subscription.metadata?.service === SERVICE_TAG;
+    } catch {
+      return false;
+    }
+  }
+
+  private async _invoiceForPaymentIntent(paymentIntentId: string): Promise<Stripe.Invoice | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = await this._resolveInvoice(invoicePayment.invoice);
+        if (invoice) {
+          return invoice;
+        }
+      }
+    } catch {
+      // Ownership fails closed; an unknown charge may belong to another app.
+    }
+    return null;
+  }
+
+  private async _ownedCharges(charges: Stripe.Charge[]): Promise<Stripe.Charge[]> {
+    const owned: Stripe.Charge[] = [];
+    for (const charge of charges) {
+      if (await this._chargeIsOwned(charge)) {
+        owned.push(charge);
+      }
+    }
+    return owned;
+  }
+
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
     const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
-    const succeeded = charges.data.filter((f) => f.status === 'succeeded');
+    const succeeded = await this._ownedCharges(
+      charges.data.filter((f) => f.status === 'succeeded'),
+    );
 
     const invoicePdfMap: Record<string, string> = {};
     for (const charge of succeeded) {
@@ -791,6 +928,20 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const failed: string[] = [];
     for (const chargeId of chargeIds) {
       try {
+        const charge = await this.stripe.charges.retrieve(chargeId);
+        const chargeCustomer =
+          typeof charge.customer === 'string' ? charge.customer : charge.customer?.id;
+        if (chargeCustomer !== customerRef) {
+          failed.push(chargeId);
+          continue;
+        }
+        // A customer can be shared with another application on the same Stripe
+        // account. Only refund charges this app can prove it owns; the
+        // same-customer check alone still lets another app's charge through.
+        if (!(await this._chargeIsOwned(charge))) {
+          failed.push(chargeId);
+          continue;
+        }
         await this.stripe.refunds.create({ charge: chargeId });
         refunded.push(chargeId);
       } catch {
