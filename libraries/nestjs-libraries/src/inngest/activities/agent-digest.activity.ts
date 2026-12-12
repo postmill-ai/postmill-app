@@ -71,7 +71,7 @@ export class AgentDigestActivity {
       return { threadId, notified: false, skipped: true, reason: 'no_opt_in' };
     }
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       this._logger.warn(
         `Skipping agent digest for ${orgId}: budget exceeded - ${budgetCheck.reason}`

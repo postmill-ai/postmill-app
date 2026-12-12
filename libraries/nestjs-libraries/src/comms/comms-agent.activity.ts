@@ -87,7 +87,7 @@ export class CommsAgentActivity {
     const { orgId, userId, linkId, externalThreadKey, text } = params;
     const threadId = this.threadId(linkId, externalThreadKey);
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       this._logger.warn(`Comms agent reply skipped for ${orgId}: budget exceeded`);
       return { text: BUDGET_REPLY, threadId };
@@ -180,7 +180,7 @@ export class CommsAgentActivity {
       return { ok: false, error: 'that confirmation is not yours to give' };
     }
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       return { ok: false, error: 'the AI budget for this workspace is exhausted' };
     }

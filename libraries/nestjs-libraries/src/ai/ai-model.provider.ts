@@ -490,7 +490,7 @@ export class AIModelProvider {
   async languageModel(scope: AIScope, orgId?: string, options?: ReasoningOptions): Promise<LanguageModel> {
     return this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
         }
@@ -531,7 +531,7 @@ export class AIModelProvider {
   async langchainModel(scope: AIScope, orgId?: string, options?: ReasoningOptions): Promise<BaseChatModel> {
     return this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
         }
@@ -558,7 +558,7 @@ export class AIModelProvider {
 
   async imageModel(scope: AIScope, orgId?: string): Promise<{ generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string> }> {
     return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -618,6 +618,10 @@ export class AIModelProvider {
     providerName?: string,
   ): (prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => Promise<string> {
     return async (prompt: string, _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+      if (!budgetCheck.allowed) {
+        throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+      }
       let result: any;
       try {
         result = await (imageModel as any).doGenerate({
@@ -628,6 +632,7 @@ export class AIModelProvider {
           abortSignal: _opts?.signal,
         });
       } catch (err) {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
         throw toProviderError(err, providerId, { name: providerName });
       }
       const images = result.images as Array<string>;
@@ -638,6 +643,7 @@ export class AIModelProvider {
         providerId,
         modelId,
         scope,
+        reservationId: budgetCheck.reservationId,
       });
       return images?.[0] || '';
     };
@@ -645,7 +651,7 @@ export class AIModelProvider {
 
   async embeddingModel(scope: AIScope, orgId?: string): Promise<any> {
     return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -680,7 +686,13 @@ export class AIModelProvider {
             if (!budgetCheck.allowed) {
               throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
             }
-            const result = await (target as any).doEmbed(opts);
+            let result: any;
+            try {
+              result = await (target as any).doEmbed(opts);
+            } catch (err) {
+              await this._budget.releaseReservation?.(budgetCheck.reservationId);
+              throw err;
+            }
             await this._recordUsage({
               usage: result?.usage,
               span,
@@ -688,6 +700,7 @@ export class AIModelProvider {
               providerId,
               modelId,
               scope,
+              reservationId: budgetCheck.reservationId,
             });
             return result;
           };
@@ -718,6 +731,7 @@ export class AIModelProvider {
           prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
         });
       } catch (err) {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
         throw toProviderError(err, providerId, { name: providerName }, undefined);
       }
       await this._recordUsage({
@@ -727,6 +741,7 @@ export class AIModelProvider {
         providerId,
         modelId,
         scope,
+        reservationId: budgetCheck.reservationId,
       });
       return result;
     };
@@ -743,6 +758,7 @@ export class AIModelProvider {
           prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
         });
       } catch (err) {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
         throw toProviderError(err, providerId, { name: providerName }, undefined);
       }
       // Record exactly once per stream, whichever way the consumer drains it:
@@ -753,7 +769,15 @@ export class AIModelProvider {
       const recordOnce = async (usage: any) => {
         if (recorded) return;
         recorded = true;
-        await this._recordUsage({ usage, span, orgId, providerId, modelId, scope });
+        await this._recordUsage({
+          usage,
+          span,
+          orgId,
+          providerId,
+          modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
       };
       const originalConsume = response?.consumeStream?.bind(response);
       if (originalConsume) {
@@ -889,7 +913,13 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const result = await (raw as any).invoke(input, options);
+      let result: any;
+      try {
+        result = await (raw as any).invoke(input, options);
+      } catch (err) {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
+        throw err;
+      }
       const usage = result?.usage_metadata;
       if (usage) {
         await this._recordUsage({
@@ -902,6 +932,7 @@ export class AIModelProvider {
           providerId,
           modelId,
           scope,
+          reservationId: budgetCheck.reservationId,
         });
       }
       return result;
@@ -912,11 +943,26 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const streamResult = await (raw as any).stream(input, options);
+      let streamResult: any;
+      try {
+        streamResult = await (raw as any).stream(input, options);
+      } catch (err) {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
+        throw err;
+      }
       if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+        await this._budget.releaseReservation?.(budgetCheck.reservationId);
         return streamResult;
       }
-      return this._wrapLangchainStream(streamResult, span, scope, orgId, providerId, modelId);
+      return this._wrapLangchainStream(
+        streamResult,
+        span,
+        scope,
+        orgId,
+        providerId,
+        modelId,
+        budgetCheck.reservationId,
+      );
     };
 
     return new Proxy(raw as object, {
@@ -935,13 +981,19 @@ export class AIModelProvider {
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+    reservationId?: string,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
-        for await (const chunk of streamResult) {
-          lastChunk = chunk;
-          yield chunk;
+        try {
+          for await (const chunk of streamResult) {
+            lastChunk = chunk;
+            yield chunk;
+          }
+        } catch (err) {
+          await this._budget.releaseReservation?.(reservationId);
+          throw err;
         }
         const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
         if (usage) {
@@ -955,7 +1007,10 @@ export class AIModelProvider {
             providerId,
             modelId,
             scope,
+            reservationId,
           });
+        } else {
+          await this._budget.releaseReservation?.(reservationId);
         }
       }.bind(this),
     };
@@ -1098,8 +1153,14 @@ export class AIModelProvider {
     providerId: string;
     modelId: string;
     scope: AIScope;
+    reservationId?: string;
   }) {
-    if (!args.usage) return;
+    if (!args.usage) {
+      // Nothing to record (providers may omit usage for embeddings/images);
+      // release the lease now rather than leaving headroom held until its TTL.
+      await this._budget.releaseReservation?.(args.reservationId);
+      return;
+    }
 
     const promptTokens = this._usageCount(args.usage.inputTokens) || args.usage.promptTokens || 0;
     const completionTokens = this._usageCount(args.usage.outputTokens) || args.usage.completionTokens || 0;
@@ -1117,6 +1178,7 @@ export class AIModelProvider {
         inputTokens: promptTokens,
         outputTokens: completionTokens,
         costUsd: Number.isFinite(estimated) ? estimated : 0,
+        reservationId: args.reservationId,
       });
     } catch (err) {
       // Bookkeeping must never break a generation that already succeeded.
@@ -1221,7 +1283,13 @@ export class AIModelProvider {
               temperature: config.defaultSurface?.temperature,
             });
 
-            const result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
+            let result: any;
+            try {
+              result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
+            } catch (err) {
+              await this._budget.releaseReservation?.(budgetCheck.reservationId);
+              throw err;
+            }
 
             const outputText = this._extractText(result);
             const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
@@ -1235,6 +1303,7 @@ export class AIModelProvider {
               providerId: config.providerId,
               modelId: config.modelId,
               scope,
+              reservationId: budgetCheck.reservationId,
             });
 
             return checkedOutput;
@@ -1307,11 +1376,17 @@ export class AIModelProvider {
               temperature: config.defaultSurface?.temperature,
             });
 
-            const result = await (model as any).doGenerate({
-              prompt: finalMessages,
-              responseFormat: { type: 'json' },
-              abortSignal: options?.signal,
-            });
+            let result: any;
+            try {
+              result = await (model as any).doGenerate({
+                prompt: finalMessages,
+                responseFormat: { type: 'json' },
+                abortSignal: options?.signal,
+              });
+            } catch (err) {
+              await this._budget.releaseReservation?.(budgetCheck.reservationId);
+              throw err;
+            }
 
             const outputText = this._extractText(result);
             const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
@@ -1325,6 +1400,7 @@ export class AIModelProvider {
               providerId: config.providerId,
               modelId: config.modelId,
               scope,
+              reservationId: budgetCheck.reservationId,
             });
 
             if (checkedOutput) {
@@ -1421,6 +1497,7 @@ export class AIModelProvider {
         try {
           result = await (model as any).doGenerate({ prompt: promptPayload, abortSignal: args.signal });
         } catch (err) {
+          await this._budget.releaseReservation?.(check.reservationId);
           this._health.recordError(providerId);
           throw toProviderError(err, providerId, adapter, version);
         }
@@ -1435,6 +1512,7 @@ export class AIModelProvider {
           providerId,
           modelId: effectiveModel,
           scope: 'utility',
+          reservationId: check.reservationId,
         });
 
         return checkedOutput;
@@ -1534,6 +1612,7 @@ export class AIModelProvider {
             abortSignal: args.signal,
           });
         } catch (err) {
+          await this._budget.releaseReservation?.(check.reservationId);
           this._health.recordError(providerId);
           throw toProviderError(err, providerId, adapter, version);
         }
@@ -1548,6 +1627,7 @@ export class AIModelProvider {
           providerId,
           modelId: effectiveModel,
           scope: 'utility',
+          reservationId: check.reservationId,
         });
 
         if (!checkedOutput) {
@@ -1645,7 +1725,7 @@ export class AIModelProvider {
     // double-charge the budget ledger); it only adds budget gating, guardrails,
     // health, and telemetry.
     const guardAndGenerate = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -1669,7 +1749,7 @@ export class AIModelProvider {
     };
 
     const guardAndStream = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }

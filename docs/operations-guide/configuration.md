@@ -139,6 +139,8 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `AI_PROVIDER_BUDGET_ENFORCE` | `true` (unset = on) | When `true`, `BudgetService.checkBudget` enforces the organization-wide ceiling (`Organization.aiBudget*`) and the per-provider monthly/daily caps from `AIOrgProviderConfig`. When `false`, budget checks always allow the call (alerts and spend logging continue). Set to `false` to roll back enforcement during an incident without losing cap configuration or alerts. |
+| `AI_BUDGET_RESERVATION_USD` | `1` | Conservative USD headroom leased per in-flight AI call while its real spend is unknown. Concurrent calls, on any instance, cannot allocate the same remaining headroom. Raise it if calls routinely cost more than the default; lower it to admit more parallel calls. |
+| `AI_BUDGET_RESERVATION_TTL_MS` | `1800000` (30 min) | How long an abandoned in-flight lease (crashed caller or provider hang) keeps counting against the cap before it is reclaimed. |
 
 ## API
 

@@ -57,6 +57,7 @@ model Organization {
   brandHashtagSets    BrandHashtagSet[]
   aiPromptTemplates   AIPromptTemplate[]
   aiSpendLogs         AISpendLog[]     // only includes rows where organizationId IS NOT null (nullable FK means null-org rows are excluded from back-relation)
+  aiBudgetReservations AIBudgetReservation[]
   aiMediaJobs         AIMediaJob[]
   aiPromptLibraryItems AIPromptLibraryItem[]
   aiContentIndexes    AIContentIndex[]
@@ -1249,6 +1250,26 @@ model AISpendLog {
   @@index([userId, createdAt])
   @@index([organizationId, provider, createdAt])
   @@index([organizationId, provider, scope, createdAt])
+}
+
+// In-flight budget admission leases. A row reserves a conservative slice of an
+// organization's remaining cap for the duration of one provider call, so
+// concurrent callers (on any instance) cannot all spend the same headroom.
+// `recordSpend` settles the lease when the real spend is written; abandoned
+// leases expire after AI_BUDGET_RESERVATION_TTL_MS.
+model AIBudgetReservation {
+  id             String   @id @default(cuid())
+  organizationId String
+  provider       String?
+  scope          String
+  amountUsd      Float
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, provider, expiresAt])
+  @@index([expiresAt])
 }
 
 // Per-org provider config (BYOK scaffold — v3.4.0 stub, v3.5 active, v3.6 full)

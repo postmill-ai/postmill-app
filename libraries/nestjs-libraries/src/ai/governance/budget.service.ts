@@ -1,5 +1,8 @@
-import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { Injectable, Logger } from '@nestjs/common';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -24,10 +27,51 @@ interface ProviderBudgetCaps {
 /** Org-wide ceiling across all providers; same shape as a provider's caps. */
 type OrgBudgetCaps = ProviderBudgetCaps;
 
+export interface BudgetCheckOptions {
+  /**
+   * Pre-flight gate only (outer/whole-run checks). No in-flight lease is
+   * created, so this must not be used immediately before a provider call.
+   */
+  checkOnly?: boolean;
+  /**
+   * Conservative USD estimate for the provider call about to start. Defaults
+   * to AI_BUDGET_RESERVATION_USD (1 USD) so concurrent calls cannot all spend
+   * the same remaining headroom.
+   */
+  reservationUsd?: number;
+}
+
+export interface BudgetCheckResult {
+  allowed: boolean;
+  reason?: string;
+  provider?: string;
+  /** Set when admission reserved in-flight headroom; settle it in recordSpend. */
+  reservationId?: string;
+}
+
 // Single enforcement kill-switch: covers both the org-wide ceiling and the
 // per-provider caps. Alerts keep firing regardless.
 const AI_PROVIDER_BUDGET_ENFORCE = process.env.AI_PROVIDER_BUDGET_ENFORCE !== 'false';
 const PROVIDER_CAPS_CACHE_TTL = 60_000;
+
+function positiveNumberFromEnv(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+// One in-flight call reserves a conservative slice of the remaining cap. A
+// caller that knows a better estimate can pass `reservationUsd`; otherwise the
+// default keeps admission safe without requiring a per-provider price lookup.
+const AI_DEFAULT_RESERVATION_USD = positiveNumberFromEnv(
+  'AI_BUDGET_RESERVATION_USD',
+  1,
+);
+// Must comfortably exceed the longest provider call (streams included). An
+// abandoned lease (crashed caller, provider hang) frees itself after this.
+const AI_RESERVATION_TTL_MS = positiveNumberFromEnv(
+  'AI_BUDGET_RESERVATION_TTL_MS',
+  30 * 60_000,
+);
 
 @Injectable()
 export class BudgetService {
@@ -154,6 +198,8 @@ export class BudgetService {
     private _aiOrgProviderConfig: PrismaRepository<'aIOrgProviderConfig'>,
     private _spendLogRepo: PrismaRepository<'aISpendLog'>,
     private _notificationService: NotificationService,
+    private _reservationRepo: PrismaRepository<'aIBudgetReservation'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   private async _getCaps(): Promise<BudgetSettings> {
@@ -351,11 +397,180 @@ export class BudgetService {
     return { monthly, daily };
   }
 
+  private _reservationAmount(requested?: number): number {
+    if (requested === undefined) return AI_DEFAULT_RESERVATION_USD;
+    const value = Number(requested);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  // All admission and settlement for one organization is serialized by a
+  // transaction-scoped advisory lock. The lock is held only for the short
+  // check/insert or insert/delete transaction, never for the provider call.
+  private async _lockOrganization(tx: any, organizationId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`;
+  }
+
+  private async _reservedIn(
+    tx: any,
+    organizationId: string,
+    provider: string | undefined,
+    now: Date,
+  ): Promise<number> {
+    const rows = await tx.aIBudgetReservation.groupBy({
+      by: ['provider'],
+      where: {
+        organizationId,
+        expiresAt: { gte: now },
+        ...(provider ? { provider } : {}),
+      },
+      _sum: { amountUsd: true },
+    });
+    return rows.reduce(
+      (sum: number, row: { _sum?: { amountUsd?: number | null } }) =>
+        sum + (row._sum?.amountUsd ?? 0),
+      0,
+    );
+  }
+
+  private async _spendIn(
+    tx: any,
+    organizationId: string,
+    provider: string | undefined,
+    startOfMonth: Date,
+    startOfDay: Date,
+  ): Promise<{ monthly: number; daily: number }> {
+    const where = {
+      organizationId,
+      ...(provider ? { provider } : {}),
+    };
+    const [monthlyRows, dailyRows] = await Promise.all([
+      tx.aISpendLog.groupBy({
+        by: provider ? ['organizationId', 'provider'] : ['organizationId'],
+        where: { ...where, createdAt: { gte: startOfMonth } },
+        _sum: { costUsd: true },
+      }),
+      tx.aISpendLog.groupBy({
+        by: provider ? ['organizationId', 'provider'] : ['organizationId'],
+        where: { ...where, createdAt: { gte: startOfDay } },
+        _sum: { costUsd: true },
+      }),
+    ]);
+    const sum = (rows: Array<{ _sum?: { costUsd?: number | null } }>) =>
+      rows.reduce((acc, row) => acc + (row._sum?.costUsd ?? 0), 0);
+    return { monthly: sum(monthlyRows), daily: sum(dailyRows) };
+  }
+
+  private async _admitWithReservation(args: {
+    scope: string;
+    organizationId: string;
+    provider?: string;
+    orgCaps: OrgBudgetCaps | null;
+    providerCaps: ProviderBudgetCaps | null;
+    amountUsd: number;
+    startOfMonth: Date;
+    startOfDay: Date;
+  }): Promise<BudgetCheckResult> {
+    const {
+      scope,
+      organizationId,
+      provider,
+      orgCaps,
+      providerCaps,
+      amountUsd,
+      startOfMonth,
+      startOfDay,
+    } = args;
+    const buffer = this.RESERVATION_BUFFER;
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + AI_RESERVATION_TTL_MS);
+    const hasOrgCap =
+      !!orgCaps && (orgCaps.monthlyCap != null || orgCaps.dailyCap != null);
+    const hasProviderCap =
+      !!provider &&
+      !!providerCaps &&
+      (providerCaps.monthlyCap != null || providerCaps.dailyCap != null);
+
+    return this._transaction.model.$transaction(async (tx: any) => {
+      await this._lockOrganization(tx, organizationId);
+      // Expired leases are abandoned calls (crash/hang) — reclaim them before
+      // deciding. Active leases count as already-spent headroom.
+      await tx.aIBudgetReservation.deleteMany({
+        where: { organizationId, expiresAt: { lt: now } },
+      });
+
+      if (hasOrgCap) {
+        const [spend, reserved] = await Promise.all([
+          this._spendIn(tx, organizationId, undefined, startOfMonth, startOfDay),
+          this._reservedIn(tx, organizationId, undefined, now),
+        ]);
+        const monthlyUsed = spend.monthly + reserved;
+        if (
+          orgCaps!.monthlyCap != null &&
+          (monthlyUsed >= orgCaps!.monthlyCap - buffer ||
+            monthlyUsed + amountUsd > orgCaps!.monthlyCap)
+        ) {
+          return { allowed: false, reason: 'org_budget_exceeded' };
+        }
+        const dailyUsed = spend.daily + reserved;
+        if (
+          orgCaps!.dailyCap != null &&
+          (dailyUsed >= orgCaps!.dailyCap - buffer ||
+            dailyUsed + amountUsd > orgCaps!.dailyCap)
+        ) {
+          return { allowed: false, reason: 'org_budget_exceeded' };
+        }
+      }
+
+      if (hasProviderCap) {
+        const [spend, reserved] = await Promise.all([
+          this._spendIn(tx, organizationId, provider, startOfMonth, startOfDay),
+          this._reservedIn(tx, organizationId, provider, now),
+        ]);
+        const monthlyUsed = spend.monthly + reserved;
+        if (
+          providerCaps!.monthlyCap != null &&
+          (monthlyUsed >= providerCaps!.monthlyCap - buffer ||
+            monthlyUsed + amountUsd > providerCaps!.monthlyCap)
+        ) {
+          return {
+            allowed: false,
+            reason: 'provider_budget_exceeded',
+            provider,
+          };
+        }
+        const dailyUsed = spend.daily + reserved;
+        if (
+          providerCaps!.dailyCap != null &&
+          (dailyUsed >= providerCaps!.dailyCap - buffer ||
+            dailyUsed + amountUsd > providerCaps!.dailyCap)
+        ) {
+          return {
+            allowed: false,
+            reason: 'provider_budget_exceeded',
+            provider,
+          };
+        }
+      }
+
+      const reservation = await tx.aIBudgetReservation.create({
+        data: {
+          organizationId,
+          provider: provider ?? null,
+          scope,
+          amountUsd,
+          expiresAt,
+        },
+      });
+      return { allowed: true, reservationId: reservation.id };
+    });
+  }
+
   async checkBudget(
     scope: string,
     organizationId?: string,
     provider?: string,
-  ): Promise<{ allowed: boolean; reason?: string; provider?: string }> {
+    options?: BudgetCheckOptions,
+  ): Promise<BudgetCheckResult> {
     // Kill-switch for the enforcement rollout. Alerts continue to fire regardless.
     if (!AI_PROVIDER_BUDGET_ENFORCE) {
       return { allowed: true };
@@ -374,50 +589,84 @@ export class BudgetService {
     // Org-wide ceiling first: it is the broader limit and applies even to
     // callers that resolve no single provider (designer, pipeline, digests).
     const orgCaps = await this._getOrgCaps(organizationId);
-    if (orgCaps && (orgCaps.monthlyCap != null || orgCaps.dailyCap != null)) {
-      const orgSpend = await this._orgSpend(organizationId, startOfMonth, startOfDay);
-      if (orgCaps.monthlyCap != null && orgSpend.monthly >= orgCaps.monthlyCap - buffer) {
-        return { allowed: false, reason: 'org_budget_exceeded' };
-      }
-      if (orgCaps.dailyCap != null && orgSpend.daily >= orgCaps.dailyCap - buffer) {
-        return { allowed: false, reason: 'org_budget_exceeded' };
-      }
-    }
+    const hasOrgCap =
+      !!orgCaps && (orgCaps.monthlyCap != null || orgCaps.dailyCap != null);
 
     // Provider caps are BYOK per provider: no provider resolved means no provider gate.
-    if (!provider) {
+    const caps = provider
+      ? await this._getProviderCaps(organizationId, provider)
+      : null;
+    const hasProviderCap =
+      !!provider &&
+      !!caps &&
+      (caps.monthlyCap != null || caps.dailyCap != null);
+
+    if (!hasOrgCap && !hasProviderCap) {
       return { allowed: true };
     }
 
-    const caps = await this._getProviderCaps(organizationId, provider);
-    if (!caps || (caps.monthlyCap == null && caps.dailyCap == null)) {
+    // Pre-flight gates (whole-run checks, UI guards) must not create leases:
+    // the actual model wrapper will do that immediately before its call.
+    if (options?.checkOnly) {
+      if (hasOrgCap) {
+        const orgSpend = await this._orgSpend(
+          organizationId,
+          startOfMonth,
+          startOfDay,
+        );
+        if (
+          orgCaps!.monthlyCap != null &&
+          orgSpend.monthly >= orgCaps!.monthlyCap - buffer
+        ) {
+          return { allowed: false, reason: 'org_budget_exceeded' };
+        }
+        if (
+          orgCaps!.dailyCap != null &&
+          orgSpend.daily >= orgCaps!.dailyCap - buffer
+        ) {
+          return { allowed: false, reason: 'org_budget_exceeded' };
+        }
+      }
+
+      if (hasProviderCap) {
+        const spend = await this._providerSpend(
+          organizationId,
+          provider!,
+          startOfMonth,
+          startOfDay,
+        );
+        if (
+          caps!.monthlyCap != null &&
+          spend.monthly >= caps!.monthlyCap - buffer
+        ) {
+          return {
+            allowed: false,
+            reason: 'provider_budget_exceeded',
+            provider,
+          };
+        }
+        if (caps!.dailyCap != null && spend.daily >= caps!.dailyCap - buffer) {
+          return {
+            allowed: false,
+            reason: 'provider_budget_exceeded',
+            provider,
+          };
+        }
+      }
+
       return { allowed: true };
     }
 
-    const spend = await this._providerSpend(
+    return this._admitWithReservation({
+      scope,
       organizationId,
       provider,
+      orgCaps,
+      providerCaps: caps,
+      amountUsd: this._reservationAmount(options?.reservationUsd),
       startOfMonth,
       startOfDay,
-    );
-
-    if (caps.monthlyCap != null && spend.monthly >= caps.monthlyCap - buffer) {
-      return {
-        allowed: false,
-        reason: 'provider_budget_exceeded',
-        provider,
-      };
-    }
-
-    if (caps.dailyCap != null && spend.daily >= caps.dailyCap - buffer) {
-      return {
-        allowed: false,
-        reason: 'provider_budget_exceeded',
-        provider,
-      };
-    }
-
-    return { allowed: true };
+    });
   }
 
   // @reaatech/agent-budget-pricing — token→cost normalization. Lazy + guarded so an
@@ -462,6 +711,83 @@ export class BudgetService {
     }
   }
 
+  /** Drop a lease when a provider call fails before it can record real spend. */
+  async releaseReservation(reservationId?: string): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this._reservationRepo.model.aIBudgetReservation.deleteMany({
+        where: { id: reservationId },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `BudgetService: failed to release reservation ${reservationId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async _releaseInTx(
+    tx: any,
+    organizationId: string,
+    reservationId: string | undefined,
+    provider: string | undefined,
+    scope: string,
+  ): Promise<void> {
+    if (reservationId) {
+      await tx.aIBudgetReservation.deleteMany({
+        where: { id: reservationId, organizationId },
+      });
+      return;
+    }
+
+    // Legacy callers do not thread the lease id. Settle the oldest matching
+    // lease; any lease amount removed is correct in aggregate because this
+    // transaction also writes the call's real spend.
+    const oldest = await tx.aIBudgetReservation.findFirst({
+      where: {
+        organizationId,
+        scope,
+        ...(provider ? { provider } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (oldest) {
+      await tx.aIBudgetReservation.deleteMany({ where: { id: oldest.id } });
+    }
+  }
+
+  private async _persistSpend(spend: {
+    organizationId?: string;
+    userId?: string;
+    provider: string;
+    model: string;
+    scope: string;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    reservationId?: string;
+  }): Promise<void> {
+    const { reservationId, ...log } = spend;
+    if (!log.organizationId) {
+      await this._aiSettings.createSpendLog(log);
+      return;
+    }
+
+    // Write the ledger row and drop the lease together; the admission lock
+    // prevents another instance from observing spend before the lease is
+    // released (or a released lease before the spend lands).
+    await this._transaction.model.$transaction(async (tx: any) => {
+      await this._lockOrganization(tx, log.organizationId!);
+      await tx.aISpendLog.create({ data: log });
+      await this._releaseInTx(
+        tx,
+        log.organizationId!,
+        reservationId,
+        log.provider,
+        log.scope,
+      );
+    });
+  }
+
   async recordSpend(data: {
     organizationId?: string;
     userId?: string;
@@ -471,9 +797,16 @@ export class BudgetService {
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
+    reservationId?: string;
   }): Promise<void> {
-    data = { ...data, costUsd: await this._resolveCost(data) };
-    await this._aiSettings.createSpendLog(data);
+    const { reservationId, ...unresolved } = data;
+    const spend = {
+      ...unresolved,
+      reservationId,
+      costUsd: await this._resolveCost(unresolved),
+    };
+    await this._persistSpend(spend);
+    data = spend;
 
     await this._ensureAccum();
 

@@ -44,6 +44,32 @@ const mockOrgProviderRepo = {
 };
 const mockSpendLogRepo = { model: { aISpendLog: { groupBy: mockGroupBy } } };
 const mockNotificationService = { notifyBudgetThreshold: vi.fn().mockResolvedValue(undefined) };
+const mockReservationGroupBy = vi.fn().mockResolvedValue([]);
+const mockReservationCreate = vi.fn().mockResolvedValue({ id: 'reservation-1' });
+const mockReservationDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+const mockReservationFindFirst = vi.fn().mockResolvedValue(null);
+const mockAdvisoryLock = vi.fn().mockResolvedValue(undefined);
+const mockTx = {
+  $executeRaw: mockAdvisoryLock,
+  aISpendLog: {
+    groupBy: mockGroupBy,
+    create: mockCreateSpendLog,
+  },
+  aIBudgetReservation: {
+    groupBy: mockReservationGroupBy,
+    create: mockReservationCreate,
+    deleteMany: mockReservationDeleteMany,
+    findFirst: mockReservationFindFirst,
+  },
+};
+const mockTransaction = {
+  model: {
+    $transaction: vi.fn(async (callback: any) => callback(mockTx)),
+  },
+};
+const mockReservationRepo = {
+  model: { aIBudgetReservation: { deleteMany: mockReservationDeleteMany } },
+};
 
 describe('BudgetService', () => {
   let service: BudgetService;
@@ -55,12 +81,18 @@ describe('BudgetService', () => {
       mockOrgProviderRepo as any,
       mockSpendLogRepo as any,
       mockNotificationService as any,
+      mockReservationRepo as any,
+      mockTransaction as any,
     );
   }
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockGroupBy.mockReset().mockResolvedValue([]);
+    mockReservationGroupBy.mockReset().mockResolvedValue([]);
+    mockReservationCreate.mockReset().mockResolvedValue({ id: 'reservation-1' });
+    mockReservationDeleteMany.mockReset().mockResolvedValue({ count: 0 });
+    mockReservationFindFirst.mockReset().mockResolvedValue(null);
     mockFindFirstProviderConfig.mockReset().mockResolvedValue(null);
     mockGetSettings.mockReset().mockResolvedValue(null);
     mockGetOrgBudget.mockReset().mockResolvedValue(null);
@@ -303,6 +335,92 @@ describe('BudgetService', () => {
       const anthropic = await service.checkBudget('utility', 'org-1', 'anthropic');
       expect(anthropic.allowed).toBe(true);
     });
+
+    // ── Atomic admission (in-flight leases) ──
+    it('creates an in-flight reservation against the org ceiling', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(4, 1);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({ allowed: true, reservationId: 'reservation-1' });
+      expect(mockTransaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          provider: 'openai',
+          scope: 'utility',
+          amountUsd: 1,
+        }),
+      });
+      expect(mockAdvisoryLock).toHaveBeenCalled();
+    });
+
+    it('counts another caller’s in-flight reservation as spent headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(9, 0);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: null, _sum: { amountUsd: 1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({ allowed: false, reason: 'org_budget_exceeded' });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('counts in-flight reservations against the provider cap too', async () => {
+      mockFindFirstProviderConfig.mockResolvedValue({
+        budgetMonthlyCap: 10,
+        budgetDailyCap: null,
+        budgetAlertThresholdPct: null,
+      });
+      mockGroupBy
+        .mockResolvedValueOnce([{ organizationId: 'org-1', provider: 'openai', _sum: { costUsd: 9 } }])
+        .mockResolvedValueOnce([]);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: 'openai', _sum: { amountUsd: 1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({
+        allowed: false,
+        reason: 'provider_budget_exceeded',
+        provider: 'openai',
+      });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('does not create a lease for a checkOnly pre-flight gate', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      expect(result).toEqual({ allowed: true });
+      expect(mockTransaction.model.$transaction).not.toHaveBeenCalled();
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('honors a caller-supplied reservation estimate', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(4, 0);
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        reservationUsd: 2.5,
+      });
+
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ amountUsd: 2.5 }),
+      });
+    });
   });
 
   describe('recordSpend', () => {
@@ -319,14 +437,40 @@ describe('BudgetService', () => {
       });
       expect(mockCreateSpendLog).toHaveBeenCalledTimes(1);
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({
+        { data: expect.objectContaining({
           organizationId: 'org-1',
           provider: 'openai',
           model: 'gpt-4.1',
           scope: 'utility',
           costUsd: 0.05,
-        }),
+        }) },
       );
+    });
+
+    it('settles the admission lease by id in the same transaction', async () => {
+      await service.recordSpend({
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 100,
+        outputTokens: 200,
+        costUsd: 0.05,
+        reservationId: 'reservation-1',
+      });
+
+      expect(mockReservationDeleteMany).toHaveBeenCalledWith({
+        where: { id: 'reservation-1', organizationId: 'org-1' },
+      });
+    });
+
+    it('releases an abandoned lease by id', async () => {
+      await service.releaseReservation('reservation-2');
+
+      expect(mockReservationDeleteMany).toHaveBeenCalledWith({
+        where: { id: 'reservation-2' },
+      });
     });
 
     it('updates the in-memory accumulators', async () => {
@@ -387,7 +531,7 @@ describe('BudgetService', () => {
       });
       expect(mockComputeCost).toHaveBeenCalledWith(1000, 500, 'gpt-4.1', 'openai');
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0.123 }),
+        { data: expect.objectContaining({ costUsd: 0.123 }) },
       );
     });
 
@@ -403,7 +547,7 @@ describe('BudgetService', () => {
       });
       expect(mockComputeCost).not.toHaveBeenCalled();
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0.07 }),
+        { data: expect.objectContaining({ costUsd: 0.07 }) },
       );
     });
 
@@ -440,7 +584,7 @@ describe('BudgetService', () => {
       expect(mockComputeCost).toHaveBeenCalled();
       // computeCost threw → cost stays at the caller-supplied 0
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
@@ -456,7 +600,7 @@ describe('BudgetService', () => {
         costUsd: 0,
       });
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
@@ -472,7 +616,7 @@ describe('BudgetService', () => {
         costUsd: 0,
       });
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
