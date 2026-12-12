@@ -11,6 +11,7 @@ import { OrgPortabilityRepository } from './org-portability.repository';
 import { OrgPortabilityService } from './org-portability.service';
 import { OrgImportRepository } from './org-import.repository';
 import { OrgImportService } from './org-import.service';
+import { readOrgArchiveManifest } from './org-import-archive';
 import { createOrgArchiveKey, wrapOrgArchiveKey } from './org-portability.crypto';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
@@ -262,6 +263,26 @@ describe('organization portability across two deployments', () => {
         where: { userId: sourceMember.id },
         data: { pictureId: missingFile.id, avatarUrl: missingAsset },
       });
+      await source.templateStoreSubmission.create({
+        data: {
+          organizationId: sourceOrg.id,
+          designId: sourceDesign.id,
+          submittedByUserId: sourceOwner.id,
+          sourceName: 'Portable design',
+          sourceDoc: { version: 1, mode: 'image', outputs: [] },
+          metadataJson: JSON.stringify({ name: 'Portable design' }),
+          sellerAgreementVersion: 'agreement-1',
+          idempotencyKey: randomUUID(),
+          mode: 'image',
+          // A source-instance job that must not resume on the destination.
+          status: 'ready',
+          archivePath: sourceAsset,
+          archiveSha256: 'a'.repeat(64),
+          archiveBytes: 20,
+          nextAttemptAt: new Date(Date.now() - 60_000),
+          expiresAt: new Date(Date.now() + 7 * 24 * 3_600_000),
+        },
+      });
 
       const sourceRepository = new OrgPortabilityRepository(source as unknown as PrismaService);
       const sourceFileAdapter = localAdapter(sourceStorage, [missingAsset, missingFont]);
@@ -294,6 +315,7 @@ describe('organization portability across two deployments', () => {
       const archive = readFileSync(completedExport.spoolPath);
       expect(archive.toString('utf8')).not.toContain('access-token');
       expect(archive.toString('utf8')).not.toContain('client-secret');
+      expect(readOrgArchiveManifest(completedExport.spoolPath).domains.TemplateStoreSubmission).toBeUndefined();
 
       process.env.ENCRYPTION_KEY = 'destination-encryption-key-with-32-bytes';
       process.env.JWT_SECRET = 'destination-jwt-secret';
@@ -430,6 +452,8 @@ describe('organization portability across two deployments', () => {
       expect(importedJob.status).toBe('completed');
       expect(importedJob.archiveKeyCiphertext).toBeNull();
       expect(importedJob.spoolPath).toBeNull();
+      expect(await destination.templateStoreSubmission.count({ where: { organizationId: destinationOrg.id } })).toBe(0);
+      expect(inngest.send.mock.calls.map(([event]) => event.name)).not.toContain('template-store/submit');
       expect(organizations.inviteTeamMember).toHaveBeenCalledTimes(2);
       expect(importedJob.progress.invitations).toEqual({ sent: 2, skipped: [] });
 
