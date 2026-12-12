@@ -247,6 +247,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 ## NOT_SECURED — dev-only toggle
 
+- `NOT_SECURED` is parsed as a boolean: `true` or `1` enables it; `false`, `0`, or any
+  other value leaves it off (the raw string is never tested for truthiness).
 - `NOT_SECURED` relaxes hardening **only when
   `NODE_ENV === 'development'`**: `notSecuredDev` skips helmet (CSP/HSTS/frameguard/noSniff)
   (`main.ts`) and drops `Secure`/`sameSite` on auth/CSRF cookies
@@ -263,9 +265,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie/helmet transport flags (and selected dev shortcuts elsewhere); it is not a
   general middleware bypass. Dev/local only, regardless.
 - The AI Designer Socket.IO handshake (`apps/backend/src/api/gateways/ai-designer.gateway.ts`
-  `_authenticate`) skips its CSRF check under the same `NOT_SECURED && NODE_ENV ===
-  'development'` gate — never on `NOT_SECURED` alone (pinned by `ai-designer.gateway.spec.ts`).
-  Any new `NOT_SECURED` branch must use this dev-only form.
+  `_authenticate`) skips its CSRF check under the same `isNotSecuredDev` gate — never on
+  `NOT_SECURED` alone (pinned by `ai-designer.gateway.spec.ts`).
+  Any new `NOT_SECURED` branch must call `isNotSecuredDev` instead of testing the raw env string.
 - AI Designer `start`, `message` and `revise` attachment IDs are bounded DTO fields, but DTO validation is not
   authorization. The conductor's read-only preparation resolves every submitted live File through the current
   org, enforces count/type bounds and extracts documents before `start` creates/announces a session or writes

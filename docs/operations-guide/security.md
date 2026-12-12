@@ -7,7 +7,7 @@ or audit the security posture of their deployment.
 ## HTTP security headers (Helmet)
 
 Applied in production via `helmet()` middleware. **Bypassed in development** — when `NODE_ENV` is
-`development` (or unset), or when `NOT_SECURED` is set together with `NODE_ENV=development`. A stray
+`development` (or unset), or when `NOT_SECURED=true` is set together with `NODE_ENV=development`. A stray
 `NOT_SECURED` in production does not strip these headers.
 
 ```typescript
@@ -67,7 +67,7 @@ Applied to all mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on authentic
 
 1. On authentication, the server issues a `csrf_token` cookie (64 hex characters from CSPRNG
    random, 30-day expiry).
-2. Unless `NOT_SECURED` is set with `NODE_ENV=development`, the cookie is `secure` + `sameSite: none`, `httpOnly: false`
+2. Unless `NOT_SECURED=true` is set with `NODE_ENV=development`, the cookie is `secure` + `sameSite: none`, `httpOnly: false`
    (must be JavaScript-readable to be forwarded as a header).
 3. The frontend reads the `csrf_token` cookie and forwards it as the `x-csrf-token` header on
    every mutating request (via `useFetch`'s `custom.fetch.func.ts` and `csrf.header.ts`).
@@ -95,7 +95,7 @@ if (!authFromCookie || authFromHeader) {
 
 ### Cookie attributes
 
-| Attribute    | Default | Dev (`NOT_SECURED` set and `NODE_ENV=development`) |
+| Attribute    | Default | Dev (`NOT_SECURED=true` and `NODE_ENV=development`) |
 |--------------|---------------------------|------------------------|
 | `secure`     | `true`                    | not set |
 | `sameSite`   | `none`                    | default (lax) |

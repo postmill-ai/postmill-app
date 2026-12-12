@@ -25,6 +25,7 @@ import { Response, Request } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import {
   pricing,
   SELF_HOST_PLAN,
@@ -176,7 +177,7 @@ export class UsersController {
 
     response.cookie('impersonate', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -201,7 +202,7 @@ export class UsersController {
       this._logger.warn(`Failed to audit impersonation: ${(err as any)?.message}`);
     }
 
-    if (process.env.NODE_ENV === 'development' && process.env.NOT_SECURED) {
+    if (isNotSecuredDev(process.env)) {
       response.header('impersonate', id);
     }
   }
@@ -292,7 +293,7 @@ export class UsersController {
   ) {
     response.cookie('showorg', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -302,7 +303,7 @@ export class UsersController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (process.env.NODE_ENV === 'development' && process.env.NOT_SECURED) {
+    if (isNotSecuredDev(process.env)) {
       response.header('showorg', id);
     }
 
@@ -318,7 +319,7 @@ export class UsersController {
     response.header('logout', 'true');
     response.cookie('auth', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -331,7 +332,7 @@ export class UsersController {
 
     response.cookie('showorg', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -344,7 +345,7 @@ export class UsersController {
 
     response.cookie('impersonate', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -357,7 +358,7 @@ export class UsersController {
 
     response.cookie('refresh_token', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -457,7 +458,7 @@ export class UsersController {
     if (!req.cookies.track) {
       res.cookie('track', uniqueId, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -510,7 +511,7 @@ export class UsersController {
     for (const name of ['auth', 'showorg', 'impersonate', 'refresh_token']) {
       response.cookie(name, '', {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? { secure: true, httpOnly: true, sameSite: 'none' }
           : {}),
         maxAge: -1,

@@ -1,6 +1,7 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import * as crypto from 'crypto';
 
 const CSRF_COOKIE = 'csrf_token';
@@ -55,7 +56,7 @@ export function issueCsrfToken(res: Response) {
     domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
     // NOT_SECURED relaxes cookie flags ONLY in development (same re-guard as
     // auth.controller.ts) — a stray prod NOT_SECURED must not strip Secure/sameSite.
-    ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+    ...(!isNotSecuredDev(process.env)
       ? {
           secure: true,
           sameSite: 'none',
