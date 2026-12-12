@@ -87,6 +87,86 @@ describe('parseSvgDocument', () => {
     expect(shape.fill).toBeUndefined();
   });
 
+  it('does not import shapes inside comments', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <!-- <rect width="9" height="9"/> -->
+      <!-- commented <circle cx="5" cy="5" r="4"/> out -->
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+  });
+
+  it('skips the whole subtree of non-rendered containers', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <defs>
+        <rect width="9" height="9"/>
+        <g><circle cx="5" cy="5" r="4"/></g>
+      </defs>
+      <clipPath id="c"><rect width="9" height="9"/></clipPath>
+      <mask id="m"><rect width="9" height="9"/></mask>
+      <symbol id="s"><rect width="9" height="9"/></symbol>
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+    // The defined symbol is still disclosed; its children are not imported.
+    expect(result.skipped).toContain('symbol');
+  });
+
+  it('ignores markup in CDATA and processing instructions', () => {
+    const svg = `<?xml version="1.0"?>
+      <svg viewBox="0 0 10 10">
+        <![CDATA[<rect width="9" height="9"/>]]>
+        <rect width="5" height="5"/>
+      </svg>`;
+    expect(parseSvgDocument(svg).shapes).toHaveLength(1);
+  });
+
+  it('never treats script content as markup', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <script><![CDATA[ const markup = '<rect width="9" height="9"/>'; ]]></script>
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+  });
+
+  it('does not end a tag at a > inside a quoted attribute value', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="9" height="9" data-label="a > b"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
+  it('scans a 40k-character unclosed tag in linear time', () => {
+    // There is no `>` anywhere after the opening `<svg>`; a scanner that
+    // retries from every `<` rescans the tail and takes hundreds of ms.
+    const svg = `<svg viewBox="0 0 10 10">${'<rect '.repeat(6_700)}`;
+    expect(svg.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    expect(parseSvgDocument(svg).shapes).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
   it('applies a transform on the shape itself', () => {
     const [shape] = parseSvgDocument(
       '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'

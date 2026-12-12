@@ -13,10 +13,13 @@
  * Shape and ancestor-group `transform` attributes are folded into the nodes;
  * a transform the parser cannot represent is disclosed as skipped too.
  *
- * Parsing is done with regular expressions rather than a DOM: this module is
- * imported by the browser and by the server, and the server has no DOMParser.
- * The input is a file the user chose, and nothing here executes or fetches
- * anything — every match is read as geometry.
+ * Parsing is done with a single-pass tokenizer rather than a DOM: this module
+ * is imported by the browser and by the server, and the server has no
+ * DOMParser. Comments are discarded and the children of non-rendered
+ * containers (`defs`, `clipPath`, `mask`, `symbol`, …) are skipped, so a
+ * commented-out or merely defined shape never becomes artwork. The input is a
+ * file the user chose, and nothing here executes or fetches anything — every
+ * token is read as geometry.
  */
 
 import { parseSvgPathData } from './svg-path-parse';
@@ -47,8 +50,127 @@ export interface SvgImportResult {
 /** Elements that draw something we deliberately do not translate. */
 const UNSUPPORTED = ['text', 'image', 'use', 'foreignObject', 'symbol'];
 
+/**
+ * Containers whose children are definitions (or otherwise never painted)
+ * rather than visible artwork. Their whole subtree is skipped; the tags
+ * themselves are not reported, because skipping them loses nothing visible.
+ */
+const NON_RENDERED = new Set([
+  'defs',
+  'clippath',
+  'mask',
+  'symbol',
+  'pattern',
+  'marker',
+  'filter',
+  'lineargradient',
+  'radialgradient',
+  'title',
+  'desc',
+  'metadata',
+  'style',
+  'script',
+]);
+
 /** Tags whose geometry `tagPathData` understands. */
 const SHAPE_TAGS = ['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'];
+
+interface SvgTagToken {
+  /** Lower-case element name. */
+  name: string;
+  /** Raw source of the tag, used for attribute reads. */
+  raw: string;
+  closing: boolean;
+  selfClosing: boolean;
+}
+
+/**
+ * Yield start and end tags in one pass over the document.
+ *
+ * Comments, CDATA sections, processing instructions and declarations are
+ * consumed whole, so markup inside them is never seen as an element. A scan
+ * that reaches EOF without a `>` ends tokenizing rather than retrying from the
+ * next `<`: that is what keeps an unterminated tag linear instead of quadratic.
+ */
+function* svgTags(svg: string): Generator<SvgTagToken> {
+  const length = svg.length;
+  let index = 0;
+
+  while (index < length) {
+    const start = svg.indexOf('<', index);
+    if (start === -1) return;
+
+    if (svg.startsWith('<!--', start)) {
+      const end = svg.indexOf('-->', start + 4);
+      if (end === -1) return;
+      index = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<![CDATA[', start)) {
+      const end = svg.indexOf(']]>', start + 9);
+      if (end === -1) return;
+      index = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<?', start)) {
+      const end = svg.indexOf('?>', start + 2);
+      if (end === -1) return;
+      index = end + 2;
+      continue;
+    }
+    if (svg.startsWith('<!', start)) {
+      // DOCTYPE / declaration. Track brackets so a `>` in an internal subset
+      // does not end it early.
+      let cursor = start + 2;
+      let quote: string | null = null;
+      let brackets = 0;
+      for (; cursor < length; cursor++) {
+        const char = svg[cursor];
+        if (quote) {
+          if (char === quote) quote = null;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '[') {
+          brackets += 1;
+        } else if (char === ']') {
+          brackets = Math.max(0, brackets - 1);
+        } else if (char === '>' && brackets === 0) {
+          break;
+        }
+      }
+      if (cursor >= length) return;
+      index = cursor + 1;
+      continue;
+    }
+
+    // A start or end tag. Scan to the first `>` outside a quoted value, so a
+    // `>` inside an attribute cannot truncate the tag.
+    let cursor = start + 1;
+    let quote: string | null = null;
+    for (; cursor < length; cursor++) {
+      const char = svg[cursor];
+      if (quote) {
+        if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        break;
+      }
+    }
+    if (cursor >= length) return; // unterminated tag: no later `<` is markup
+
+    const raw = svg.slice(start, cursor + 1);
+    index = cursor + 1;
+    const head = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:._-]*)/.exec(raw);
+    if (!head) continue; // `< ` or similar is not an element
+    yield {
+      name: head[2].toLowerCase(),
+      raw,
+      closing: head[1] === '/',
+      selfClosing: /\/\s*>$/.test(raw),
+    };
+  }
+}
 
 const attr = (tag: string, name: string): string | undefined => {
   const match = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`).exec(tag);
@@ -302,8 +424,9 @@ const tagPathData = (name: string, tag: string): string => {
 export const parseSvgDocument = (svg: string): SvgImportResult => {
   const shapes: ImportedShape[] = [];
   const skipped: string[] = [];
+  const tokens = Array.from(svgTags(svg));
 
-  const root = /<svg\b[^>]*>/i.exec(svg)?.[0] || '';
+  const root = tokens.find((token) => !token.closing && token.name === 'svg')?.raw ?? '';
   const viewBoxRaw = attr(root, 'viewBox');
   let viewBox: SvgImportResult['viewBox'] = null;
   if (viewBoxRaw) {
@@ -325,67 +448,78 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     if (w > 0 && h > 0) viewBox = { minX: 0, minY: 0, width: w, height: h };
   }
 
-  const tagRe = /<(\/?)\s*([a-zA-Z][a-zA-Z0-9:_-]*)\b([^>]*)>/g;
-  const groups: { name: string; matrix: SvgMatrix }[] = [];
+  const groups: { name: string; matrix: SvgMatrix; hidden: boolean }[] = [];
+  let hiddenDepth = 0;
   const currentMatrix = (): SvgMatrix =>
     groups.length ? groups[groups.length - 1].matrix : IDENTITY;
 
-  let match: RegExpExecArray | null;
-  while ((match = tagRe.exec(svg)) !== null) {
-    const closing = match[1] === '/';
-    const name = match[2].toLowerCase();
-    const tag = match[0];
+  for (const token of tokens) {
+    const { name, raw: tag, closing, selfClosing } = token;
 
     if (closing) {
       // Drop the matching frame (and any malformed unclosed children with it).
       const index = groups.map((group) => group.name).lastIndexOf(name);
-      if (index !== -1) groups.length = index;
+      if (index !== -1) {
+        for (let i = index; i < groups.length; i++) {
+          if (groups[i].hidden) hiddenDepth -= 1;
+        }
+        groups.length = index;
+      }
       continue;
     }
 
-    if (UNSUPPORTED.includes(name)) {
-      if (!skipped.includes(name)) skipped.push(name);
-      continue;
+    const hidden = hiddenDepth > 0;
+    const unsupported = UNSUPPORTED.includes(name);
+    // Unsupported containers are not rendered as shape geometry either, so
+    // their children must not leak into the import (for example a `<rect>`
+    // inside a `<text>` fallback).
+    const subtreeHidden = hidden || NON_RENDERED.has(name) || unsupported;
+    if (!hidden && unsupported && !skipped.includes(name)) {
+      // Disclose a visible element the importer cannot express. A defined
+      // `symbol` is still reported in case a later `<use>` refers to it.
+      skipped.push(name);
     }
 
-    const parsedTransform = parseTransform(attr(tag, 'transform'));
-    if (parsedTransform === null && !skipped.includes('transform')) {
-      // Never import an untransformed shape as an unqualified success.
-      skipped.push('transform');
-    }
-    const localMatrix = parsedTransform ?? IDENTITY;
-    const matrix = multiply(currentMatrix(), localMatrix);
-
-    const d = tagPathData(name, tag);
-    if (d) {
-      const strokeWidthRaw = attr(tag, 'stroke-width');
-      const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
-      if (
-        paint(tag, 'stroke') !== undefined &&
-        !isConformal(matrix) &&
-        !skipped.includes('transform')
-      ) {
-        // One stroke width cannot represent a non-uniform scale or a skew.
+    let matrix = currentMatrix();
+    if (!subtreeHidden) {
+      const parsedTransform = parseTransform(attr(tag, 'transform'));
+      if (parsedTransform === null && !skipped.includes('transform')) {
+        // Never import an untransformed shape as an unqualified success.
         skipped.push('transform');
       }
-      for (const sub of parseSvgPathData(d)) {
-        shapes.push({
-          nodes: transformPathNodes(sub.nodes, matrix),
-          closed: sub.closed,
-          // SVG's initial fill is black; only an explicit `none` means unfilled.
-          fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
-          stroke: paint(tag, 'stroke'),
-          strokeWidth:
-            strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
-        });
+      matrix = multiply(currentMatrix(), parsedTransform ?? IDENTITY);
+
+      const d = tagPathData(name, tag);
+      if (d) {
+        const strokeWidthRaw = attr(tag, 'stroke-width');
+        const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
+        if (
+          paint(tag, 'stroke') !== undefined &&
+          !isConformal(matrix) &&
+          !skipped.includes('transform')
+        ) {
+          // One stroke width cannot represent a non-uniform scale or a skew.
+          skipped.push('transform');
+        }
+        for (const sub of parseSvgPathData(d)) {
+          shapes.push({
+            nodes: transformPathNodes(sub.nodes, matrix),
+            closed: sub.closed,
+            // SVG's initial fill is black; only an explicit `none` means unfilled.
+            fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
+            stroke: paint(tag, 'stroke'),
+            strokeWidth:
+              strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
+          });
+        }
       }
     }
 
     // Only containers contribute a transform to their children. A sloppy,
     // never-closed shape tag must not leak its transform onto later siblings.
-    const selfClosing = /\/\s*>$/.test(tag);
     if (!SHAPE_TAGS.includes(name) && !selfClosing) {
-      groups.push({ name, matrix });
+      groups.push({ name, matrix: subtreeHidden ? currentMatrix() : matrix, hidden: subtreeHidden });
+      if (subtreeHidden) hiddenDepth += 1;
     }
   }
 
