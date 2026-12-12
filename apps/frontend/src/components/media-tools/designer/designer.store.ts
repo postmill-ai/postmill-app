@@ -2754,7 +2754,7 @@ export const createDesignerStore = (
               updates.endMs - updates.startMs === clip.endMs - clip.startMs;
             if (movesBaseInterval) {
               const baseDuration = clip.endMs - clip.startMs;
-              nextStart = Math.max(0, nextStart - (nextEnd - maxBaseEnd));
+              nextStart = Math.max(0, Math.min(nextStart, maxBaseEnd - baseDuration));
               nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
             } else {
               nextEnd = maxBaseEnd;

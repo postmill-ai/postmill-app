@@ -3070,6 +3070,20 @@ describe('updateClipSilent timing rules', () => {
     expect(clip.freezeAtMs).toBe(2000);
   });
 
+  it('keeps the base duration when the requested move ends past the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { startMs: 8000, endMs: 11000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([5000, 8000, 2000]);
+  });
+
   it('clamps an end trim at the last base end that still fits the freeze tail', () => {
     const store = videoStore();
     const trackId = vo(store).tracks[0].id;
