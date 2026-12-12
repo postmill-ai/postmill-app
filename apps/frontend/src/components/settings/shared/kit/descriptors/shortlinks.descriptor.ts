@@ -103,28 +103,50 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
       { type: 'custom-domain', key: 'customDomain' },
     ],
     credentialFieldsFromMeta: (m) => m?.credentialFields ?? [],
-    buildBody: (state) => ({
-      name: state.name || undefined,
-      credentials: Object.values(state.credentials).some((v) => v)
-        ? state.credentials
-        : undefined,
-      customDomain: state.extra.customDomain || undefined,
-      extraConfig:
-        state.extra.clientId || state.extra.clientSecret
-          ? {
-              ...(state.extra.clientId ? { clientId: state.extra.clientId } : {}),
-              ...(state.extra.clientSecret
-                ? { clientSecret: state.extra.clientSecret }
-                : {}),
-            }
+    buildBody: (state, meta) => {
+      const savedClientId =
+        typeof (meta as any)?.oauthClientId === 'string'
+          ? (meta as any).oauthClientId
+          : '';
+      const clientId =
+        typeof state.extra.clientId === 'string' ? state.extra.clientId : '';
+      const clientSecret =
+        typeof state.extra.clientSecret === 'string'
+          ? state.extra.clientSecret
+          : '';
+      // Only send client settings the user actually changed: re-saving an
+      // untouched form must not rewrite extraConfig, so resending a seeded
+      // clientId would drop the stored client secret.
+      const clientIdChanged = clientId !== savedClientId;
+      const extraConfig = {
+        ...(clientIdChanged ? { clientId } : {}),
+        ...(clientSecret ? { clientSecret } : {}),
+      };
+      return {
+        name: state.name || undefined,
+        credentials: Object.values(state.credentials).some((v) => v)
+          ? state.credentials
           : undefined,
-      version: state.version || undefined,
-    }),
+        customDomain: state.extra.customDomain ?? undefined,
+        extraConfig:
+          Object.keys(extraConfig).length > 0 ? extraConfig : undefined,
+        version: state.version || undefined,
+      };
+    },
     buildTestBody: (state) => ({
       credentials: state.credentials,
       customDomain: state.extra.customDomain || undefined,
     }),
-    seedState: (meta) =>
-      meta?.customDomain ? { extra: { customDomain: meta.customDomain } } : {},
+    seedState: (meta) => {
+      const extra: Record<string, string> = {};
+      if (meta?.customDomain) extra.customDomain = meta.customDomain;
+      // Client id is not a secret; seeding it lets the form recognise a saved
+      // OAuth setup across openings (the secret stays blank, placeholder only).
+      const oauthClientId = (meta as any)?.oauthClientId;
+      if (typeof oauthClientId === 'string' && oauthClientId) {
+        extra.clientId = oauthClientId;
+      }
+      return Object.keys(extra).length > 0 ? { extra } : {};
+    },
   },
 };

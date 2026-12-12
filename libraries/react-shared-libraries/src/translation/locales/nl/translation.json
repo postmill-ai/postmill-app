@@ -7929,6 +7929,7 @@
   "oauth_failed": "OAuth-flow starten mislukt",
   "oauth_failure": "OAuth-verbinding mislukt",
   "oauth_lost_context": "Kan de verbinding niet hervatten — probeer het opnieuw.",
+  "oauth_save_changes_first": "Sla je wijzigingen in Client-ID en clientgeheim op en maak daarna verbinding.",
   "oauth_save_first": "Sla eerst hierboven de Client-ID en het clientgeheim op en maak daarna verbinding.",
   "oauth_storage_unavailable": "Browseropslag is niet beschikbaar. Schakel siteopslag in en probeer het opnieuw.",
   "oauth_success": "Provider gekoppeld",

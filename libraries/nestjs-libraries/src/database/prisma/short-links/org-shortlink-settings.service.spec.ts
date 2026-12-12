@@ -198,6 +198,62 @@ describe('OrgShortLinkSettingsService', () => {
       expect(result[0].isConfigured).toBe(false);
     });
 
+    it('exposes saved OAuth client settings (not the secret) before an access token exists', async () => {
+      const adapter = createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' });
+      register(adapter);
+      const extraConfig = JSON.stringify({
+        clientId: 'saved-client-id',
+        clientSecret: 'saved-client-secret',
+      });
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', { credentials: null, extraConfig: `encrypted:${extraConfig}` }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+
+      expect(result[0]).toMatchObject({
+        // The access token required credential is still absent.
+        isConfigured: false,
+        oauthClientId: 'saved-client-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      });
+      // The client secret must never leave the server.
+      expect(JSON.stringify(result)).not.toContain('saved-client-secret');
+    });
+
+    it('does not report OAuth client settings as usable when either half is missing', async () => {
+      register(createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', {
+          extraConfig: `encrypted:${JSON.stringify({ clientId: 'only-id' })}`,
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        oauthClientId: 'only-id',
+        oauthClientSecretConfigured: false,
+        oauthClientConfigured: false,
+      });
+    });
+
+    it('recognises legacy plaintext OAuth extraConfig', async () => {
+      register(createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', {
+          extraConfig: JSON.stringify({ clientId: 'legacy-id', clientSecret: 'legacy-secret' }),
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        oauthClientId: 'legacy-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      });
+    });
+
     it('handles multiple adapters with mixed configs', async () => {
       register(createMockAdapter('bitly', { name: 'Bitly' }));
       register(createMockAdapter('dub', { name: 'Dub.co' }));

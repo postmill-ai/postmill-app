@@ -1,4 +1,8 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { randomBytes, createHash } from 'crypto';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -46,6 +50,7 @@ export class ShortLinkOAuthService {
 
     // B-1: load clientId/secret from extraConfig
     const cfg = await this._orgShortLinkSettings.getConfigForProvider(orgId, identifier);
+    this._assertClientSettings(cfg?.extraConfig);
 
     // CSPRNG state + PKCE verifier
     const state = randomBytes(32).toString('base64url');
@@ -109,6 +114,7 @@ export class ShortLinkOAuthService {
 
     // B-1: load clientId/secret for exchange
     const cfg = await this._orgShortLinkSettings.getConfigForProvider(orgId, identifier);
+    this._assertClientSettings(cfg?.extraConfig);
 
     const credentials = await adapter.oauth.exchangeCode(
       code,
@@ -149,5 +155,29 @@ export class ShortLinkOAuthService {
     });
 
     return { identifier, success: true };
+  }
+
+  /**
+   * OAuth authorize/token-exchange both need the saved client id and secret.
+   * Never mint an authorize URL with an empty/stale client id: the pre-save
+   * Connect flow used to do exactly that because the transient form values were
+   * never sent to the backend.
+   */
+  private _assertClientSettings(
+    extraConfig: Record<string, string> | undefined,
+  ): void {
+    const clientId =
+      typeof extraConfig?.clientId === 'string'
+        ? extraConfig.clientId.trim()
+        : '';
+    const clientSecret =
+      typeof extraConfig?.clientSecret === 'string'
+        ? extraConfig.clientSecret.trim()
+        : '';
+    if (!clientId || !clientSecret) {
+      throw new BadRequestException(
+        'Save the OAuth client ID and client secret before connecting',
+      );
+    }
   }
 }

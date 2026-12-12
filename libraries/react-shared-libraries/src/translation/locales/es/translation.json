@@ -7934,6 +7934,7 @@
   "oauth_failed": "No se pudo iniciar el flujo de OAuth",
   "oauth_failure": "La conexión OAuth falló",
   "oauth_lost_context": "No se pudo reanudar la conexión; inténtalo de nuevo.",
+  "oauth_save_changes_first": "Guarda los cambios del ID de cliente y el secreto de cliente, y luego conecta.",
   "oauth_save_first": "Guarda primero arriba el ID de cliente y el secreto de cliente, y luego conecta.",
   "oauth_storage_unavailable": "El almacenamiento del navegador no está disponible. Activa el almacenamiento del sitio e inténtalo de nuevo.",
   "oauth_success": "Proveedor conectado correctamente",

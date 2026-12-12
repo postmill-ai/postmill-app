@@ -7929,6 +7929,7 @@
   "oauth_failed": "OAuth-Flow konnte nicht gestartet werden",
   "oauth_failure": "OAuth-Verbindung fehlgeschlagen",
   "oauth_lost_context": "Die Verbindung konnte nicht fortgesetzt werden — bitte versuche es erneut.",
+  "oauth_save_changes_first": "Speichere deine Änderungen an Client-ID und Client-Secret, dann verbinde.",
   "oauth_save_first": "Speichere zuerst Client-ID und Client-Secret oben, dann verbinde.",
   "oauth_storage_unavailable": "Browserspeicher ist nicht verfügbar. Aktiviere Website-Speicher und versuche es erneut.",
   "oauth_success": "Anbieter erfolgreich verbunden",
