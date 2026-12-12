@@ -2,13 +2,12 @@
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC, ReactNode } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const TikTokItem: FC<{ icon: ReactNode; num: string }> = ({ icon, num }) => {
@@ -26,7 +25,6 @@ export const TiktokPreview: FC<{
 }> = (props) => {
   const { value: topValue, integration } = useIntegration();
   const current = useLaunchStore((state) => state.current);
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -64,25 +62,30 @@ export const TiktokPreview: FC<{
 
     return { text: finalValue, images: p.image };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
   return (
     <div className="p-[15px] absolute left-0 top-0 w-full h-full flex justify-center bg-newBgColorInner">
       <div className="relative">
-        <SliderComponent
-          list={renderContent?.[0]?.images.map((image, index) => (
-            <a
-              key={`image_${index}`}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
-          ))}
-          className="h-full bg-black aspect-[calc(9/16)] rounded-[3px] overflow-hidden"
-        />
+        <div
+          className={designFormat ? 'h-full' : 'contents'}
+          style={designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : undefined}
+        >
+          <SliderComponent
+            list={renderContent?.[0]?.images.map((image, index) => (
+              <ComposerMediaPreview
+                key={`image_${index}`}
+                media={image}
+                controlsClassName="bottom-[32px]"
+                className={image.designFormat ? 'w-full' : undefined}
+                isContain={!!image.designFormat}
+              />
+            ))}
+            className={designFormat ? 'h-full bg-black rounded-[3px] overflow-hidden' : 'h-full bg-black aspect-[calc(9/16)] rounded-[3px] overflow-hidden'}
+          />
+        </div>
         <div className="absolute pointer-events-none w-full h-full start-0 top-0 px-[12px] py-[25px] justify-end items-start text-white flex flex-col">
           <div className="text-[14px] font-[500]">@{integration?.name}</div>
-          <SafeContent
+          <SocialTextContent
             className="text-[13px] font-[400] whitespace-pre-line line-clamp-6 w-full"
             content={renderContent?.[0]?.text || ''}
           />

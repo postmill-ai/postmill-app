@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildFontSizeUpdate, buildTextElementPatch } from './text-format-panel';
+import {
+  buildFontSizeUpdate,
+  buildTextElementPatch,
+  selectionForElement,
+} from './text-format-panel';
 import { growBoxFor } from '../measure-text';
 import type { DesignerElement, TextRun } from '../designer.store';
 import type { MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
@@ -181,6 +185,19 @@ describe('buildTextElementPatch', () => {
     ]);
   });
 
+  it('creates rich runs for a partial selection in otherwise flat text', () => {
+    const patch = buildTextElementPatch(
+      baseText(),
+      { fontWeight: 700 },
+      { start: 0, end: 5 }
+    );
+    expect(patch.fontWeight).toBeUndefined();
+    expect(patch.richText).toEqual([
+      { text: 'hello', fontWeight: 700 },
+      { text: ' world' },
+    ]);
+  });
+
   it('applies run styles straight to the element when it has no runs', () => {
     const patch = buildTextElementPatch(
       baseText(),
@@ -206,5 +223,34 @@ describe('buildTextElementPatch', () => {
   it('touches nothing when the update has no run-style keys', () => {
     const patch = buildTextElementPatch(richEl(), { lineHeight: 1.5 }, null);
     expect(patch).toEqual({ lineHeight: 1.5 });
+  });
+});
+
+describe('selectionForElement', () => {
+  it('styles the intended slice when typing has not been committed yet', () => {
+    const element = baseText({
+      id: 't1',
+      text: 'abcd',
+      richText: [{ text: 'abcd' } as TextRun],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 't1');
+    // The user typed 'X' after 'ab' during the edit; the store still reads
+    // 'abcd' because typing only commits on blur. Selecting 'cd' measures DOM
+    // offsets [3, 5), which must be mapped onto store offsets [2, 4).
+    editor.textContent = 'abXcd';
+    document.body.appendChild(editor);
+    try {
+      const selection = selectionForElement(element, { start: 3, end: 5 });
+      expect(selection).toEqual({ start: 2, end: 4 });
+
+      const patch = buildTextElementPatch(element, { fontWeight: 700 }, selection);
+      expect(patch.richText).toEqual([
+        { text: 'ab' },
+        { text: 'cd', fontWeight: 700 },
+      ]);
+    } finally {
+      editor.remove();
+    }
   });
 });
