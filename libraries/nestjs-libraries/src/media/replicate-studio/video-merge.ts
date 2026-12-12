@@ -230,10 +230,13 @@ export async function mergeLocalFiles(
     ...ffmpegInputs,
     '-filter_complex',
     filterParts.join(''),
+    // Filtergraph outputs are addressed by their bracketed labels; a bare
+    // `-map v1` is an input stream specifier and ffmpeg fails with
+    // "Stream map 'v1' matches no streams".
     '-map',
-    lastVideo.replace(/[[\]]/g, ''),
+    lastVideo,
     '-map',
-    lastAudio.replace(/[[\]]/g, ''),
+    lastAudio,
     '-c:v',
     'libx264',
     '-preset',
