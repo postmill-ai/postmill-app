@@ -290,6 +290,63 @@ describe('PendingApprovalCard idempotency (3.2)', () => {
   });
 });
 
+describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
+  const pending = {
+    key: 'action:abcdef123456:0',
+    kind: 'action' as const,
+    draft: {
+      confirmationId: 'abcdef123456',
+      summary: 'Delete post group g-1 (every channel in the group)',
+      toolId: 'deletePost',
+    },
+  };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it('shows the human summary and approves through the confirmation endpoint', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      text: async () => '{"success":true}',
+      json: async () => ({ success: true }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    expect(view.getByText(/Delete post group g-1/)).toBeTruthy();
+
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/copilot/confirmations/abcdef123456'
+    );
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    await waitFor(() =>
+      expect(view.getByText('Approved and sent')).toBeTruthy()
+    );
+  });
+
+  it('rejecting a server-held draft never calls the API', async () => {
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const rejectBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /reject/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(rejectBtn());
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(view.getByText('Rejected')).toBeTruthy();
+  });
+});
+
 describe('AgentChat CopilotKit transport', () => {
   it('mounts the provider in single-endpoint mode (backend serves POST-only /copilot/agent; no GET /info probe)', () => {
     copilotKitProps.mockClear();

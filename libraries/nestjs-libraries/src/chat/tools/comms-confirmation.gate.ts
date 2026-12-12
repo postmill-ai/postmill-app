@@ -27,20 +27,59 @@ export type ParkedToolResult = {
 const PARKED_INSTRUCTIONS =
   'This action has NOT been executed. Do not call this tool again. Tell the user exactly what will happen (use the summary) and end your reply with: "Reply YES to confirm or NO to cancel."';
 
+const UI_PARKED_INSTRUCTIONS =
+  'This action has NOT been executed. It is waiting for the user to approve it in the confirmation card. Do not call the tool again and do not claim the action happened.';
+
+/**
+ * Outward/destructive tools that get a server-held draft in a browser (UI)
+ * session. The generic confirmation card approves them out-of-band through
+ * `POST /copilot/confirmations/:id`, which re-runs the parked call server-side.
+ *
+ * `commentReply` and `mediaStudioGenerate` are deliberately absent: their own
+ * execute() already returns a typed UI draft and their dedicated frontend cards
+ * dispatch through the REST routes the ticket's safe pattern calls for. Keeping
+ * them out avoids double-gating the same human click.
+ *
+ * Keep this in lockstep with the "Human-in-the-loop in UI" column in
+ * docs/developer-docs/agent-architecture.md.
+ */
+export const UI_APPROVAL_TOOL_IDS = new Set([
+  'schedulePostTool',
+  'campaignCreate',
+  'campaignUpdate',
+  'campaignTag',
+  'reschedulePost',
+  'deletePost',
+  'approveDraft',
+]);
+
 type WrappedExecute = (inputData: any, context: any) => Promise<any>;
 
 /**
- * The chat-app equivalent of the web UI's confirmation cards.
+ * The human-approval gate for every non-UI agent surface, and the structural
+ * backstop for the browser agent's outward/destructive tools.
  *
- * In the web UI outward tools (schedule, delete, reply, paid media jobs…) are
- * gated by CopilotKit cards. From Slack/Telegram/Discord/… there is no card,
- * so `access.mode === 'comms'` turns must not execute outward tools on the
- * model's say-so. This wrapper sits OUTSIDE the tool firewall: in comms mode
- * the first call of any non-read-only tool is parked (Redis, 15 min, one per
- * thread) and the model gets a summary to relay; the user's literal YES/NO is
- * handled in code by CommsInboundService, which re-invokes the parked call
- * through `executeConfirmed` with `access.confirmed` set. Every other mode
- * (user, mcp, headless) passes through untouched.
+ * There are two no-card surfaces:
+ *
+ * - Browser UI (`ui === 'true'`, `access.mode === 'user'`): the model controls
+ *   the tool args, so wording in the prompt is not an execution guard. The
+ *   outward/destructive tools in `UI_APPROVAL_TOOL_IDS` are parked on their
+ *   first call (Redis, 15 min, keyed by an unguessable confirmation id) and the
+ *   tool returns a non-executing draft. The frontend confirmation card approves
+ *   out-of-band via `POST /copilot/confirmations/:id`; only that endpoint
+ *   carries the consumed pending action back into `executeConfirmed`. There is
+ *   deliberately no model-settable bypass — the acting LLM cannot mint a
+ *   confirmation id or reach the endpoint's org/user-scoped consume path.
+ * - Chat apps (`access.mode === 'comms'`): there is no card at all, so every
+ *   non-read-only tool is parked (Redis, 15 min, one per thread) and the model
+ *   gets a summary to relay. The user's literal YES/NO is handled in code by
+ *   CommsInboundService, which re-invokes the parked call through
+ *   `executeConfirmed` with `access.confirmed` set.
+ *
+ * The wrapper sits OUTSIDE the tool firewall, so a parked call never executes
+ * and a confirmed re-run still traverses the firewall and schema validation.
+ * MCP/headless (never `ui`, never `comms`) pass through untouched under their
+ * own scope contract.
  */
 @Injectable()
 export class CommsConfirmationGate {
@@ -56,6 +95,11 @@ export class CommsConfirmationGate {
     return `comms:pending:${threadId}`;
   }
 
+  /** Redis key for a browser-UI parked action (unguessable confirmation id). */
+  static uiKey(confirmationId: string): string {
+    return `ui:pending:${confirmationId}`;
+  }
+
   wrap<T extends { id?: string; mcp?: any; execute?: (...args: any[]) => any }>(
     name: string,
     tool: T,
@@ -67,8 +111,57 @@ export class CommsConfirmationGate {
     const original = tool.execute.bind(tool) as WrappedExecute;
     const gated: WrappedExecute = async (inputData, context) => {
       const access = getAccess(context);
-      if (access?.mode !== 'comms') {
+      const isUiSession =
+        context?.requestContext?.get?.('ui') === 'true' &&
+        access?.mode === 'user';
+
+      if (access?.mode !== 'comms' && !isUiSession) {
         return original(inputData, context);
+      }
+
+      // Browser/agent-UI session: only the declared outward/destructive tools
+      // are parked. Their typed frontend cards (comment reply, paid media) and
+      // read-only tools keep their existing path.
+      if (isUiSession) {
+        if (!UI_APPROVAL_TOOL_IDS.has(toolId)) {
+          return original(inputData, context);
+        }
+
+        // A consumed confirmation id carried back by the approve endpoint
+        // cannot execute here: the endpoint clears `ui` on the re-run context,
+        // so this branch is never reached by a confirmed action. Reaching it
+        // again means a fresh, model-initiated call — always park it.
+        const confirmationId = randomBytes(6).toString('hex');
+        const summary = summarizeToolCall(toolId, inputData);
+        const now = Date.now();
+        const action: PendingAction = {
+          confirmationId,
+          toolId,
+          args: inputData,
+          orgId: parseOrg(context).id,
+          userId: parseUser(context).id,
+          linkId: '',
+          threadId: '',
+          summary,
+          createdAt: now,
+          expiresAt: now + CommsConfirmationGate.TTL_SECONDS * 1000,
+        };
+        await this._redis.set(
+          CommsConfirmationGate.uiKey(confirmationId),
+          JSON.stringify(action),
+          CommsConfirmationGate.TTL_SECONDS,
+        );
+        this._logger.log(`${toolId}: parked for UI approval (id=${confirmationId})`);
+        return {
+          needsConfirmation: true,
+          confirmationId,
+          summary,
+          // The non-executing draft the acceptance criteria require. The args
+          // are informational for the card; only the server-held record is
+          // authoritative for execution.
+          draft: { toolId, args: inputData },
+          instructions: UI_PARKED_INSTRUCTIONS,
+        };
       }
 
       const threadId = context?.requestContext?.get?.('thread');
@@ -159,6 +252,51 @@ export class CommsConfirmationGate {
 
   async clearPending(threadId: string): Promise<void> {
     await this._redis.del(CommsConfirmationGate.key(threadId));
+  }
+
+  /**
+   * Read a UI-parked action by its confirmation id, enforcing the in-memory
+   * Redis fallback's missing TTL. A missing/expired/malformed record is absent.
+   */
+  async getUiPending(confirmationId: string): Promise<PendingAction | null> {
+    const key = CommsConfirmationGate.uiKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) return null;
+    let action: PendingAction;
+    try {
+      action = JSON.parse(String(raw)) as PendingAction;
+    } catch {
+      await this._redis.del(key);
+      return null;
+    }
+    if (!action?.expiresAt || action.expiresAt <= Date.now()) {
+      await this._redis.del(key);
+      return null;
+    }
+    return action;
+  }
+
+  /**
+   * Atomically-ish consume a UI-parked action: only the owning org/user can
+   * take it, and the record is deleted BEFORE execution so two approve clicks
+   * (or a retried request) cannot run the mutation twice. Redis `DEL` returns
+   * the number of removed keys; a concurrent consumer that loses the race gets
+   * 0 and is refused.
+   */
+  async consumeUiPending(
+    confirmationId: string,
+    orgId: string,
+    userId: string,
+  ): Promise<PendingAction | null> {
+    const action = await this.getUiPending(confirmationId);
+    if (!action || action.orgId !== orgId || action.userId !== userId) {
+      return null;
+    }
+    const removed = await this._redis.del(
+      CommsConfirmationGate.uiKey(confirmationId),
+    );
+    if (!removed) return null;
+    return action;
   }
 
   /** Re-invoke a parked call through the full wrapped chain (gate → firewall → tool). */

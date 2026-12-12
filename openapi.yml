@@ -4986,6 +4986,30 @@ paths:
                 type: object
       tags:
         - Copilot
+  /copilot/confirmations/{id}:
+    post:
+      operationId: CopilotController_confirmAgentAction
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: |-
+        Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
+        The human click is the trust boundary: the unguessable confirmation id is
+        consumed one-shot (org/user-scoped) before the parked tool call is re-run
+        server-side, so a model-initiated call can never execute an outward or
+        destructive tool on its own.
+      tags:
+        - Copilot
   /copilot/{thread}/list:
     get:
       operationId: CopilotController_getMessagesList

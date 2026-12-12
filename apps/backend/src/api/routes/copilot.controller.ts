@@ -9,6 +9,8 @@ import {
   Param,
   HttpException,
   HttpStatus,
+  BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   CopilotRuntime,
@@ -29,6 +31,7 @@ import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/au
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
 
 export type AgentRequestContext = {
   // Set by @ag-ui/mastra from the CopilotKit readables, never by this controller.
@@ -45,6 +48,7 @@ export class CopilotController {
     private _mastraService: MastraService,
     private _aiModelProvider: AIModelProvider,
     private _featureFlagsService: FeatureFlagsService,
+    private _confirmationGate: CommsConfirmationGate,
   ) {}
 
   // The CopilotKit runtime (GraphQL Yoga under the hood) writes its own
@@ -202,6 +206,80 @@ export class CopilotController {
       this._mapAiError(err, 'agent');
       res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({ error: 'AI configuration not available' });
       return;
+    }
+  }
+
+  /**
+   * Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
+   * The human click is the trust boundary: the unguessable confirmation id is
+   * consumed one-shot (org/user-scoped) before the parked tool call is re-run
+   * server-side, so a model-initiated call can never execute an outward or
+   * destructive tool on its own.
+   */
+  @Post('/confirmations/:id')
+  @RequirePermission('posts', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.MCP])
+  async confirmAgentAction(
+    @GetOrgFromRequest() organization: Organization,
+    @GetUserFromRequest() user: User,
+    @Param('id') id: string,
+  ) {
+    if (this._featureFlagsService.isDisabled('agent')) {
+      throw new HttpException(
+        { error: 'AI agent is disabled' },
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    if (!/^[0-9a-f]{12}$/.test(id)) {
+      throw new NotFoundException('Confirmation not found or expired');
+    }
+
+    // A pending record can outlive a process restart, so make sure the wrapped
+    // tool registry the gate re-invokes through is populated BEFORE consuming
+    // the one-shot record.
+    await this._mastraService.mastra();
+    const pending = await this._confirmationGate.consumeUiPending(
+      id,
+      organization.id,
+      user.id,
+    );
+    if (!pending) {
+      throw new NotFoundException('Confirmation not found or expired');
+    }
+
+    const requestContext = new RequestContext<AgentRequestContext>();
+    requestContext.set('organization', JSON.stringify(organization));
+    requestContext.set('user', JSON.stringify({ id: user.id }));
+    // The approval already happened. Re-run with `ui=false` so no tool can park
+    // the call again; the identity/scope are still the approving user's.
+    requestContext.set('ui', 'false');
+    requestContext.set(
+      'access',
+      JSON.stringify({ mode: 'user', confirmed: pending.confirmationId }),
+    );
+
+    try {
+      const result = (await this._confirmationGate.executeConfirmed(
+        pending,
+        requestContext,
+      )) as any;
+      // Tools return model-facing error objects for recoverable failures
+      // (quota, validation, disconnected channel). Surface them as a real 4xx
+      // so the approval card shows the reason instead of a success.
+      if (result && typeof result === 'object') {
+        if (typeof result.errors === 'string') {
+          throw new BadRequestException(result.errors);
+        }
+        if (typeof result.error === 'string') {
+          throw new BadRequestException(result.error);
+        }
+      }
+      return result;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new BadRequestException(
+        (err as Error)?.message || 'The approved action failed',
+      );
     }
   }
 

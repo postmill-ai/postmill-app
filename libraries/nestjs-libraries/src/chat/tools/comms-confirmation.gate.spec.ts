@@ -51,7 +51,6 @@ describe('CommsConfirmationGate', () => {
   });
 
   it.each([
-    ['user', { mode: 'user' }, 'true'],
     ['mcp', { mode: 'mcp', scopes: ['mcp:posts:write'] }, 'false'],
     ['headless', { mode: 'headless' }, 'false'],
   ])('%s mode passes straight through to the tool', async (_m, access, ui) => {
@@ -62,6 +61,111 @@ describe('CommsConfirmationGate', () => {
     expect(tool.execute).toHaveBeenCalledWith(input, expect.anything());
     expect(result).toMatchObject({ output: ['post-1'] });
     expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('user mode without the UI flag passes straight through', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const input = { socialPost: [] };
+    const result = await wrapped.execute(
+      input,
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'false' }),
+    );
+    expect(tool.execute).toHaveBeenCalledWith(input, expect.anything());
+    expect(result).toMatchObject({ output: ['post-1'] });
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('user UI sessions pass non-outward tools straight through', async () => {
+    const tool = { id: 'generateImageTool', mcp: { annotations: { readOnlyHint: false } }, execute: vi.fn(async () => ({ ok: true })) };
+    const wrapped = gate.wrap('generateImageTool', tool);
+    const result = await wrapped.execute(
+      { prompt: 'a cat' },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(tool.execute).toHaveBeenCalled();
+    expect(result).toEqual({ ok: true });
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('parks an outward UI call: non-executing draft, confirmation id, Redis record', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const input = {
+      socialPost: [
+        { integrationId: 'int-1', date: '2026-09-15T10:00:00Z', type: 'schedule', postsAndComments: [{ content: '<p>hi</p>', attachments: [] }] },
+      ],
+    };
+    const result = await wrapped.execute(
+      input,
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      needsConfirmation: true,
+      confirmationId: expect.stringMatching(/^[0-9a-f]{12}$/),
+      summary: expect.stringContaining('Schedule on channel int-1'),
+      draft: { toolId: 'schedulePostTool', args: input },
+      instructions: expect.stringContaining('waiting for the user to approve'),
+    });
+    const key = `ui:pending:${result.confirmationId}`;
+    expect(redis.set).toHaveBeenCalledWith(key, expect.any(String), 900);
+    const stored = JSON.parse(redis.store.get(key)!);
+    expect(stored).toMatchObject({
+      confirmationId: result.confirmationId,
+      toolId: 'schedulePostTool',
+      args: input,
+      orgId: 'org-1',
+      userId: 'user-1',
+      summary: result.summary,
+    });
+  });
+
+  it('refuses to consume a UI parked action for another org or user', async () => {
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const parked = await wrapped.execute(
+      { socialPost: [] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(
+      await gate.consumeUiPending(parked.confirmationId, 'org-2', 'user-1'),
+    ).toBeNull();
+    expect(
+      await gate.consumeUiPending(parked.confirmationId, 'org-1', 'user-2'),
+    ).toBeNull();
+    // The record is still there for its real owner.
+    expect(await gate.getUiPending(parked.confirmationId)).not.toBeNull();
+  });
+
+  it('consumes a UI parked action once and re-runs it through the wrapped chain', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const parked = await wrapped.execute(
+      { socialPost: [{ integrationId: 'a' }] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+
+    const pending = await gate.consumeUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+    );
+    expect(pending?.toolId).toBe('schedulePostTool');
+    // Second consume (e.g. a double click) is refused.
+    expect(
+      await gate.consumeUiPending(parked.confirmationId, 'org-1', 'user-1'),
+    ).toBeNull();
+
+    const rc = ctx({
+      access: JSON.stringify({ mode: 'user', confirmed: parked.confirmationId }),
+      ui: 'false',
+    }).requestContext;
+    const result = await gate.executeConfirmed(pending!, rc);
+    expect(tool.execute).toHaveBeenCalledWith(
+      { socialPost: [{ integrationId: 'a' }] },
+      { requestContext: rc, confirmedAction: pending },
+    );
+    expect(result).toMatchObject({ output: ['post-1'] });
   });
 
   it('refuses a comms call without a thread and does not execute', async () => {

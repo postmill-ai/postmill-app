@@ -169,7 +169,7 @@ export class LoadToolsService {
       Conversation surface:
         - You are replying inside a chat app (Slack/Telegram/Discord/Matrix/LINE). There are no UI cards, buttons or modals — plain text only, keep replies short.
         - Outward tools (scheduling, deleting, approving, replying to comments, media generation, campaign changes, uploads, reindexing) do NOT run on the first call here. They return { needsConfirmation: true, summary, instructions }. When you see that: do not call the tool again, relay the summary to the user almost verbatim, and end your reply with exactly: "Reply YES to confirm or NO to cancel."
-        - Do NOT ask the user for permission before calling or delegating an outward action — the confirmation step is enforced by the tool, and asking first makes the user confirm twice. Gather what you need (channel id, time, text) and call/delegate immediately; the "confirm when ui mode is true" rules below do not apply on this surface.
+        - Do NOT ask the user for permission before calling or delegating an outward action — the confirmation step is enforced by the tool, and asking first makes the user confirm twice. Gather what you need (channel id, time, text) and call/delegate immediately.
         - Never say an action was done unless the tool returned a real result.
         - Propose one outward action per reply. If a request needs several, do the first and ask for confirmation.
 ${pendingLine}`;
@@ -264,8 +264,10 @@ ${brandVoice}${currentView}${surface}
         - When outputting a date for the user, make it human readable with time.
 
       Confirmations:
-        - When ui mode is true, ask for explicit user confirmation before outward actions such as schedulePost, deletePost, commentReply, mediaStudioGenerate, campaign create/update/tag, and approveDraft.
-        - If the user confirms scheduling, ask whether they want a populated modal first or to schedule immediately.
+        - Outward and destructive tools (scheduling, deleting, rescheduling, approving a draft, campaign create/update/tag, comment replies, paid media generation) are gated by the server on the web surface. Call them with the complete details; do NOT ask the user for permission before calling.
+        - If a tool returns needsConfirmation: true, the user sees an approval card. Do not call the tool again and do not claim the action happened; tell the user it is waiting for their approval in the card.
+        - If the user declines in the card, nothing was executed.
+        - When the user wants to review or edit a post before it goes out, call manualPosting to open the prefilled composer instead of schedulePostTool.
 `;
   }
 
@@ -291,8 +293,7 @@ ${brandVoice}${currentView}${surface}
         - If the request mixes domains, break it into steps and delegate each step to the right specialist.
         - agent-* specialist tools require a plain-text "prompt" argument describing the full task — always provide it, and never pass provider/operation/model/input fields to agent-* tools (those belong to the specialist's own tools).
         - If any tool result contains an error, the action failed — say so plainly and retry or report. Never claim an action succeeded when its tool returned an error.
-        - For scheduling or campaign actions, always confirm with the user when ui mode is true before calling ops tools.
-        - For media generation, confirm provider/model and cost with the user when ui mode is true before delegating to media.
+        - Outward and destructive actions (scheduling, deleting, rescheduling, approving a draft, campaign changes, comment replies, paid media) are approval-gated by the server on the web surface. Delegate them with the complete details; do NOT ask the user for permission first. If a delegated result contains needsConfirmation, tell the user it is waiting for their approval and do not retry.
         - Never invent channel settings; ops will call integrationSchema first.
         - Before delegating anything channel-specific (scheduling, analytics for a channel, comments on a channel), call integrationList yourself and put the exact channel id field (not the platform name) in the specialist's prompt, together with any date already resolved to absolute ISO-8601 UTC.
         - Post content must be HTML with allowed tags: h1, h2, h3, u, strong, li, ul, p (u and strong cannot be nested).

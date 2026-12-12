@@ -757,15 +757,34 @@ const resolveMediaJob = (
 // dispatches via the REST route (the human click is the trust boundary).
 type PendingDraft =
   | { key: string; kind: 'comment'; draft: { action: string; postId: string; commentId?: string; message: string } }
-  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } };
+  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } }
+  | { key: string; kind: 'action'; draft: { confirmationId: string; summary: string; toolId?: string } };
 
 const asPendingDraft = (raw: any, idx: number): PendingDraft | null => {
-  if (!raw || raw.needsConfirmation !== true || !raw.draft) return null;
+  if (!raw || raw.needsConfirmation !== true) return null;
+  // Server-held outward/destructive draft from the UI approval gate. The
+  // unguessable confirmationId is consumed by the approve endpoint; the card
+  // only needs the human summary.
+  if (
+    typeof raw.confirmationId === 'string' &&
+    typeof raw.summary === 'string'
+  ) {
+    return {
+      key: `action:${raw.confirmationId}:${idx}`,
+      kind: 'action',
+      draft: {
+        confirmationId: raw.confirmationId,
+        summary: raw.summary,
+        toolId:
+          typeof raw.draft?.toolId === 'string' ? raw.draft.toolId : undefined,
+      },
+    };
+  }
   const d = raw.draft;
-  if (typeof d.provider === 'string' && typeof d.operation === 'string') {
+  if (typeof d?.provider === 'string' && typeof d.operation === 'string') {
     return { key: `media:${d.provider}:${d.operation}:${idx}`, kind: 'media', draft: d };
   }
-  if (typeof d.postId === 'string' && typeof d.message === 'string') {
+  if (typeof d?.postId === 'string' && typeof d.message === 'string') {
     return { key: `comment:${d.postId}:${d.commentId ?? ''}:${idx}`, kind: 'comment', draft: d };
   }
   return null;
@@ -952,7 +971,7 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           );
         }
         toaster.show(t('reply_sent', 'Reply sent'), 'success');
-      } else {
+      } else if (pending.kind === 'media') {
         const d = pending.draft;
         const res = await fetch(`/media/studio/${d.provider}/generate`, {
           method: 'POST',
@@ -971,6 +990,22 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           );
         }
         toaster.show(t('generation_submitted', 'Generation submitted'), 'success');
+      } else {
+        // Server-held outward/destructive draft. The approve endpoint consumes
+        // the one-shot confirmation id and re-runs the exact parked call.
+        const res = await fetch(
+          `/copilot/confirmations/${encodeURIComponent(pending.draft.confirmationId)}`,
+          {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+          }
+        );
+        if (!res.ok) {
+          throw new Error(
+            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+          );
+        }
+        toaster.show(t('action_approved', 'Action approved'), 'success');
       }
       setResolved('sent');
     } catch (err: any) {
@@ -993,12 +1028,18 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
   const title =
     pending.kind === 'comment'
       ? t('confirm_comment_reply', 'Confirm comment reply')
-      : t('confirm_media_generation', 'Confirm media generation');
+      : pending.kind === 'media'
+      ? t('confirm_media_generation', 'Confirm media generation')
+      : t('confirm_agent_action', 'Confirm action');
 
   return (
     <div className="mt-[8px] rounded-[8px] border border-amber-500/40 bg-amber-500/5 p-[10px]">
       <div className="text-[12px] font-[600] text-textColor mb-[6px]">{title}</div>
-      {pending.kind === 'comment' ? (
+      {pending.kind === 'action' ? (
+        <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
+          {pending.draft.summary}
+        </div>
+      ) : pending.kind === 'comment' ? (
         <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
           {pending.draft.message}
         </div>
