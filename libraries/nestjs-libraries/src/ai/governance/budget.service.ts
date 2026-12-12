@@ -770,26 +770,15 @@ export class BudgetService {
     });
   }
 
-  async recordSpend(data: {
+  // Add a signed ledger amount to the in-process accumulator. Positive for spend,
+  // negative for a compensating credit. Kept separate from recordSpend so a credit
+  // never re-fires threshold alerts.
+  private async _trackInAccumulator(data: {
     organizationId?: string;
-    userId?: string;
     provider: string;
-    model: string;
     scope: string;
-    inputTokens: number;
-    outputTokens: number;
     costUsd: number;
-    reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
-    const spend = {
-      ...unresolved,
-      reservationId,
-      costUsd: await this._resolveCost(unresolved),
-    };
-    await this._persistSpend(spend);
-    data = spend;
-
     await this._ensureAccum();
 
     const seq = this._sequenceNumber++;
@@ -861,6 +850,77 @@ export class BudgetService {
         this._logger.warn('Concurrent modification detected on _spendAccum');
       }
     }
+  }
+
+  /**
+   * Compensate a spend row that should not stand — e.g. an async media job the
+   * provider accepted and then failed, or that timed out. Writes a negative
+   * `AISpendLog` row so every DB aggregate (org budget, provider cap, usage
+   * report) nets to zero, and decrements the in-process accumulator.
+   *
+   * `idempotencyKey` becomes the ledger row's primary key: a webhook replay or
+   * sweep re-run collides with the existing credit (P2002) and is a no-op, so a
+   * job can only ever be reversed once.
+   */
+  async creditSpend(data: {
+    organizationId: string;
+    userId?: string;
+    provider: string;
+    model: string;
+    scope: string;
+    costUsd: number;
+    idempotencyKey: string;
+  }): Promise<boolean> {
+    const amount = Math.abs(data.costUsd);
+    if (!amount) return false;
+
+    const log = {
+      id: data.idempotencyKey,
+      organizationId: data.organizationId,
+      userId: data.userId,
+      provider: data.provider,
+      model: data.model,
+      scope: data.scope,
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: -amount,
+    };
+
+    try {
+      await this._transaction.model.$transaction(async (tx: any) => {
+        await this._lockOrganization(tx, log.organizationId);
+        await tx.aISpendLog.create({ data: log });
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') return false;
+      throw err;
+    }
+
+    await this._trackInAccumulator(log);
+    return true;
+  }
+
+  async recordSpend(data: {
+    organizationId?: string;
+    userId?: string;
+    provider: string;
+    model: string;
+    scope: string;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    reservationId?: string;
+  }): Promise<void> {
+    const { reservationId, ...unresolved } = data;
+    const spend = {
+      ...unresolved,
+      reservationId,
+      costUsd: await this._resolveCost(unresolved),
+    };
+    await this._persistSpend(spend);
+    data = spend;
+
+    await this._trackInAccumulator(data);
 
     const caps = await this._getCaps();
     const threshold = caps.alertThresholdPct ?? this.DEFAULT_ALERT_THRESHOLD;

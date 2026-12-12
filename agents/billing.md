@@ -171,6 +171,12 @@ super-admin branch to the billing path.
   only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
   candidate is failed without charging, so each fallback attempt cannot debit the org for
   work the provider did not accept — and an all-failed run has zero net spend.
+- **Reverse async media spend when the accepted job fails or times out.**
+  `MediaJobLifecycleService.failJob` posts a compensating negative `AISpendLog` row
+  (`BudgetService.creditSpend`) for an accepted job that never produced an artifact. The
+  credit row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or sweep
+  re-run a no-op, so a job is reversed at most once. A storage failure *after* the provider
+  completed keeps the charge — the provider did the work.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

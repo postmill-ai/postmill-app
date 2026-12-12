@@ -88,6 +88,7 @@ describe('BudgetService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateSpendLog.mockReset().mockResolvedValue(undefined);
     mockGroupBy.mockReset().mockResolvedValue([]);
     mockReservationGroupBy.mockReset().mockResolvedValue([]);
     mockReservationCreate.mockReset().mockResolvedValue({ id: 'reservation-1' });
@@ -594,6 +595,83 @@ describe('BudgetService', () => {
         });
       }
       expect(mockCreateSpendLog).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('creditSpend', () => {
+    const credit = {
+      organizationId: 'org-1',
+      userId: 'user-1',
+      provider: 'luma',
+      model: 'luma',
+      scope: 'media',
+      costUsd: 0.04,
+      idempotencyKey: 'media-refund-job-1',
+    };
+
+    it('writes a compensating negative ledger row and restores the accumulator', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+
+      await service.recordSpend({
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.04);
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockCreateSpendLog).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          organizationId: 'org-1',
+          provider: 'luma',
+          scope: 'media',
+          costUsd: -0.04,
+        }),
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+      expect((service as any)._spendAccum.providerMonthly.get('org-1::luma')).toBeCloseTo(0);
+      expect(mockAdvisoryLock).toHaveBeenCalled();
+    });
+
+    it('is a no-op when the same credit was already written (P2002)', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+      mockCreateSpendLog.mockRejectedValueOnce(
+        Object.assign(new Error('duplicate id'), { code: 'P2002' }),
+      );
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+
+      // The replay did not decrement the accumulator a second time.
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+    });
+
+    it('ignores a zero amount', async () => {
+      await expect(service.creditSpend({ ...credit, costUsd: 0 })).resolves.toBe(false);
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
+    });
+
+    it('rethrows unexpected ledger failures', async () => {
+      mockCreateSpendLog.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.creditSpend(credit)).rejects.toThrow('db down');
     });
   });
 
