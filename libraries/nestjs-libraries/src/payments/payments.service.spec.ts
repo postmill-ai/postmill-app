@@ -281,6 +281,31 @@ describe('applyEvent — subscription transitions', () => {
     expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
   });
 
+  it('an upgrade clears a scheduled downgrade instead of recreating it from a stale snapshot', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO' });
+    await service.applyEvent('stripe', {
+      type: 'subscription.updated',
+      customerRef: 'cus_1',
+      state: state({ tier: 'AGENCY', pendingTier: 'PRO' }),
+    });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      expect.anything(),
+      'u1',
+      'cus_1',
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'stripe',
+      { trialEndsAt: null, currentPeriodEnd: null }
+    );
+  });
+
   it('canceled tears the row down and audits "deleted"', async () => {
     const { service, subscriptionService, audit } = build();
     await service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_1' });
@@ -810,8 +835,14 @@ describe('web checkout + plan changes', () => {
     capability.changePlan.mockResolvedValue({ kind: 'applied' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ id: expect.any(String) });
     expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({ direction: 'upgrade', currentTier: 'STARTER', customerRef: 'cus_1' }));
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    subscriptionService.clearPendingTier.mockClear();
     capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ portal: 'https://portal' });
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://approve' });
+    expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ url: 'https://approve' });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
   });
 
   it('a hosted provider asked for embedded checkout gets a redirect', async () => {
