@@ -99,7 +99,7 @@ export class OrgShortLinkSettingsRepository {
       customDomain?: string;
       extraConfig?: string;
       name?: string;
-      accountFingerprint?: string;
+      accountFingerprint?: string | null;
       version?: string;
     },
   ) {

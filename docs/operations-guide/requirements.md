@@ -101,11 +101,22 @@ pnpm --filter ./apps/commands run start backfill:design-thumbnails dry-run
 
 # Copy platform storage from local disk to S3 (see Storage Setup)
 pnpm --filter ./apps/commands run start storage:local-to-s3 inventory
+
+# Audit system (and one org's) static templates for format problems; writes a JSON report only
+pnpm --filter ./apps/commands run start templates:audit-formats ./template-audit.json <org>
+
+# Rebuild exact-name template variants from their primary output (dry run first)
+pnpm --filter ./apps/commands run start templates:reseed-formats "<name>" <org> dry-run
 ```
 
 Run these from a source checkout, with the same environment variables as the backend. The `start`
 script does not load `.env` itself, so export the variables or wrap the command with
 `pnpm exec dotenv -e .env --`. The published container image includes neither the commands app nor `pnpm`.
+Commands do not run the backend's boot-time database seeding (RBAC seed, backfills, featured
+providers, design templates); a command writes only what it documents.
+`templates:reseed-formats` without `dry-run` updates matching system and organization templates,
+saving each previous document as a mode-`0600` JSON backup under `TEMPLATE_RESEED_BACKUP_DIRECTORY`
+(default `$TMPDIR/postmill-template-reseed`), and regenerates their previews.
 `storage:local-to-s3` takes `inventory`, `copy`, `verify` or `copy-back`. The full procedure is in
 [Storage Setup → Platform local-to-S3 migration](./storage.md#platform-local-to-s3-migration). The announcement command requires the active Resend provider, selects each eligible active owner mailbox once, and uses campaign log claims plus Resend idempotency keys to prevent duplicate sends on rerun. Failed sends are re-claimed with the same log id on rerun; queued or otherwise ambiguous claims remain skipped for inspection. Full sends wait 600 ms between recipients to stay below Resend's default rate limit. Preview mode performs reads only.
 
@@ -126,4 +137,4 @@ This is a benign, macOS-only conflict between the native modules `sharp` and `ca
 packages register the same macOS notification-delegate class independently; the warning does not
 affect Linux production images or runtime correctness. No operator action is required.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

@@ -3,7 +3,7 @@
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useCallback } from 'react';
 import useSWR from 'swr';
-import { PostDetail, createFetchError } from '../utils';
+import { createFetchError, normalizePostDetailResponse } from '../utils';
 
 export const usePostDetail = (postId: string) => {
   const fetch = useFetch();
@@ -11,7 +11,7 @@ export const usePostDetail = (postId: string) => {
   const load = useCallback(async (path: string) => {
     const res = await fetch(path);
     if (!res.ok) throw createFetchError('post_detail_fetch_failed', 'Failed to fetch post detail');
-    return res.json() as Promise<PostDetail>;
+    return normalizePostDetailResponse(await res.json());
   }, [fetch]);
 
   return useSWR(postId ? `/public/v1/analytics/post/${postId}` : null, load, {

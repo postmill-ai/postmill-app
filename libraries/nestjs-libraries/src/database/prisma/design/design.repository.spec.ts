@@ -368,7 +368,10 @@ describe('DesignRepository — Bulk Create batches', () => {
     expect(memberQuery.select).not.toHaveProperty('previewDataUrl');
     expect(model.design.findFirst).toHaveBeenCalledWith({
       where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
-      include: { batch: { select: { id: true, name: true } } },
+      include: {
+        batch: { select: { id: true, name: true } },
+        folder: { select: { id: true, name: true } },
+      },
     });
   });
 
@@ -418,12 +421,48 @@ describe('DesignRepository — share approval invalidation', () => {
     });
   });
 
-  it('preserves approval for name and preview-only updates', async () => {
+  it('preserves approval for name, preview, folder, and user-named updates', async () => {
     const { repo, model } = makeRepo();
 
-    await repo.update('design-1', 'org-1', { name: 'Renamed', previewFileId: 'preview-1' });
+    await repo.update('design-1', 'org-1', {
+      name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true,
+    });
 
     expect(model.$transaction).not.toHaveBeenCalled();
     expect(model.designShare.updateMany).not.toHaveBeenCalled();
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1' },
+      data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true },
+    });
+  });
+});
+
+describe('DesignRepository — targeted template preview regeneration', () => {
+  it('keeps targeted runs scoped to the caller organization by default', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findTemplatesForPreviewRegen('org-1', ['system-template']);
+
+    expect(model.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        deletedAt: null,
+        id: { in: ['system-template'] },
+        organizationId: 'org-1',
+      },
+    }));
+  });
+
+  it('includes system rows only through the explicit maintenance opt-in', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findTemplatesForPreviewRegen('org-1', ['system-template'], true);
+
+    expect(model.designTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        deletedAt: null,
+        id: { in: ['system-template'] },
+        OR: [{ organizationId: 'org-1' }, { isSystem: true }],
+      },
+    }));
   });
 });

@@ -65,7 +65,9 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
   `string|text|password|textarea|json|select`), `capabilities`, plus optional `deprecatedAt`,
   `sunsetAt`, `universalCredentialFrom`, `icon`, `docsUrl`, `keysUrl` (API-keys page —
   beginner "where do I get my key?" link), `freeTier` (badge in the settings UI),
-  `setupNotes`, `authType: 'none'|'apiKey'|'oauth2'`, `defaultDomain`.
+  `costNote` (human-written billing guidance, no structured prices), `setupNotes`, `setupSteps`
+  (short numbered instructions, projected through the authenticated catalog),
+  `authType: 'none'|'apiKey'|'oauth2'`, `defaultDomain`.
 - `tombstone(manifest)` (`module.ts`) builds a module whose `create()` always throws retired —
   use it for retired versions that must stay addressable.
 
@@ -191,7 +193,7 @@ interface. Required-method matrix (verified against the spec, which cross-checks
 | payments | `isConfigured`, `publicConfig`, `receiveWebhook` — plus the mode/flag-driven set checked by `runPaymentsConformance` (see `agents/providers/payments.md`) |
 
 The spec also locks base-class consolidation: migrated media adapters must extend
-`BearerTokenMediaAdapter`, shortlink adapters `BaseShortLinkAdapter`.
+`BearerTokenMediaAdapter`, shortlink adapters `BaseShortLinkAdapter`. For social modules, it additionally requires the optional `deletePost` manifest flag and bridge method to agree; absence of the flag means platform deletion is unavailable.
 
 Live-key verification is **opt-out**: `isProviderVerified(domain, providerId)` in
 `kernel/src/verification.ts` returns `true` unless the key `domain/providerId` is in
