@@ -415,11 +415,13 @@ export class AnalyticsDetailService {
         ids = dbIntegrations.map((i) => i.id);
       }
       valueRows = campaignRows;
-      // Secondary post list keeps content via the day post read on the
-      // campaign's derived channels (best-effort — same shared-channel caveat
-      // as the metric-detail top posts).
+      // Secondary post list keeps content via the day post read, scoped to the
+      // selected campaigns as well as their derived channels — a channel-only
+      // read would leak sibling campaigns that share the channel.
       postSnapshots = ids.length
-        ? await this.analyticsRepository.getDayPostSnapshots(org.id, ids, metric, dateStart, dateEnd)
+        ? await this.analyticsRepository.getDayPostSnapshots(
+            org.id, ids, metric, dateStart, dateEnd, campaignIds
+          )
         : [];
     } else {
       const [snapshots, ps] = await Promise.all([

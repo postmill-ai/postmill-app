@@ -154,6 +154,52 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(args.take).toBe(20);
   });
 
+  it('getDayPostSnapshots restricts campaign-scoped day posts to the selected campaigns', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getDayPostSnapshots(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-01'),
+      ['A'],
+    );
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where.organizationId).toBe('org1');
+    expect(args.where.integrationId).toEqual({ in: ['i1'] });
+    expect(args.where.metric).toBe('likes');
+    // Sibling-campaign posts on the same channel must not leak into the day
+    // drill-down, and deleted posts are never surfaced.
+    expect(args.where.post).toEqual({
+      campaignId: { in: ['A'] },
+      deletedAt: null,
+    });
+  });
+
+  it('getDayPostSnapshots leaves the post filter unset when unscoped', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getDayPostSnapshots(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-01'),
+    );
+
+    expect(findMany.mock.calls[0][0].where.post).toBeUndefined();
+  });
+
   it('countPostsByCampaigns uses the same published-post window', async () => {
     const count = vi.fn().mockResolvedValue(2);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;

@@ -609,6 +609,7 @@ export class AnalyticsService {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this.analyticsRepository.getDayPostSnapshots(
       orgId,
@@ -616,6 +617,7 @@ export class AnalyticsService {
       metric,
       dateStart,
       dateEnd,
+      campaignIds,
     );
   }
 
