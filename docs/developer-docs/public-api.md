@@ -30,11 +30,20 @@ Generating constructs the Nest application, so it needs `DATABASE_URL`, `REDIS_U
 
 ## Authentication
 
-Pass the credential in the `Authorization` header as a raw string (no `Bearer` prefix):
+Send the credential in the `Authorization` header. The generated OpenAPI contract declares both an
+HTTP bearer scheme and an API-key scheme on the `Authorization` header, and the middleware accepts
+either presentation:
 
 ```http
+# OAuth access token — HTTP bearer scheme
+Authorization: Bearer pos_xxxxxxxx...
+
+# API key — raw header value for the api-key scheme
 Authorization: pm_live_xxxxxxxx...
 ```
+
+The raw header form (no `Bearer` prefix) remains accepted for OAuth access tokens, and the `Bearer`
+form is accepted for API keys, so clients that already send either raw value keep working.
 
 Two credential types are accepted:
 
