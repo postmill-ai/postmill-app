@@ -142,24 +142,42 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
-    return this._user.model.user.findFirst({
-      where: {
-        email,
-        providerName: Provider.LOCAL,
-      },
-      include: {
-        profile: {
-          select: {
-            picture: {
-              select: {
-                id: true,
-                path: true,
-              },
+  async getUserByEmail(email: string) {
+    const include = {
+      profile: {
+        select: {
+          picture: {
+            select: {
+              id: true,
+              path: true,
             },
           },
         },
       },
+    } as const;
+
+    // The exact address wins, so an account whose stored address differs from
+    // another only by letter case keeps resolving to itself (activation links
+    // carry the stored address).
+    const exact = await this._user.model.user.findFirst({
+      where: { email, providerName: Provider.LOCAL },
+      include,
+    });
+    if (exact) {
+      return exact;
+    }
+
+    // LOCAL registration stores the address lowercased. Fall back to a
+    // case-insensitive match so login, password reset, and activation resend
+    // find the account when the visitor types different casing. Oldest first
+    // keeps the choice deterministic if older rows differ only by case.
+    return this._user.model.user.findFirst({
+      where: {
+        email: { equals: email, mode: 'insensitive' },
+        providerName: Provider.LOCAL,
+      },
+      include,
+      orderBy: { createdAt: 'asc' },
     });
   }
 
