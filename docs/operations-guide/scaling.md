@@ -59,6 +59,10 @@ caveats:
   worker don't exhaust Postgres connections.
 - **Background jobs** run on Inngest, which handles its own concurrency/idempotency — they
   are not duplicated per replica.
+- **Boot-time RBAC seeding** is replica-safe: the system-role seeder serializes on a
+  PostgreSQL transaction-scoped advisory lock, and a partial unique index enforces one
+  system role per key. Concurrent replicas can start against a fresh database without
+  creating duplicate roles.
 - **Collaboration and AI Designer websockets** are **not** multi-replica-safe by default — see below.
 
 ## Collaboration and AI Designer single-instance constraint

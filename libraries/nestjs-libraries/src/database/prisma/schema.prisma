@@ -1383,6 +1383,10 @@ model AppRole {
   permissions    AppRolePermission[]
   memberships    UserOrganization[]
 
+  // System-template rows (organizationId IS NULL AND isSystem = true) are also
+  // protected by the partial unique index `AppRole_system_key_unique` created in
+  // migration 20261212000000_reconcile_system_roles. Prisma cannot model partial
+  // indexes; `migrate diff` ignores it, so keep it in the migration only.
   @@unique([organizationId, key])
   @@index([organizationId])
 }

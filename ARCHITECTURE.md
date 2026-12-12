@@ -333,6 +333,10 @@ Function table and per-function detail: `agents/jobs.md`.
   owner/admin/editor/member/viewer; `isSystem` = seeded, non-deletable) joined to
   `Permission` through `AppRolePermission`. Gating: `@RequirePermission(resource, action)`
   + `OrgRbacGuard` (403); the billing gate is separate (`@CheckPolicies` + `PoliciesGuard`, 402).
+  Boot-time `RbacSeeder` serializes across replicas with a PostgreSQL transaction-scoped
+  advisory lock, and a partial unique index on `(key)` for NULL-org system roles (migration
+  `20261212000000_reconcile_system_roles`) prevents duplicate templates; that migration also
+  folds any legacy duplicates onto one canonical role and re-points their memberships.
 - **Permission catalog:** seeded by
   `libraries/nestjs-libraries/src/database/seeds/rbac-seeder.ts` — **18 resources × 5
   actions = 90 permissions**. Resources (exact): `posts`, `media`, `channels`, `analytics`,
