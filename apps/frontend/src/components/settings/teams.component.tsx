@@ -24,6 +24,21 @@ import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/role
 
 const PAGE_SIZE = 25;
 
+/**
+ * `customFetch` resolves with the raw `Response` for 4xx/5xx too, so callers
+ * must inspect `ok` themselves. Nest returns either a string or an array of
+ * validation messages; surface whichever is present, else the translated
+ * fallback.
+ */
+const getResponseErrorMessage = async (res: Response, fallback: string) => {
+  const body = await res.json().catch(() => ({} as { message?: unknown }));
+  const message = body?.message;
+  if (Array.isArray(message)) {
+    return message.filter(Boolean).join(', ') || fallback;
+  }
+  return typeof message === 'string' && message ? message : fallback;
+};
+
 const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
   const toast = useToaster();
@@ -217,27 +232,72 @@ export const TeamsComponent = () => {
 
   const remove = useCallback((toRemove: { user: { id: string } }) => async () => {
     if (!(await deleteDialog(t('are_you_sure_remove_team_member', 'Are you sure you want to remove this team member?')))) return;
-    await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+    const fallback = t('remove_team_member_failed', 'Failed to remove team member');
+    try {
+      const res = await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+      }
+    } catch {
+      toast.show(fallback, 'warning');
+    }
     await mutate();
-  }, [fetch, mutate, t]);
+  }, [fetch, mutate, t, toast]);
 
   const changeRole = useCallback((member: { user: { id: string } }) => async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!e.target.value) return;
-    await fetch(`/settings/roles/team/${member.user.id}/role`, {
-      method: 'PUT',
-      body: JSON.stringify({ roleId: e.target.value }),
-    });
+    const roleId = e.target.value;
+    if (!roleId) return;
+    const fallback = t('change_team_member_role_failed', 'Failed to change team member role');
+    try {
+      const res = await fetch(`/settings/roles/team/${member.user.id}/role`, {
+        method: 'PUT',
+        body: JSON.stringify({ roleId }),
+      });
+      if (!res.ok) {
+        toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+      }
+    } catch {
+      toast.show(fallback, 'warning');
+    }
     await mutate();
-  }, [fetch, mutate]);
+  }, [fetch, mutate, t, toast]);
 
   const bulkRemove = useCallback(async () => {
     if (!(await deleteDialog(t('remove_selected_confirm', 'Are you sure you want to remove the selected members?')))) return;
-    for (const id of selected) {
-      await fetch(`/settings/team/${id}`, { method: 'DELETE' });
-    }
-    setSelected(new Set());
+    const ids = Array.from(selected);
+    if (!ids.length) return;
+
+    const fallback = t('remove_selected_failed', 'Failed to remove the selected members');
+    const failed = new Set<string>();
+    let firstError: string | null = null;
+
+    await Promise.all(ids.map(async (id) => {
+      try {
+        const res = await fetch(`/settings/team/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+          failed.add(id);
+          firstError ||= await getResponseErrorMessage(res, fallback);
+        }
+      } catch {
+        failed.add(id);
+      }
+    }));
+
+    // Keep failed members selected so the user can identify and retry them.
+    setSelected(failed);
     await mutate();
-  }, [fetch, selected, mutate, t]);
+
+    if (failed.size) {
+      const message = failed.size === ids.length
+        ? firstError || fallback
+        : t(
+            'remove_selected_partial_failed',
+            '{{failed}} of {{total}} selected members could not be removed',
+            { failed: failed.size, total: ids.length }
+          );
+      toast.show(message, 'warning');
+    }
+  }, [fetch, selected, mutate, t, toast]);
 
   const memberRoleDisplay = useCallback((roleId: string | null) => {
     if (!roleId) return '—';
@@ -385,15 +445,15 @@ export const TeamsComponent = () => {
               ]}
               data={members}
               keyExtractor={(m: any) => m.user.id}
-              selectedIds={Array.from(selected)}
-              onSelectionChange={(ids) => setSelected(new Set(ids))}
+              selectedIds={canManageMembers ? Array.from(selected) : undefined}
+              onSelectionChange={canManageMembers ? (ids) => setSelected(new Set(ids)) : undefined}
               page={page + 1}
               total={data.length}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />
 
-            {selected.size > 0 && (
+            {canManageMembers && selected.size > 0 && (
               <div className="flex items-center gap-[8px] mt-[12px] pt-[12px] border-t border-newTableBorder">
                 <span className="text-[13px] text-newTableText">
                   {t('n_selected_count', '{{count}} selected', { count: selected.size })}

@@ -8457,5 +8457,9 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Penghapusan yang berhasil di platform tidak dapat dibatalkan. Postingan tetap ada di Postmill agar Anda dapat mencoba lagi kanal yang gagal.",
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
-  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan."
+  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
+  "remove_team_member_failed": "Gagal menghapus anggota tim",
+  "change_team_member_role_failed": "Gagal mengubah peran anggota tim",
+  "remove_selected_failed": "Gagal menghapus anggota yang dipilih",
+  "remove_selected_partial_failed": "{{failed}} dari {{total}} anggota yang dipilih tidak dapat dihapus"
 }
