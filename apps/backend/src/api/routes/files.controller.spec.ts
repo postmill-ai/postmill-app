@@ -305,6 +305,7 @@ describe('FilesController', () => {
         internal: undefined,
         source: 'designer',
         sourceDesignName: 'Summer Launch',
+        storageConfigId: null,
       };
       expect(mockSaveFile).toHaveBeenNthCalledWith(
         1, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
