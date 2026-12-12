@@ -669,6 +669,13 @@ export class StorageService {
   async mount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
 
+    // LOCAL is the platform base, not a BYO provider: it is never mounted.
+    // Refusing here mirrors unmount() and keeps a LOCAL-bound mount root from
+    // being created (KAN-1442).
+    if (config.type === StorageProviderType.LOCAL) {
+      throw new BadRequestException('Cannot mount the local storage provider.');
+    }
+
     await this._storageRepository.update(orgId, id, { mounted: true });
 
     // Reuse the existing root folder if this provider was mounted before (#55).

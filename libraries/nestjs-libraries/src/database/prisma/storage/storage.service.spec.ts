@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NotFoundException } from '@nestjs/common';
+import { HttpException, NotFoundException } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 
 const adapterMock = {
@@ -803,6 +803,25 @@ describe('StorageService — auto-mount on create', () => {
 
     expect(repo.update).not.toHaveBeenCalled();
     expect(result.mounted).toBe(false);
+  });
+
+  it('refuses to mount the LOCAL config and creates no folder (KAN-1442)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }),
+    });
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const error = await service
+      .mount('local-1', 'org-1')
+      .catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error).toMatchObject({ status: 400 });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(repo.findMountFolder).not.toHaveBeenCalled();
+    expect(repo.createMountFolder).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
   });
 
   it('a failed connection test still rolls back without mounting', async () => {
