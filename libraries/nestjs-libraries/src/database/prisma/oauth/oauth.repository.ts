@@ -169,7 +169,13 @@ export class OAuthRepository {
         codeChallenge: data.codeChallenge,
         codeChallengeMethod: data.codeChallengeMethod,
         scope: data.scope,
+        // A fresh authorization starts with no credentials. Clearing the
+        // refresh token here (not just accessToken/revokedAt) guarantees a
+        // re-authorization can never revive a token from a revoked grant.
         accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        refreshTokenExpiresAt: null,
         revokedAt: null,
       },
     });
@@ -315,7 +321,14 @@ export class OAuthRepository {
         userId,
       },
       data: {
+        // Revocation is permanent: destroy the credentials rather than only
+        // flagging the row, so a later re-authorization cannot resurrect a
+        // token that was issued before the revoke.
         revokedAt: new Date(),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        refreshTokenExpiresAt: null,
       },
     });
   }
@@ -328,6 +341,10 @@ export class OAuthRepository {
       },
       data: {
         revokedAt: new Date(),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        refreshTokenExpiresAt: null,
       },
     });
   }

@@ -151,6 +151,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Refresh uses a per-grant lock and conditional persisted rotation. Never retry an unread refresh outcome; mark the pairing for explicit repair. Store API 401/403 responses likewise surface repair rather than leaking tokens or retrying indefinitely.
 - `TEMPLATE_STORE_URL` and the effective federation trusted redirect list must agree on the exact store Postmill ID callback. `/settings/templates/callback` must retain its explicit pre-login proxy rule so a store code is never sent to the GitHub/Generic login exchange.
 
+## Organization OAuth grants — revocation is permanent
+
+- Revoking an approved OAuth app destroys the grant's access and refresh credentials
+  (`accessToken`, `tokenExpiresAt`, `refreshToken`, `refreshTokenExpiresAt` are nulled alongside
+  `revokedAt`), and re-authorizing the app starts from a credential-free grant. A refresh token
+  issued before a revoke can therefore never become valid again — resetting `revokedAt` alone is
+  not sufficient. Enforcement: `OAuthRepository.revokeAuthorization`,
+  `OAuthRepository.revokeAllForApp`, `OAuthRepository.createAuthorization`.
+
 ## Public design-share capabilities
 
 - Client preview URLs carry a `randomBytes(32)` token in `/share/design/<token>` and
