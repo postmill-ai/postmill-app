@@ -21,6 +21,7 @@ import {
   NotificationCategory,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 export interface NotifyOptions {
   orgId: string;
@@ -208,7 +209,7 @@ export class NotificationService {
         await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
       } else {
         for (const recipient of emailRecipients) {
-          await this.sendEmail(recipient.email, title, message);
+          await this._sendNotificationEmail(recipient.email, title, message, html);
         }
       }
     }
@@ -315,7 +316,7 @@ export class NotificationService {
     }
 
     for (const to of instantRecipients) {
-      await this.sendEmail(to, title, message);
+      await this._sendNotificationEmail(to, title, message, html);
     }
 
     if (queuedRecipients.length > 0) {
@@ -337,6 +338,22 @@ export class NotificationService {
 
   async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
     await this._emailService.sendEmail(to, subject, html, 'top', replyTo);
+  }
+
+  // NOTIF-01 / KAN-1401: `message` is plain text that becomes the email's HTML
+  // body, so escape it at this single choke point — every notification sender
+  // funnels through here. A caller-built `html` payload is trusted markup and
+  // already escaped by its builder, so it is used verbatim. The title stays raw:
+  // EmailService escapes it where it becomes the `<h1>` heading and uses it
+  // verbatim as the plain-text subject/header. In-app, push, and comms keep the
+  // raw text (their renderers escape/plain-text it).
+  private async _sendNotificationEmail(
+    to: string,
+    title: string,
+    message: string,
+    html?: string
+  ) {
+    await this.sendEmail(to, title, html ?? escapeHtml(message));
   }
 
   async sendCampaignEmail(
@@ -503,7 +520,10 @@ export class NotificationService {
           orgId,
           category: 'budget',
           title: email.subject,
-          message: email.html,
+          // `message` is the plain-text fallback; `html` is the trusted,
+          // already-escaped transactional body used for the email itself.
+          message: htmlToText(email.html),
+          html: email.html,
           link: `${frontendUrl}/settings/subscription`,
           targetUserIds: [owner.user.id],
           channels: { email: true, push: false, inApp: false, comms: false },
