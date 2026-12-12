@@ -19,7 +19,7 @@ import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
 import { ProviderHealthService } from './governance/provider-health.service';
-import { CircuitBreakerService } from './governance/circuit-breaker.service';
+import { CircuitBreakerService, circuitBreakerKey } from './governance/circuit-breaker.service';
 import { BudgetService } from './governance/budget.service';
 import { GuardrailService } from './governance/guardrail.service';
 import { SemanticCacheService } from './governance/semantic-cache.service';
@@ -96,6 +96,27 @@ function toProviderError(
     ) ?? err
   );
 }
+
+// Only a provider OUTAGE may open the circuit breaker. Account problems (the
+// org's revoked key, exhausted quota, rate limiting), bad requests, and local
+// failures (e.g. "AI returned invalid JSON") say nothing about provider health
+// and must never pause that provider — least of all for other organizations.
+function countsTowardBreaker(err: unknown): boolean {
+  return (
+    err instanceof ProviderUpstreamError &&
+    (err.kind === 'unavailable' || err.kind === 'timeout')
+  );
+}
+
+// #1621 makes `checkBudget` admit a lease and adds `releaseReservation`. Until
+// that lands the release budget service has neither, so the deferred sites below
+// settle whichever API is present without pulling that feature into this change.
+type BudgetCheckWithReservation = {
+  allowed: boolean;
+  reason?: string;
+  provider?: string;
+  reservationId?: string;
+};
 
 const CONTEXT_WINDOW_LIMITS: Record<string, number> = {
   'gpt-4.1': 32000,
@@ -365,6 +386,21 @@ export class AIModelProvider {
     return err instanceof BudgetExceeded || err instanceof GuardrailViolation;
   }
 
+  /**
+   * #1621 adds in-flight budget leases (`checkBudget` returns `reservationId`,
+   * `releaseReservation` frees it). Until it lands neither exists on the release
+   * budget service, so this no-ops there and settles the lease once the API is
+   * present. A failed primary attempt must never keep its lease while the
+   * fallback reserves another.
+   */
+  private async _releaseBudgetReservation(reservationId?: string): Promise<void> {
+    if (!reservationId) return;
+    const budget = this._budget as unknown as {
+      releaseReservation?: (id?: string) => Promise<void>;
+    };
+    await budget.releaseReservation?.(reservationId);
+  }
+
   private _circuitOpenError(config: ResolvedConfig): ProviderUpstreamError {
     // The breaker opened because the provider kept failing — still the
     // provider's problem (retryable), never a Postmill 500.
@@ -426,7 +462,9 @@ export class AIModelProvider {
       );
       return null;
     }
-    if (!this._circuitBreaker.canAttempt(fallbackProvider)) return null;
+    if (!this._circuitBreaker.canAttempt(circuitBreakerKey(orgId, fallbackRef.providerId))) {
+      return null;
+    }
     return fallbackConfig;
   }
 
@@ -459,20 +497,21 @@ export class AIModelProvider {
       const config = await this._resolveWithRetry(scope, orgId, options);
 
       let primaryErr: unknown;
-      if (this._circuitBreaker.canAttempt(config.providerId)) {
+      const primaryKey = circuitBreakerKey(orgId, config.providerId);
+      if (this._circuitBreaker.canAttempt(primaryKey)) {
         try {
           const result = await fn(config);
           // Model construction is not a provider request. Deferred callers
           // record success only when doGenerate/doStream/invoke/stream succeeds.
           if (!deferSuccessAccounting) {
-            this._circuitBreaker.recordSuccess(config.providerId);
+            this._circuitBreaker.recordSuccess(primaryKey);
           }
           return result;
         } catch (err) {
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
-          if (!this._isGovernanceError(err)) {
-            this._circuitBreaker.recordFailure(config.providerId);
+          if (countsTowardBreaker(primaryErr)) {
+            this._circuitBreaker.recordFailure(primaryKey);
           }
         }
       } else {
@@ -482,10 +521,11 @@ export class AIModelProvider {
       const fallbackConfig = await this._fallbackConfigFor(config, scope, orgId);
       if (fallbackConfig) {
         attemptedFallbackProvider = fallbackConfig.providerId;
+        const fallbackKey = circuitBreakerKey(orgId, fallbackConfig.providerId);
         try {
           const result = await fn(fallbackConfig);
           if (!deferSuccessAccounting) {
-            this._circuitBreaker.recordSuccess(fallbackConfig.providerId);
+            this._circuitBreaker.recordSuccess(fallbackKey);
           }
           return result;
         } catch (fallbackErrRaw) {
@@ -495,8 +535,8 @@ export class AIModelProvider {
             fallbackConfig.adapter,
             fallbackConfig.version,
           );
-          if (!this._isGovernanceError(fallbackErrRaw)) {
-            this._circuitBreaker.recordFailure(fallbackConfig.providerId);
+          if (countsTowardBreaker(fallbackErr)) {
+            this._circuitBreaker.recordFailure(fallbackKey);
           }
           if (this._isGovernanceError(primaryErr)) {
             throw primaryErr;
@@ -527,17 +567,20 @@ export class AIModelProvider {
   ): Promise<T> {
     let primaryErr: unknown;
 
-    if (this._circuitBreaker.canAttempt(primaryConfig.providerId)) {
+    // BYOK keys are per organization: org A's revoked key or outage must not
+    // pause this provider for org B (KAN-974's contract).
+    const primaryKey = circuitBreakerKey(orgId, primaryConfig.providerId);
+    if (this._circuitBreaker.canAttempt(primaryKey)) {
       try {
         const result = await execute(primaryConfig);
-        this._circuitBreaker.recordSuccess(primaryConfig.providerId);
+        this._circuitBreaker.recordSuccess(primaryKey);
         this._health.recordSuccess(primaryConfig.providerId);
         return result;
       } catch (err) {
         primaryErr = toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
         this._health.recordError(primaryConfig.providerId);
-        if (!this._isGovernanceError(err)) {
-          this._circuitBreaker.recordFailure(primaryConfig.providerId);
+        if (countsTowardBreaker(primaryErr)) {
+          this._circuitBreaker.recordFailure(primaryKey);
         }
       }
     } else {
@@ -546,9 +589,10 @@ export class AIModelProvider {
 
     const fallbackConfig = await this._fallbackConfigFor(primaryConfig, scope, orgId);
     if (fallbackConfig) {
+      const fallbackKey = circuitBreakerKey(orgId, fallbackConfig.providerId);
       try {
         const result = await execute(fallbackConfig);
-        this._circuitBreaker.recordSuccess(fallbackConfig.providerId);
+        this._circuitBreaker.recordSuccess(fallbackKey);
         this._health.recordSuccess(fallbackConfig.providerId);
         return result;
       } catch (fallbackErrRaw) {
@@ -559,8 +603,8 @@ export class AIModelProvider {
           fallbackConfig.version,
         );
         this._health.recordError(fallbackConfig.providerId);
-        if (!this._isGovernanceError(fallbackErrRaw)) {
-          this._circuitBreaker.recordFailure(fallbackConfig.providerId);
+        if (countsTowardBreaker(fallbackErr)) {
+          this._circuitBreaker.recordFailure(fallbackKey);
         }
         if (this._isGovernanceError(primaryErr)) {
           throw primaryErr;
@@ -821,34 +865,54 @@ export class AIModelProvider {
     };
 
     const generateWith = async (attempt: ResolvedConfig, opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = (await this._budget.checkBudget(
+        scope,
+        orgId,
+        attempt.providerId,
+      )) as BudgetCheckWithReservation;
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const result: any = await (modelFor(attempt) as any).doGenerate({
-        ...opts,
-        prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
-      });
-      await this._recordUsage({
-        usage: result?.usage,
-        span,
-        orgId,
-        providerId: attempt.providerId,
-        modelId: attempt.modelId,
-        scope,
-      });
-      return result;
+      try {
+        const result: any = await (modelFor(attempt) as any).doGenerate({
+          ...opts,
+          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+        });
+        await this._recordUsage({
+          usage: result?.usage,
+          span,
+          orgId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
+        return result;
+      } finally {
+        // No-op when recordSpend already settled the lease (#1621).
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
+      }
     };
 
     const streamWith = async (attempt: ResolvedConfig, opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = (await this._budget.checkBudget(
+        scope,
+        orgId,
+        attempt.providerId,
+      )) as BudgetCheckWithReservation;
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const response: any = await (modelFor(attempt) as any).doStream({
-        ...opts,
-        prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
-      });
+      let response: any;
+      try {
+        response = await (modelFor(attempt) as any).doStream({
+          ...opts,
+          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+        });
+      } catch (err) {
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
+        throw err;
+      }
       // Record exactly once per stream, whichever way the consumer drains it:
       // Mastra calls `consumeStream()`; Vercel `streamText` (CopilotKit's
       // BuiltInAgent on /copilot/chat) reads `stream` directly and never calls
@@ -864,29 +928,66 @@ export class AIModelProvider {
           providerId: attempt.providerId,
           modelId: attempt.modelId,
           scope,
+          reservationId: budgetCheck.reservationId,
         });
+      };
+      // A stream that errors or is cancelled never reaches the finish part.
+      // Free the lease in that case rather than holding the cap for its TTL.
+      const releaseLease = async () => {
+        if (recorded) return;
+        recorded = true;
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
       };
       const originalConsume = response?.consumeStream?.bind(response);
       if (originalConsume) {
-        response.consumeStream = async () => {
-          const consumed = await originalConsume();
-          await recordOnce(consumed?.usage);
-          return consumed;
+        response.consumeStream = async (...args: any[]) => {
+          try {
+            const consumed = await originalConsume(...args);
+            await recordOnce(consumed?.usage);
+            return consumed;
+          } catch (err) {
+            await releaseLease();
+            throw err;
+          }
         };
       }
-      if (response?.stream && typeof response.stream.pipeThrough === 'function') {
+      const sourceStream = response?.stream;
+      if (sourceStream && typeof sourceStream.getReader === 'function') {
+        const sourceReader = sourceStream.getReader();
         let finishUsage: any;
-        response.stream = response.stream.pipeThrough(
-          new TransformStream({
-            transform(part: any, controller) {
-              if (part?.type === 'finish') finishUsage = part.usage;
-              controller.enqueue(part);
-            },
-            flush: async () => {
-              await recordOnce(finishUsage);
-            },
-          }),
-        );
+        // Hand the consumer a wrapper we control so cancellation (chat Stop,
+        // client disconnect) and read errors both release the lease.
+        response.stream = new ReadableStream({
+          async pull(controller) {
+            try {
+              const { done, value } = await sourceReader.read();
+              if (done) {
+                await recordOnce(finishUsage);
+                controller.close();
+                return;
+              }
+              if (value?.type === 'finish') finishUsage = value.usage;
+              controller.enqueue(value);
+            } catch (err) {
+              await releaseLease();
+              controller.error(err);
+            }
+          },
+          async cancel(reason) {
+            // If the provider already reported usage, settle it; otherwise the
+            // call produced no billable result and the lease is released.
+            if (finishUsage) await recordOnce(finishUsage);
+            else await releaseLease();
+            try {
+              await sourceReader.cancel(reason);
+            } catch {
+              // The source already errored/closed — nothing left to cancel.
+            }
+          },
+        });
+      } else if (!originalConsume) {
+        // Nothing will ever drive this lease to settlement.
+        await releaseLease();
       }
       return response;
     };
@@ -999,19 +1100,24 @@ export class AIModelProvider {
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+    reservationId?: string,
   ): Promise<void> {
     const usage = result?.usage_metadata;
-    if (!usage) return;
+    // Still call through when usage is missing so a reserved lease is released
+    // instead of held until its TTL.
     await this._recordUsage({
-      usage: {
-        inputTokens: usage.input_tokens,
-        outputTokens: usage.output_tokens,
-      },
+      usage: usage
+        ? {
+            inputTokens: usage.input_tokens,
+            outputTokens: usage.output_tokens,
+          }
+        : undefined,
       span,
       orgId,
       providerId,
       modelId,
       scope,
+      reservationId,
     });
   }
 
@@ -1030,26 +1136,60 @@ export class AIModelProvider {
     };
 
     const invokeWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = (await this._budget.checkBudget(
+        scope,
+        orgId,
+        attempt.providerId,
+      )) as BudgetCheckWithReservation;
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const result = await (modelFor(attempt) as any).invoke(input, options);
-      await this._recordLangchainUsage(result, span, scope, orgId, attempt.providerId, attempt.modelId);
-      return result;
+      try {
+        const result = await (modelFor(attempt) as any).invoke(input, options);
+        await this._recordLangchainUsage(
+          result,
+          span,
+          scope,
+          orgId,
+          attempt.providerId,
+          attempt.modelId,
+          budgetCheck.reservationId,
+        );
+        return result;
+      } finally {
+        // No-op when recordSpend already settled the lease (#1621).
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
+      }
     };
 
     const streamWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = (await this._budget.checkBudget(
+        scope,
+        orgId,
+        attempt.providerId,
+      )) as BudgetCheckWithReservation;
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
-      const streamResult = await (modelFor(attempt) as any).stream(input, options);
+      let streamResult: any;
+      try {
+        streamResult = await (modelFor(attempt) as any).stream(input, options);
+      } catch (err) {
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
+        throw err;
+      }
       if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+        await this._releaseBudgetReservation(budgetCheck.reservationId);
         return streamResult;
       }
       return this._wrapLangchainStream(
-        streamResult, span, scope, orgId, attempt.providerId, attempt.modelId,
+        streamResult,
+        span,
+        scope,
+        orgId,
+        attempt.providerId,
+        attempt.modelId,
+        budgetCheck.reservationId,
       );
     };
 
@@ -1108,13 +1248,30 @@ export class AIModelProvider {
       this._withDeferredFallback(
         config,
         async (attempt) => {
-          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          const budgetCheck = (await this._budget.checkBudget(
+            scope,
+            orgId,
+            attempt.providerId,
+          )) as BudgetCheckWithReservation;
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
-          const result = await runnableFor(attempt).invoke(input, options);
-          await this._recordLangchainUsage(result, span, scope, orgId, attempt.providerId, attempt.modelId);
-          return result;
+          try {
+            const result = await runnableFor(attempt).invoke(input, options);
+            await this._recordLangchainUsage(
+              result,
+              span,
+              scope,
+              orgId,
+              attempt.providerId,
+              attempt.modelId,
+              budgetCheck.reservationId,
+            );
+            return result;
+          } finally {
+            // No-op when recordSpend already settled the lease (#1621).
+            await this._releaseBudgetReservation(budgetCheck.reservationId);
+          }
         },
         scope,
         orgId,
@@ -1124,16 +1281,33 @@ export class AIModelProvider {
       this._withDeferredFallback(
         config,
         async (attempt) => {
-          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          const budgetCheck = (await this._budget.checkBudget(
+            scope,
+            orgId,
+            attempt.providerId,
+          )) as BudgetCheckWithReservation;
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
-          const streamResult = await runnableFor(attempt).stream(input, options);
+          let streamResult: any;
+          try {
+            streamResult = await runnableFor(attempt).stream(input, options);
+          } catch (err) {
+            await this._releaseBudgetReservation(budgetCheck.reservationId);
+            throw err;
+          }
           if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+            await this._releaseBudgetReservation(budgetCheck.reservationId);
             return streamResult;
           }
           return this._wrapLangchainStream(
-            streamResult, span, scope, orgId, attempt.providerId, attempt.modelId,
+            streamResult,
+            span,
+            scope,
+            orgId,
+            attempt.providerId,
+            attempt.modelId,
+            budgetCheck.reservationId,
           );
         },
         scope,
@@ -1156,27 +1330,36 @@ export class AIModelProvider {
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+    reservationId?: string,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
-        for await (const chunk of streamResult) {
-          lastChunk = chunk;
-          yield chunk;
-        }
-        const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
-        if (usage) {
+        try {
+          for await (const chunk of streamResult) {
+            lastChunk = chunk;
+            yield chunk;
+          }
+          const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
+          // Record through even when usage is missing so the lease is released.
           await this._recordUsage({
-            usage: {
-              inputTokens: usage.input_tokens ?? usage.inputTokens,
-              outputTokens: usage.output_tokens ?? usage.outputTokens,
-            },
+            usage: usage
+              ? {
+                  inputTokens: usage.input_tokens ?? usage.inputTokens,
+                  outputTokens: usage.output_tokens ?? usage.outputTokens,
+                }
+              : undefined,
             span,
             orgId,
             providerId,
             modelId,
             scope,
+            reservationId,
           });
+        } finally {
+          // Runs on normal completion, a provider error, and when the consumer
+          // stops early (`break`/`return` closes the generator).
+          await this._releaseBudgetReservation(reservationId);
         }
       }.bind(this),
     };
@@ -1319,8 +1502,14 @@ export class AIModelProvider {
     providerId: string;
     modelId: string;
     scope: AIScope;
+    reservationId?: string;
   }) {
-    if (!args.usage) return;
+    if (!args.usage) {
+      // Nothing to record (providers may omit usage for embeddings/images);
+      // release the lease now rather than leaving headroom held until its TTL.
+      await this._releaseBudgetReservation(args.reservationId);
+      return;
+    }
 
     const promptTokens = this._usageCount(args.usage.inputTokens) || args.usage.promptTokens || 0;
     const completionTokens = this._usageCount(args.usage.outputTokens) || args.usage.completionTokens || 0;
@@ -1338,6 +1527,8 @@ export class AIModelProvider {
         inputTokens: promptTokens,
         outputTokens: completionTokens,
         costUsd: Number.isFinite(estimated) ? estimated : 0,
+        // #1621 settles the lease in recordSpend; ignored until it lands.
+        ...(args.reservationId ? { reservationId: args.reservationId } : {}),
       });
     } catch (err) {
       // Bookkeeping must never break a generation that already succeeded.

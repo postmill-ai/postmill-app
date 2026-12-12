@@ -3,6 +3,7 @@ import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
 import { BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
 // AI SDK V2 result shape: text lives in a `content` array of parts, and usage uses
@@ -411,6 +412,17 @@ describe('AIModelProvider', () => {
   });
 
   describe('deferred fallback and failure accounting', () => {
+    const OPENAI_401 =
+      '{"error":{"message":"Incorrect API key provided: sk-abc***","type":"invalid_request_error"}}';
+    const deferredUpstreamError = (statusCode: number, body: string) => {
+      const err: any = new Error(`Upstream ${statusCode}`);
+      err[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      err.statusCode = statusCode;
+      err.responseBody = body;
+      err.isRetryable = statusCode >= 500;
+      return err;
+    };
+
     function wireDeferredFallback(primaryModel: any, fallbackModel: any) {
       const primaryAdapter = {
         identifier: 'anthropic',
@@ -458,19 +470,100 @@ describe('AIModelProvider', () => {
 
       const model = await provider.languageModel('utility', 'org-123');
       await (model as any).doGenerate({ prompt: [] });
-      expect(success).toHaveBeenCalledWith('openai');
+      expect(success).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
     });
 
-    it('opens the breaker after repeated deferred doGenerate failures', async () => {
+    it('opens the breaker after repeated deferred outages', async () => {
       const breaker = (provider as any)._circuitBreaker;
       const model: any = await provider.languageModel('utility', 'org-123');
 
       for (let i = 0; i < 5; i++) {
-        mockDoGenerate.mockRejectedValueOnce(new Error('primary down'));
-        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('primary down');
+        mockDoGenerate.mockRejectedValueOnce(
+          new ProviderUpstreamError(
+            { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+            'unavailable',
+            'upstream overloaded',
+          ),
+        );
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('unavailable');
       }
 
-      expect(breaker.getState('openai')).toBe('open');
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+    });
+
+    it('does not let deferred auth failures for org A pause the provider for org B', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(401, OPENAI_401));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      // A revoked key is the org's account problem, not a provider outage.
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-b', 'openai'))).toBe('closed');
+    });
+
+    it('opens the breaker for the failing org only after repeated deferred outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(503, 'upstream overloaded'));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+
+      // Org B still reaches the provider and does not close org A's breaker.
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('releases a failed attempt lease and records the fallback under its own lease', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+      (budget.checkBudget as any).mockImplementation(
+        async (_scope: string, _orgId: string, provider: string) => ({
+          allowed: true,
+          reservationId: provider === 'anthropic' ? 'lease-primary' : 'lease-fallback',
+        }),
+      );
+      const releaseReservation = vi.fn().mockResolvedValue(undefined);
+      (budget as any).releaseReservation = releaseReservation;
+      (budget.recordSpend as any).mockClear();
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      await model.doGenerate({ prompt: [] });
+
+      expect(releaseReservation).toHaveBeenCalledWith('lease-primary');
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'openai', reservationId: 'lease-fallback' }),
+      );
     });
 
     it('falls back for deferred LanguageModel doGenerate failures', async () => {
