@@ -13,6 +13,11 @@ import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/pri
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
+// Synthetic id presented for the implicit platform LOCAL provider when the org has no
+// explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
+// a real foreign-key value (MediaProviderConfig.storageProviderId = null means LOCAL).
+export const VIRTUAL_LOCAL_STORAGE_PROVIDER_ID = '__virtual_local__';
+
 type StorageConfigRow = {
   id: string;
   organizationId: string;
@@ -133,7 +138,7 @@ export class StorageService {
 
     if (!configs.some((c) => c.type === StorageProviderType.LOCAL)) {
       results.unshift({
-        id: '__virtual_local__',
+        id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         organizationId: orgId,
         type: StorageProviderType.LOCAL,
         name: 'Local Storage',
@@ -472,7 +477,7 @@ export class StorageService {
     }
 
     return this.#buildAdapter({
-      id: '__virtual_local__',
+      id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
       organizationId: orgId,
       type: StorageProviderType.LOCAL,
       version: 'v1',
@@ -720,7 +725,7 @@ export class StorageService {
         usage = null;
       }
       providerUsage.push({
-        id: localCard?.id || '__virtual_local__',
+        id: localCard?.id || VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         name: 'Postmill Storage',
         usageBytes: usage,
       });
