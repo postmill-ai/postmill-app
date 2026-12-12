@@ -484,6 +484,7 @@ describe('SocialCommentsRepository', () => {
           organizationId: 'org1',
           status: 'needs_reply',
           deletedAt: null,
+          post: { deletedAt: null },
         },
         data: { status: 'handled', handledAt: expect.any(Date) },
       });
@@ -501,6 +502,7 @@ describe('SocialCommentsRepository', () => {
           organizationId: 'org1',
           status: 'needs_reply',
           deletedAt: null,
+          post: { deletedAt: null },
         },
         data: { status: 'handled', handledAt: expect.any(Date), handledById: 'u1' },
       });

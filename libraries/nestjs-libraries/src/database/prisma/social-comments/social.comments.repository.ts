@@ -165,6 +165,7 @@ export class SocialCommentsRepository {
         organizationId,
         status: 'needs_reply',
         deletedAt: null,
+        post: { deletedAt: null },
       },
       data: {
         status: 'handled',
