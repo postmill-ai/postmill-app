@@ -181,6 +181,13 @@ export class OAuthRepository {
         authorizationCode: encryptedCode,
         revokedAt: null,
       },
+      include: {
+        organization: {
+          select: {
+            paymentId: true,
+          },
+        },
+      },
     });
   }
 
@@ -188,6 +195,7 @@ export class OAuthRepository {
     id: string,
     organizationId: string,
     userId: string,
+    encryptedCode: string,
     encryptedToken: string,
     options?: {
       refreshToken?: string;
@@ -196,15 +204,16 @@ export class OAuthRepository {
       scope?: string;
     }
   ) {
-    return this._oauthAuth.model.oAuthAuthorization.update({
-      where: { id, organizationId, userId },
-      select: {
-        organizationId: true,
-        organization: {
-          select: {
-            paymentId: true,
-          }
-        }
+    // Consumption is the write that decides the winner: the code hash must
+    // still be on the row, so concurrent exchanges race on one UPDATE and only
+    // the first can clear it. A loser gets count 0 and must not return tokens.
+    return this._oauthAuth.model.oAuthAuthorization.updateMany({
+      where: {
+        id,
+        organizationId,
+        userId,
+        authorizationCode: encryptedCode,
+        revokedAt: null,
       },
       data: {
         accessToken: encryptedToken,
