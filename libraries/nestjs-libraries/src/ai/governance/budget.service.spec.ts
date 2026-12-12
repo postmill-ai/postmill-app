@@ -453,6 +453,108 @@ describe('BudgetService', () => {
     });
   });
 
+  // ── UTC day/month windows (KAN-1424) ──
+  // Enforcement and alert windows must match the Usage tab, which reports UTC
+  // windows. A self-hoster on a non-UTC server used to see enforcement restart
+  // at the server-local midnight, ignoring spend from earlier in the UTC day.
+  describe('UTC day and month windows', () => {
+    const originalTz = process.env.TZ;
+    const orgRow = (
+      monthlyCap: number | null,
+      dailyCap: number | null = null,
+    ) => ({
+      monthlyCap,
+      dailyCap,
+      alertThresholdPct: null,
+    });
+    const windowStarts = () =>
+      mockGroupBy.mock.calls.map(
+        ([args]: any[]) => args.where.createdAt.gte as Date,
+      );
+
+    beforeAll(() => {
+      process.env.TZ = 'America/Los_Angeles';
+    });
+
+    afterAll(() => {
+      process.env.TZ = originalTz;
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('reads the UTC day window at 09:00 UTC (01:00 in Los Angeles)', async () => {
+      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      // A spend at 02:00 UTC is inside the same UTC day, so the daily window
+      // must start at 00:00 UTC — not at the server-local midnight (08:00 UTC).
+      expect(windowStarts()[1].toISOString()).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
+    });
+
+    it('reads the UTC month window on the first UTC day of the month', async () => {
+      vi.setSystemTime(new Date('2026-12-01T09:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(10, null));
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      // Server-local month start in Los Angeles is 08:00 UTC on Dec 1, which
+      // would miss spend recorded at 02:00 UTC on Dec 1.
+      expect(windowStarts()[0].toISOString()).toBe(
+        '2026-12-01T00:00:00.000Z',
+      );
+    });
+
+    it('uses the UTC day window when admitting an in-flight lease', async () => {
+      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', _sum: { costUsd: 0.1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result.allowed).toBe(true);
+      expect(windowStarts()[1].toISOString()).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
+    });
+
+    it('keeps one alert accumulator across 02:00 and 09:00 UTC on the same UTC day', () => {
+      vi.setSystemTime(new Date('2026-12-12T02:00:00.000Z'));
+      const before = (service as any)._getAccumKey();
+      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      const after = (service as any)._getAccumKey();
+
+      expect(after).toBe(before);
+    });
+
+    it('rolls the alert accumulator at the UTC month boundary', () => {
+      vi.setSystemTime(new Date('2026-12-31T23:30:00.000Z'));
+      const december = (service as any)._getAccumKey();
+      vi.setSystemTime(new Date('2027-01-01T00:30:00.000Z'));
+      const january = (service as any)._getAccumKey();
+
+      expect(january).not.toBe(december);
+    });
+  });
+
   describe('recordSpend', () => {
     it('persists spend log via AiSettingsService', async () => {
       await service.recordSpend({

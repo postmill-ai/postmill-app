@@ -134,7 +134,7 @@ Browser and mobile push notifications are sent via Firebase Cloud Messaging (FCM
 
 ## AI Budget Enforcement
 
-AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced.
+AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced. Monthly and daily windows are UTC (day start 00:00 UTC; month start 00:00 UTC on day 1) for both enforcement and the Usage tab, so a non-UTC server host does not reset caps early.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
