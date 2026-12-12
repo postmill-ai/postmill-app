@@ -233,7 +233,7 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<string> {
+  ): Promise<{ path: string; folderId: string | null }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -241,7 +241,10 @@ export class ReplicateRunnerService {
     if (!record) {
       throw new Error(`File not found: ${fileId}`);
     }
-    return record.path;
+    // The folder (not just the object key) must reach the merge resolver: it
+    // decides whether the clip lives in the platform base storage or an
+    // organization-owned mount.
+    return { path: record.path, folderId: record.folderId };
   }
 
   // riffusion's CLIP text encoder hard-caps prompts at 77 tokens (prod failure:
