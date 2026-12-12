@@ -8,7 +8,11 @@ import {
 } from '@postmill-ai/provider-kernel';
 import {
   buildOAuthState,
-  oauthProviderFromState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
 } from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for the GENERIC / OIDC login provider.
@@ -79,6 +83,14 @@ function getEnvConfig(): ResolvedOidcConfig | null {
   };
 }
 
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('Generic OIDC auth provider requires Redis (login state store)');
+  }
+  return redis;
+}
+
 async function resolveConfig(
   ctx: ProviderRuntimeContext,
 ): Promise<ResolvedOidcConfig> {
@@ -124,13 +136,16 @@ class OidcAuthCapability implements AuthCapability {
 
   async generateLink(): Promise<string> {
     const config = await resolveConfig(this.ctx);
+    // GitHub and generic OIDC share the /settings redirect URI; the state
+    // carries the provider identity the callback exchange must use, and its
+    // nonce is remembered so only this provider can redeem it, once.
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'GENERIC', nonce);
     const params = new URLSearchParams({
       client_id: config.clientId,
       scope: config.scopes,
       response_type: 'code',
-      // GitHub and generic OIDC share the /settings redirect URI; the state
-      // carries the provider identity the callback exchange must use.
-      state: buildOAuthState('GENERIC', randomBytes(16).toString('base64url')),
+      state: buildOAuthState('GENERIC', nonce),
       redirect_uri: `${config.frontendUrl}/settings`,
     });
     return `${config.authUrl}?${params.toString()}`;
@@ -141,12 +156,20 @@ class OidcAuthCapability implements AuthCapability {
     _redirectUri?: string,
     state?: string
   ): Promise<string> {
-    // Defence in depth: never exchange a callback tagged for another provider.
-    // An untagged state is allowed for links minted before the tag existed.
-    const stateProvider = oauthProviderFromState(state);
-    if (stateProvider && stateProvider !== 'GENERIC') {
-      throw new Error(
-        'OIDC login state belongs to another provider — restart the login'
+    // Fail closed before resolving credentials or calling the token endpoint:
+    // a missing, untagged, forged, reused, or other-provider state is never
+    // exchanged. The nonce claim is atomic (GETDEL), so a replay loses.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'GENERIC') {
+      throw new OAuthLoginStateError(
+        'OIDC login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (
+      !(await claimOAuthState(redisFrom(this.ctx), 'GENERIC', parsed.nonce))
+    ) {
+      throw new OAuthLoginStateError(
+        'OIDC login state was not issued by this server or has expired — restart the login'
       );
     }
     const config = await resolveConfig(this.ctx);

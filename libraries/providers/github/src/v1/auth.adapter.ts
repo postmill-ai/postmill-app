@@ -8,7 +8,11 @@ import {
 } from '@postmill-ai/provider-kernel';
 import {
   buildOAuthState,
-  oauthProviderFromState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
 } from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for GitHub OAuth login.
@@ -30,6 +34,14 @@ interface AuthProviderRepoLike {
     provider: string,
     version?: string,
   ): Promise<AuthProviderConfigRow | null>;
+}
+
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('GitHub auth provider requires Redis (login state store)');
+  }
+  return redis;
 }
 
 async function resolveConfig(ctx: ProviderRuntimeContext): Promise<{
@@ -67,11 +79,10 @@ class GithubAuthCapability implements AuthCapability {
     const { clientId } = await resolveConfig(this.ctx);
     // GitHub and generic OIDC share the /settings redirect URI, so the
     // provider otherwise has to be inferred from env flags at the callback.
-    // Tag the state so the exchange always uses the provider the user chose.
-    const state = buildOAuthState(
-      'GITHUB',
-      randomBytes(16).toString('base64url')
-    );
+    // Tag the state and remember its nonce so only GitHub can redeem it, once.
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'GITHUB', nonce);
+    const state = buildOAuthState('GITHUB', nonce);
     return `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=user:email&state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(
       `${process.env.FRONTEND_URL}/settings`,
     )}`;
@@ -82,12 +93,18 @@ class GithubAuthCapability implements AuthCapability {
     _redirectUri?: string,
     state?: string
   ): Promise<string> {
-    // Defence in depth: never exchange a callback tagged for another provider.
-    // An untagged state is allowed for links minted before the tag existed.
-    const stateProvider = oauthProviderFromState(state);
-    if (stateProvider && stateProvider !== 'GITHUB') {
-      throw new Error(
-        'GitHub login state belongs to another provider — restart the login'
+    // Fail closed before resolving credentials or calling the token endpoint:
+    // a missing, untagged, forged, reused, or other-provider state is never
+    // exchanged. The nonce claim is atomic (GETDEL), so a replay loses.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'GITHUB') {
+      throw new OAuthLoginStateError(
+        'GitHub login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (!(await claimOAuthState(redisFrom(this.ctx), 'GITHUB', parsed.nonce))) {
+      throw new OAuthLoginStateError(
+        'GitHub login state was not issued by this server or has expired — restart the login'
       );
     }
     const { clientId, clientSecret } = await resolveConfig(this.ctx);

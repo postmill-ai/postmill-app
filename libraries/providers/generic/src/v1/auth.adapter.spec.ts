@@ -1,9 +1,27 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { genericAuthModule } from './auth.adapter';
+import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 
 const ORIGINAL_ENV = { ...process.env };
 
+function makeRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    set: vi.fn(async (key: string, value: string, ..._args: unknown[]) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    getdel: vi.fn(async (key: string) => {
+      const value = store.get(key) ?? null;
+      store.delete(key);
+      return value;
+    }),
+  };
+}
+
 function makeCtx(extras: any = {}) {
+  const redis = extras.redis ?? makeRedis();
   return {
     credentials: {},
     encryption: {
@@ -13,7 +31,7 @@ function makeCtx(extras: any = {}) {
     fetch: vi.fn(),
     logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     telemetry: { recordCall: vi.fn() },
-    extras,
+    extras: { ...extras, redis },
   } as any;
 }
 
@@ -38,7 +56,8 @@ afterEach(() => {
 
 describe('genericAuthModule callback provider tag', () => {
   it('tags the authorize state with GENERIC so the shared /settings callback can route it', async () => {
-    const link = await genericAuthModule.create(makeCtx()).generateLink();
+    const ctx = makeCtx();
+    const link = await genericAuthModule.create(ctx).generateLink();
     const url = new URL(link);
 
     expect(url.pathname).toBe('/authorize');
@@ -46,30 +65,65 @@ describe('genericAuthModule callback provider tag', () => {
       'https://app.example.com/settings'
     );
     expect(url.searchParams.get('state')).toMatch(
-      /^postmill:generic:[A-Za-z0-9_-]+$/
+      /^postmill:generic:[A-Za-z0-9_-]{16,}$/
     );
   });
 
-  it('rejects a code whose state was tagged for GitHub', async () => {
+  it('stores the minted nonce for one redemption with a 600-second TTL', async () => {
     const ctx = makeCtx();
-    const capability = genericAuthModule.create(ctx);
+    const link = await genericAuthModule.create(ctx).generateLink();
+    const state = new URL(link).searchParams.get('state')!;
+    const nonce = state.split(':')[2];
 
-    await expect(
-      capability.getToken('code', undefined, 'postmill:github:nonce')
-    ).rejects.toThrow('belongs to another provider');
-    expect(ctx.fetch).not.toHaveBeenCalled();
+    expect(ctx.extras.redis.set).toHaveBeenCalledWith(
+      `login:generic:sso:state:${nonce}`,
+      '1',
+      'EX',
+      600
+    );
   });
 
-  it('accepts an untagged state from a link minted before the tag existed', async () => {
+  it('exchanges a state this server minted exactly once', async () => {
     const ctx = makeCtx();
+    const capability = genericAuthModule.create(ctx);
+    const link = await capability.generateLink();
+    const state = new URL(link).searchParams.get('state')!;
     ctx.fetch.mockResolvedValue({
       ok: true,
       json: async () => ({ access_token: 'oidc-token' }),
     });
-    const capability = genericAuthModule.create(ctx);
 
-    await expect(capability.getToken('code')).resolves.toBe('oidc-token');
+    await expect(capability.getToken('code', undefined, state)).resolves.toBe(
+      'oidc-token'
+    );
+    await expect(
+      capability.getToken('code', undefined, state)
+    ).rejects.toBeInstanceOf(OAuthLoginStateError);
+    expect(ctx.fetch).toHaveBeenCalledTimes(1);
+    expect(ctx.extras.redis.getdel).toHaveBeenCalledWith(
+      `login:generic:sso:state:${state.split(':')[2]}`
+    );
   });
+
+  it.each([
+    ['a missing state', undefined, false],
+    ['an empty state', '', false],
+    ['an untagged state', 'legacy-state', false],
+    ['an unknown nonce', `postmill:generic:${'a'.repeat(22)}`, true],
+    ['a state tagged for GitHub', `postmill:github:${'b'.repeat(22)}`, false],
+  ])(
+    'rejects %s before resolving credentials or calling the token endpoint',
+    async (_label, state, claims) => {
+      const ctx = makeCtx();
+      const capability = genericAuthModule.create(ctx);
+
+      await expect(
+        capability.getToken('code', undefined, state as string | undefined)
+      ).rejects.toBeInstanceOf(OAuthLoginStateError);
+      expect(ctx.fetch).not.toHaveBeenCalled();
+      expect(ctx.extras.redis.getdel).toHaveBeenCalledTimes(claims ? 1 : 0);
+    }
+  );
 });
 
 describe('genericAuthModule env bootstrap scopes', () => {

@@ -102,7 +102,7 @@ describe('proxy shared /settings login callback', () => {
     [undefined, 'GITHUB'],
     ['true', 'GENERIC'],
   ])(
-    'keeps the env fallback for an untagged callback when generic OAuth is %s',
+    'routes an untagged callback through the env fallback (the adapter then refuses it) when generic OAuth is %s',
     async (generic, expected) => {
       if (generic === undefined) {
         delete process.env.POSTMILL_GENERIC_OAUTH;

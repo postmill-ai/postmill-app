@@ -134,7 +134,8 @@ export async function proxy(request: NextRequest) {
     // cannot identify the provider. Both adapters tag the OAuth `state` with
     // the provider that started the login; trust that tag so a DB-only OIDC
     // config and a simultaneous GitHub config each exchange against the right
-    // adapter. The env fallback only covers untagged legacy links.
+    // adapter. The env fallback only chooses a route for an untagged callback;
+    // the adapter then refuses it because no stored nonce matches.
     const callbackProvider: Record<string, string> = {
       '/integrations/social/youtube': 'GOOGLE',
       '/integrations/social/facebook': 'FACEBOOK',
