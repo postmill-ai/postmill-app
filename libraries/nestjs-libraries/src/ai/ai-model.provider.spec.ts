@@ -624,6 +624,52 @@ describe('AIModelProvider', () => {
       });
     });
 
+    it('records spend when a json_schema reply fails the zod schema', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        expect(body.response_format?.type).toBe('json_schema');
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({ title: 123 }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() })),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
     it('still throws a structured-output parse failure and records its spend once', async () => {
       useRealChatOpenAi();
       fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
