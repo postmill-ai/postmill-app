@@ -112,13 +112,22 @@ reintroduce the lost-update race.
 
 Digest routing is the other side of that decision: `_routeDigestEmails` reads
 `digestFrequency` and inserts `NotificationDigestQueue` rows under the same per-user lock
-(`NotificationPreferenceService.withUserLocks`, locks acquired in sorted order). A frequency
-change therefore cannot commit between the read and the enqueue. The change handler's queue
-reconciliation runs as a `beforePersist` callback inside the locked preference transaction —
-after the committed frequency is read, before the upsert — so it observes rows queued by a
-routing pass that held the lock first, and a failed flush rolls back the whole write.
-Instant sends happen after routing releases the lock, so no provider I/O runs inside the
-transaction.
+(`NotificationPreferenceService.withUserLocks`, locks acquired in sorted order). The
+callback receives the transaction client, and both the frequency read and the queue insert
+run on it, so a routing pass holds one pooled connection rather than borrowing a second
+while it waits. A frequency change therefore cannot commit between the read and the
+enqueue.
+
+The change handler's queue reconciliation is split so the locked window stays DB-only. A
+`beforePersist` callback — after the committed frequency is read, before the upsert —
+performs the discards (`→ never`, and `instant`/`never` → batched) on the transaction
+client; it observes rows queued by a routing pass that held the lock first. The
+`daily`/`weekly` → `instant` flush runs as an `afterCommit` callback, after the preference
+write commits and the advisory lock is released, because it calls the email provider. If
+that flush fails, the write rejects and `restoreDigestFrequency` puts the previous frequency
+back (when the row still holds the value this write persisted), leaving the queued rows for
+a retry. Instant routing sends also happen after the lock releases, so no provider I/O runs
+inside either critical section.
 
 ## Channel routing & digest
 
@@ -165,15 +174,16 @@ transaction.
   a skipped send keeps the claimed batch and stops for that organization. Switching
   any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
   instant/never → daily/weekly deletes stale rows so old content cannot resurface.
-  Reconciliation runs inside the same locked transaction, after reading the committed
-  frequency and before the new frequency is persisted, so a delivery failure rolls the
-  write back and leaves the old frequency in place for a retry. Together with the routing
-  lock this means an item emitted during a batched→instant switch is either delivered
-  instantly (the change committed first) or flushed with the queue (routing committed
-  first); it cannot be stranded in a frequency no cron drains. `NotificationDigestQueue`
-  deliberately stores no frequency: rows are always interpreted under the user's
-  current cadence, and a batched→instant switch is the only transition that consumes
-  them immediately.
+  Discards run inside the locked preference transaction; the daily/weekly → instant
+  flush runs after the frequency write commits, outside the lock and the transaction's
+  5 s timeout. If the flush fails, the write rejects and compensates by restoring the
+  previous frequency, so the old cadence and the queued rows remain for a retry. Together
+  with the routing lock this means an item emitted during a batched→instant switch is
+  either delivered instantly (the change committed first) or flushed with the queue
+  (routing committed first); it cannot be stranded in a frequency no cron drains.
+  `NotificationDigestQueue` deliberately stores no frequency: rows are always interpreted
+  under the user's current cadence, and a batched→instant switch is the only transition
+  that consumes them immediately.
 
 ## Email delivery path
 

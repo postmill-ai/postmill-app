@@ -147,6 +147,26 @@ describe('NotificationPreferenceService', () => {
     });
   });
 
+  describe('getDigestFrequencies', () => {
+    it('reads through the provided transaction client', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        { userId: 'user-1', digestFrequency: 'daily' },
+      ]);
+      const client = {
+        notificationPreference: { findMany },
+      } as any;
+      service = makeService(makeRepo([]));
+
+      await expect(
+        service.getDigestFrequencies(['user-1'], client)
+      ).resolves.toEqual({ 'user-1': 'daily' });
+      expect(findMany).toHaveBeenCalledWith({
+        where: { userId: { in: ['user-1'] } },
+        select: { userId: true, digestFrequency: true },
+      });
+    });
+  });
+
   describe('updatePreferences', () => {
     const row = {
       userId: 'user-1',
@@ -220,18 +240,17 @@ describe('NotificationPreferenceService', () => {
       expect(result.masters).toEqual({ email: true, push: true, inApp: true });
     });
 
-    it('runs the beforePersist callback after locking and before the upsert', async () => {
+    it('runs the beforePersist callback with the transaction client after locking and before the upsert', async () => {
       const { service, tx } = makeTransactionalService(row);
       const beforePersist = vi.fn().mockResolvedValue(undefined);
 
-      await service.updatePreferences(
-        'user-1',
-        { digestFrequency: 'instant' },
-        beforePersist
-      );
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' }, {
+        beforePersist,
+      });
 
       expect(beforePersist).toHaveBeenCalledWith(
-        expect.objectContaining({ digestFrequency: 'daily' })
+        expect.objectContaining({ digestFrequency: 'daily' }),
+        tx
       );
       expect(
         tx.$executeRaw.mock.invocationCallOrder[0]
@@ -242,10 +261,44 @@ describe('NotificationPreferenceService', () => {
         tx.notificationPreference.upsert.mock.invocationCallOrder[0]
       );
     });
+
+    it('runs afterCommit only after the transaction has committed', async () => {
+      const { service, transaction } = makeTransactionalService(row);
+      const order: string[] = [];
+      transaction.model.$transaction.mockImplementation(
+        async (cb: (client: any) => unknown) => {
+          order.push('transaction:start');
+          const result = await cb({
+            $executeRaw: vi.fn().mockResolvedValue(1),
+            notificationPreference: {
+              findUnique: vi.fn().mockResolvedValue(row),
+              upsert: vi.fn().mockResolvedValue({
+                ...row,
+                digestFrequency: 'instant',
+              }),
+            },
+          });
+          order.push('transaction:commit');
+          return result;
+        }
+      );
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' }, {
+        afterCommit: async (_current, saved) => {
+          order.push(`afterCommit:${saved.digestFrequency}`);
+        },
+      });
+
+      expect(order).toEqual([
+        'transaction:start',
+        'transaction:commit',
+        'afterCommit:instant',
+      ]);
+    });
   });
 
   describe('withUserLocks', () => {
-    it('locks unique users in a stable order and runs the callback in the transaction', async () => {
+    it('locks unique users in a stable order and runs the callback with the transaction client', async () => {
       const { service, tx, transaction } = makeTransactionalService(null);
       const fn = vi.fn().mockResolvedValue(undefined);
 
@@ -257,16 +310,19 @@ describe('NotificationPreferenceService', () => {
         tx.$executeRaw.mock.invocationCallOrder[1]
       ).toBeLessThan(fn.mock.invocationCallOrder[0]);
       expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenCalledWith(tx);
     });
 
-    it('runs the callback without opening a transaction when there are no users', async () => {
-      const { service, transaction } = makeTransactionalService(null);
+    it('still supplies a transaction client when there are no users', async () => {
+      const { service, tx, transaction } = makeTransactionalService(null);
       const fn = vi.fn().mockResolvedValue(undefined);
 
       await service.withUserLocks([], fn);
 
-      expect(transaction.model.$transaction).not.toHaveBeenCalled();
+      expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
       expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenCalledWith(tx);
     });
   });
 

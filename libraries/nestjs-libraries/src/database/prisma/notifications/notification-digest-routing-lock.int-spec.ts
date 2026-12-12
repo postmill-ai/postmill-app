@@ -35,7 +35,7 @@ describe('NotificationService — digest routing vs frequency change (KAN-1405)'
       digest,
       {} as any
     );
-    return { preference, service, sendEmail, sendEmailSync };
+    return { preference, service, digest, sendEmail, sendEmailSync };
   };
 
   const makeFixture = async (
@@ -85,8 +85,8 @@ describe('NotificationService — digest routing vs frequency change (KAN-1405)'
       const realGetFrequencies = preference.getDigestFrequencies.bind(preference);
       const getFrequencies = vi
         .spyOn(preference, 'getDigestFrequencies')
-        .mockImplementation(async (userIds) => {
-          const result = await realGetFrequencies(userIds);
+        .mockImplementation(async (userIds, client) => {
+          const result = await realGetFrequencies(userIds, client);
           readDone();
           await readGate;
           return result;
@@ -172,6 +172,133 @@ describe('NotificationService — digest routing vs frequency change (KAN-1405)'
         await prisma.notificationDigestQueue.count({ where: { userId } })
       ).toBe(0);
     } finally {
+      await prisma.notificationDigestQueue.deleteMany({ where: { userId } });
+      await prisma.notificationPreference.deleteMany({ where: { userId } });
+      await prisma.userOrganization.deleteMany({ where: { userId } });
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      await prisma.organization
+        .delete({ where: { id: orgId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps the committed frequency while a slow flush is in flight and does not block routing', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const { userId, orgId } = await makeFixture(prisma, suffix, 'daily');
+    const { service, digest, sendEmail, sendEmailSync } = setup(prisma);
+
+    try {
+      await digest.enqueue(userId, orgId, {
+        title: 'Queued item',
+        message: 'Body',
+        category: 'comments',
+      });
+
+      let sendStarted!: () => void;
+      const sendStartedPromise = new Promise<void>((resolve) => {
+        sendStarted = resolve;
+      });
+      let releaseSend!: (value: { status: string; logId: string }) => void;
+      const sendGate = new Promise<{ status: string; logId: string }>(
+        (resolve) => {
+          releaseSend = resolve;
+        }
+      );
+      sendEmailSync.mockImplementationOnce(async () => {
+        sendStarted();
+        return sendGate;
+      });
+
+      const saving = service.updatePreferences(userId, {
+        digestFrequency: 'instant',
+      });
+      await sendStartedPromise;
+
+      // The preference write has committed before the flush starts sending, so
+      // the frequency is already visible while the provider call is pending.
+      const persistedWhileSending = await prisma.notificationPreference.findUnique({
+        where: { userId },
+      });
+      expect(persistedWhileSending?.digestFrequency).toBe('instant');
+
+      // Routing must not wait on the flush: the save no longer holds the
+      // advisory lock during provider I/O.
+      const routing = (service as any)._routeDigestEmails(
+        orgId,
+        'comments',
+        'Immediate item',
+        'Body',
+        [{ userId, email: `${userId}@example.com` }]
+      );
+      const routingOutcome = await Promise.race([
+        routing.then(() => 'routed'),
+        new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 2000)),
+      ]);
+      expect(routingOutcome).toBe('routed');
+
+      releaseSend({ status: 'sent', logId: 'log-1' });
+      await saving;
+
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      expect(sendEmail).toHaveBeenCalledWith(
+        `${userId}@example.com`,
+        'Immediate item',
+        'Body',
+        'top',
+        undefined
+      );
+      expect(sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(
+        await prisma.notificationDigestQueue.count({ where: { userId } })
+      ).toBe(0);
+      const saved = await prisma.notificationPreference.findUnique({
+        where: { userId },
+      });
+      expect(saved?.digestFrequency).toBe('instant');
+    } finally {
+      vi.restoreAllMocks();
+      await prisma.notificationDigestQueue.deleteMany({ where: { userId } });
+      await prisma.notificationPreference.deleteMany({ where: { userId } });
+      await prisma.userOrganization.deleteMany({ where: { userId } });
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      await prisma.organization
+        .delete({ where: { id: orgId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('restores the old frequency and keeps the queued rows when the flush fails', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const { userId, orgId } = await makeFixture(prisma, suffix, 'daily');
+    const { service, digest, sendEmailSync } = setup(prisma);
+
+    try {
+      await digest.enqueue(userId, orgId, {
+        title: 'Queued item',
+        message: 'Body',
+        category: 'comments',
+      });
+      sendEmailSync.mockRejectedValueOnce(new Error('smtp down'));
+
+      await expect(
+        service.updatePreferences(userId, { digestFrequency: 'instant' })
+      ).rejects.toThrow('smtp down');
+
+      // #1581 retry story: the old frequency is back and the claimed row is
+      // still queued, so the next attempt can reconcile it again.
+      const saved = await prisma.notificationPreference.findUnique({
+        where: { userId },
+      });
+      expect(saved?.digestFrequency).toBe('daily');
+      expect(
+        await prisma.notificationDigestQueue.count({ where: { userId } })
+      ).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
       await prisma.notificationDigestQueue.deleteMany({ where: { userId } });
       await prisma.notificationPreference.deleteMany({ where: { userId } });
       await prisma.userOrganization.deleteMany({ where: { userId } });
