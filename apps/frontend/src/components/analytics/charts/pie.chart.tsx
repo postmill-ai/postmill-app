@@ -18,7 +18,7 @@ function resolveChartColors(): string[] {
 }
 
 interface PieChartProps {
-  data: { label: string; value: number }[];
+  data: { key?: string; label: string; value: number }[];
   height?: number;
   maxSlices?: number;
   centerLabel?: string;
@@ -98,7 +98,8 @@ export const PieChart: FC<PieChartProps> = ({
         onClick: (_event: unknown, elements: { index: number }[]) => {
           if (elements.length > 0 && onSliceClickRef.current) {
             const index = elements[0].index;
-            onSliceClickRef.current(processed[index]?.label || '');
+            const key = processed[index]?.key ?? processed[index]?.label;
+            if (key) onSliceClickRef.current(key);
           }
         },
         plugins: {

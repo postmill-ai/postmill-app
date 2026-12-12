@@ -185,18 +185,20 @@ describe('DesignPreviewService', () => {
           },
         ],
       };
-      await service.renderPreviewBuffer(pagedDoc, { orgId: 'org-1', outputIndex: 1, pageNumber: 1 });
+      await service.renderPreviewBuffer(pagedDoc, {
+        orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625,
+      });
 
       expect(renderService.assertVisualAssets).toHaveBeenCalledWith(
         pagedDoc,
         1,
-        { orgId: 'org-1', outputIndex: 1, pageNumber: 1 },
+        { orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625 },
         1,
       );
       expect(renderService.renderPage).toHaveBeenCalledWith(
         pagedDoc,
         1,
-        { orgId: 'org-1', outputIndex: 1, pageNumber: 1 },
+        { orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625 },
         1,
       );
     });

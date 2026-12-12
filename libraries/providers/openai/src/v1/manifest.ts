@@ -24,4 +24,5 @@ export const openaiAiManifest: ProviderManifest<AiCapabilities> = {
   universalCredentialFrom: 'ai',
   docsUrl: 'https://platform.openai.com/docs',
   keysUrl: 'https://platform.openai.com/api-keys',
+  costNote: 'You pay OpenAI directly for API usage. Chat subscriptions are separate.',
 };

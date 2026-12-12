@@ -15,6 +15,7 @@ import { FillSection } from './fill-section';
 import { CornerRadiusControl } from './corner-radius-control';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { activateGradientTool } from '../gradient-draft';
 
 interface ShapeInspectorProps {
   element: DesignerElement;
@@ -47,10 +48,12 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
 }) => {
   const t = useT();
   const updateElements = store((s: any) => s.updateElements);
+  const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const brandColors = useBrandColors();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
 
-  const set = (u: Partial<DesignerElement>) => updateElements(ids, u);
+  const set = (u: Partial<DesignerElement>, commit = true) =>
+    commit ? updateElements(ids, u) : updateElementsSilent(ids, u);
   /** Stroke options merge — writing the whole object would drop the other keys. */
   const setStroke = (u: Partial<NonNullable<DesignerElement['strokeStyle']>>) =>
     set({ strokeStyle: { ...(element.strokeStyle || {}), ...u } });
@@ -73,13 +76,15 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
         <FillSection
           element={element}
           set={set}
+          onCommit={() => store.getState().pushHistory()}
+          onDraw={() => activateGradientTool(store, element)}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
       )}
 
       <div className="space-y-2">
-        <div className="text-[11px] text-textColor/50">{t('designer_label_stroke', 'Stroke')}</div>
+        <div className="text-[11px] text-newTableText">{t('designer_label_stroke', 'Stroke')}</div>
         <ColorSwatch
           label={t('color', 'Color')}
           value={element.stroke || '#000000'}
@@ -112,7 +117,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
             />
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-textColor/50">{t('designer_line_cap', 'Cap')}</span>
+                <span className="text-[11px] text-newTableText">{t('designer_line_cap', 'Cap')}</span>
                 <select
                   value={element.strokeStyle?.lineCap || 'butt'}
                   onChange={(e) => setStroke({ lineCap: e.target.value as LineCap })}
@@ -124,7 +129,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
                 </select>
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-textColor/50">{t('designer_line_join', 'Join')}</span>
+                <span className="text-[11px] text-newTableText">{t('designer_line_join', 'Join')}</span>
                 <select
                   value={element.strokeStyle?.lineJoin || 'miter'}
                   onChange={(e) => setStroke({ lineJoin: e.target.value as LineJoin })}
@@ -141,7 +146,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
             {(element.shape === 'line' || element.type === 'path') && (
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-textColor/50">
+                  <span className="text-[11px] text-newTableText">
                     {t('designer_arrow_start', 'Start')}
                   </span>
                   <select
@@ -155,7 +160,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-textColor/50">
+                  <span className="text-[11px] text-newTableText">
                     {t('designer_arrow_end', 'End')}
                   </span>
                   <select
@@ -177,7 +182,7 @@ export const ShapeInspector: FC<ShapeInspectorProps> = ({
       {/* Warp — the deformation is non-destructive, so the geometry above is
           untouched and dialling Bend back to 0 restores the original. */}
       <div className="space-y-2 pt-1 border-t border-studioBorder">
-        <label htmlFor="shape-warp-preset" className="text-[11px] text-textColor/50">
+        <label htmlFor="shape-warp-preset" className="text-[11px] text-newTableText">
           {t('designer_label_warp', 'Warp')}
         </label>
         <select
