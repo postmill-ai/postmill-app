@@ -111,7 +111,7 @@ describe('StorageRepository', () => {
   });
 
   describe('findSourceMediaPage', () => {
-    it('returns a page of media with cursor', async () => {
+    it('pages by id greater than the cursor without skip', async () => {
       mockModel.file.findMany.mockResolvedValue([
         { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
       ]);
@@ -125,12 +125,16 @@ describe('StorageRepository', () => {
       expect(result).toHaveLength(1);
       expect(mockModel.file.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.any(Object),
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            id: { gt: 'cursor-1' },
+          }),
           take: 25,
-          skip: 1,
-          cursor: { id: 'cursor-1' },
         })
       );
+      const call = mockModel.file.findMany.mock.calls[0][0];
+      expect(call).not.toHaveProperty('cursor');
+      expect(call).not.toHaveProperty('skip');
     });
 
     it('starts from the beginning without a cursor', async () => {
@@ -145,6 +149,7 @@ describe('StorageRepository', () => {
       const call = mockModel.file.findMany.mock.calls[0][0];
       expect(call).not.toHaveProperty('cursor');
       expect(call).not.toHaveProperty('skip');
+      expect(call.where).not.toHaveProperty('id');
     });
   });
 

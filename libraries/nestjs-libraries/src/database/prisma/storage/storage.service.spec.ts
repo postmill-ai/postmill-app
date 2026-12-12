@@ -331,6 +331,114 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.nextCursor).toBe('m1');
   });
 
+  it('migrates every file across 25-file batch boundaries', async () => {
+    const files = Array.from({ length: 60 }, (_, index) => ({
+      id: `m-${String(index).padStart(3, '0')}`,
+      name: `file-${index}.png`,
+      path: `p-${index}`,
+      type: 'image',
+      fileSize: 10,
+    }));
+    let remaining = files;
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockImplementation(
+        (_orgId, _source, cursor: string | undefined, limit: number) =>
+          Promise.resolve(
+            remaining
+              .filter((file) => !cursor || file.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateMediaLocation: vi.fn().mockImplementation((_orgId, id: string) => {
+        remaining = remaining.filter((file) => file.id !== id);
+        return Promise.resolve({});
+      }),
+    });
+    adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const service = makeStorageService(repo);
+
+    let cursor: string | undefined;
+    let migrated = 0;
+    let done = false;
+    for (let calls = 0; calls < 10; calls++) {
+      const res = await service.migrate('src', 'tgt', 'org-1', cursor, 25);
+      migrated += res.migrated;
+      expect(res.failed).toBe(0);
+      if (res.done) {
+        done = true;
+        break;
+      }
+      cursor = res.nextCursor;
+      expect(cursor).toBeDefined();
+    }
+
+    expect(done).toBe(true);
+    expect(migrated).toBe(60);
+    expect(remaining).toHaveLength(0);
+    expect(repo.findSourceMediaPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not loop forever when a file cannot be migrated', async () => {
+    const files = Array.from({ length: 5 }, (_, index) => ({
+      id: `m-${String(index).padStart(3, '0')}`,
+      name: `file-${index}.png`,
+      path: `p-${index}`,
+      type: 'image',
+      fileSize: 10,
+    }));
+    let remaining = files;
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockImplementation(
+        (_orgId, _source, cursor: string | undefined, limit: number) =>
+          Promise.resolve(
+            remaining
+              .filter((file) => !cursor || file.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateMediaLocation: vi.fn().mockImplementation((_orgId, id: string) => {
+        remaining = remaining.filter((file) => file.id !== id);
+        return Promise.resolve({});
+      }),
+    });
+    adapterMock.readFile.mockImplementation((path: string) =>
+      path === 'p-2'
+        ? Promise.reject(new Error('source read failed'))
+        : Promise.resolve(Buffer.alloc(10))
+    );
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const service = makeStorageService(repo);
+
+    let cursor: string | undefined;
+    let migrated = 0;
+    let failed = 0;
+    let done = false;
+    for (let calls = 0; calls < 10; calls++) {
+      const res = await service.migrate('src', 'tgt', 'org-1', cursor, 2);
+      migrated += res.migrated;
+      failed += res.failed;
+      if (res.done) {
+        done = true;
+        break;
+      }
+      cursor = res.nextCursor;
+    }
+
+    expect(done).toBe(true);
+    expect(migrated).toBe(4);
+    expect(failed).toBe(1);
+    expect(remaining.map((file) => file.id)).toEqual(['m-002']);
+  });
+
   it('rejects migrating a provider onto itself', async () => {
     const auditService = { create: vi.fn() } as unknown as AuditService;
     const service = makeStorageService(makeRepo(), auditService);
