@@ -158,7 +158,7 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
 | `RESTRICT_UPLOAD_DOMAINS` | — | When set, media attached to a post must contain this domain in its path; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
-| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies; it also suppresses the production fail-fast config exit. Never set in production |
+| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies. It never suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
 

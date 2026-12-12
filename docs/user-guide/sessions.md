@@ -11,7 +11,7 @@ When you log in, register, or complete OAuth, the backend issues two cookies:
 | `auth` | JWT access token (HS256) | 30 days | Sent with API requests. |
 | `refresh_token` | Opaque refresh token | 30 days | Used to obtain a new access token. |
 
-Both cookies are `HttpOnly`, `Secure`, and `SameSite=None` in production unless `NOT_SECURED` is set.
+Both cookies are `HttpOnly`, `Secure`, and `SameSite=None` in production; only the development-only `NOT_SECURED` toggle (`NOT_SECURED` with `NODE_ENV=development`) relaxes those flags.
 
 ## Refresh-token rotation
 

@@ -125,7 +125,7 @@ Deep tour of the libraries: `agents/libraries.md`.
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
     runs **before** listen; fatal-missing secrets exit non-zero in production or under
-    `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses the exit).
+    `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
     `CollaborationGateway.initialize(server, jwtAuthFn)`.
 
@@ -369,7 +369,7 @@ Function table and per-function detail: `agents/jobs.md`.
 | Throttling | On by default; 600/hour (`API_LIMIT` override) **per (controller, handler, org)** — per client IP (resolved behind proxy) only for unauthenticated routes. Tighter per-route `@Throttle` on sensitive routes, raised caps on polled job-status routes. Redis-backed. | `libraries/nestjs-libraries/src/throttler/throttler.provider.ts`; `apps/backend/src/app.module.ts` |
 | Validation | Global pipe `whitelist` + `forbidNonWhitelisted` — unknown fields rejected. | `apps/backend/src/main.ts` |
 | Feature flags | `DEV_DISABLE_AI`, `DEV_DISABLE_MCP`, `DEV_DISABLE_MEDIA`, `DEV_DISABLE_SHORTLINKS`, `DEV_DISABLE_EMAIL`, `DEV_DISABLE_VIDEO`, `DEV_DISABLE_AGENT`, `DEV_DISABLE_SENTRY`, `DEV_DISABLE_OPENTELEMETRY`, `DEV_DISABLE_CRON` — all default enabled. | `libraries/nestjs-libraries/src/feature-flags/feature-flags.service.ts` |
-| Dev toggle | `NOT_SECURED` bypasses HSTS/helmet (dev only), CSRF, the CopilotKit policy gate, and config fail-fast. Dev/local only. | `apps/backend/src/main.ts` |
+| Dev toggle | `NOT_SECURED` is honoured only with `NODE_ENV=development` (helmet/HSTS, cookie and CORS-credential flags, the `/ai-designer` handshake CSRF check; detail in `agents/security.md`). It never bypasses HTTP CSRF, the CopilotKit policy gate, or the config fail-fast. Dev/local only. | `apps/backend/src/main.ts` |
 | Sentry | No secrets/PII in Sentry, error storage, or logs; scrubber is the backstop, capture disabled at source. | `libraries/nestjs-libraries/src/sentry/initialize.sentry.ts` |
 | Redis | Never run blocking commands (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client — they stall the per-request throttler. Use `ioRedis.duplicate()`. | `libraries/nestjs-libraries/src/redis/redis.service.ts` |
 | i18n | `useT()` hook (client) / `getT()` (server) over react-i18next; fallback `en`. | `libraries/react-shared-libraries/src/translation/get.transation.service.client.ts` (sic — filename has the `transation` typo), `i18n.config.ts` |

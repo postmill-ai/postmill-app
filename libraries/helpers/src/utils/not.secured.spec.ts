@@ -36,7 +36,7 @@ describe('shouldFailFastOnFatalConfiguration', () => {
     ).toBe(true);
   });
 
-  it('still allows the documented development relaxation', () => {
+  it('does not fail a development boot without CONFIG_CHECK_STRICT', () => {
     expect(
       shouldFailFastOnFatalConfiguration({
         NODE_ENV: 'development',

@@ -140,7 +140,7 @@ broken traffic. Fatal (boot-blocking) issues:
   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION` or `S3_PUBLIC_URL` missing,
   or with a non-HTTP(S) `S3_PUBLIC_URL`/`S3_ENDPOINT`
 
-The exit fires when `NODE_ENV=production` (and `NOT_SECURED` is unset), or anywhere
+The exit fires when `NODE_ENV=production` (`NOT_SECURED` does not bypass it), or anywhere
 `CONFIG_CHECK_STRICT` is set. In local development without `CONFIG_CHECK_STRICT`, these are
 warnings and the backend still starts. All other configuration problems
 (unrecognized env vars, missing `ENCRYPTION_KEY`, etc.) remain non-fatal warnings.

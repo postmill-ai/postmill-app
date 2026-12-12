@@ -154,7 +154,6 @@ Use NestJS `Logger.warn(message)` / `Logger.error(message)` — never `console.l
 `NOT_SECURED` is honoured only when `NODE_ENV=development` (a stray production value changes nothing). In development it:
 - skips Helmet (HSTS/CSP and the other headers) in `main.ts`;
 - drops the `Secure`/`sameSite` flags on the auth and CSRF cookies;
-- suppresses the production fail-fast config exit;
 - bypasses only the handshake CSRF check on the `/ai-designer` socket (never RBAC or billing).
 
 It does **not** disable the HTTP CSRF middleware. Response headers never expose JWTs, even under `NOT_SECURED`.

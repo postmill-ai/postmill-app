@@ -275,7 +275,7 @@ function checkConfiguration() {
       Logger.error(
         'Refusing to start: ' +
           checker.getFatalIssues().length +
-          ' fatal configuration issue(s). Fix them or set NOT_SECURED for local dev.'
+          ' fatal configuration issue(s). Fix them; NOT_SECURED does not bypass this check.'
       );
       process.exit(1);
     }
