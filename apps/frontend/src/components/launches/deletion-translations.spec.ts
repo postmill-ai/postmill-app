@@ -51,4 +51,14 @@ describe('remote deletion translation catalogs', () => {
       ).toBeTruthy();
     }
   });
+
+  it('explains manual cleanup after a legacy multi-story deletion', () => {
+    const key = 'remote_delete_error_manual_cleanup_required';
+    expect(english[key]).toBe(
+      'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
+    );
+    for (const locale of locales) {
+      expect(readCatalog(locale)[key], `${locale} ${key}`).toBeTruthy();
+    }
+  });
 });
