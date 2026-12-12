@@ -10,12 +10,22 @@ import { parseSvgDocument, svgToPathElements } from './svg-import';
 const box = { x: 100, y: 100, width: 200, height: 200 };
 
 describe('parseSvgDocument', () => {
-  it('reads the viewBox, and falls back to width/height', () => {
+  it('reads the viewBox — including a nonzero origin — and falls back to width/height', () => {
     expect(parseSvgDocument('<svg viewBox="0 0 24 24"></svg>').viewBox).toEqual({
+      minX: 0,
+      minY: 0,
+      width: 24,
+      height: 24,
+    });
+    expect(parseSvgDocument('<svg viewBox="100 50 24 24"></svg>').viewBox).toEqual({
+      minX: 100,
+      minY: 50,
       width: 24,
       height: 24,
     });
     expect(parseSvgDocument('<svg width="48" height="32"></svg>').viewBox).toEqual({
+      minX: 0,
+      minY: 0,
       width: 48,
       height: 32,
     });
@@ -87,6 +97,19 @@ describe('svgToPathElements', () => {
     // Scaled 2× (200px box / 100 viewBox) and anchored at the box origin.
     expect(elements[0].x).toBeCloseTo(100, 3);
     expect(elements[0].width).toBeCloseTo(20, 3);
+  });
+
+  it('anchors a shape to a nonzero viewBox origin', () => {
+    // The rectangle exactly fills a viewport that starts at (100,100), so it
+    // must fill the fitted box just like equivalent zero-origin artwork.
+    const svg =
+      '<svg viewBox="100 100 100 100"><rect x="100" y="100" width="100" height="100"/></svg>';
+    const { elements } = svgToPathElements(svg, box);
+    expect(elements).toHaveLength(1);
+    expect(elements[0].x).toBeCloseTo(100, 3);
+    expect(elements[0].y).toBeCloseTo(100, 3);
+    expect(elements[0].width).toBeCloseTo(200, 3);
+    expect(elements[0].height).toBeCloseTo(200, 3);
   });
 
   it('scales uniformly, so nothing is distorted by a non-square box', () => {
