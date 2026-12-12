@@ -58,7 +58,7 @@ interface WorkflowChannelsState {
   tone: 'personal' | 'company';
   content?: {
     content: string;
-    website?: string;
+    website?: string | null;
     prompt?: string;
     image?: string;
   }[];
@@ -82,16 +82,19 @@ const hook = z.object({
     ),
 });
 
-const contentZod = (
+export const contentZod = (
   isPicture: boolean,
   format: 'one_short' | 'one_long' | 'thread_short' | 'thread_long'
 ) => {
   const content = z.object({
     content: z.string().describe('Content for the new post'),
+    // OpenAI's strict json_schema requires every property to appear in
+    // `required`; nullable alone lets the model omit the key when there is no
+    // website. Do not add `.optional()` here (or to any other property in a
+    // schema passed to `withStructuredOutput`).
     website: z
       .string()
       .nullable()
-      .optional()
       .describe(
         "Website for the new post if exists, If one of the post present a brand, website link must be to the root domain of the brand or don't include it, website url should contain the brand name"
       ),
