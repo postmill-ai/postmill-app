@@ -371,3 +371,52 @@ describe('YoutubeProvider.deletePost', () => {
     expect(result).toEqual({ status: 'already_deleted' });
   });
 });
+
+describe('YoutubeProvider.createComment', () => {
+  it('creates a new comment thread with the video id instead of a parent comment', async () => {
+    const mockThreadInsert = vi.fn().mockResolvedValue({
+      data: {
+        id: 'thread-1',
+        snippet: {
+          topLevelComment: {
+            snippet: {
+              authorChannelId: { value: 'channel-1' },
+              authorDisplayName: 'Author',
+              authorChannelUrl: 'https://youtube.com/@author',
+              authorProfileImageUrl: 'https://img.example/a.png',
+              textOriginal: 'hello',
+              publishedAt: '2026-01-01T00:00:00.000Z',
+            },
+          },
+        },
+      },
+    });
+    const mockCommentInsert = vi.fn();
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: mockThreadInsert },
+      comments: { insert: mockCommentInsert },
+    });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.createComment(
+      'id',
+      'access-token',
+      'video-1',
+      'hello',
+      {} as any
+    );
+
+    expect(mockThreadInsert).toHaveBeenCalledWith({
+      part: ['snippet'],
+      requestBody: {
+        snippet: {
+          videoId: 'video-1',
+          topLevelComment: { snippet: { textOriginal: 'hello' } },
+        },
+      },
+    });
+    expect(mockCommentInsert).not.toHaveBeenCalled();
+    expect(result.platformCommentId).toBe('thread-1');
+    expect(result).not.toHaveProperty('parentPlatformCommentId');
+  });
+});

@@ -651,4 +651,91 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
   });
+
+  describe('replyToPost', () => {
+    const integration = {
+      internalId: 'internal-1',
+      providerIdentifier: 'youtube',
+      providerVersion: 'v1',
+      providerConfigId: null,
+      organizationId: 'org-1',
+      token: 'channel-token',
+      tokenExpiration: null,
+    };
+    const post = {
+      id: 'post-1',
+      releaseId: 'release-1',
+      integrationId: 'integration-1',
+      integration,
+    };
+    const posted = {
+      platformCommentId: 'comment-1',
+      author: { id: 'author-1', name: 'Author' },
+      content: 'hello',
+      createdAt: new Date().toISOString(),
+    };
+
+    beforeEach(() => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      integrationManager.requireClientInformation = vi.fn().mockResolvedValue({
+        client_id: 'client-id',
+      });
+    });
+
+    it('uses the provider root-comment capability instead of a post id parent', async () => {
+      const provider = {
+        createComment: vi.fn().mockResolvedValue(posted),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+
+      const result = await service.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hello'
+      );
+
+      expect(provider.createComment).toHaveBeenCalledWith(
+        'internal-1',
+        'channel-token',
+        'release-1',
+        'hello',
+        integration,
+        { client_id: 'client-id' }
+      );
+      expect(provider.replyToComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'comment-1',
+          parentPlatformCommentId: undefined,
+        })
+      );
+      expect(result).toEqual(posted);
+    });
+
+    it('keeps the post-id reply fallback for providers without a root-comment capability', async () => {
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue(posted),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+
+      await service.replyToPost('org-1', 'user-1', 'post-1', 'hello');
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'internal-1',
+        'channel-token',
+        'release-1',
+        'release-1',
+        'hello',
+        integration,
+        { client_id: 'client-id' }
+      );
+    });
+  });
 });

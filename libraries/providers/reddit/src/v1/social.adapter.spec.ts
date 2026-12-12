@@ -58,3 +58,35 @@ describe('RedditProvider.postAnalytics', () => {
     expect(result).toEqual([]);
   });
 });
+
+describe('RedditProvider.createComment', () => {
+  it('comments on the link post (t3_) instead of a comment (t1_)', async () => {
+    const provider = new RedditProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        json: {
+          data: {
+            things: [
+              { data: { id: 'c1', author: 'bob', created_utc: 1000 } },
+            ],
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.createComment(
+      'id',
+      'token',
+      'abc123',
+      'hello',
+      {} as any,
+    );
+
+    const body = fetchMock.mock.calls[0][1].body as URLSearchParams;
+    expect(body.get('thing_id')).toBe('t3_abc123');
+    expect(body.get('text')).toBe('hello');
+    expect(result.platformCommentId).toBe('c1');
+    expect(result.parentPlatformCommentId).toBeUndefined();
+  });
+});

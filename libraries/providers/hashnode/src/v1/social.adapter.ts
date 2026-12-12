@@ -149,6 +149,69 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration
+  ): Promise<SocialCommentDTO> {
+    try {
+      const mutation = `
+        mutation AddComment($input: AddCommentInput!) {
+          addComment(input: $input) {
+            comment {
+              id
+              content {
+                html
+                markdown
+              }
+              createdAt
+            }
+          }
+        }
+      `;
+
+      const response = await this.fetch('https://gql.hashnode.com', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: accessToken,
+        },
+        body: JSON.stringify({
+          query: mutation,
+          variables: {
+            input: {
+              postId,
+              contentMarkdown: message,
+            },
+          },
+        }),
+      });
+      const json = await response.json() as any;
+      const comment = json?.data?.addComment?.comment;
+
+      return {
+        platformCommentId: comment?.id || '',
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: comment?.createdAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      return {
+        platformCommentId: '',
+        author: { id: integration?.internalId || '', name: integration?.name || '' },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,

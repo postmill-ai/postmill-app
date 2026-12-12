@@ -1024,7 +1024,7 @@ Return valid JSON matching the requested schema.`,
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
+    if (!provider?.createComment && !provider?.replyToComment) {
       throw new BadRequestException('Comments not supported for this channel');
     }
 
@@ -1037,15 +1037,28 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        post.releaseId,
-        message,
-        post.integration,
-        clientInformation,
-      );
+      // A top-level comment belongs to the post, not to a comment. Providers
+      // with a dedicated root-comment operation use it; the rest treat the
+      // published post id as the reply target (valid on platforms whose reply
+      // endpoint accepts the post itself).
+      const result = provider.createComment
+        ? await provider.createComment(
+            post.integration.internalId,
+            token,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+          )
+        : await provider.replyToComment!(
+            post.integration.internalId,
+            token,
+            post.releaseId,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+          );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
       // failed; surface it rather than persisting a bogus comment.
