@@ -119,6 +119,15 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
   for the retry or the next sweep; a retry that only has to finish cleanup does not
   send again. Rows queued after the claim belong to the next delivery. Digest mail
   does not use the `email/send` path.
+  - **Drain-time eligibility is re-checked** (enqueue-time checks are not
+    authoritative): `getOrganizationIdsForUser` only returns queued organizations
+    where the user still has an enabled membership on an activated account, and
+    `sendOneDigest` re-reads current `NotificationPreference` **before claiming** the
+    batch. No email master ⇒ the organization's queue rows are discarded; a changed
+    digest frequency is left for the matching run (never sent on the wrong schedule).
+    A category whose email toggle is now off is omitted from the email, and its
+    withheld items are deleted together with the claimed batch. This prevents mail to
+    former members or to users who opted out after the item was queued.
 
 ## Email delivery path
 
