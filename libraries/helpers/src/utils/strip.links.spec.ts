@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractLinks,
+  hasLinks,
+  linkRegex,
+  replaceLinks,
+  stripLinks,
+} from './strip.links';
+
+describe('hasLinks', () => {
+  it('detects a plain URL', () => {
+    expect(hasLinks('Read https://example.com now')).toBe(true);
+  });
+
+  it('detects URLs with long top-level domains', () => {
+    expect(hasLinks('Read https://example.technology/path')).toBe(true);
+    expect(hasLinks('https://example.software')).toBe(true);
+  });
+
+  it('returns false when the text has no URL', () => {
+    expect(hasLinks('hello world')).toBe(false);
+    expect(hasLinks(undefined)).toBe(false);
+  });
+});
+
+describe('stripLinks', () => {
+  it('keeps a surrounding closing parenthesis and full stop', () => {
+    expect(stripLinks('(https://example.com).')).toBe('().');
+  });
+
+  it('keeps the sentence full stop after a stripped trailing URL', () => {
+    expect(stripLinks('Read this: https://example.com.')).toBe('Read this: .');
+  });
+
+  it.each(['.', ',', ';', ':', '!', '?', ')'])(
+    'keeps trailing %s outside the removed URL',
+    (punctuation) => {
+      expect(stripLinks(`Read https://example.com${punctuation} now`)).toBe(
+        `Read ${punctuation} now`
+      );
+    }
+  );
+
+  it('keeps balanced parentheses that belong to the URL', () => {
+    expect(stripLinks('https://en.wikipedia.org/wiki/Foo_(bar)')).toBe('');
+    expect(
+      stripLinks('(https://en.wikipedia.org/wiki/Foo_(bar)).')
+    ).toBe('().');
+  });
+
+  it('removes multiple URLs while keeping the punctuation between them', () => {
+    expect(
+      stripLinks('A https://example.com, B https://example.org; C')
+    ).toBe('A , B ; C');
+  });
+
+  it('removes URLs with long top-level domains', () => {
+    expect(stripLinks('Read https://example.technology/path now')).toBe(
+      'Read now'
+    );
+  });
+});
+
+describe('extractLinks', () => {
+  it('returns canonical URLs without sentence punctuation', () => {
+    expect(
+      extractLinks('See (https://example.com). Then https://example.org, ok')
+    ).toEqual(['https://example.com', 'https://example.org']);
+  });
+
+  it('keeps balanced parentheses inside URLs', () => {
+    expect(
+      extractLinks('See https://en.wikipedia.org/wiki/Foo_(bar).')
+    ).toEqual(['https://en.wikipedia.org/wiki/Foo_(bar)']);
+  });
+
+  it('does not leak the global regex state between calls', () => {
+    const text = 'https://example.com and https://example.org';
+    expect(extractLinks(text)).toEqual(extractLinks(text));
+  });
+});
+
+describe('replaceLinks', () => {
+  it('preserves the surrounding text and trailing punctuation', () => {
+    expect(
+      replaceLinks('Check (https://example.com).', () => 'SHORT')
+    ).toBe('Check (SHORT).');
+  });
+});
+
+describe('linkRegex', () => {
+  it('returns a fresh global regex on every call', () => {
+    const first = linkRegex();
+    const second = linkRegex();
+    expect(first).not.toBe(second);
+    expect(first.global).toBe(true);
+  });
+});
+
+describe('ReDoS safety', () => {
+  it('handles a large adversarial URL candidate without catastrophic backtracking', () => {
+    const adversarial =
+      'https://' + '.'.repeat(50_000) + 'a'.repeat(100_000) + '_';
+    const startedAt = Date.now();
+
+    expect(extractLinks(adversarial)).toHaveLength(1);
+
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+  });
+});
