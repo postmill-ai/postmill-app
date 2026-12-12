@@ -36,9 +36,11 @@ export const createCommsMatrixSync = (commsInboundService: CommsInboundService) 
   );
 
 // One /sync round for one config. Per-config concurrency 1 prevents two
-// overlapping polls from double-reading the same cursor; the emitted inbound
-// events carry Matrix event_id-based dedupe ids, so even a cursor replay
-// cannot double-process a message.
+// overlapping polls from double-reading the same cursor. The cursor is
+// committed only after emit-inbound succeeds: if the run dies before that,
+// the poll result is replayed from Inngest's checkpoint; if it dies after the
+// send, the same Matrix event_id-based ids dedupe the replayed events. Neither
+// window can leave the cursor past an unemitted batch (KAN-1079).
 export const createCommsMatrixSyncOne = (commsInboundService: CommsInboundService) =>
   inngest.createFunction(
     {
@@ -52,14 +54,14 @@ export const createCommsMatrixSyncOne = (commsInboundService: CommsInboundServic
     async ({ step, event }) => {
       const { configId, organizationId } = event.data;
 
-      const result = await step.run('poll-matrix', () =>
+      const { messages, nextCursor } = await step.run('poll-matrix', () =>
         commsInboundService.pollConfig(organizationId, configId, 'matrix')
       );
 
-      if (result.messages.length > 0) {
+      if (messages.length > 0) {
         await step.sendEvent(
           'emit-inbound',
-          result.messages.map((message) => ({
+          messages.map((message) => ({
             name: 'comms/inbound.message' as const,
             id: `comms-inbound:${configId}:${
               message.messageId ??
@@ -77,6 +79,16 @@ export const createCommsMatrixSyncOne = (commsInboundService: CommsInboundServic
               messageId: message.messageId,
             },
           }))
+        );
+      }
+
+      if (nextCursor) {
+        await step.run('commit-matrix-cursor', () =>
+          commsInboundService.commitSyncCursor(
+            organizationId,
+            configId,
+            nextCursor
+          )
         );
       }
     }

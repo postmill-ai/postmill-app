@@ -338,8 +338,8 @@ describe('CommsInboundService', () => {
     });
   });
 
-  describe('pollConfig (matrix)', () => {
-    it('polls from the stored cursor, persists the new one, filters non-messages', async () => {
+  describe('pollConfig / commitSyncCursor (matrix)', () => {
+    it('polls from the stored cursor, returns the new one, and filters non-messages', async () => {
       adapter.pollInbound.mockResolvedValue({
         messages: [
           { kind: 'message', externalUserId: '@a:hs', text: 'hi', messageId: '$1' },
@@ -349,14 +349,26 @@ describe('CommsInboundService', () => {
       });
       const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
       expect(adapter.pollInbound).toHaveBeenCalledWith('s-1');
-      expect(configs.updateSyncCursor).toHaveBeenCalledWith('cfg-1', 's-2');
+      expect(configs.updateSyncCursor).not.toHaveBeenCalled();
       expect(result.messages).toHaveLength(1);
+      expect(result.nextCursor).toBe('s-2');
+    });
+
+    it('returns no nextCursor when the cursor did not advance', async () => {
+      adapter.pollInbound.mockResolvedValue({ messages: [], nextCursor: 's-1' });
+      const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
+      expect(result).toEqual({ messages: [], nextCursor: undefined });
+    });
+
+    it('commits the cursor scoped to the organization', async () => {
+      await service.commitSyncCursor('org-1', 'cfg-1', 's-2');
+      expect(configs.updateSyncCursor).toHaveBeenCalledWith('cfg-1', 's-2', 'org-1');
     });
 
     it('refuses a config from another org', async () => {
       configs.getById.mockResolvedValue({ id: 'cfg-1', organizationId: 'other-org' });
       const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
-      expect(result.messages).toEqual([]);
+      expect(result).toEqual({ messages: [], nextCursor: undefined });
       expect(adapter.pollInbound).not.toHaveBeenCalled();
     });
   });
