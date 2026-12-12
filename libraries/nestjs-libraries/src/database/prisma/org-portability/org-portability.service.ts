@@ -11,8 +11,10 @@ import {
   createReadStream,
   createWriteStream,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
+  type Dirent,
 } from 'fs';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
@@ -39,6 +41,7 @@ import {
 import {
   ORG_EXPORT_SCHEMA,
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   ORG_PORTABILITY_EXPORT_EVENT,
   orgPortabilityMaxArchiveBytes,
@@ -202,11 +205,59 @@ export class OrgPortabilityService {
   }
 
   async purgeExpired(): Promise<number> {
-    const jobs = await this._repository.expireJobs(new Date());
+    const now = new Date();
+    const jobs = await this._repository.expireJobs(now);
+    const removed = new Set<string>();
     for (const job of jobs) {
-      if (job.spoolPath) rmSync(job.spoolPath, { force: true });
+      if (!job.spoolPath) continue;
+      const resolved = path.resolve(job.spoolPath);
+      rmSync(resolved, { force: true });
+      removed.add(resolved);
     }
+    // A job row can disappear without this sweep seeing it (for example an
+    // organization cascade from an older release, or a race with completion).
+    // Sweep the private spool independently so an unreferenced archive cannot
+    // outlive the documented 24-hour retention window.
+    await this._purgeOrphanedSpoolFiles(now, removed);
     return jobs.length;
+  }
+
+  private async _purgeOrphanedSpoolFiles(
+    now: Date,
+    alreadyRemoved: Set<string>,
+  ): Promise<void> {
+    const spoolRoot = path.resolve(
+      process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'),
+    );
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(spoolRoot, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
+    const referenced = new Set(
+      ((await this._repository.spoolPaths?.()) ?? [])
+        .map((job) => job.spoolPath)
+        .filter((value): value is string => !!value)
+        .map((value) => path.resolve(value)),
+    );
+    const cutoff = now.getTime() - ORG_PORTABILITY_JOB_TTL_HOURS * 3_600_000;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path.resolve(spoolRoot, entry.name);
+      if (alreadyRemoved.has(filePath) || referenced.has(filePath)) continue;
+      try {
+        if (statSync(filePath).mtime.getTime() > cutoff) continue;
+        rmSync(filePath, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          this._logger.warn(
+            `Failed to delete orphaned organization archive ${entry.name}: ${(error as Error)?.message}`,
+          );
+        }
+      }
+    }
   }
 
   private _cleanValue(value: any): any {

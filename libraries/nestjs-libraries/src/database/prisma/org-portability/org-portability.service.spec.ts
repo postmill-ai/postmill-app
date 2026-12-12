@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
 } from './org-portability.types';
@@ -83,6 +93,7 @@ const makeService = () => {
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    spoolPaths: vi.fn(async () => []),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -275,6 +286,28 @@ describe('OrgPortabilityService export', () => {
     await expect(service.purgeExpired()).resolves.toBe(1);
 
     expect(existsSync(job.spoolPath)).toBe(false);
+  });
+
+  it('sweeps old unreferenced spool files but keeps referenced and fresh ones', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    const spoolDir = process.env.ORG_PORTABILITY_SPOOL_DIR!;
+    const orphan = path.join(spoolDir, 'orphaned-job.zip');
+    const fresh = path.join(spoolDir, 'fresh-orphan.zip');
+    writeFileSync(orphan, 'orphan', { mode: 0o600 });
+    writeFileSync(fresh, 'fresh', { mode: 0o600 });
+    const stale = new Date(
+      Date.now() - (ORG_PORTABILITY_JOB_TTL_HOURS + 1) * 3_600_000,
+    );
+    utimesSync(orphan, stale, stale);
+    utimesSync(job.spoolPath, stale, stale);
+    repository.spoolPaths.mockResolvedValue([{ spoolPath: job.spoolPath }]);
+
+    await expect(service.purgeExpired()).resolves.toBe(0);
+
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(job.spoolPath)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
   });
 
   it('removes partial output and records a sanitized failure', async () => {

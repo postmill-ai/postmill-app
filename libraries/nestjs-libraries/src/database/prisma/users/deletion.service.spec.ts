@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { DeletionService } from './deletion.service';
 
 function makeTx() {
@@ -24,6 +27,7 @@ describe('DeletionService', () => {
             return { delete: orgDelete };
           }
           return {
+            findMany: vi.fn().mockResolvedValue([]),
             deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
             updateMany: vi.fn().mockResolvedValue({ count: 0 }),
           };
@@ -75,7 +79,10 @@ describe('DeletionService', () => {
               get: (_t, prop) =>
                 prop === 'user'
                   ? { delete: userDelete }
-                  : { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+                  : {
+                      findMany: vi.fn().mockResolvedValue([]),
+                      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                    },
             }
           );
           return cb(tx);
@@ -112,7 +119,7 @@ describe('DeletionService', () => {
                 get: (_m, method: string) =>
                   vi.fn(async (args: any) => {
                     calls.push({ op: `${model}.${method}`, args });
-                    return { count: 0 };
+                    return method === 'findMany' ? [] : { count: 0 };
                   }),
               }
             ),
@@ -153,6 +160,102 @@ describe('DeletionService', () => {
       const { calls, done } = run();
       await done;
       expect(calls.filter((c) => c.op.startsWith('designVersion.'))).toEqual([]);
+    });
+  });
+
+  describe('organization portability spool cleanup', () => {
+    const makeSpoolFile = () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'deletion-spool-'));
+      const file = path.join(dir, 'job.zip');
+      writeFileSync(file, 'encrypted archive', { mode: 0o600 });
+      return { dir, file };
+    };
+
+    it("removes an organization's spooled archives after its jobs cascade", async () => {
+      const { dir, file } = makeSpoolFile();
+      try {
+        const jobDelete = vi.fn().mockResolvedValue({ count: 1 });
+        const tx = new Proxy(
+          {},
+          {
+            get: (_t, prop) => {
+              if (prop === 'organization') return { delete: vi.fn() };
+              if (prop === 'orgPortabilityJob') {
+                return {
+                  findMany: vi.fn().mockResolvedValue([{ spoolPath: file }, { spoolPath: null }]),
+                  deleteMany: jobDelete,
+                };
+              }
+              return { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn() };
+            },
+          }
+        ) as any;
+        const prisma = { $transaction: vi.fn(async (cb: any) => cb(tx)) } as any;
+        const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+        await service.deleteOrganization('org-1', { userId: 'u-1' });
+
+        expect(jobDelete).toHaveBeenCalledWith({ where: { organizationId: 'org-1' } });
+        expect(existsSync(file)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps the archive when the organization transaction rolls back', async () => {
+      const { dir, file } = makeSpoolFile();
+      try {
+        const prisma = {
+          $transaction: vi.fn().mockRejectedValue(new Error('rollback')),
+        } as any;
+        const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+        await expect(service.deleteOrganization('org-1')).rejects.toThrow('rollback');
+        expect(existsSync(file)).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('removes archives owned by a user who is deleted from a shared organization', async () => {
+      const { dir, file } = makeSpoolFile();
+      try {
+        const jobFindMany = vi.fn().mockResolvedValue([{ spoolPath: file }]);
+        const jobDelete = vi.fn().mockResolvedValue({ count: 1 });
+        const userDelete = vi.fn().mockResolvedValue({ id: 'u-1' });
+        const tx = new Proxy(
+          {},
+          {
+            get: (_t, prop) => {
+              if (prop === 'user') return { delete: userDelete };
+              if (prop === 'orgPortabilityJob') {
+                return { findMany: jobFindMany, deleteMany: jobDelete };
+              }
+              return { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn() };
+            },
+          }
+        ) as any;
+        const prisma = {
+          userOrganization: {
+            findMany: vi.fn().mockResolvedValue([{ organizationId: 'org-shared' }]),
+            count: vi.fn().mockResolvedValue(1),
+          },
+          $transaction: vi.fn(async (cb: any) => cb(tx)),
+        } as any;
+        const service = new DeletionService(prisma, { create: vi.fn() } as any);
+
+        await service.deleteUser('u-1');
+
+        expect(jobFindMany).toHaveBeenCalledWith({
+          where: { ownerId: 'u-1' },
+          select: { spoolPath: true },
+        });
+        expect(jobDelete).toHaveBeenCalledWith({ where: { ownerId: 'u-1' } });
+        expect(userDelete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+        expect(existsSync(file)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

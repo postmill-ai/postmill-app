@@ -80,6 +80,13 @@ export class OrgPortabilityRepository {
     });
   }
 
+  spoolPaths() {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: { spoolPath: { not: null } },
+      select: { spoolPath: true },
+    });
+  }
+
   claimExportJob(id: string) {
     return this._prisma.orgPortabilityJob.updateMany({
       where: {

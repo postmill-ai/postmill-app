@@ -1,4 +1,7 @@
 import { inject } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { DeletionService } from './deletion.service';
@@ -10,6 +13,7 @@ describe('DeletionService.deleteUser (integration)', () => {
       create: async () => ({}),
     } as any);
     let orgId: string | undefined;
+    let spoolDir: string | undefined;
     try {
       const owner = await prisma.user.create({
         data: { email: 'owner@deletion.int', providerName: 'LOCAL' },
@@ -35,10 +39,28 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.federationGrant.create({
         data: { userId: member.id, organizationId: org.id, redirectUri: 'https://rp.example/cb' },
       });
+      spoolDir = mkdtempSync(path.join(tmpdir(), 'deletion-int-spool-'));
+      const spoolPath = path.join(spoolDir, 'member-export.zip');
+      writeFileSync(spoolPath, 'encrypted archive', { mode: 0o600 });
+      await prisma.orgPortabilityJob.create({
+        data: {
+          organizationId: org.id,
+          ownerId: member.id,
+          kind: 'export',
+          status: 'completed',
+          spoolPath,
+          archiveSha256: 'member-export-sha',
+          expiresAt: new Date(Date.now() + 24 * 3_600_000),
+        },
+      });
 
       await expect(service.deleteUser(member.id)).resolves.toEqual({ id: member.id });
 
       expect(await prisma.user.findUnique({ where: { id: member.id } })).toBeNull();
+      // The member-owned export archive is removed with the job row while the
+      // shared organization and the owner's own jobs survive.
+      expect(await prisma.orgPortabilityJob.count({ where: { ownerId: member.id } })).toBe(0);
+      expect(existsSync(spoolPath)).toBe(false);
       // The version the member saved on the TEAMMATE's design is preserved,
       // anonymized to createdById = null via the SetNull FK.
       const saved = await prisma.designVersion.findUnique({ where: { id: version.id } });
@@ -60,6 +82,7 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.userOrganization.deleteMany({ where: users });
       await prisma.organization.deleteMany({ where: { id: orgId ?? '__none__' } });
       await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      if (spoolDir) rmSync(spoolDir, { recursive: true, force: true });
       await prisma.$disconnect();
     }
   });
