@@ -5,7 +5,9 @@ import { CampaignTagService } from './campaign-item.service';
 function makeService(overrides: any = {}) {
   const items = {
     tag: vi.fn().mockResolvedValue({}),
-    setPostCampaign: vi.fn().mockResolvedValue({}),
+    untag: vi.fn().mockResolvedValue({ count: 1 }),
+    setPostCampaign: vi.fn().mockResolvedValue({ count: 1 }),
+    getPostCampaignId: vi.fn().mockResolvedValue(null),
     copyAllToCampaign: vi.fn().mockResolvedValue(0),
     deleteExpired: vi.fn().mockResolvedValue({ count: 0 }),
     ...overrides.items,
@@ -89,6 +91,105 @@ describe('CampaignTagService.tagItem', () => {
   });
 });
 
+
+describe('CampaignTagService.untagItem', () => {
+  it('untags a non-POST item and audits the removal', async () => {
+    const { service, items, resolver, audit } = makeService({
+      resolver: {
+        resolveBatch: vi
+          .fn()
+          .mockResolvedValue(new Map([['int1', { id: 'int1', name: 'YouTube' }]])),
+      },
+    });
+
+    const res = await service.untagItem('org1', 'c1', 'u1', 'channel', 'int1');
+
+    expect(res).toEqual({ success: true });
+    expect(items.untag).toHaveBeenCalledWith('c1', 'org1', 'INTEGRATION', 'int1');
+    expect(audit.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.item.remove',
+        details: JSON.stringify({
+          entityType: 'channel',
+          entityId: 'int1',
+          itemName: 'YouTube',
+        }),
+      })
+    );
+  });
+
+  it('rejects a missing, foreign, or not-tagged non-POST item when no row was deleted', async () => {
+    const { service, items, audit } = makeService({
+      items: { untag: vi.fn().mockResolvedValue({ count: 0 }) },
+    });
+
+    await expect(
+      service.untagItem('org1', 'c1', 'u1', 'channel', 'not-on-campaign')
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(items.untag).toHaveBeenCalledWith('c1', 'org1', 'INTEGRATION', 'not-on-campaign');
+    expect(audit.create).not.toHaveBeenCalled();
+  });
+
+  it('untags a POST that is on this campaign and audits the removal', async () => {
+    const { service, items, audit } = makeService({
+      items: { getPostCampaignId: vi.fn().mockResolvedValue('c1') },
+    });
+
+    const res = await service.untagItem('org1', 'c1', 'u1', 'post', 'p1');
+
+    expect(res).toEqual({ success: true });
+    expect(items.setPostCampaign).toHaveBeenCalledWith('org1', 'p1', null);
+    expect(audit.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.item.remove',
+        details: JSON.stringify({ entityType: 'post', entityId: 'p1', itemName: 'a post' }),
+      })
+    );
+  });
+
+  it('rejects a POST that is on another campaign without clearing or auditing', async () => {
+    const { service, items, audit } = makeService({
+      items: { getPostCampaignId: vi.fn().mockResolvedValue('other-campaign') },
+    });
+
+    await expect(
+      service.untagItem('org1', 'c1', 'u1', 'post', 'p1')
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(items.setPostCampaign).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing, foreign, or soft-deleted POST without auditing', async () => {
+    const { service, items, audit } = makeService({
+      items: { getPostCampaignId: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(
+      service.untagItem('org1', 'c1', 'u1', 'post', 'missing-post')
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(items.setPostCampaign).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a POST when clearing the campaign affected zero rows', async () => {
+    const { service, items, audit } = makeService({
+      items: {
+        getPostCampaignId: vi.fn().mockResolvedValue('c1'),
+        setPostCampaign: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    });
+
+    await expect(
+      service.untagItem('org1', 'c1', 'u1', 'post', 'p1')
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(items.setPostCampaign).toHaveBeenCalledWith('org1', 'p1', null);
+    expect(audit.create).not.toHaveBeenCalled();
+  });
+});
 
 describe('CampaignTagService.copyTags', () => {
   it('verifies target campaign ownership before copying', async () => {

@@ -80,11 +80,18 @@ export class CampaignTagService {
     const entityType = this._toEnum(entityTypeSlug);
 
     if (entityType === 'POST') {
-      // Only clear if the post is actually on this campaign.
+      // Only clear if the post is actually on this campaign. A missing, foreign,
+      // soft-deleted, or differently-tagged post has nothing to untag — 404 and
+      // write no audit entry, matching the tagging ownership gate.
       const current = await this._items.getPostCampaignId(orgId, entityId);
-      if (current === campaignId) await this._items.setPostCampaign(orgId, entityId, null);
+      if (current !== campaignId) throw new NotFoundException('Item not found');
+      const { count } = await this._items.setPostCampaign(orgId, entityId, null);
+      if (count === 0) throw new NotFoundException('Item not found');
     } else {
-      await this._items.untag(campaignId, orgId, entityType, entityId);
+      // `deleteMany` reports how many rows matched; zero means the item was
+      // missing, foreign, or never tagged on this campaign.
+      const { count } = await this._items.untag(campaignId, orgId, entityType, entityId);
+      if (count === 0) throw new NotFoundException('Item not found');
     }
 
     const name = await this._resolveOneName(orgId, entityType, entityId);
