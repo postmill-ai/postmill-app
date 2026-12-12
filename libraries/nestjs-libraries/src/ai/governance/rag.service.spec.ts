@@ -1286,6 +1286,73 @@ describe('RagService', () => {
       }
     });
 
+    it('does not recreate a deleted source when a queued index job runs afterwards', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+
+      // Stateful repository: a job applies only while its version is the newest
+      // allocated, and the delete clears the stored generation.
+      let newest = 0;
+      let storedRows: Array<{ id: string; chunkIndex: number; chunk: string }> = [];
+      mockRepo.allocateSourceVersion.mockImplementation(async () => BigInt(++newest));
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        if (Number(params.indexVersion) < newest) {
+          return { applied: false, rows: [] };
+        }
+        newest = Number(params.indexVersion);
+        storedRows = params.chunks.map((chunk: string, i: number) => ({
+          id: params.rowIds[i],
+          chunkIndex: i,
+          chunk,
+        }));
+        return { applied: true, rows: storedRows };
+      });
+      mockRepo.sourceRowsStillPresent.mockImplementation(async (
+        _org: string,
+        _type: string,
+        _id: string,
+        ids: string[],
+      ) => {
+        if (!ids.length) return false;
+        const present = new Set(storedRows.map((row) => row.id));
+        return ids.every((id) => present.has(id));
+      });
+      mockRepo.deleteContentIndexEntries.mockImplementationOnce(async () => {
+        storedRows = [];
+        return { count: 0 };
+      });
+
+      const service = createService();
+      // The index route captures a version and queues the job, but the worker
+      // has not run yet.
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content: 'Deleted content.',
+      });
+      const queued = JSON.parse(redisList[0]);
+      expect(queued.indexVersion).toBe('1');
+
+      // Deleting before the worker runs allocates the tombstone version and
+      // removes the local rows.
+      await service.deleteItem('org-1', 'post', 'post-1');
+      expect(storedRows).toEqual([]);
+
+      // The queued job now runs with its older version and must be a no-op.
+      await (service as any)._doIndex(
+        'org-1',
+        'post',
+        'post-1',
+        queued.chunks,
+        queued.contentHash,
+        BigInt(queued.indexVersion),
+      );
+
+      expect(storedRows).toEqual([]);
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+    });
+
     it('enqueues a durable source-removal job when a Knowledge item is deleted', async () => {
       enableQdrant();
       const service = createService();
