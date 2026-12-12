@@ -620,7 +620,36 @@ export class AnalyticsOverviewService {
     campaignIds: string[],
     compare: boolean
   ): Promise<AnalyticsOverviewResponse> {
-    const filterIds = integrations.length > 0 ? integrations : undefined;
+    // KAN-1409: resolve a supplied filter to active, org-owned channels BEFORE
+    // any campaign read — the same rule the metric/day/posts reads use
+    // (KAN-1143). Raw ids made the KPIs and metric groups count a
+    // disabled/deleted channel's rows while byChannel/breakdown (resolved
+    // through getIntegrations) omitted the channel.
+    const filterIntegrations = integrations.length
+      ? await this.getIntegrations(org.id, integrations)
+      : [];
+    const filterIds = campaignChannelFilter(
+      integrations,
+      filterIntegrations.map((i) => i.id)
+    );
+
+    // A supplied filter that resolves to nothing is an empty overview, never the
+    // whole campaign (KAN-1143/KAN-1409). Assemble it without any campaign read
+    // so the shape (including zeroed metric groups) matches a campaign whose
+    // selected channels have no data — group drill-downs return zeros, not 404.
+    if (filterIds !== undefined && filterIds.length === 0) {
+      return this.assembleOverview(
+        from,
+        to,
+        fromDate,
+        toDate,
+        [],
+        [],
+        [],
+        compare,
+        'campaign-posts'
+      );
+    }
 
     const snapshots: SnapshotLike[] =
       await this.analyticsRepository.getPostSnapshotsByCampaigns(
@@ -685,6 +714,8 @@ export class AnalyticsOverviewService {
         : Promise.resolve([]),
     ]);
 
+    // A supplied filter already resolved to its active channels above; only an
+    // omitted filter derives the channel set from the campaign's own rows.
     const derivedIds = filterIds ?? [
       ...new Set(
         [...snapshots, ...publishedPosts, ...previousPublishedPosts].map(
@@ -692,9 +723,11 @@ export class AnalyticsOverviewService {
         )
       ),
     ];
-    const dbIntegrations = derivedIds.length
-      ? await this.getIntegrations(org.id, derivedIds)
-      : [];
+    const dbIntegrations = filterIds
+      ? filterIntegrations
+      : derivedIds.length
+        ? await this.getIntegrations(org.id, derivedIds)
+        : [];
 
     return this.assembleOverview(
       from,

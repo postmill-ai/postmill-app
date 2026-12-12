@@ -107,12 +107,13 @@ Two unrelated "utm" codepaths — do not conflate:
   Reaps `CampaignItem` rows whose source entity was deleted/expired.
 - **Analytics:** `apps/backend/src/public-api/routes/v1/public.analytics.v1.controller.ts` accepts a
   `?campaigns=` comma-separated uuid list (`parseCampaigns` — invalid uuids → 400) and
-  passes `campaignIds` into `AnalyticsService` scopes. Under campaign scope the metric, day and
-  posts reads resolve an optional `?integrations=` filter to the org's active channels: omitted
-  means every campaign channel, but supplied-yet-unresolved means **match nothing** (empty
-  response) — it must never widen to the whole campaign (`campaignChannelFilter`). The overview,
-  and the metric-group drill-downs built on it, pass the raw ids to the org-scoped campaign
-  snapshot reads instead.
+  passes `campaignIds` into `AnalyticsService` scopes. Under campaign scope every read — overview
+  (KPIs, series, metric groups), metric detail, day detail and the posts list — resolves an
+  optional `?integrations=` filter to the org's active channels first: omitted means every
+  campaign channel, but supplied-yet-unresolved means **match nothing** (empty response) — it must
+  never widen to the whole campaign (`campaignChannelFilter`). The overview passes the resolved
+  ids to its campaign snapshot, baseline and published-post reads, so a disabled/deleted channel
+  cannot contribute KPIs that its `byChannel` and platform breakdown omit.
 - **Dashboard widget:** `apps/frontend/src/components/dashboard/widgets/campaigns.widget.tsx`
   + `hooks/useDashboardCampaigns.ts` ← `CampaignsService.getSummaries(orgId, 6)`.
 - **Agent tools:** `libraries/nestjs-libraries/src/chat/tools/campaign.create.tool.ts`,
