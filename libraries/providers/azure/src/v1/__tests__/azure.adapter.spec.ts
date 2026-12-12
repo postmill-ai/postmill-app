@@ -57,13 +57,25 @@ describe('AzureAdapter', () => {
       const resourceField = adapter.credentialFields.find((f) => f.key === 'resourceName');
       expect(resourceField?.required).toBe(true);
       // Save-time validation uses the same DNS-label rule as the runtime host check.
-      expect(resourceField?.pattern).toBe('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
+      expect(resourceField?.pattern).toBe('^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$');
 
       const versionField = adapter.credentialFields.find((f) => f.key === 'apiVersion');
       expect(versionField?.required).toBe(false);
 
       for (const key of ['deploymentName', 'imageDeploymentName', 'embeddingDeploymentName']) {
         expect(adapter.credentialFields.find((f) => f.key === key)?.required).toBe(false);
+      }
+    });
+
+    it('declares a save-time pattern that accepts mixed-case names with no flags', () => {
+      const resourceField = adapter.credentialFields.find((f) => f.key === 'resourceName');
+      // OrgAiSettingsService compiles the declared `pattern` with `new RegExp(pattern)`
+      // (no flags), so the source itself must be case-insensitive.
+      const saveTime = new RegExp(resourceField!.pattern!);
+      expect(saveTime.test('Contoso-OpenAI')).toBe(true);
+      expect(saveTime.test('my-openai-resource')).toBe(true);
+      for (const bad of ['127.0.0.1:8443/x#', 'evil.com/x', 'user@host', 'a%2eb', '-ab', 'ab-']) {
+        expect(saveTime.test(bad)).toBe(false);
       }
     });
 

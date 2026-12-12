@@ -266,7 +266,7 @@ describe('OrgAiSettingsService.upsert auto-activation', () => {
           key: 'resourceName',
           label: 'Azure Resource Name',
           required: true,
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$',
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
         },
       ],
     });
@@ -291,7 +291,7 @@ describe('OrgAiSettingsService.upsert auto-activation', () => {
           key: 'resourceName',
           label: 'Azure Resource Name',
           required: true,
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$',
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
         },
       ],
     });
