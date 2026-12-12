@@ -34,6 +34,7 @@ import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+import { serializeChannelCredentials } from '@postmill-ai/nestjs-libraries/integrations/channel-credentials';
 
 @Injectable()
 export class IntegrationManager {
@@ -627,6 +628,64 @@ export class IntegrationManager {
     );
 
     return { url };
+  }
+
+  /**
+   * Direct-connect / browser-extension credentials are submitted in a request
+   * body, validated against the provider descriptor, and stored server-side
+   * under the OAuth state. The callback URL then carries only the opaque state,
+   * so passwords/tokens/cookies never reach browser history or URL logs.
+   */
+  async prepareChannelCredentials(
+    integration: string,
+    orgId: string,
+    state: string,
+    credentials: unknown
+  ): Promise<void> {
+    const organization = await ioRedis.get(`organization:${state}`);
+    if (!organization || organization !== orgId) {
+      throw new BadRequestException('Invalid or expired state');
+    }
+
+    const integrationProvider = await this.getSocialIntegration(
+      integration,
+      orgId
+    );
+    const code = await serializeChannelCredentials(
+      integrationProvider,
+      credentials
+    );
+
+    await ioRedis.set(
+      `custom:${state}:${integration}`,
+      AuthService.fixedEncryption(code),
+      'EX',
+      3600
+    );
+  }
+
+  /**
+   * Consumes the server-side credential blob for a custom-fields/extension
+   * callback. Returns the base64 payload the provider's authenticate() expects,
+   * deleting the one-time entry so a replayed state cannot reconnect again.
+   */
+  async consumeChannelCredentials(
+    state: string,
+    integration: string
+  ): Promise<string | undefined> {
+    const key = `custom:${state}:${integration}`;
+    const stored = await ioRedis.get(key);
+    if (!stored) {
+      return undefined;
+    }
+
+    await ioRedis.del(key);
+
+    try {
+      return AuthService.fixedDecryption(stored);
+    } catch {
+      throw new BadRequestException('Invalid or expired state');
+    }
   }
 
   // ── Function dispatch whitelist (A-19) ──

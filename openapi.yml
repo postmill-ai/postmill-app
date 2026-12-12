@@ -1385,6 +1385,26 @@ paths:
           description: ""
       tags:
         - Integrations
+  /integrations/social/{integration}/credentials:
+    post:
+      operationId: IntegrationsController_prepareChannelCredentials
+      parameters:
+        - name: integration
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareChannelCredentialsDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Integrations
   /integrations/social/{integration}:
     get:
       operationId: IntegrationsController_getIntegrationUrl
@@ -11801,6 +11821,17 @@ components:
       required:
         - name
         - picture
+    PrepareChannelCredentialsDto:
+      type: object
+      properties:
+        state:
+          type: string
+          maxLength: 4096
+        credentials:
+          type: object
+      required:
+        - state
+        - credentials
     IntegrationValidateTimeDto:
       type: object
       properties:

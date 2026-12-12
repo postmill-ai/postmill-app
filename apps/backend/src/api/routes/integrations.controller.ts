@@ -30,6 +30,7 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { ConnectProviderDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/connect-provider.dto';
+import { PrepareChannelCredentialsDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/prepare-channel-credentials.dto';
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 
@@ -172,6 +173,31 @@ export class IntegrationsController {
     );
     await this._integrationManager.invalidateIntegrationListCache(org.id);
     return result;
+  }
+
+  @Post('/social/:integration/credentials')
+  @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
+  async prepareChannelCredentials(
+    @Param('integration') integration: string,
+    @Body() body: PrepareChannelCredentialsDto,
+    @GetOrgFromRequest() org: Organization
+  ) {
+    if (
+      !this._integrationManager
+        .getAllowedSocialsIntegrations()
+        .includes(integration)
+    ) {
+      throw new BadRequestException('Integration not allowed');
+    }
+
+    await this._integrationManager.prepareChannelCredentials(
+      integration,
+      org.id,
+      body.state,
+      body.credentials
+    );
+
+    return { ok: true };
   }
 
   @Get('/social/:integration')
