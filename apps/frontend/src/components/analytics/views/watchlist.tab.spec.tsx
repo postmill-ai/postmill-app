@@ -9,15 +9,20 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// LineChart is chart.js-backed; stub so the growth overlay branch renders.
+// LineChart is chart.js-backed; stub so the growth overlay branch renders and
+// record its props so tests can assert the plotted series.
+const lineChartProps = vi.hoisted(() => ({ current: undefined as any }));
 vi.mock('../charts/line.chart', () => ({
-  LineChart: (props: any) => (
-    <div
-      data-testid="line-chart"
-      data-series-label={props.seriesLabel}
-      data-comparison-label={props.comparisonLabel}
-    />
-  ),
+  LineChart: (props: any) => {
+    lineChartProps.current = props;
+    return (
+      <div
+        data-testid="line-chart"
+        data-series-label={props.seriesLabel}
+        data-comparison-label={props.comparisonLabel}
+      />
+    );
+  },
 }));
 
 const mockFetch = vi.fn();
@@ -81,6 +86,7 @@ describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     permissionAllowed = true;
+    lineChartProps.current = undefined;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -109,7 +115,7 @@ describe('WatchlistTab', () => {
       ok: false,
       json: () => Promise.resolve({ message: 'Internal server error' }),
     });
-    render(<WatchlistTab />);
+    renderTab();
 
     const load = mockUseSWR.mock.calls[0][1];
     await expect(load('/public/v1/analytics/watchlist')).rejects.toMatchObject({
@@ -120,7 +126,7 @@ describe('WatchlistTab', () => {
 
   it('does not treat a malformed non-array payload as an account list', () => {
     stubAccounts({ data: { message: 'Internal server error' } });
-    render(<WatchlistTab />);
+    renderTab();
 
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
@@ -128,7 +134,7 @@ describe('WatchlistTab', () => {
   it('hides add, toggle and remove controls from a read-only viewer', () => {
     permissionAllowed = false;
     stubAccounts({ data: [account()] });
-    render(<WatchlistTab />);
+    render(<WatchlistTab {...RANGE} />);
 
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
@@ -138,12 +144,12 @@ describe('WatchlistTab', () => {
 
   it('focuses the handle input from the empty action and hides it from viewers', () => {
     stubAccounts({ data: [] });
-    const { rerender } = render(<WatchlistTab />);
+    const { rerender } = render(<WatchlistTab {...RANGE} />);
     fireEvent.click(screen.getByRole('button', { name: 'Add your first account' }));
     expect(document.activeElement).toBe(screen.getByPlaceholderText('@username'));
 
     permissionAllowed = false;
-    rerender(<WatchlistTab />);
+    rerender(<WatchlistTab {...RANGE} />);
     expect(screen.queryByRole('button', { name: 'Add your first account' })).toBeNull();
   });
 
@@ -344,15 +350,54 @@ describe('WatchlistTab', () => {
     stubSeries({
       data: {
         own: [{ date: '2026-06-01', value: 1 }],
-        watched: [{ date: '2026-06-01', value: 2 }],
+        watched: {
+          id: 'acc-1',
+          provider: 'x',
+          handle: '@rival',
+          displayName: 'Rival Co',
+          metric: 'followers',
+          series: [{ date: '2026-06-01', value: 2 }],
+        },
       },
     });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
 
     const chart = screen.getByTestId('line-chart');
     expect(chart.getAttribute('data-series-label')).toBe('You');
     expect(chart.getAttribute('data-comparison-label')).toBe('Rival Co');
+  });
+
+  it('plots only the watched points inside the active date range', () => {
+    stubAccounts({ data: [account()] });
+    stubSeries({
+      data: {
+        own: [],
+        watched: {
+          id: 'acc-1',
+          provider: 'x',
+          handle: '@rival',
+          displayName: 'Rival Co',
+          metric: 'followers',
+          series: [
+            { date: '2026-05-31', value: 10 },
+            { date: '2026-06-01', value: 20 },
+            { date: '2026-06-30', value: 30 },
+            { date: '2026-07-01', value: 40 },
+          ],
+        },
+      },
+    });
+    renderTab();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    // The API returns the watched account's full history; only June belongs on
+    // the comparison line so it covers the same days as own.
+    expect(lineChartProps.current.comparisonSeries).toEqual([
+      { date: '2026-06-01', value: 20 },
+      { date: '2026-06-30', value: 30 },
+    ]);
   });
 
   it('shows the growth loading skeleton while the series loads', () => {
@@ -389,7 +434,7 @@ describe('WatchlistTab', () => {
     const retry = vi.fn();
     stubAccounts({ data: [account()] });
     stubSeries({ error: new Error('boom'), mutate: retry });
-    render(<WatchlistTab />);
+    renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
 
     expect(screen.getByText('Failed to load watchlist series')).toBeTruthy();
