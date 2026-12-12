@@ -2,7 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { ORG_PORTABILITY_JOB_TTL_HOURS } from './org-portability.types';
-import { lowerFirst, orgPortabilityModelNames } from './org-portability.domains';
+import {
+  lowerFirst,
+  orgPortabilityModelNames,
+  orgPortabilityTablesWithoutOrganizationForeignKey,
+} from './org-portability.domains';
 
 export type OrgImportTransaction = Prisma.TransactionClient;
 
@@ -131,12 +135,41 @@ export class OrgImportRepository {
     });
   }
 
-  async destination(organizationId: string) {
-    const organization = await this._prisma.organization.findUnique({
+  /**
+   * Lock the destination for the rest of the import transaction. `FOR UPDATE`
+   * on the Organization row conflicts with the foreign-key `FOR KEY SHARE` lock
+   * every destination insert/update needs, so ordinary writes either commit
+   * before the revalidation or wait until the import commits. Tables without a
+   * direct foreign key to Organization are locked explicitly.
+   */
+  async lockDestination(tx: OrgImportTransaction, organizationId: string) {
+    await tx.$queryRaw(
+      Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
+    );
+    const tables = orgPortabilityTablesWithoutOrganizationForeignKey()
+      .map((table) => `"${table.replace(/"/g, '""')}"`)
+      .join(', ');
+    if (tables) {
+      await tx.$executeRawUnsafe(`LOCK TABLE ${tables} IN SHARE ROW EXCLUSIVE MODE`);
+    }
+    return this.destination(organizationId, tx);
+  }
+
+  async destination(
+    organizationId: string,
+    client: PrismaService | OrgImportTransaction = this._prisma,
+  ) {
+    const db = client as any;
+    const organization = await client.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, setupCompletedAt: true, localStorageQuotaBytes: true },
+      select: {
+        id: true,
+        setupCompletedAt: true,
+        updatedAt: true,
+        localStorageQuotaBytes: true,
+      },
     });
-    const storageProviders = await this._prisma.storageProviderConfig.findMany({
+    const storageProviders = await db.storageProviderConfig.findMany({
       where: { organizationId },
       select: { id: true, type: true },
     });
@@ -150,10 +183,10 @@ export class OrgImportRepository {
         watchedAccountMetric: { watchedAccount: { organizationId } },
         campaignNoteReaction: { note: { organizationId } },
       }[delegate] || { organizationId };
-      const count = await (this._prisma as any)[delegate].count({ where });
+      const count = await db[delegate].count({ where });
       if (count > 0) nonEmptyDomains.push(model);
     }
-    const usage = await this._prisma.file.aggregate({
+    const usage = await db.file.aggregate({
       where: { organizationId, deletedAt: null },
       _sum: { fileSize: true },
     });
