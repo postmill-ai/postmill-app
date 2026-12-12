@@ -305,12 +305,13 @@ export const Component: FC<{
                 !modal.removeLayout &&
                   !modal.flush &&
                   'gap-[24px] p-[20px] md:gap-[40px] md:p-[32px]',
-                'bg-newBgColorInner border border-newTableBorder mx-auto flex flex-col w-fit rounded-[12px] relative',
+                'bg-newBgColorInner border border-newTableBorder mx-auto flex flex-col rounded-[12px] relative',
                 modal.flush && 'overflow-hidden',
                 modal.size
-                  ? 'max-w-[calc(100vw-24px)]'
-                  : 'max-w-[calc(100vw-24px)] md:min-w-[600px] md:max-w-none',
-                modal.fullScreen && 'h-full'
+                  ? 'modal-card-viewport-cap'
+                  : 'modal-card-viewport-cap modal-card-auto-width',
+                modal.fullScreen && 'h-full',
+                modal.classNames?.modal
               )}
               {...((!!modal.size || !!modal.height || !!modal.maxSize) && {
                 style: {
