@@ -3113,6 +3113,26 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const generateVoiceover = useCallback(
     async (text: string, voiceId: string, instructions?: string, provider?: string, startMs?: number) => {
       if (!vo) return;
+      // Capture the design that started this paid TTS request. The response can
+      // arrive after the user opened another design, and the artifact must never
+      // land in (or autosave) that design. `designSession` distinguishes
+      // reloads/switches even when the id is still null (an unsaved design that
+      // autosaves mid-request keeps the same session and may land).
+      const originDesignId = store.getState().designId;
+      const originDesignSession = store.getState().designSession;
+      const stillSameDesign = () => {
+        const current = store.getState();
+        if (current.designSession !== originDesignSession) return false;
+        return originDesignId === null || current.designId === originDesignId;
+      };
+      const announceSavedToFiles = () =>
+        toaster.show(
+          translate(
+            'voiceover_saved_to_files_design_switched',
+            'Voiceover saved to Files — it was not added because you switched designs'
+          ),
+          'warning'
+        );
       try {
         const res = await postTextToSpeech(fetch, { text, voiceId, instructions, provider });
         if (!res.ok) {
@@ -3123,6 +3143,10 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           return;
         }
         const { id, path } = await res.json();
+        if (!stillSameDesign()) {
+          if (mountedRef.current) announceSavedToFiles();
+          return;
+        }
         // Landing (probe → audio track → clip at the playhead) is shared with
         // the mic-recording dialog — see addVoiceoverToTimeline. The script,
         // voice, tone instructions and provider pin ride on the clip so the
@@ -3131,6 +3155,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           url: path,
           fileId: id,
           startMs,
+          designGuard: stillSameDesign,
           voiceover: {
             script: text,
             voice: voiceId,
@@ -3139,6 +3164,10 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           },
         });
         if (!mountedRef.current) return;
+        if (landed === 'design-switched') {
+          announceSavedToFiles();
+          return;
+        }
         if (!landed) {
           // Generation SUCCEEDED and the file is in Files — only the timeline
           // landing failed, so say that instead of "generation failed".
