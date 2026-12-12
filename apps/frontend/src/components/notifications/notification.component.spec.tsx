@@ -56,6 +56,7 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
 
 import NotificationComponent, {
   NotificationOpenComponent,
+  NotificationRow,
 } from './notification.component';
 
 const throttled = {
@@ -67,6 +68,42 @@ const throttled = {
       message: 'ThrottlerException: Too Many Requests',
     }),
 };
+
+describe('NotificationRow action visibility (KAN-1135)', () => {
+  const unread = {
+    id: 'n1',
+    type: 'post_published',
+    title: 'Published',
+    content: 'Your post went out',
+    createdAt: new Date().toISOString(),
+    readAt: null,
+  };
+
+  it('reveals Read and Delete for keyboard focus and hover-less (touch) devices', () => {
+    render(
+      <NotificationRow
+        notification={unread}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    const read = screen.getByRole('button', { name: 'Read' });
+    const del = screen.getByRole('button', { name: 'Delete' });
+    const actions = read.parentElement as HTMLElement;
+
+    // The actions stay tabbable, so focus can land on them while the row is not
+    // hovered; the row must reveal them for that focus as well as on touch.
+    read.focus();
+    expect(document.activeElement).toBe(read);
+    expect(actions.className).toContain('group-focus-within:opacity-100');
+    expect(actions.className).toContain('[@media(hover:none)]:opacity-100');
+
+    // A visible focus indicator is required now that the controls are shown.
+    expect(read.className).toContain('focus-visible:ring-2');
+    expect(del.className).toContain('focus-visible:ring-2');
+  });
+});
 
 describe('NotificationComponent unread badge (C4)', () => {
   beforeEach(() => {
