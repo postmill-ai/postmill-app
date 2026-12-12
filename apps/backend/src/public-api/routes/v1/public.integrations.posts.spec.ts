@@ -13,8 +13,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
 
-  const make = (count: number) => {
-    const all = Array.from({ length: count }, (_, i) => ({ id: `p-${i}` }));
+  const makeWithPosts = (all: any[]) => {
     const postsService = { getPosts: vi.fn().mockResolvedValue(all) };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, // integrationService
@@ -29,6 +28,14 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     );
     return { ctrl, all };
   };
+
+  const make = (count: number) =>
+    makeWithPosts(
+      Array.from({ length: count }, (_, i) => ({
+        id: `p-${i}`,
+        integration: { id: 'int-1' },
+      }))
+    );
 
   const query = (extra: Record<string, any> = {}) =>
     ({ startDate: 'x', endDate: 'y', ...extra }) as any;
@@ -59,6 +66,20 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     const { ctrl, all } = make(12);
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
+    expect(res.cursor).toBeNull();
+  });
+
+  it('omits channel-less drafts from the stable public response', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' } },
+      { id: 'draft-1', state: 'DRAFT', integration: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts).toEqual([
+      { id: 'post-1', integration: { id: 'int-1' } },
+    ]);
     expect(res.cursor).toBeNull();
   });
 });
@@ -270,6 +291,69 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'a cat',
       'https://cdn/frame.png',
     );
+  });
+
+  it('routes an explicit image-to-video type with imageUrl to imageToVideo', async () => {
+    const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res).toEqual({
+      id: 'job-i2v',
+      status: 'pending',
+      artifactUrl: null,
+      provider: null,
+      error: null,
+    });
+    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      'https://cdn/frame.png',
+    );
+  });
+
+  it('rejects image-to-video without an imageUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'video-to-video',
+        output: 'horizontal',
+        customParams: { prompt: 'Restyle this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('treats a whitespace-only source URL as missing', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this', imageUrl: '   ' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
   });
 
   it('routes videoUrl to video-to-video (pending contract)', async () => {

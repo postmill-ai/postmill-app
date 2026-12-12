@@ -24,7 +24,7 @@ convention, contract, or invariant, update the matching `agents/` doc in the sam
 
 ## Version
 
-The current release version is tracked in [`version.txt`](./version.txt) (now `v1.6.0`). **Bump it on
+The current release version is tracked in [`version.txt`](./version.txt) (now `v1.7.0`). **Bump it on
 every release.** Root docs speak only of `v1.0.0` as the first public release; the inherited 3.x/4.x
 numbering was pre-release internal development. An app release is a `vX.Y.Z` tag: `build-containers.yml`
 refuses to publish a container image whose tag does not match `version.txt`, then creates the GitHub
@@ -220,6 +220,7 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
 - **Never run blocking Redis (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client.** Use
   `ioRedis.duplicate()`.
 - **Inngest idempotency ids must be event-unique** — a constant id black-holes reschedules.
+- **Imported posts:** `CreationMethod.IMPORT` rows are insert-only snapshots from connected channels, unique on `(integrationId, releaseId)` for real platform ids (the legacy `'missing'` sentinel is exempt). They are excluded from monthly post quotas and never enter publishing/webhook/notification/streak flows; content, scheduling, release, color, and deletion are read-only, while campaign, tags, and internal notes remain editable. First-release import providers: X, Threads, Mastodon, Bluesky (30 days / 50 posts, provider-hosted media URLs).
 - **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
   session-auth verify sites require `exp` (legacy exp-less session tokens rejected).
   IDs/secrets use CSPRNG.

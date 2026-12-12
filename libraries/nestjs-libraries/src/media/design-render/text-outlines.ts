@@ -22,6 +22,7 @@ import {
   type DesignerPathNode,
 } from '../designer-doc/path-geometry';
 import { applyTextTransform, fitTextToBox } from '../designer-doc/fit-text';
+import { projectTextOrientation } from '../designer-doc/text-orientation';
 
 /** A font file, opened once per process — parsing is not cheap. */
 const fontCache = new Map<string, Promise<opentype.Font | null>>();
@@ -62,9 +63,10 @@ export interface OutlineOptions {
  * re-derived here and drifting.
  */
 export const textToOutlines = async (
-  el: DesignerElement,
+  sourceEl: DesignerElement,
   options: OutlineOptions
 ): Promise<Partial<DesignerElement>[]> => {
+  const el = projectTextOrientation(sourceEl);
   const font = await loadFont(options.fontPath);
   if (!font) return [];
 

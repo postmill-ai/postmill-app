@@ -105,6 +105,6 @@ export const applyDesignerSuggestionAction = (
     }
   }
 
-  state.pushHistory('Apply design suggestion');
+  state.pushHistory('apply_design_suggestion');
   return 'ready';
 };

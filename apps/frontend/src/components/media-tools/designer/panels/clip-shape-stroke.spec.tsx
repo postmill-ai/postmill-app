@@ -142,6 +142,23 @@ describe('ClipInspector shape stroke controls', () => {
     expect(store.getState().history).toHaveLength(initialHistory + 1);
   });
 
+  it('activates canvas Crop for a selected image clip', () => {
+    const store = makeStore();
+    const doc = store.getState().doc as any;
+    doc.outputs[0].tracks[0].type = 'image';
+    delete doc.outputs[0].tracks[0].clips[0].shape;
+    Object.assign(doc.outputs[0].tracks[0].clips[0], {
+      src: '/clip.png', naturalWidth: 400, naturalHeight: 300,
+    });
+    store.getState().loadDesign(doc, 'image-clip', 'Image clip');
+    store.getState().setSelectedClip({ outputIndex: 0, trackId: 'track-shape', clipId: 'clip-shape' });
+    render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Crop on canvas', exact: true }));
+    expect(store.getState().activeTool).toBe('crop');
+    expect(store.getState().selectedClip).toMatchObject({ clipId: 'clip-shape' });
+  });
+
   it('steps a reflowed over-maximum width down by one', () => {
     const store = makeStore('rect', { stroke: '#123456', strokeWidth: 80 });
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
