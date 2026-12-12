@@ -46,10 +46,11 @@ function readInput() {
 /**
  * Split `sql` on `delimiter` (',' or ';') at the top level only. Delimiters inside
  * parentheses (e.g. DECIMAL(10,2), VARCHAR(255)), quoted identifiers, string
- * literals, or comments do not split.
+ * literals, or comments do not split. Returns the start/end offsets so callers
+ * can slice a masked copy for parsing and the original text for reporting.
  */
-function splitTopLevel(sql, delimiter) {
-  const parts = [];
+function splitTopLevelSpans(sql, delimiter) {
+  const spans = [];
   let start = 0;
   let depth = 0;
   let quote = null;
@@ -103,13 +104,13 @@ function splitTopLevel(sql, delimiter) {
       continue;
     }
     if (char === delimiter && depth === 0) {
-      parts.push(sql.slice(start, i));
+      spans.push({ start, end: i });
       start = i + 1;
     }
   }
 
-  parts.push(sql.slice(start));
-  return parts;
+  spans.push({ start, end: sql.length });
+  return spans;
 }
 
 /**
@@ -117,8 +118,13 @@ function splitTopLevel(sql, delimiter) {
  * with spaces, preserving newlines so findings still report the original line.
  * The DROP keyword checks must not match text that PostgreSQL treats as data
  * (`SET DEFAULT 'DROP TABLE'`) or as a comment (`-- DROP TABLE`).
+ *
+ * Dollar-quoted bodies are left visible by default because a DO block or
+ * function body can execute a real DROP. Pass `maskDollarQuoted` when the text
+ * is only being scanned for keywords (e.g. the ADD COLUMN `DEFAULT` check),
+ * where a body's contents are data and must not count as the keyword.
  */
-function maskCommentsAndQuotes(sql) {
+function maskCommentsAndQuotes(sql, { maskDollarQuoted = false } = {}) {
   const chars = sql.split('');
   let quote = null;
   let backslashEscapes = false;
@@ -190,16 +196,30 @@ function maskCommentsAndQuotes(sql) {
       continue;
     }
     if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
-      // Dollar-quoted body ($$...$$ / $tag$...$tag$). Skip it WITHOUT masking:
-      // a DO block or function body can run a real DROP, so its text stays
-      // visible to the DROP checks, but quotes and comment markers inside it
+      // Dollar-quoted body ($$...$$ / $tag$...$tag$). Its text is kept visible
+      // to the DROP checks by default; `maskDollarQuoted` masks it instead for
+      // keyword-only scans. Either way, quotes and comment markers inside it
       // must not open a masked region that hides SQL after the body.
       const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
       dollarTag.lastIndex = i;
       const tag = dollarTag.exec(sql);
       if (tag) {
         const end = sql.indexOf(tag[0], i + tag[0].length);
-        i = end === -1 ? sql.length : end + tag[0].length - 1;
+        if (maskDollarQuoted) {
+          // Treat the body as data: mask it (including its quotes, comments,
+          // commas and semicolons) so keyword checks and clause splitting see
+          // only the SQL outside it.
+          const endExclusive = end === -1 ? sql.length : end + tag[0].length;
+          for (let j = i; j < endExclusive; j++) {
+            if (chars[j] !== '\n') chars[j] = ' ';
+          }
+          i = endExclusive - 1;
+        } else {
+          // A DO block or function body can run a real DROP, so its text stays
+          // visible to the DROP checks, but quotes and comment markers inside it
+          // must not open a masked region that hides SQL after the body.
+          i = end === -1 ? sql.length : end + tag[0].length - 1;
+        }
         continue;
       }
     }
@@ -244,19 +264,31 @@ function findDestructive(sql) {
   // per statement: Prisma folds many clauses into one ALTER TABLE, and a
   // `DROP NOT NULL` / `SET NOT NULL` on an ALTER COLUMN clause must not make an
   // unrelated nullable ADD COLUMN look unsafe (and vice versa).
-  for (const stmt of splitTopLevel(sql, ';')) {
+  //
+  // Parse a fully masked copy so the DEFAULT keyword only matches real SQL: a
+  // column named "default", a 'default' string literal, a `-- no DEFAULT here`
+  // comment, or a dollar-quoted body must not look like a default. Masking the
+  // copy before splitting also prevents an E-string's backslash-escaped quote or
+  // a quote inside a dollar-quoted body from swallowing the clauses after it.
+  // The mask preserves offsets, so findings still quote the original SQL.
+  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true });
+  for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
+    const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
     if (!/\bADD\s+COLUMN\b/i.test(stmt)) continue;
 
-    for (const clause of splitTopLevel(stmt, ',')) {
+    for (const clauseSpan of splitTopLevelSpans(stmt, ',')) {
+      const clause = stmt.slice(clauseSpan.start, clauseSpan.end);
       const addColumn = /\bADD\s+COLUMN\b/i.exec(clause);
       if (!addColumn) continue;
 
       const definition = clause.slice(addColumn.index);
       if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
+        const originalStart = stmtSpan.start + clauseSpan.start + addColumn.index;
+        const originalEnd = stmtSpan.start + clauseSpan.end;
         findings.push({
           line: null,
           kind: 'ADD COLUMN NOT NULL (no DEFAULT)',
-          text: definition.trim().replace(/\s+/g, ' '),
+          text: sql.slice(originalStart, originalEnd).trim().replace(/\s+/g, ' '),
         });
       }
     }
