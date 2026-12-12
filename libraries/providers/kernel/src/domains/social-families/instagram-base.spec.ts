@@ -238,6 +238,80 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-1465 — Instagram comment field selection', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    it('requests the IG Comment field list, not the Facebook Comment fields', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: [], paging: {} }));
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'tok',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain(
+        'fields=id,text,timestamp,like_count,replies,from{id,username}&limit=50'
+      );
+      expect(url).not.toContain('message');
+      expect(url).not.toContain('created_time');
+      expect(url).not.toContain('reply_count');
+      expect(url).not.toContain('user_likes');
+    });
+
+    it('maps a documented IG Comment response to the comment model', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({
+          data: [
+            {
+              id: 'ig-comment-1',
+              text: 'Nice shot!',
+              timestamp: '2024-01-01T00:00:00+0000',
+              like_count: 7,
+              from: { id: 'ig-user-1', username: 'jane.doe' },
+              replies: { data: [{ id: 'reply-1' }, { id: 'reply-2' }] },
+            },
+          ],
+          paging: { cursors: { after: 'next-cursor' } },
+        })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.fetchComments(
+        'ig-1',
+        'tok',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      expect(result.comments).toHaveLength(1);
+      expect(result.comments[0]).toMatchObject({
+        platformCommentId: 'ig-comment-1',
+        author: {
+          id: 'ig-user-1',
+          name: 'jane.doe',
+          username: 'jane.doe',
+          profileUrl: 'https://www.instagram.com/jane.doe',
+        },
+        content: 'Nice shot!',
+        createdAt: '2024-01-01T00:00:00+0000',
+        likeCount: 7,
+        replyCount: 2,
+      });
+      expect(result.nextCursor).toBe('next-cursor');
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 
