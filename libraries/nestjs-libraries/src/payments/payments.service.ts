@@ -348,6 +348,13 @@ export class PaymentsService {
         userId,
         metadata: { ...metadata, returnUrl: (process.env.FRONTEND_URL || '') + '/billing' },
       });
+      // Any in-place plan change abandons a scheduled downgrade. Clear the
+      // local marker only after the provider rewrite succeeds (or hands off to
+      // an approval redirect): a portal fallback or a thrown vendor error leaves
+      // the downgrade scheduled at the vendor, so the marker must stay too.
+      if (result.kind !== 'portal') {
+        await this._subscriptionService.clearPendingTier(organizationId);
+      }
       return this._planChangeResponse(result, identifier);
     }
 
@@ -410,7 +417,6 @@ export class PaymentsService {
     }
     const isUpgrade = PaymentsService.TIER_RANK[tier] > PaymentsService.TIER_RANK[currentTier];
     if (isUpgrade) {
-      await this._subscriptionService.clearPendingTier(organizationId);
       return this.startCheckout(
         'hosted',
         makeId(10),
@@ -769,9 +775,16 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previousCancelAt = state.cancelAt
-          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
-          : null;
+        const previous = await this._subscriptionService.getSubscription(org.id);
+        const previousCancelAt = previous?.cancelAt ?? null;
+        // A snapshot that raises the tier means the customer upgraded. That
+        // abandons a scheduled downgrade — even when a stale provider snapshot
+        // still carries the old pending marker (upgrades unset it provider-side,
+        // but a queued event or another adapter may replay it).
+        const isUpgrade =
+          paid &&
+          !!previous &&
+          PaymentsService.TIER_RANK[state.tier] > PaymentsService.TIER_RANK[previous.subscriptionTier];
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -789,7 +802,9 @@ export class PaymentsService {
             currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
           }
         );
-        if (state.pendingTier && state.pendingTier !== state.tier) {
+        if (isUpgrade) {
+          await this._subscriptionService.clearPendingTier(org.id);
+        } else if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
         }
         if (state.cancelAt && !previousCancelAt) {
