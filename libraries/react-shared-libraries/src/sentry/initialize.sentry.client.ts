@@ -1,5 +1,8 @@
 import * as Sentry from '@sentry/nextjs';
-import { scrubReplayEvent } from '@postmill-ai/helpers/sentry/scrubber';
+import {
+  scrubReplayEvent,
+  scrubUrl,
+} from '@postmill-ai/helpers/sentry/scrubber';
 import { initializeSentryBasic } from '@postmill-ai/react/sentry/initialize.sentry.next.basic';
 
 export const POSTMILL_FEEDBACK_THEME = {
@@ -19,17 +22,26 @@ export const POSTMILL_FEEDBACK_THEME = {
   },
 } as const;
 
-// OAuth callbacks land on /integrations/social/<provider>?code=…&state=…
-// Replay's rrweb meta event carries that raw URL and is not passed through
-// `beforeAddRecordingEvent`, so skip recording this page load entirely. The
-// next full page load starts a fresh Replay session.
-export const shouldRecordSentryReplay = (pathname: string): boolean =>
-  !/^\/integrations\/social\//.test(pathname);
+// OAuth and other credential callbacks land as full page loads whose query
+// carries a one-time secret: /integrations/social/<provider>, /auth, /settings
+// and /settings/templates/callback all use ?code=…&state=…. Replay's rrweb meta
+// event and `replay_event.urls` carry that raw URL without passing through
+// `beforeAddRecordingEvent`, so skip recording the page load entirely. Reuse
+// the shared credential list via `scrubUrl` rather than keeping a second list.
+// The next full page load starts a fresh Replay session.
+export const shouldRecordSentryReplay = (
+  pathname: string,
+  search = ''
+): boolean =>
+  !/^\/integrations\/social\//.test(pathname) && scrubUrl(search) === search;
 
 export const initializeSentryClient = (environment: string, dsn: string) => {
   const replayEnabled =
     typeof window === 'undefined' ||
-    shouldRecordSentryReplay(window.location.pathname);
+    shouldRecordSentryReplay(
+      window.location.pathname,
+      window.location.search
+    );
 
   return initializeSentryBasic(environment, dsn, {
     integrations: [

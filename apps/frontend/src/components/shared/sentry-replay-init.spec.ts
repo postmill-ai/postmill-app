@@ -44,20 +44,34 @@ describe('frontend Sentry Replay privacy', () => {
     expect(options.beforeAddRecordingEvent).toBeTypeOf('function');
   });
 
-  it('does not record OAuth callback page loads', () => {
-    window.history.replaceState(
-      {},
-      '',
-      '/integrations/social/facebook?code=oauth-code&state=oauth-state'
-    );
+  it.each([
+    '/integrations/social/facebook?code=oauth-code&state=oauth-state',
+    '/auth?code=login-code&state=login&provider=GOOGLE',
+    '/settings?code=shortlink-code&state=shortlink-state',
+    '/settings/templates/callback?code=store-code&state=store-state',
+  ])('does not record credential callback page loads (%s)', (url) => {
+    window.history.replaceState({}, '', url);
 
     initializeSentryClient('production', 'https://public@sentry.test/123');
 
     expect(sentryInit).toHaveBeenCalledOnce();
     expect(replayIntegration).not.toHaveBeenCalled();
-    expect(shouldRecordSentryReplay('/integrations/social/facebook')).toBe(
-      false
-    );
+    expect(
+      shouldRecordSentryReplay(
+        window.location.pathname,
+        window.location.search
+      )
+    ).toBe(false);
+  });
+
+  it('records a page load whose query has no credential parameter', () => {
+    window.history.replaceState({}, '', '/launches?week=3');
+
+    initializeSentryClient('production', 'https://public@sentry.test/123');
+
+    expect(sentryInit).toHaveBeenCalledOnce();
+    expect(replayIntegration).toHaveBeenCalledOnce();
+    expect(shouldRecordSentryReplay('/launches', '?week=3')).toBe(true);
     expect(shouldRecordSentryReplay('/posts')).toBe(true);
   });
 

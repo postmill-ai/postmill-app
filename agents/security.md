@@ -313,8 +313,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   (`libraries/react-shared-libraries/src/sentry/initialize.sentry.client.ts`) sets
   `maskAllText: true` and `maskAllInputs: true`, and `beforeAddRecordingEvent` runs
   `scrubReplayEvent` from the shared helper to redact `code`/`state`/`token` query values
-  in replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
-  through `beforeSend`, so they need this separate hook.
+  in later replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
+  through `beforeSend`, so they need this separate hook. Replay is not started at all on a
+  page load whose URL query carries a credential parameter (`shouldRecordSentryReplay`):
+  this covers OAuth callbacks on `/integrations/social/*`, `/auth`, `/settings` and
+  `/settings/templates/callback`. The raw page URL is carried by the rrweb meta event and
+  `replay_event.urls` / `request.url`, which do not pass through the recording hook.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
