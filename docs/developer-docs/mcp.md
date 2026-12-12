@@ -47,7 +47,7 @@ Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a
 
 ## Subscription gating
 
-Every MCP request checks `SubscriptionService` for the org's tier. If billing is enabled (`billingEnabled()` — at least one payment provider is configured) and the org's plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
+Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
 
 ## Rate limiting
 
@@ -112,7 +112,7 @@ Common MCP error responses:
 
 - `401 unauthorized` — missing or invalid token.
 - `403 insufficient_scope` — token lacks the required scope.
-- `402 PaymentRequired` — MCP not included in the org's subscription plan.
+- `402 PaymentRequired` — MCP not included in the org's subscription plan, or the subscription is no longer live.
 - `429 too_many_requests` — rate limit exceeded.
 - `409 idempotency_conflict` — duplicate idempotency key.
 - `403 mcp_disabled` — MCP or agent surface is disabled by feature flag.

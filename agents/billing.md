@@ -70,6 +70,10 @@ Per-section enforcement inside `check()`:
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
 (downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) and the MCP routes
+(`checkMcpAccess` in `start.mcp.ts`) use the same liveness rule, so an unrevoked key/token cannot
+outlive the paid entitlement: Public API v1 returns `401`, and MCP treats the org as `STARTER` and
+returns `402`.
 
 ## Super-admin scope
 
