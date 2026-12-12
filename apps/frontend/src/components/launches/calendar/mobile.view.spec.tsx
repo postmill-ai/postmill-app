@@ -21,12 +21,16 @@ vi.mock('./card', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => vi.fn(),
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
     openStatistics: () => vi.fn(),
     openMissingRelease: () => vi.fn(),
     openPostDetail: () => vi.fn(),
     changeColor: () => vi.fn(),
+    retryPost: () => vi.fn(),
+    reconnectChannel: () => vi.fn(),
     postAnalyticsDrawer: null,
   }),
 }));
@@ -80,6 +84,8 @@ function makePost(day: number) {
 function renderView(days = 8) {
   useCalendarMock.mockReturnValue({
     integrations: [],
+    platformNames: {},
+    campaigns: [],
     loading: false,
     posts: Array.from({ length: days }, (_, index) => makePost(index + 1)),
     listState: 'scheduled',
@@ -121,14 +127,14 @@ describe('MobileView pagination', () => {
   it('advances to the next page, resets the floating label, and disables Next on the last page', () => {
     renderView();
 
-    expect(screen.getByText('Mon, 1 Jan · 12:00')).toBeTruthy();
+    expect(screen.getByText('Mon, Jan 1, 2024 12:00')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
 
     expect(screen.queryByText('Post 1')).toBeNull();
     expect(screen.getByText('Post 8')).toBeTruthy();
     expect(screen.getByText('Page 2 of 2')).toBeTruthy();
-    expect(screen.getByText('Mon, 8 Jan · 12:00')).toBeTruthy();
+    expect(screen.getByText('Mon, Jan 8, 2024 12:00')).toBeTruthy();
 
     const previous = screen.getByRole('button', {
       name: 'Previous page',
@@ -149,6 +155,6 @@ describe('MobileView pagination', () => {
     expect(screen.getByText('Post 1')).toBeTruthy();
     expect(screen.queryByText('Post 8')).toBeNull();
     expect(screen.getByText('Page 1 of 2')).toBeTruthy();
-    expect(screen.getByText('Mon, 1 Jan · 12:00')).toBeTruthy();
+    expect(screen.getByText('Mon, Jan 1, 2024 12:00')).toBeTruthy();
   });
 });

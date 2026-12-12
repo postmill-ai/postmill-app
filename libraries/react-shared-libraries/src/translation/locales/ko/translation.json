@@ -7962,6 +7962,8 @@
   "output_type_image": "이미지",
   "output_type_video": "동영상",
   "page_of": "{{total}}페이지 중 {{page}}페이지",
+  "previous_page": "이전 페이지",
+  "next_page": "다음 페이지",
   "page_x_of_y": "{{pages}}페이지 중 {{page}}페이지",
   "password": "비밀번호",
   "password_min_length": "비밀번호는 8자 이상이어야 합니다",

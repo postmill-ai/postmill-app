@@ -243,7 +243,7 @@ export const MobileView = () => {
               type="button"
               aria-label={t('previous_page', 'Previous page')}
               onClick={() => {
-                setPage((p) => Math.max(0, p - 1));
+                setPage(Math.max(0, safePage - 1));
                 setCurrent(0);
               }}
               disabled={safePage === 0}
@@ -280,7 +280,7 @@ export const MobileView = () => {
               type="button"
               aria-label={t('next_page', 'Next page')}
               onClick={() => {
-                setPage((p) => Math.min(totalPages - 1, p + 1));
+                setPage(Math.min(totalPages - 1, safePage + 1));
                 setCurrent(0);
               }}
               disabled={safePage >= totalPages - 1}

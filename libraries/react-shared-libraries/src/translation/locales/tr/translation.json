@@ -7962,6 +7962,8 @@
   "output_type_image": "Görsel",
   "output_type_video": "Video",
   "page_of": "Sayfa {{page}} / {{total}}",
+  "previous_page": "Önceki sayfa",
+  "next_page": "Sonraki sayfa",
   "page_x_of_y": "Sayfa {{page}} / {{pages}}",
   "password": "Şifre",
   "password_min_length": "Şifre en az 8 karakter olmalıdır",

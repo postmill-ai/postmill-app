@@ -18,12 +18,16 @@ vi.mock('./card', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => vi.fn(),
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
     openStatistics: () => vi.fn(),
     openMissingRelease: () => vi.fn(),
     openPostDetail: () => vi.fn(),
     changeColor: () => vi.fn(),
+    retryPost: () => vi.fn(),
+    reconnectChannel: () => vi.fn(),
     postAnalyticsDrawer: null,
   }),
 }));
@@ -74,13 +78,19 @@ function makePost(day: number) {
   };
 }
 
-function renderView(days = 8) {
-  useCalendarMock.mockReturnValue({
+function calendarValue(days = 8) {
+  return {
     integrations: [],
+    platformNames: {},
+    campaigns: [],
     loading: false,
     posts: Array.from({ length: days }, (_, index) => makePost(index + 1)),
     listState: 'scheduled',
-  });
+  };
+}
+
+function renderView(days = 8) {
+  useCalendarMock.mockReturnValue(calendarValue(days));
   return render(<ListView />);
 }
 
@@ -142,6 +152,22 @@ describe('ListView pagination', () => {
 
     expect(screen.getByText('Post 1')).toBeTruthy();
     expect(screen.queryByText('Post 8')).toBeNull();
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+  });
+
+  it('steps from the visible page after the result set shrinks', () => {
+    const { rerender } = renderView(22);
+
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    }
+    expect(screen.getByText('Page 4 of 4')).toBeTruthy();
+
+    useCalendarMock.mockReturnValue(calendarValue(8));
+    rerender(<ListView />);
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     expect(screen.getByText('Page 1 of 2')).toBeTruthy();
   });
 });

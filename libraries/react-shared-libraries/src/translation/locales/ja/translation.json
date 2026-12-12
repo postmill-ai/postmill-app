@@ -7962,6 +7962,8 @@
   "output_type_image": "画像",
   "output_type_video": "動画",
   "page_of": "{{total}}ページ中{{page}}ページ",
+  "previous_page": "前のページ",
+  "next_page": "次のページ",
   "page_x_of_y": "{{pages}}ページ中{{page}}ページ",
   "password": "パスワード",
   "password_min_length": "パスワードは8文字以上である必要があります",

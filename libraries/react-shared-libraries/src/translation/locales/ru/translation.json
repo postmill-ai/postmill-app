@@ -8108,6 +8108,8 @@
   "output_type_image": "Изображение",
   "output_type_video": "Видео",
   "page_of": "Страница {{page}} из {{total}}",
+  "previous_page": "Предыдущая страница",
+  "next_page": "Следующая страница",
   "page_x_of_y": "Страница {{page}} из {{pages}}",
   "password": "Пароль",
   "password_min_length": "Пароль должен содержать не менее 8 символов",

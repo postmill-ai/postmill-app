@@ -126,7 +126,7 @@ export const ListView = () => {
             <button
               type="button"
               aria-label={t('previous_page', 'Previous page')}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              onClick={() => setPage(Math.max(0, safePage - 1))}
               disabled={safePage === 0}
               className={clsx(
                 'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',
@@ -160,7 +160,7 @@ export const ListView = () => {
             <button
               type="button"
               aria-label={t('next_page', 'Next page')}
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              onClick={() => setPage(Math.min(totalPages - 1, safePage + 1))}
               disabled={safePage >= totalPages - 1}
               className={clsx(
                 'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',

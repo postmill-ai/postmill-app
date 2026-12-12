@@ -7967,6 +7967,8 @@
   "output_type_image": "Immagine",
   "output_type_video": "Video",
   "page_of": "Pagina {{page}} di {{total}}",
+  "previous_page": "Pagina precedente",
+  "next_page": "Pagina successiva",
   "page_x_of_y": "Pagina {{page}} di {{pages}}",
   "password": "Password",
   "password_min_length": "La password deve contenere almeno 8 caratteri",
