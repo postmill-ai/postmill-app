@@ -7,7 +7,7 @@ const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 let mockPermissionAllowed = true;
 const mockPushState = vi.spyOn(window.history, 'pushState');
-const navigation = { pathname: '/files' };
+const navigation = { pathname: '/files', search: '' };
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -36,6 +36,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
   usePathname: () => navigation.pathname,
+  useSearchParams: () => new URLSearchParams(navigation.search),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
@@ -103,8 +104,14 @@ beforeEach(() => {
   mockReplace.mockReset();
   mockPermissionAllowed = true;
   mockPushState.mockClear();
+  // The real router notifies Next's router from `pushState`; mirror the part the
+  // manager reads — the pathname — so a folder switch re-renders like production.
+  mockPushState.mockImplementation((_state, _title, url) => {
+    navigation.pathname = String(url);
+  });
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
+  navigation.search = '';
   respondWith();
 });
 afterEach(cleanup);
@@ -413,6 +420,78 @@ describe('FileManager URL sync', () => {
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
     expect(mockPushState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileManager ?highlight= deep link', () => {
+  const FOLDER_FILE = {
+    ...FILES[0],
+    id: 'f9',
+    name: 'agent.png',
+    originalName: 'agent.png',
+    path: '/uploads/f9.png',
+    folderId: 'd1',
+  };
+
+  const respondForHighlight = (matches: unknown[]) => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: matches }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      if (url.includes('folderId=d1')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ results: [FOLDER_FILE], pages: 1 }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: [FILES[0]], pages: 1 }) });
+    });
+  };
+
+  it('opens the file’s folder and marks the file selected', async () => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE]);
+    renderManager({ urlSync: true });
+
+    // Resolved through the existing org-scoped lookup…
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f9'));
+    // …then the folder that holds the file is opened…
+    await waitFor(() =>
+      expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Brand%20assets')
+    );
+    // …and the tile is selected once that folder's listing paints.
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+  });
+
+  it('ignores an unknown or foreign id and stays at the root', async () => {
+    navigation.search = '?highlight=foreign';
+    respondForHighlight([]);
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=foreign')
+    );
+    // The root listing still renders, with no navigation and no selection.
+    expect(await screen.findByText('alpha.png')).toBeTruthy();
+    expect(mockPushState).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-file-id="f9"]')).toBeNull();
+  });
+
+  it('ignores the parameter in picker hosts that do not own the address bar', async () => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE]);
+    renderManager({ standalone: false, sidebarMode: 'drawer' });
+
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f9');
   });
 });
 

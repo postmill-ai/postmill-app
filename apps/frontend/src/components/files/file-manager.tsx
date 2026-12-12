@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useDebounce } from 'use-debounce';
@@ -25,7 +25,7 @@ import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-
 import { RenameDialog } from '@postmill-ai/frontend/components/files/rename-dialog';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
@@ -182,6 +182,7 @@ export const FileManager: FC<{
   const modals = useModals();
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const mediaDirectory = useMediaDirectory();
   const { openFile: openFileInDesigner, pendingFileId: designerPendingFileId } = useOpenFileInDesigner();
   const [page, setPage] = useState(0);
@@ -199,6 +200,17 @@ export const FileManager: FC<{
   const [detailsFile, setDetailsFile] = useState<FileItem | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
+  // A `?highlight=<fileId>` deep link (agent job cards, post results) names one
+  // file to reveal. The lookup resolves the id to `{ id, folderId }`; the tile
+  // is selected and scrolled to once that folder's listing has painted.
+  const [highlightTarget, setHighlightTarget] = useState<{
+    id: string;
+    folderId: string | null;
+  } | null>(null);
+  const [highlightedFileId, setHighlightedFileId] = useState<string | null>(null);
+  const browseRef = useRef<HTMLDivElement | null>(null);
+  const resolvedHighlightRef = useRef<string | null>(null);
+  const scrolledHighlightRef = useRef<string | null>(null);
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -315,6 +327,24 @@ export const FileManager: FC<{
     { keepPreviousData: true }
   );
 
+  // Reveal a `?highlight=` file once its own folder's listing is on screen:
+  // adjust state during render (the same pattern as the folder-change reset
+  // above) so the selection lands before paint. Match on `folderId` too, so
+  // keepPreviousData's stale rows can't satisfy the reveal, and leave the target
+  // armed when the file is on a later page or filtered out.
+  if (highlightTarget && selectedFolderId === highlightTarget.folderId) {
+    const file = (data?.results || []).find(
+      (item: FileItem) => item.id === highlightTarget.id
+    );
+    if (file && (file.folderId ?? null) === highlightTarget.folderId) {
+      setHighlightTarget(null);
+      setSelectedFiles(prev =>
+        prev.some((item) => item.id === file.id) ? prev : [...prev, file]
+      );
+      setHighlightedFileId(file.id);
+    }
+  }
+
   const toggleFileSelection = useCallback((file: FileItem) => {
     setSelectedFiles(prev => {
       const exists = prev.find(f => f.id === file.id);
@@ -376,6 +406,62 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
+
+  // Only the /files page owns the address bar; a picker host must ignore the
+  // parameter (and a bare `?highlight=` from a job without a file is not a link).
+  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
+
+  // Resolve the id through the existing org-scoped lookup — a foreign, deleted
+  // or unknown id simply returns nothing and leaves the library at its root.
+  // Resolved once per parameter value: re-renders and SWR revalidations must not
+  // re-issue the lookup or fight the user's later navigation.
+  useEffect(() => {
+    if (!urlSync || !highlightParam || !foldersData) return;
+    if (resolvedHighlightRef.current === highlightParam) return;
+    resolvedHighlightRef.current = highlightParam;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/files/by-ids?ids=${encodeURIComponent(highlightParam)}`
+        );
+        if (!res.ok) return;
+        const body = await res.json();
+        const file = body?.results?.[0];
+        if (cancelled || !file?.id) return;
+        const folderId = file.folderId ?? null;
+        setHighlightTarget({ id: file.id, folderId });
+        if (folderId !== selectedFolderId) {
+          handleFolderSelect(folderId);
+        }
+      } catch {
+        // A malformed id (or a dropped connection) must never block the page.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    urlSync,
+    highlightParam,
+    foldersData,
+    selectedFolderId,
+    handleFolderSelect,
+    fetch,
+  ]);
+
+  // Bring the revealed tile into view (grid or list). Guarded so revalidations
+  // don't yank the page back while the user is browsing.
+  useEffect(() => {
+    if (!highlightedFileId) return;
+    if (scrolledHighlightRef.current === highlightedFileId) return;
+    const tile = Array.from(
+      browseRef.current?.querySelectorAll('[data-file-id]') ?? []
+    ).find((node) => node.getAttribute('data-file-id') === highlightedFileId);
+    if (!tile) return;
+    scrolledHighlightRef.current = highlightedFileId;
+    tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [highlightedFileId, data]);
 
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
@@ -813,7 +899,7 @@ export const FileManager: FC<{
           foldersData={foldersData || []}
         />
 
-        <div className="flex-1 relative min-h-0">
+        <div ref={browseRef} className="flex-1 relative min-h-0">
           {isLoading && !data ? (
             <LoadingComponent />
           ) : !data?.results?.length && !visibleFolders.length ? (
