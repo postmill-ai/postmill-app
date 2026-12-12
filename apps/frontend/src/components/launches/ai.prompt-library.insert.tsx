@@ -244,7 +244,16 @@ export const AiPromptLibraryInsert: FC<{
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="relative">
+    <div
+      role="presentation"
+      className="relative"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') {
+          event.stopPropagation();
+        }
+      }}
+    >
       <div
         onClick={() => setOpen(!open)}
         className={clsx(

@@ -17,6 +17,7 @@ export interface DashboardSummary {
     publishDate: string;
     channelName: string | null;
     providerIdentifier: string | null;
+    providerName?: string | null;
   }>;
   commentUnreadCount: number;
   aiProviderActive: boolean;

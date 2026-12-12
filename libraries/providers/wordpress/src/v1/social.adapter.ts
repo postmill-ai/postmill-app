@@ -1,6 +1,7 @@
 import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -14,7 +15,7 @@ import { WordpressDto } from '@postmill-ai/provider-kernel';
 import slugify from 'slugify';
 // import FormData from 'form-data';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -371,6 +372,24 @@ export class WordpressProvider
   ): Promise<{ liked: boolean; likeCount?: number }> {
     // Platform does not support native comment likes
     return { liked: like };
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    const body = parseWordPressCallback(accessToken);
+    const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+    const endpoint = postDetails.parentReleaseId
+      ? `${body.domain}/wp-json/wp/v2/comments/${postDetails.releaseId}?force=true`
+      : `${body.domain}/wp-json/wp/v2/${postDetails.settings?.type || 'posts'}/${postDetails.releaseId}?force=true`;
+    return runSocialDelete(() =>
+      this.fetch(endpoint, {
+        method: 'DELETE',
+        headers: { Authorization: `Basic ${auth}` },
+      })
+    );
   }
 
   async post(

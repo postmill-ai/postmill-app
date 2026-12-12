@@ -993,7 +993,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       enabled,
       globalEnabled: rag.enabled,
       organizationEnabled: org?.ragEnabled ?? null,
-      indexedItems: entries.length,
+      indexedItems: new Set(entries.map((entry) => `${entry.sourceType}:${entry.sourceId}`)).size,
       lastIndexed,
       embeddingModel: `${activeProvider}/${activeModel}`,
       vectorStore: rag?.vectorStore || 'pgvector',
