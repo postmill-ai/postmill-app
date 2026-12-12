@@ -847,6 +847,11 @@ export class FileService {
     }
 
     let dimensions: { width: number; height: number } | undefined;
+    // Some sources mislabel TIFF bytes as image/png; writeBuffer re-sniffs the
+    // bytes, so decide from the bytes here too rather than trusting the header.
+    if ((await fromBuffer(buffer))?.mime === 'image/tiff') {
+      contentType = 'image/tiff';
+    }
     if (contentType === 'image/tiff') {
       try {
         const png = await convertTiffToPng(buffer);

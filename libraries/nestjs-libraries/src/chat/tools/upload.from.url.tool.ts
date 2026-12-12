@@ -8,6 +8,7 @@ import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { Readable } from 'stream';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import {
   parseOrg,
   requireWrite,
@@ -89,17 +90,31 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
           throw new Error('Unsupported file type.');
         }
 
+        let bytes = buffer;
+        let mimetype = detected.mime;
+        let ext = detected.ext;
+        if (detected.mime === 'image/tiff') {
+          try {
+            const png = await convertTiffToPng(buffer);
+            bytes = png.data;
+            mimetype = 'image/png';
+            ext = 'png';
+          } catch {
+            throw new Error('Unsupported file type.');
+          }
+        }
+
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const getFile = await adapter.uploadFile({
-          buffer,
-          mimetype: detected.mime,
-          size: buffer.length,
+          buffer: bytes,
+          mimetype,
+          size: bytes.length,
           path: '',
           fieldname: '',
           destination: '',
           stream: new Readable(),
           filename: '',
-          originalname: `upload.${detected.ext}`,
+          originalname: `upload.${ext}`,
           encoding: '',
         });
 

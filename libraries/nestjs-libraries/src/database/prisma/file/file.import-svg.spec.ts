@@ -188,4 +188,39 @@ describe('FileService.importFromUrl — TIFF imports', () => {
     expect((err as HttpException).getStatus()).toBe(415);
     expect(writeBuffer).not.toHaveBeenCalled();
   });
+
+  it('detects TIFF bytes even when the source labels them image/png', async () => {
+    const tiff = await sharp({
+      create: {
+        width: 37,
+        height: 21,
+        channels: 4,
+        background: { r: 4, g: 5, b: 6, alpha: 1 },
+      },
+    })
+      .tiff()
+      .toBuffer();
+    mockSafeFetch.mockResolvedValue(
+      new Response(tiff, { status: 200, headers: { 'content-type': 'image/png' } })
+    );
+    const { service, writeBuffer, saveGeneratedMedia } = makeService();
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/mislabeled.png',
+      name: 'scan.tif',
+    });
+
+    const [stored, mime] = writeBuffer.mock.calls[0];
+    expect(mime).toBe('image/png');
+    expect((stored as Buffer).subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    expect(saveGeneratedMedia).toHaveBeenCalledWith('org-1', expect.objectContaining({
+      name: 'scan.png',
+      type: 'image',
+      metadata: expect.objectContaining({
+        dimensions: { width: 37, height: 21 },
+      }),
+    }));
+  });
 });

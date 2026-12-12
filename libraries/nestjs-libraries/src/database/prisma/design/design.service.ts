@@ -27,6 +27,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { FileService, nameMatchingMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
@@ -1074,7 +1075,9 @@ export class DesignService {
       let data = Buffer.from(bytes);
       let mime = entry.mime;
       let originalName = entry.originalName || oldId;
-      if (mime === 'image/tiff') {
+      // The manifest's mime is declared by the file; writeBuffer re-sniffs the
+      // bytes, so detect TIFF from the payload too.
+      if ((await fromBuffer(data))?.mime === 'image/tiff') {
         try {
           const png = await convertTiffToPng(data);
           data = png.data;
