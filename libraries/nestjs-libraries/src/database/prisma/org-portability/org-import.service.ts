@@ -182,10 +182,32 @@ export class OrgImportService {
     }
   }
 
-  private async _assertDestination(orgId: string): Promise<void> {
+  private async _assertDestination(orgId: string) {
     const destination = await this._repository.destination(orgId);
     if (!destination.organization || destination.organization.setupCompletedAt) {
       throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.nonEmptyDomains.length) {
+      throw new BadRequestException('Import requires an empty destination organization.');
+    }
+    return destination;
+  }
+
+  private async _assertDestinationAtCommit(
+    tx: OrgImportTransaction,
+    orgId: string,
+    importerId: string,
+    expectedUpdatedAt: Date,
+  ): Promise<void> {
+    const destination = await this._repository.lockDestination(tx, orgId);
+    if (!(await this._repository.lockImporterMembership(tx, orgId, importerId))) {
+      throw new BadRequestException('Only an organization owner or admin can import an organization.');
+    }
+    if (!destination.organization || destination.organization.setupCompletedAt) {
+      throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.organization.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new BadRequestException('The destination organization changed while the import was staging. Retry the import.');
     }
     if (destination.nonEmptyDomains.length) {
       throw new BadRequestException('Import requires an empty destination organization.');
@@ -389,7 +411,7 @@ export class OrgImportService {
       if ((await sha256File(job.spoolPath)) !== job.archiveSha256) {
         throw new BadRequestException('Archive checksum changed before background import.');
       }
-      await this._assertDestination(job.organizationId);
+      const destination = await this._assertDestination(job.organizationId);
       await this._cleanupStagedPaths(job.organizationId, (job.progress as any)?.stagedAssets || []);
       archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
       extraction = await extractOrgArchive(job.spoolPath, path.dirname(job.spoolPath));
@@ -402,6 +424,12 @@ export class OrgImportService {
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
+        await this._assertDestinationAtCommit(
+          tx,
+          job.organizationId,
+          job.ownerId,
+          destination.organization!.updatedAt,
+        );
         const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps);

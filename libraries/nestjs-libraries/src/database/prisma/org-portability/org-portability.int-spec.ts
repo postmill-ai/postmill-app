@@ -489,6 +489,120 @@ describe('organization portability across two deployments', () => {
       });
       await expect(importer.createUpload(nonEmptyOrg.id, destinationOwner.id))
         .rejects.toThrow('empty destination');
+
+      const raceOrg = await destination.organization.create({
+        data: {
+          name: 'Race Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: raceOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const originalStageAssets = (importer as any)._stageAssets;
+      const stageBrand = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.aIBrandProfile.create({
+          data: { organizationId: raceOrg.id, name: 'Intervening Brand' },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const raceUpload = await importer.createUpload(raceOrg.id, destinationOwner.id);
+      await importer.appendChunk(raceOrg.id, destinationOwner.id, raceUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(raceOrg.id, destinationOwner.id, raceUpload.id, passphrase);
+      await importer.processImport(raceUpload.id);
+      await importer.commitImport(raceOrg.id, destinationOwner.id, raceUpload.id, passphrase);
+      await importer.processImport(raceUpload.id);
+      stageBrand.mockRestore();
+
+      const raceJob = await destinationRepository.getJob(raceUpload.id);
+      expect(raceJob.status).toBe('failed');
+      expect(raceJob.error).toContain('empty destination');
+      expect(await destination.aIBrandProfile.count({ where: { organizationId: raceOrg.id } })).toBe(1);
+      expect(await destination.integration.count({ where: { organizationId: raceOrg.id } })).toBe(0);
+      expect(await destination.file.count({ where: { organizationId: raceOrg.id } })).toBe(0);
+      expect((await destination.organization.findUnique({ where: { id: raceOrg.id } })).setupCompletedAt).toBeNull();
+
+      const metadataOrg = await destination.organization.create({
+        data: {
+          name: 'Metadata Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: metadataOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const stageMetadata = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.organization.update({
+          where: { id: metadataOrg.id },
+          data: { name: 'Renamed During Staging' },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const metadataUpload = await importer.createUpload(metadataOrg.id, destinationOwner.id);
+      await importer.appendChunk(metadataOrg.id, destinationOwner.id, metadataUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(metadataOrg.id, destinationOwner.id, metadataUpload.id, passphrase);
+      await importer.processImport(metadataUpload.id);
+      await importer.commitImport(metadataOrg.id, destinationOwner.id, metadataUpload.id, passphrase);
+      await importer.processImport(metadataUpload.id);
+      stageMetadata.mockRestore();
+
+      const metadataJob = await destinationRepository.getJob(metadataUpload.id);
+      expect(metadataJob.status).toBe('failed');
+      expect(metadataJob.error).toContain('changed while the import was staging');
+      const metadataResult = await destination.organization.findUnique({ where: { id: metadataOrg.id } });
+      expect(metadataResult.name).toBe('Renamed During Staging');
+      expect(metadataResult.setupCompletedAt).toBeNull();
+      expect(await destination.integration.count({ where: { organizationId: metadataOrg.id } })).toBe(0);
+
+      const membershipOrg = await destination.organization.create({
+        data: {
+          name: 'Membership Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: membershipOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const memberRole = await destination.appRole.findFirst({ where: { key: 'member', isSystem: true } });
+      const stageMembership = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.userOrganization.update({
+          where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+          data: { roleId: memberRole.id },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const membershipUpload = await importer.createUpload(membershipOrg.id, destinationOwner.id);
+      await importer.appendChunk(membershipOrg.id, destinationOwner.id, membershipUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      await importer.commitImport(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      stageMembership.mockRestore();
+
+      const membershipJob = await destinationRepository.getJob(membershipUpload.id);
+      expect(membershipJob.status).toBe('failed');
+      expect(membershipJob.error).toContain('Only an organization owner or admin');
+      const membership = await destination.userOrganization.findUnique({
+        where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+      });
+      expect(membership.roleId).toBe(memberRole.id);
+      expect((await destination.organization.findUnique({ where: { id: membershipOrg.id } })).setupCompletedAt).toBeNull();
+      expect(await destination.integration.count({ where: { organizationId: membershipOrg.id } })).toBe(0);
     } finally {
       process.env = previous;
       await source.$disconnect();
