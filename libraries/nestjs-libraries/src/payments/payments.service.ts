@@ -319,7 +319,7 @@ export class PaymentsService {
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
    * checkout; an org whose subscription is billed by this provider → in-place
-   * upgrade. Manual (admin-granted) and lifetime rows have no vendor
+   * plan change. Manual (admin-granted) and lifetime rows have no vendor
    * subscription, so they take the checkout path instead — the plan-change path
    * must never create a customer.
    * Response shapes are the historical wire contract.
@@ -358,22 +358,37 @@ export class PaymentsService {
       const isUpgrade =
         sameTier ||
         PaymentsService.TIER_RANK[billing] > PaymentsService.TIER_RANK[current.subscriptionTier];
-      if (isUpgrade) {
-        // An immediate upgrade supersedes any deferred downgrade.
-        await this._subscriptionService.clearPendingTier(organizationId);
+      // A past-due subscription has no active vendor subscription to rewrite.
+      // Keep the upgrade path so the vendor answers with its payment-update
+      // portal instead of throwing on the downgrade branch.
+      const pastDue = !!current.gracePeriodEnd;
+      const immediate = isUpgrade || pastDue;
+      // A deferred downgrade keeps the vendor's current billing cycle. Refuse a
+      // different period instead of silently charging the customer for a period
+      // they did not choose; they can switch it after the downgrade lands.
+      if (!immediate && period !== currentPeriod) {
+        throw new BadRequestException(
+          'Downgrades keep the current billing period. Switch the billing period after the downgrade takes effect.'
+        );
       }
       const result = await this._require(binding, 'changePlan')({
         customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
-        // A downgrade keeps the current billing period; only an upgrade may
-        // switch period on the spot.
-        period: isUpgrade ? period : currentPeriod,
-        direction: isUpgrade ? 'upgrade' : 'downgrade',
+        // Only an immediate plan change (upgrade, same-tier period switch, or
+        // past-due recovery) may change the billing period on the spot.
+        period: immediate ? period : currentPeriod,
+        direction: immediate ? 'upgrade' : 'downgrade',
         identifier,
         userId,
         metadata: { ...metadata, returnUrl: (process.env.FRONTEND_URL || '') + '/billing' },
       });
+      // Only a successful upgrade supersedes a deferred downgrade. A portal
+      // fallback (or a thrown error) leaves the vendor's scheduled downgrade in
+      // place, so the local marker must stay too.
+      if (isUpgrade && result.kind !== 'portal') {
+        await this._subscriptionService.clearPendingTier(organizationId);
+      }
       if (result.kind === 'pending') {
         // Lower-tier selections defer to renewal: persist the pending tier so
         // entitlements stay on the current plan until `payment.succeeded`.
@@ -453,7 +468,6 @@ export class PaymentsService {
     }
     const isUpgrade = PaymentsService.TIER_RANK[tier] > PaymentsService.TIER_RANK[currentTier];
     if (isUpgrade) {
-      await this._subscriptionService.clearPendingTier(organizationId);
       return this.startCheckout(
         'hosted',
         makeId(10),
@@ -533,7 +547,7 @@ export class PaymentsService {
     if (
       current &&
       !current.isLifetime &&
-      PaymentsService.TIER_RANK[body.billing] <= PaymentsService.TIER_RANK[current.subscriptionTier]
+      PaymentsService.TIER_RANK[body.billing] < PaymentsService.TIER_RANK[current.subscriptionTier]
     ) {
       return { price: 0 };
     }
@@ -971,9 +985,16 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previousCancelAt = state.cancelAt
-          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
-          : null;
+        const previous = await this._subscriptionService.getSubscription(org.id);
+        const previousCancelAt = previous?.cancelAt ?? null;
+        // A snapshot that raises the tier means the customer upgraded. That
+        // abandons a scheduled downgrade — even when a stale provider snapshot
+        // still carries the old pending marker (upgrades unset it provider-side,
+        // but a queued event or another adapter may replay it).
+        const isUpgrade =
+          paid &&
+          !!previous &&
+          PaymentsService.TIER_RANK[state.tier] > PaymentsService.TIER_RANK[previous.subscriptionTier];
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -991,7 +1012,9 @@ export class PaymentsService {
             currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
           }
         );
-        if (state.pendingTier && state.pendingTier !== state.tier) {
+        if (isUpgrade) {
+          await this._subscriptionService.clearPendingTier(org.id);
+        } else if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
         }
         if (state.cancelAt && !previousCancelAt) {
