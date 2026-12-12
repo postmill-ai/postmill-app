@@ -68,8 +68,10 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
-  // If the URL is logout, delete the cookie and redirect to login
-  if (nextUrl.href.indexOf('/auth/logout') > -1) {
+  // If the route is logout, delete the cookie and redirect to login. Match the
+  // path, not the whole URL: a query value that merely contains this string
+  // must not be able to force a sign-out.
+  if (nextUrl.pathname.startsWith('/auth/logout')) {
     const response = NextResponse.redirect(
       new URL('/auth/login', nextUrl.href)
     );

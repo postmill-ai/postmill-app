@@ -104,3 +104,27 @@ describe('proxy template-store callback', () => {
     expect(location.searchParams.get('provider')).toBe('GITHUB');
   });
 });
+
+describe('proxy logout route matching', () => {
+  it('does not treat a query value that mentions /auth/logout as a logout request', async () => {
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?href=/auth/logout'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('still clears the cookie on the logout route', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/logout')
+    );
+
+    expect(new URL(response.headers.get('location')!).pathname).toBe(
+      '/auth/login'
+    );
+    expect(response.headers.get('set-cookie')).toContain('auth=');
+  });
+});
