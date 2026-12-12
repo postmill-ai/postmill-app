@@ -11,7 +11,9 @@ describe('ApiKeysService', () => {
     create: ReturnType<typeof vi.fn>;
     listForUserOrg: ReturnType<typeof vi.fn>;
     findActiveByHash: ReturnType<typeof vi.fn>;
+    findOwnedExpiry: ReturnType<typeof vi.fn>;
     revoke: ReturnType<typeof vi.fn>;
+    rotate: ReturnType<typeof vi.fn>;
     touchLastUsed: ReturnType<typeof vi.fn>;
   };
   let service: ApiKeysService;
@@ -21,7 +23,9 @@ describe('ApiKeysService', () => {
       create: vi.fn().mockResolvedValue({ id: 'key-1' }),
       listForUserOrg: vi.fn().mockResolvedValue([]),
       findActiveByHash: vi.fn().mockResolvedValue(null),
+      findOwnedExpiry: vi.fn().mockResolvedValue({ expiresAt: null }),
       revoke: vi.fn().mockResolvedValue({ id: 'key-1', revokedAt: new Date() }),
+      rotate: vi.fn().mockResolvedValue({ id: 'key-2' }),
       touchLastUsed: vi.fn().mockResolvedValue({ count: 1 }),
     };
     service = new ApiKeysService(repo as unknown as ApiKeysRepository);
@@ -74,25 +78,137 @@ describe('ApiKeysService', () => {
   });
 
   describe('rotateKey', () => {
-    it('revokes the old key and creates a new one', async () => {
+    it('revokes the old key and creates the replacement in one atomic repository call', async () => {
       const result = await service.rotateKey('old-key-id', 'user-1', 'org-1', 'rotated');
 
-      expect(repo.revoke).toHaveBeenCalledWith('old-key-id', 'user-1', 'org-1');
-      expect(repo.create).toHaveBeenCalledTimes(1);
+      expect(repo.findOwnedExpiry).toHaveBeenCalledWith(
+        'old-key-id',
+        'user-1',
+        'org-1',
+      );
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
+      expect(repo.rotate).toHaveBeenCalledWith('old-key-id', 'user-1', 'org-1', {
+        name: 'rotated',
+        hashedKey: sha256(result.plaintext),
+        prefix: `pm_live_${result.plaintext.slice(8, 12)}`,
+        expiresAt: null,
+      });
+      // Rotation is a single repository operation; the service must not issue
+      // a standalone revoke that could commit before a failed insert.
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
       expect(result.plaintext).toMatch(/^pm_live_/);
-      expect(repo.create.mock.calls[0][0].hashedKey).toBe(sha256(result.plaintext));
-      // revoke happens before the new key is created
-      expect(repo.revoke.mock.invocationCallOrder[0]).toBeLessThan(
-        repo.create.mock.invocationCallOrder[0],
+      expect(result.name).toBe('rotated');
+    });
+
+    it('passes an explicit future expiresAt through as a Date', async () => {
+      await service.rotateKey(
+        'old-key-id',
+        'user-1',
+        'org-1',
+        'rotated',
+        '2030-01-01T00:00:00.000Z',
+      );
+
+      expect(repo.rotate.mock.calls[0][3].expiresAt).toEqual(
+        new Date('2030-01-01T00:00:00.000Z'),
       );
     });
 
-    it('does not create a new key when revoking the old one fails (not owned by user/org)', async () => {
-      repo.revoke.mockRejectedValue(new Error('Record to update not found'));
+    it('returns no replacement when the atomic rotation fails', async () => {
+      repo.rotate.mockRejectedValue(new Error('insert failed'));
+
       await expect(
-        service.rotateKey('someone-elses-key', 'user-1', 'org-1', 'rotated'),
-      ).rejects.toThrow();
+        service.rotateKey('old-key-id', 'user-1', 'org-1', 'rotated'),
+      ).rejects.toThrow('insert failed');
+
+      expect(repo.revoke).not.toHaveBeenCalled();
       expect(repo.create).not.toHaveBeenCalled();
+    });
+
+    it('preserves the old key\'s expiry when no new expiry is supplied', async () => {
+      const oldExpiry = new Date('2030-01-01T00:00:00.000Z');
+      repo.findOwnedExpiry.mockResolvedValue({ expiresAt: oldExpiry });
+
+      await service.rotateKey('old-key-id', 'user-1', 'org-1', 'rotated');
+
+      expect(repo.rotate.mock.calls[0][3].expiresAt).toEqual(oldExpiry);
+    });
+
+    it('keeps an already non-expiring key non-expiring when no expiry is supplied', async () => {
+      repo.findOwnedExpiry.mockResolvedValue({ expiresAt: null });
+
+      await service.rotateKey('old-key-id', 'user-1', 'org-1', 'rotated');
+
+      expect(repo.rotate.mock.calls[0][3].expiresAt).toBeNull();
+    });
+
+    it('uses an explicitly supplied expiry instead of the old key\'s expiry', async () => {
+      repo.findOwnedExpiry.mockResolvedValue({
+        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      });
+
+      await service.rotateKey(
+        'old-key-id',
+        'user-1',
+        'org-1',
+        'rotated',
+        '2031-06-15T00:00:00.000Z',
+      );
+
+      expect(repo.rotate.mock.calls[0][3].expiresAt).toEqual(
+        new Date('2031-06-15T00:00:00.000Z'),
+      );
+    });
+
+    it('rejects an expired key that has no replacement expiry, before any write', async () => {
+      repo.findOwnedExpiry.mockResolvedValue({
+        expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+      });
+
+      await expect(
+        service.rotateKey('old-key-id', 'user-1', 'org-1', 'rotated'),
+      ).rejects.toThrow('Choose a future expiry for the replacement key');
+
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+      expect(repo.rotate).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit past expiresAt before any write', async () => {
+      repo.findOwnedExpiry.mockResolvedValue({ expiresAt: null });
+
+      await expect(
+        service.rotateKey(
+          'old-key-id',
+          'user-1',
+          'org-1',
+          'rotated',
+          '2020-01-01T00:00:00.000Z',
+        ),
+      ).rejects.toThrow('Choose a future expiry for the replacement key');
+
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+      expect(repo.rotate).not.toHaveBeenCalled();
+    });
+
+    it('rotates an expired key when the replacement has a future expiry', async () => {
+      repo.findOwnedExpiry.mockResolvedValue({
+        expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+      });
+      const replacementExpiry = new Date('2031-06-15T00:00:00.000Z');
+
+      await service.rotateKey(
+        'old-key-id',
+        'user-1',
+        'org-1',
+        'rotated',
+        replacementExpiry.toISOString(),
+      );
+
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
+      expect(repo.rotate.mock.calls[0][3].expiresAt).toEqual(replacementExpiry);
     });
   });
 

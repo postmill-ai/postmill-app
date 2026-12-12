@@ -57,6 +57,41 @@ export class ApiKeysRepository {
     });
   }
 
+  /**
+   * Read the expiry of a key owned by the caller, scoped exactly like
+   * {@link revoke}. Rotation uses it to preserve the boundary before any write.
+   */
+  async findOwnedExpiry(id: string, userId: string, orgId: string) {
+    return this.prisma.apiKey.findFirst({
+      where: { id, userId, organizationId: orgId },
+      select: { expiresAt: true },
+    });
+  }
+
+  /**
+   * Revoke the old key and persist its replacement in one transaction.
+   *
+   * A rotation must never leave the caller with a revoked old key and no new
+   * key. Running both writes in a single transaction means a failed insert
+   * rolls back the revocation, so the old key keeps its prior validity.
+   */
+  async rotate(
+    id: string,
+    userId: string,
+    orgId: string,
+    data: { name: string; hashedKey: string; prefix: string; expiresAt?: Date | null },
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.apiKey.update({
+        where: { id, userId, organizationId: orgId },
+        data: { revokedAt: new Date() },
+      });
+      return tx.apiKey.create({
+        data: { ...data, userId, organizationId: orgId },
+      });
+    });
+  }
+
   async touchLastUsed(id: string, organizationId: string) {
     // Throttle writes: only update when lastUsedAt is null or older than a minute,
     // so a busy key doesn't write on every request.
