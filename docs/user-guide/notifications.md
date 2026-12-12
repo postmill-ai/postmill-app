@@ -66,10 +66,9 @@ Clients register push tokens with `POST /notifications/push-tokens`, supplying t
 Users with the `notifications:manage` permission can open **Settings → Broadcast** and send an announcement to the organisation. A broadcast can target:
 
 - all organisation members, or
-- a subset by role, or
-- an explicit list of user IDs (up to 1,000),
+- a subset by role,
 
-and can choose which channels to use. Broadcasts are category `announcements` and override user category toggles, but they still respect the master channel toggles.
+and can choose which channels to use. Broadcasts are category `announcements` and override both user category toggles and master channel toggles.
 
 ## Transactional emails bypass preferences
 

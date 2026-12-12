@@ -52,7 +52,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_API_KEY` | — | API key for Resend, SendGrid, Mailgun, or Postmark |
 | `EMAIL_FROM_ADDRESS` | — | Sender email address |
 | `EMAIL_FROM_NAME` | — | Sender display name |
-| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook |
+| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. For SES, the SNS TopicArn (required — webhooks fail closed when unset) |
 | `EMAIL_MAILGUN_DOMAIN` | — | Mailgun sending domain (required for `mailgun`) |
 | `EMAIL_REGION` | `us` | API region for Mailgun (`us`/`eu`) and SES region |
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
@@ -67,7 +67,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, and `GENERIC` OIDC sign-ins still provision |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
-The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn.
+The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification and requires `EMAIL_WEBHOOK_SECRET` to hold the expected SNS TopicArn; SES webhooks fail closed (reject every request) when it is unset.
 
 ### Provider credential setup
 
@@ -77,7 +77,7 @@ The webhook endpoint is at `POST /webhooks/email`, signature-verified, and regis
 | **SendGrid** | Create a "Full Access" API key at sendgrid.com/settings/api_keys | Enable Event Webhook and copy the Verification Key |
 | **Mailgun** | Use SMTP credentials or create a Mailgun API key | Sent via the Mailgun webhook setup page. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
 | **Postmark** | Create a server API token at postmarkapp.com | Generated when creating a webhook in the server settings |
-| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` can pin the TopicArn |
+| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` must be set to the topic's TopicArn (required — webhooks fail closed when unset) |
 | **SMTP** | No API key — set host/port/secure/user/pass | Webhooks are not supported |
 
 ## Newsletter signups
