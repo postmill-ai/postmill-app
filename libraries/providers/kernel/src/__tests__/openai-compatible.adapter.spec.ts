@@ -210,6 +210,16 @@ describe('OpenAICompatibleAdapter', () => {
       expect(modelA).toBeDefined();
       expect(modelB).toBeDefined();
     });
+
+    // KAN-1234: the bounded cache alone leaves a rotated key reachable until
+    // 256 newer entries evict it; the module lifecycle hook must clear it.
+    it('drops cached clients on invalidate so a rotated key is not retained', () => {
+      adapter.createLanguageModel({ apiKey: 'sk-old' }, 'm');
+      expect((adapter as any)._providerCache.size).toBe(1);
+
+      adapter.invalidate();
+      expect((adapter as any)._providerCache.size).toBe(0);
+    });
   });
 
   describe('createLangchainModel', () => {
