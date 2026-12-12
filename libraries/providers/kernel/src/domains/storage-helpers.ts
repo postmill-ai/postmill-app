@@ -126,6 +126,40 @@ const withoutTrailingSlash = (value: string) => {
   return value.slice(0, end);
 };
 
+/**
+ * Public base URL for objects in an S3-family bucket. An explicit Public URL
+ * (CDN or custom domain) wins; otherwise a custom endpoint uses the same
+ * path-style addressing as the S3 client (`<endpoint>/<bucket>`), and only
+ * native AWS S3 (no custom endpoint) gets the virtual-hosted amazonaws.com URL.
+ *
+ * Returning undefined means no reachable public reference can be derived; the
+ * adapter rejects such a config before any upload can run.
+ */
+const resolveS3PublicBaseUrl = ({
+  type,
+  region,
+  bucket,
+  endpoint,
+  publicUrl,
+}: {
+  type: string;
+  region: string;
+  bucket: string;
+  endpoint?: string;
+  publicUrl?: string;
+}): string | undefined => {
+  if (publicUrl) {
+    return withoutTrailingSlash(publicUrl);
+  }
+  if (endpoint) {
+    return `${withoutTrailingSlash(endpoint)}/${encodeURIComponent(bucket)}`;
+  }
+  if (type === 'S3') {
+    return `https://${bucket}.s3.${region}.amazonaws.com`;
+  }
+  return undefined;
+};
+
 const encodeStorageKey = (key: string) =>
   key.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 
@@ -241,6 +275,13 @@ export class S3StorageBase implements StorageCapability {
     protected publicUrl?: string,
   ) {
     this.type = type;
+    if (
+      !resolveS3PublicBaseUrl({ type, region, bucket, endpoint, publicUrl })
+    ) {
+      throw new Error(
+        `${type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
+    }
     this.client = new S3Client({
       region,
       credentials: {
@@ -274,6 +315,17 @@ export class S3StorageBase implements StorageCapability {
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
+    // Storj's S3 gateway only serves signed requests; public reads go through
+    // Linksharing or a custom domain. The endpoint-derived URL is therefore not
+    // publicly readable, so reject new configs without a Public URL. Existing
+    // rows keep reading/deleting (do not throw from the constructor).
+    if (this.type === 'STORJ' && !this.publicUrl) {
+      return {
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      };
+    }
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
       return { ok: true };
@@ -316,10 +368,19 @@ export class S3StorageBase implements StorageCapability {
   }
 
   getFileUrl(key: string): string {
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${key}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return `${base}/${encodeStorageKey(key)}`;
   }
 
   async deleteFile(key: string): Promise<void> {
@@ -581,6 +642,16 @@ export class PlatformS3StorageBase extends S3StorageBase {
         this.legacyPublicUrl,
         this.publicUrl
           ? undefined
+          : resolveS3PublicBaseUrl({
+              type: this.type,
+              region: this.region,
+              bucket: this.bucket,
+              endpoint: this.endpoint,
+            }),
+        // Rows persisted before this change may still carry the virtual-hosted
+        // amazonaws.com reference even when a custom endpoint is configured.
+        this.publicUrl
+          ? undefined
           : `https://${this.bucket}.s3.${this.region}.amazonaws.com`,
       ].filter((base): base is string => !!base);
       const base = candidates.find((candidate) => {
@@ -644,10 +715,19 @@ export class PlatformS3StorageBase extends S3StorageBase {
 
   getFileUrl(key: string): string {
     const encoded = encodeStorageKey(this.objectKey(key));
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${encoded}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${encoded}`;
+    return `${base}/${encoded}`;
   }
 
   async deleteFile(key: string): Promise<void> {

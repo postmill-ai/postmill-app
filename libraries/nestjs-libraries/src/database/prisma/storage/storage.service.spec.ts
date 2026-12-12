@@ -4,6 +4,7 @@ import { StorageProviderType } from '@prisma/client';
 
 const adapterMock = {
   getUsageBytes: vi.fn(),
+  getFileUrl: vi.fn(),
   readFile: vi.fn(),
   writeBuffer: vi.fn(),
   removeFile: vi.fn(),
@@ -24,6 +25,8 @@ vi.mock(
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { StorageService } from './storage.service';
 import type { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import medialockerModules from '@postmill-ai/provider-medialocker';
+import type { ProviderRuntimeContext } from '@postmill-ai/provider-kernel';
 
 const encryption = {
   encrypt: (s: string) => `enc:${s}`,
@@ -140,6 +143,65 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     expect(error).toMatchObject({ status: 404 });
     expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageService — public prefixes for providers without a derivable base', () => {
+  it('does not call getFileUrl on a legacy MediaLocker config without a Public URL', async () => {
+    const fetchSpy = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const logger = {
+      log: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+    };
+    const ctx: ProviderRuntimeContext = {
+      credentials: { apiKey: 'secret-key', bucketId: 'bucket-uuid-1' },
+      encryption: { encrypt: (v) => v, decrypt: (v) => v },
+      fetch: fetchSpy as any,
+      logger,
+      telemetry: { recordCall: vi.fn() },
+      extras: { bucket: null, region: null, endpoint: null, publicUrl: null },
+    };
+    const storageModule = medialockerModules.find(
+      (module) => module.manifest.domain === 'storage'
+    );
+    expect(storageModule).toBeDefined();
+    const capability = storageModule!.create(ctx);
+    const medialockerConfig = {
+      ...localConfig,
+      id: 'medialocker-1',
+      type: StorageProviderType.MEDIALOCKER,
+      credentials: 'enc:{"apiKey":"secret-key","bucketId":"bucket-uuid-1"}',
+      publicUrl: null,
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([medialockerConfig]),
+    });
+    const service = makeStorageService(
+      repo,
+      undefined,
+      makeResolution({ resolveStorage: vi.fn(() => capability) })
+    );
+
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onRejection);
+    try {
+      await service.getOrgStoragePublicPrefixes('org-1');
+      // Let any un-awaited getFileUrl promise settle and surface.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
   });
 });
 
@@ -1032,6 +1094,42 @@ describe('StorageService — operator-selected S3 base', () => {
       'https://app.postmill.ai/uploads/',
       'https://postmill.fsn1.your-objectstorage.com/',
     ]);
+  });
+
+  it('accepts the endpoint-derived prefix persisted for a config without a Public URL', async () => {
+    const spacesConfig = {
+      ...localConfig,
+      id: 'spaces-1',
+      type: StorageProviderType.S3_COMPATIBLE,
+      bucket: 'my-bucket',
+      region: 'nyc3',
+      endpoint: 'https://nyc3.digitaloceanspaces.com',
+      publicUrl: null,
+    };
+    const adapter = {
+      ...adapterMock,
+      getFileUrl: vi.fn(() => 'https://nyc3.digitaloceanspaces.com/my-bucket/'),
+    };
+    const resolution = makeResolution({
+      resolveStorage: vi.fn(() => adapter),
+    });
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([spacesConfig]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://nyc3.digitaloceanspaces.com/my-bucket/');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3_compatible',
+      expect.objectContaining({
+        extras: expect.objectContaining({
+          bucket: 'my-bucket',
+          endpoint: 'https://nyc3.digitaloceanspaces.com',
+        }),
+      }),
+    );
   });
 
   it('continues accepting direct bucket URLs after rollback to local', async () => {

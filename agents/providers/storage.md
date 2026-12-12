@@ -17,7 +17,7 @@ export interface StorageCapability extends StorageUploadProvider {
   readonly type: string;                             // == StorageProviderType enum value, e.g. 'BACKBLAZE_B2'
   testConnection(): Promise<{ ok: boolean; error?: string }>;
   listFiles(prefix?: string): Promise<StorageFileEntry[]>;
-  getFileUrl(key: string): string;                   // sync; uses publicUrl when set
+  getFileUrl(key: string): string;                   // sync; publicUrl → endpoint → native-AWS URL
   deleteFile(key: string): Promise<void>;
   getUsageBytes(): Promise<bigint | null>;           // null = unknown
   writeBuffer(buffer: Buffer, contentType?: string): Promise<string>;
@@ -44,6 +44,8 @@ export interface S3StorageModuleConfig {
 ```
 
 The returned capability lazily constructs `S3StorageBase` on first use (`create()` never throws — required for conformance) and validates required `credentialFields` before constructing. `region`/`bucket`/`endpoint`/`publicUrl` arrive via `ctx.extras` (see DB section); credentials via `ctx.credentials`; outbound HTTP for `uploadSimple` via `ctx.fetch` (SafeFetchPort — never import bare `fetch`).
+
+`S3StorageBase.getFileUrl` resolves the public base in this order: explicit `publicUrl`, then path-style `<endpoint>/<bucket>` for a custom endpoint, then the virtual-hosted `<bucket>.s3.<region>.amazonaws.com` URL only for native AWS S3 (`type === 'S3'`). A config that can derive none of these is rejected at construction, so an upload to a custom-endpoint provider never persists a fabricated amazonaws.com reference. Storj's gateway only serves signed reads, so `testConnection` rejects a Storj config without a Public URL (Linksharing or custom domain); existing rows keep reading and deleting. `StorageService.getOrgStoragePublicPrefixes` asks the resolved adapter for its base so save-media validation accepts exactly the URLs the adapter persists — except `LOCAL`, `CLOUDFLARE_R2` and `MEDIALOCKER`, which have no derivable public base (R2 returns a relative path, MediaLocker an async presigned URL) and therefore stay `publicUrl`-only.
 
 Complete minimal package, modeled on `libraries/providers/backblaze-b2`:
 

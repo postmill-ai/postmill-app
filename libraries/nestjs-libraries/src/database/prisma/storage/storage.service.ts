@@ -843,18 +843,30 @@ export class StorageService {
     for (const config of configs) {
       if (config.publicUrl) {
         prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
-      } else if (
-        config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
+        continue;
+      }
+      if (
+        config.type === StorageProviderType.LOCAL ||
+        // R2/MediaLocker have no derivable public base: without a Public URL
+        // their getFileUrl returns a relative path (R2) or an async presigned
+        // GET (MediaLocker). Legacy rows may still lack one, so never invoke
+        // it here — their persisted prefixes remain publicUrl-only.
+        config.type === StorageProviderType.CLOUDFLARE_R2 ||
+        config.type === StorageProviderType.MEDIALOCKER
       ) {
-        // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
-        // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
-        // have their own endpoint shapes and should rely on publicUrl.
-        prefixes.push(
-          `https://${config.bucket}.s3.${config.region}.amazonaws.com/`
-        );
+        continue;
+      }
+      // No Public URL/CDN configured: ask the resolved adapter for the base it
+      // actually persists. This keeps the accepted prefix in lockstep with
+      // getFileUrl (custom endpoints use path-style `<endpoint>/<bucket>`, only
+      // native AWS falls back to the virtual-hosted amazonaws.com URL).
+      try {
+        const prefix = this.#buildAdapter(config).getFileUrl('');
+        if (/^https?:\/\//i.test(prefix)) {
+          prefixes.push(prefix.endsWith('/') ? prefix : `${prefix}/`);
+        }
+      } catch {
+        // A config that cannot derive a public reference never persists one.
       }
     }
 
