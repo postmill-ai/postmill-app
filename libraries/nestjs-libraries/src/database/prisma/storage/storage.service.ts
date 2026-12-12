@@ -489,8 +489,19 @@ export class StorageService {
     });
   }
 
-  // Enforce per-org local storage quota before a local write (#57).
-  async assertWithinQuota(orgId: string, incomingBytes: number) {
+  /**
+   * Enforce the per-org hosted storage quota before a platform write (#57).
+   *
+   * `configId` is the destination storage config resolved from the target
+   * folder (`null`/omitted for platform/root writes). The hosted meter is
+   * waived only for a write that actually lands in an entitled, org-owned BYO
+   * provider — never merely because some unrelated provider is mounted.
+   */
+  async assertWithinQuota(
+    orgId: string,
+    incomingBytes: number,
+    configId?: string | null
+  ) {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
       return;
@@ -501,14 +512,11 @@ export class StorageService {
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
 
-    // F2: a mounted BYO bucket waives the hosted storage meter only when the
-    // plan entitles the org to BYO storage — otherwise a STARTER/PRO org could
-    // mount its own bucket and stop being metered at all.
-    const mounted = await this.getMountedConfigs(orgId);
-    if (
-      plan.byo_storage &&
-      mounted.some((c) => c.type !== StorageProviderType.LOCAL)
-    ) {
+    // A BYO destination is not hosted: its bytes live in the org's own bucket
+    // and are bounded by that provider's optional quota instead. The waiver
+    // needs an entitled plan *and* a real mounted non-LOCAL destination —
+    // mounting any bucket must not stop platform/root writes being metered.
+    if (await this.#isEntitledByoDestination(orgId, configId, plan.byo_storage)) {
       return;
     }
 
@@ -529,6 +537,28 @@ export class StorageService {
     }
   }
 
+  /**
+   * True when `configId` identifies a non-LOCAL storage config owned by
+   * `orgId` and the plan entitles the org to BYO storage. Any write routed
+   * through that config lands in the org's own bucket, not hosted storage.
+   */
+  async #isEntitledByoDestination(
+    orgId: string,
+    configId: string | null | undefined,
+    byoEntitled: boolean
+  ): Promise<boolean> {
+    if (!byoEntitled || !configId) return false;
+    const config = (await this._storageRepository.findById(
+      orgId,
+      configId,
+    )) as StorageConfigRow | undefined;
+    return (
+      !!config &&
+      config.organizationId === orgId &&
+      config.type !== StorageProviderType.LOCAL
+    );
+  }
+
   // Platform-hosted storage has no config id and keeps the hosted quota in both
   // local and S3 modes. BYO providers use their own optional quota instead.
   async assertWithinProviderQuota(
@@ -538,7 +568,12 @@ export class StorageService {
     configId?: string | null
   ) {
     if (!configId || adapter.type === StorageProviderType.LOCAL) {
-      return this.assertWithinQuota(orgId, incomingBytes);
+      // LOCAL (and root/platform) writes are hosted writes: always metered.
+      return this.assertWithinQuota(
+        orgId,
+        incomingBytes,
+        adapter.type === StorageProviderType.LOCAL ? null : configId,
+      );
     }
 
     const config = (await this._storageRepository.findById(

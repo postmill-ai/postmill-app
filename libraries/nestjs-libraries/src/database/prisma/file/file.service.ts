@@ -15,6 +15,8 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Destination storage config for the folder (null = platform/root). */
+  configId: string | null;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -274,11 +276,23 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      /**
+       * Destination storage config resolved from the folder. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     }
   ) {
-    await this._storageService.assertWithinQuota(org, fileSize ?? 0);
+    // The hosted meter is destination-aware: a BYO write is not charged against
+    // it, but platform/root writes are — even when a BYO provider is mounted.
+    await this._storageService.assertWithinQuota(
+      org,
+      fileSize ?? 0,
+      options?.storageConfigId,
+    );
+    const { storageConfigId: _storageConfigId, ...metadata } = options ?? {};
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._fileRepository.saveFile(org, fileName, filePath, originalName, ownedFolderId, fileSize, options);
+    return this._fileRepository.saveFile(org, fileName, filePath, originalName, ownedFolderId, fileSize, metadata);
   }
 
   getFiles(
@@ -370,10 +384,20 @@ export class FileService {
       folderId?: string | null;
       fileSize?: number;
       metadata?: Record<string, unknown>;
+      /**
+       * Destination storage config resolved by the writer. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     },
   ) {
-    await this._storageService.assertWithinQuota(org, data.fileSize ?? 0);
-    return this._fileRepository.saveGeneratedMedia(org, data);
+    await this._storageService.assertWithinQuota(
+      org,
+      data.fileSize ?? 0,
+      data.storageConfigId,
+    );
+    const { storageConfigId: _storageConfigId, ...media } = data;
+    return this._fileRepository.saveGeneratedMedia(org, media);
   }
 
   // ── Folder Operations ────────────────────────────────────────
@@ -680,11 +704,22 @@ export class FileService {
 
   async bulkSave(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string;
+      storageConfigId?: string | null;
+    }>
   ) {
     return Promise.all(
       items.map(async (item) => {
-        await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
+        await this._storageService.assertWithinQuota(
+          org,
+          item.fileSize ?? 0,
+          item.storageConfigId,
+        );
         const ownedFolderId = await this.resolveOwnedFolderId(org, item.folderId);
         return this._fileRepository.saveFile(
           org,
@@ -734,14 +769,19 @@ export class FileService {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
     try {
       const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      await this._storageService.assertWithinQuota(
+        orgId,
+        buffer.length,
+        configId,
+      );
+      return { buffer, fileSize: buffer.length, configId };
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
