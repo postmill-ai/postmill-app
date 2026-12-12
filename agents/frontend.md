@@ -987,8 +987,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   multiple TTF/OTF/WOFF2 files through `useUploadCustomFont(brandId).uploadMany`: validate and post each
   file through the existing single-file endpoint, continue after individual failures, expose
   per-file results, hold one uploading state, and run one final brand-specific custom-fonts SWR refresh. The
-  `upload(file)` wrapper remains for single-file callers. Sequential posts are required because
-  the endpoint read/modify/writes brand `customFonts` JSON; parallel posts lose entries. Batch
+  `upload(file)` wrapper remains for single-file callers. Posts stay sequential so each file waits for
+  the previous one; the backend serializes concurrent `customFonts` writes per organization, so an
+  upload from another tab or client no longer drops an entry. Batch
   toasts summarize full/partial success and retain the WOFF2 server-render warning. General Mode
   requests `brandId=null` and resolves one face per family/weight/style in deterministic default-first
   order; Brand Mode resolves only the selected kit. The browser and export use that same rule.

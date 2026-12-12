@@ -220,7 +220,10 @@ Invariants:
   or migration is required, and duplicate palette values retain their indexed roles.
   `/ai/brand-profile` is a compatibility adapter over the same service, not a second schema or
   permission bypass. Editors have brand CRUD; members/viewers read only. Custom fonts and template
-  associations always carry an explicit brand id. Brand `assets` entries may carry optional
+  associations always carry an explicit brand id. `BrandsRepository.addCustomFont`/`removeCustomFont`
+  read and rewrite the brand's `customFonts` JSON inside one transaction that first takes the
+  `Organization` row `FOR UPDATE`, so concurrent font uploads and removals (and a first upload that
+  creates the default brand) serialize per org. Brand `assets` entries may carry optional
   `kind: 'sticker'`; absent kind preserves legacy/reference-image behavior. Saved stickers stay out of
   AI Designer reference attachments and are resolved for Designer reuse through bounded `/files/by-ids`
   lookups, never a limited Files page.
