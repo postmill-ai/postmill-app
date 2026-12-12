@@ -53,11 +53,49 @@ const MAX_CHUNKS = 2000;
 const BACKFILL_BATCH_SIZE = 20;
 const SEARCH_DEFAULT_LIMIT = 5;
 
+// A job gets one initial attempt plus four retries. Failures are parked in a
+// delayed sorted set with exponential backoff; after the final attempt the job
+// leaves the queue for the dead-letter registry.
+const RAG_MAX_JOB_ATTEMPTS = 5;
+const RAG_RETRY_BASE_DELAY_MS = 5_000;
+const RAG_RETRY_MAX_DELAY_MS = 5 * 60_000;
+const RAG_PROMOTE_BATCH_SIZE = 100;
+const RAG_EMBEDDING_CACHE_TTL_SEC = 60 * 60;
+// Embeddings are large; only cache a retry copy when it stays within this bound.
+// The local pgvector write still persists them for the normal local-store path.
+const RAG_EMBEDDING_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const RAG_DEAD_LETTER_MAX_ERROR_CHARS = 500;
+
 interface RagHit {
   text: string;
   sourceType: string;
   sourceId: string;
   score: number;
+}
+
+interface RagQueueJob {
+  kind?: 'index' | 'delete-source';
+  organizationId: string;
+  sourceType: string;
+  sourceId: string;
+  brandProfileId?: string;
+  chunks?: string[];
+  contentHash?: string;
+  indexVersion?: string;
+  attempts?: number;
+  lastError?: string;
+  lastFailedAt?: string;
+}
+
+interface RagDeadLetterEntry {
+  organizationId: string;
+  sourceType: string;
+  sourceId: string;
+  brandProfileId?: string;
+  kind: 'index' | 'delete-source';
+  attempts: number;
+  lastError: string;
+  lastFailedAt: string;
 }
 
 @Injectable()
@@ -301,11 +339,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       ? { pgvectorAvailable: false }
       : await this._ensureSideTable();
 
-    let embeddings: number[][] = [];
-    if (pgvectorAvailable || useExternal) {
-      embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
-    }
-
     // Derive the local chunk-row ids from the same tuple as the external point
     // ids, so a job can recognise its own generation. Content hashes are not
     // enough: a newer generation can legitimately carry the same content.
@@ -313,6 +346,25 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const rowIds = chunks.map((_, i) =>
       this._externalPointId(organizationId, sourceType, sourceId, version, i),
     );
+    const embeddingCacheKey = this._embeddingCacheKey(
+      organizationId,
+      sourceType,
+      sourceId,
+      version,
+      contentHash,
+    );
+
+    let embeddings: number[][] = [];
+    if (pgvectorAvailable || useExternal) {
+      // A previous attempt may have paid for embeddings and then failed while
+      // writing the vector store. Reuse that paid work instead of embedding the
+      // same chunks again on every retry.
+      embeddings = (await this._readEmbeddingCache(embeddingCacheKey)) ?? [];
+      if (embeddings.length === 0) {
+        embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
+        await this._writeEmbeddingCache(embeddingCacheKey, embeddings);
+      }
+    }
 
     const replacement = await this._aiRagRepository.replaceSourceChunks({
       organizationId,
@@ -343,6 +395,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         rowIds,
       );
       if (!stillOwn) {
+        await this._clearEmbeddingCache(embeddingCacheKey);
         this._logger.debug(
           `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
         );
@@ -388,9 +441,64 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // The local write and every external write/prune succeeded; a later retry
+    // of this version cannot need the cached embeddings any more.
+    await this._clearEmbeddingCache(embeddingCacheKey);
+
     this._logger.log(
       `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
+  }
+
+  private _embeddingCacheKey(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    version: bigint,
+    contentHash: string,
+  ): string {
+    const digest = createHash('sha256')
+      .update(
+        `${organizationId}\u0000${sourceType}\u0000${sourceId}\u0000${version.toString()}\u0000${contentHash}`,
+      )
+      .digest('hex');
+    return `rag:index:embeddings:${digest}`;
+  }
+
+  private async _readEmbeddingCache(key: string): Promise<number[][] | null> {
+    try {
+      const raw = await this._workerRedis.get(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed) || parsed.length === 0) return null;
+      if (!parsed.every((vector) => Array.isArray(vector))) return null;
+      return parsed as number[][];
+    } catch (err) {
+      this._logger.debug(`RAG embedding cache read failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  private async _writeEmbeddingCache(key: string, embeddings: number[][]): Promise<void> {
+    if (embeddings.length === 0) return;
+    try {
+      const payload = JSON.stringify(embeddings);
+      if (Buffer.byteLength(payload, 'utf8') > RAG_EMBEDDING_CACHE_MAX_BYTES) {
+        this._logger.debug('Skipping RAG embedding cache write: payload too large');
+        return;
+      }
+      await this._workerRedis.set(key, payload, 'EX', RAG_EMBEDDING_CACHE_TTL_SEC);
+    } catch (err) {
+      this._logger.debug(`RAG embedding cache write failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async _clearEmbeddingCache(key: string): Promise<void> {
+    try {
+      await this._workerRedis.del(key);
+    } catch (err) {
+      this._logger.debug(`RAG embedding cache clear failed: ${(err as Error).message}`);
+    }
   }
 
   // External point ids must be stable across retries of the same job. They are
@@ -991,6 +1099,8 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private readonly _WORKER_KEY_TTL_SEC = 30;
   private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
   private readonly _RECOVERY_INTERVAL_MS = 60_000;
+  private readonly _DELAYED_KEY = 'rag:index:delayed';
+  private readonly _DEAD_LETTER_KEY = 'rag:index:dead-letter';
   private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
   private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
@@ -1151,22 +1261,161 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Used for shutdown and recovery: put the item back at the head of the queue
+  // without consuming an attempt. Failure handling uses _scheduleRetry instead.
   private async _requeue(item: string): Promise<void> {
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
     await this._workerRedis.lpush(this._QUEUE_KEY, item);
   }
 
-  private _sourceLabel(item: string): string {
+  private _sourceLabel(item: string | RagQueueJob | undefined): string {
+    if (!item) return 'unknown item';
     try {
-      const job = JSON.parse(item);
+      const job = typeof item === 'string' ? JSON.parse(item) : item;
       return `${job.sourceType}:${job.sourceId}`;
     } catch {
       return 'unknown item';
     }
   }
 
+  private _retryDelayMs(attempt: number): number {
+    return Math.min(
+      RAG_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, attempt - 1),
+      RAG_RETRY_MAX_DELAY_MS,
+    );
+  }
+
+  private _deadLetterField(job: {
+    kind?: string;
+    organizationId: string;
+    sourceType: string;
+    sourceId: string;
+    brandProfileId?: string;
+  }): string {
+    return [
+      job.kind ?? 'index',
+      job.organizationId,
+      job.sourceType,
+      job.sourceId,
+      job.brandProfileId ?? '',
+    ].join(':');
+  }
+
+  private _truncateError(message: string): string {
+    return message.length > RAG_DEAD_LETTER_MAX_ERROR_CHARS
+      ? `${message.slice(0, RAG_DEAD_LETTER_MAX_ERROR_CHARS)}…`
+      : message;
+  }
+
+  // Move jobs whose backoff has elapsed from the delayed sorted set back to the
+  // runnable queue. Push before removing from the delayed set: a crash in between
+  // can only duplicate an idempotent job, never lose it.
+  private async _promoteDueJobs(): Promise<void> {
+    const due = (await this._workerRedis.zrangebyscore(
+      this._DELAYED_KEY,
+      '-inf',
+      Date.now(),
+      'LIMIT',
+      0,
+      RAG_PROMOTE_BATCH_SIZE,
+    )) as string[];
+    for (const item of due) {
+      await this._workerRedis.lpush(this._QUEUE_KEY, item);
+      await this._workerRedis.zrem(this._DELAYED_KEY, item);
+    }
+  }
+
+  private async _scheduleRetry(
+    item: string,
+    job: RagQueueJob,
+    attempt: number,
+    err: Error,
+  ): Promise<void> {
+    const delay = this._retryDelayMs(attempt);
+    const next = JSON.stringify({
+      ...job,
+      attempts: attempt,
+      lastError: this._truncateError(err.message),
+      lastFailedAt: new Date().toISOString(),
+    });
+    // zadd before lrem: if the process dies between the two, recovery later moves
+    // the processing copy back to the queue and the job simply runs twice.
+    await this._workerRedis.zadd(this._DELAYED_KEY, Date.now() + delay, next);
+    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+    this._logger.warn(
+      `RAG worker will retry ${job.sourceType}:${job.sourceId} in ${delay}ms ` +
+        `(attempt ${attempt}/${RAG_MAX_JOB_ATTEMPTS}) after: ${err.message}`,
+    );
+  }
+
+  private async _deadLetter(
+    item: string,
+    job: RagQueueJob | undefined,
+    attempt: number,
+    err: Error,
+  ): Promise<void> {
+    const entry: RagDeadLetterEntry = {
+      organizationId: job?.organizationId ?? '',
+      sourceType: job?.sourceType ?? 'unknown',
+      sourceId: job?.sourceId ?? 'unknown',
+      brandProfileId: job?.brandProfileId,
+      kind: job?.kind ?? 'index',
+      attempts: attempt,
+      lastError: this._truncateError(err.message),
+      lastFailedAt: new Date().toISOString(),
+    };
+    // Write the durable dead letter before dropping the processing copy. If the
+    // write fails the item stays in processing for recovery; if only lrem fails
+    // the same request is retried and overwrites the same registry field.
+    await this._workerRedis.hset(
+      this._DEAD_LETTER_KEY,
+      this._deadLetterField(entry),
+      JSON.stringify(entry),
+    );
+    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+    this._logger.error(
+      `RAG worker dead-lettered ${entry.sourceType}:${entry.sourceId} after ` +
+        `${attempt} attempt(s): ${err.message}`,
+    );
+  }
+
+  private async _handleJobFailure(
+    item: string,
+    job: RagQueueJob | undefined,
+    err: Error,
+  ): Promise<void> {
+    const attempt = Number(job?.attempts ?? 0) + 1;
+    if (!job || attempt >= RAG_MAX_JOB_ATTEMPTS) {
+      await this._deadLetter(item, job, attempt, err);
+      return;
+    }
+    await this._scheduleRetry(item, job, attempt, err);
+  }
+
+  // A successful retry clears the failure record for that source, so a stale
+  // dead letter does not keep warning the user after content is indexed again.
+  private async _clearDeadLetter(job: RagQueueJob): Promise<void> {
+    if (!job.organizationId || !job.sourceType || !job.sourceId) return;
+    try {
+      await this._workerRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+    } catch (err) {
+      this._logger.warn(`RAG worker could not clear the dead letter: ${(err as Error).message}`);
+    }
+  }
+
   private async _runWorker(): Promise<void> {
     while (this._workerRunning) {
+      try {
+        await this._promoteDueJobs();
+      } catch (err) {
+        if (!this._workerRunning) return;
+        this._logger.error(
+          `RAG worker could not promote delayed jobs: ${(err as Error).message}`,
+        );
+        await new Promise((r) => setTimeout(r, this._workerDelayMs));
+        continue;
+      }
+
       let item: string | null = null;
       try {
         item = await this._workerRedis.brpoplpush(
@@ -1196,55 +1445,61 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       }
 
       this._beginInFlight(item);
+      let job: RagQueueJob | undefined;
       try {
-        const job = JSON.parse(item);
         try {
-          if (job.kind === 'delete-source') {
-            // Removal jobs are idempotent and retried until the external store
-            // accepts the delete (or the deployment no longer uses one). Jobs
-            // queued before versioning existed have no indexVersion and keep the
-            // unfiltered delete; newer jobs only remove points at or below the
-            // version allocated by deleteItem.
-            const deleteVersion =
-              job.indexVersion !== undefined && job.indexVersion !== null
-                ? BigInt(job.indexVersion)
-                : undefined;
-            await this._removeSourceVectors(
-              job.organizationId,
-              job.sourceType,
-              job.sourceId,
-              deleteVersion,
-            );
-          } else {
-            // Jobs queued before this fix have no captured version. Treat them as
-            // the oldest possible submission (version 0) instead of allocating a
-            // fresh version while processing: a pre-deploy job must never outrank a
-            // submission made after the upgrade. With no version row it still
-            // applies (as it did before this fix); once any version row exists, it
-            // came from a post-upgrade submission and wins.
-            const indexVersion =
-              job.indexVersion !== undefined && job.indexVersion !== null
-                ? BigInt(job.indexVersion)
-                : BigInt(0);
-            await this._doIndex(
-              job.organizationId,
-              job.sourceType,
-              job.sourceId,
-              job.chunks,
-              job.contentHash,
-              indexVersion,
-              'utility',
-              undefined,
-              job.brandProfileId,
-            );
-          }
-          await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+          job = JSON.parse(item);
         } catch (err) {
-          this._logger.error(
-            `RAG worker failed for ${job.sourceType}:${job.sourceId}: ${(err as Error).message}`,
-          );
-          await this._requeue(item);
+          // A poison payload can never succeed. Dead-letter it immediately
+          // instead of spinning on it forever.
+          await this._deadLetter(item, undefined, 1, err as Error);
+          continue;
         }
+
+        if (job.kind === 'delete-source') {
+          // Removal jobs are idempotent. Jobs queued before versioning existed
+          // have no indexVersion and keep the unfiltered delete; newer jobs only
+          // remove points at or below the version allocated by deleteItem.
+          const deleteVersion =
+            job.indexVersion !== undefined && job.indexVersion !== null
+              ? BigInt(job.indexVersion)
+              : undefined;
+          await this._removeSourceVectors(
+            job.organizationId,
+            job.sourceType,
+            job.sourceId,
+            deleteVersion,
+          );
+        } else {
+          // Jobs queued before this fix have no captured version. Treat them as
+          // the oldest possible submission (version 0) instead of allocating a
+          // fresh version while processing: a pre-deploy job must never outrank a
+          // submission made after the upgrade. With no version row it still
+          // applies (as it did before this fix); once any version row exists, it
+          // came from a post-upgrade submission and wins.
+          const indexVersion =
+            job.indexVersion !== undefined && job.indexVersion !== null
+              ? BigInt(job.indexVersion)
+              : BigInt(0);
+          await this._doIndex(
+            job.organizationId,
+            job.sourceType,
+            job.sourceId,
+            job.chunks ?? [],
+            job.contentHash ?? '',
+            indexVersion,
+            'utility',
+            undefined,
+            job.brandProfileId,
+          );
+        }
+        await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+        await this._clearDeadLetter(job);
+      } catch (err) {
+        this._logger.error(
+          `RAG worker failed for ${this._sourceLabel(job ?? item)}: ${(err as Error).message}`,
+        );
+        await this._handleJobFailure(item, job, err as Error);
       } finally {
         this._endInFlight();
       }
@@ -1363,6 +1618,35 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       .slice(0, limit);
   }
 
+  private async _getDeadLetters(
+    organizationId: string,
+    brandProfileId?: string,
+    unassigned = false,
+  ): Promise<RagDeadLetterEntry[]> {
+    try {
+      const values = (await this._workerRedis.hvals(this._DEAD_LETTER_KEY)) as string[];
+      return values
+        .map((value) => {
+          try {
+            return JSON.parse(value) as RagDeadLetterEntry;
+          } catch {
+            return null;
+          }
+        })
+        .filter((entry): entry is RagDeadLetterEntry => !!entry && entry.organizationId === organizationId)
+        .filter((entry) =>
+          brandProfileId
+            ? entry.brandProfileId === brandProfileId
+            : unassigned
+              ? !entry.brandProfileId
+              : true,
+        );
+    } catch (err) {
+      this._logger.warn(`RAG dead-letter status unavailable: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
   async getStatus(organizationId: string, brandProfileId?: string, unassigned = false): Promise<{
     enabled: boolean;
     globalEnabled: boolean;
@@ -1371,16 +1655,24 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     lastIndexed: string | null;
     embeddingModel: string;
     vectorStore: string;
+    failedJobs: number;
+    failedSources: Array<{
+      sourceType: string;
+      sourceId: string;
+      attempts: number;
+      lastFailedAt: string | null;
+    }>;
   }> {
     if (!organizationId) {
       throw new Error('getStatus requires a valid organizationId');
     }
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
 
-    const [rag, org, entries] = await Promise.all([
+    const [rag, org, entries, deadLetters] = await Promise.all([
       this._getRagSettings(),
       this._aiRagRepository.getOrgRagEnabled(organizationId),
       this._aiRagRepository.getOrgContentIndexEntries(organizationId, brandProfileId, unassigned),
+      this._getDeadLetters(organizationId, brandProfileId, unassigned),
     ]);
     const enabled = rag.enabled && org?.ragEnabled !== false;
     const lastIndexed = entries.length > 0
@@ -1408,6 +1700,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       lastIndexed,
       embeddingModel: `${activeProvider}/${activeModel}`,
       vectorStore: rag?.vectorStore || 'pgvector',
+      failedJobs: deadLetters.length,
+      failedSources: deadLetters.slice(0, 20).map((entry) => ({
+        sourceType: entry.sourceType,
+        sourceId: this._publicSourceId(entry.sourceId, brandProfileId),
+        attempts: entry.attempts,
+        lastFailedAt: entry.lastFailedAt ?? null,
+      })),
     };
   }
 

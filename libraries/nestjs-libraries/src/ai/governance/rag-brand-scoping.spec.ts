@@ -2,7 +2,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RagService } from './rag.service';
 
 const redis = vi.hoisted(() => {
-  const value: any = { lpush: vi.fn().mockResolvedValue(1) };
+  const value: any = {
+    lpush: vi.fn().mockResolvedValue(1),
+    hvals: vi.fn().mockResolvedValue([]),
+  };
   value.duplicate = vi.fn(() => value);
   return value;
 });

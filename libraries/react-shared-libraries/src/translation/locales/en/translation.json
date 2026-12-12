@@ -7763,6 +7763,7 @@
   "key_name": "Key Name",
   "knowledge_base": "What the AI knows about you",
   "knowledge_base_description_v2": "Give the AI examples and facts about your business — your best posts, web pages, or notes. It'll use them to sound more like you and get the details right. Nothing here is required to start.",
+  "knowledge_failed_jobs": "{{failedCount}} Knowledge item(s) could not be learned after repeated attempts. Save the content again to try once more.",
   "knowledge_enabled": "Knowledge enabled for this organization",
   "knowledge_platform_enabled": "Allow Knowledge on this deployment",
   "knowledge_status_failed": "Could not load Knowledge. Please try again.",

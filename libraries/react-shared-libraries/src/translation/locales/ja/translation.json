@@ -7763,6 +7763,7 @@
   "key_name": "キー名",
   "knowledge_base": "AIがあなたについて知っていること",
   "knowledge_base_description_v2": "あなたのビジネスに関する例や事実 — 最も良い投稿、ウェブページ、メモなどをAIに与えましょう。AIはそれらを使ってよりあなたらしく書き、詳細を正確にします。開始時に必須のものはありません。",
+  "knowledge_failed_jobs": "{{failedCount}} 件のナレッジを数回の試行後も学習できませんでした。もう一度試すにはコンテンツを再保存してください。",
   "knowledge_enabled": "この組織でナレッジを有効化しました",
   "knowledge_platform_enabled": "このデプロイでナレッジを許可",
   "knowledge_status_failed": "ナレッジを読み込めませんでした。もう一度お試しください。",

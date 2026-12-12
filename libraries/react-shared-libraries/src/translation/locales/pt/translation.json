@@ -7768,6 +7768,7 @@
   "key_name": "Nome da chave",
   "knowledge_base": "O que a IA sabe sobre você",
   "knowledge_base_description_v2": "Dê à IA exemplos e fatos sobre o seu negócio — suas melhores publicações, páginas da web ou notas. Ela os usará para soar mais como você e acertar os detalhes. Nada aqui é obrigatório para começar.",
+  "knowledge_failed_jobs": "Não foi possível aprender {{failedCount}} item(ns) de conhecimento após várias tentativas. Guarde o conteúdo novamente para tentar outra vez.",
   "knowledge_enabled": "Conhecimento ativado para esta organização",
   "knowledge_platform_enabled": "Permitir Conhecimento nesta instalação",
   "knowledge_status_failed": "Não foi possível carregar o Conhecimento. Tente novamente.",

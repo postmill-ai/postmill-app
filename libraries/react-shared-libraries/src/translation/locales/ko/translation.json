@@ -7763,6 +7763,7 @@
   "key_name": "키 이름",
   "knowledge_base": "AI가 나에 대해 아는 내용",
   "knowledge_base_description_v2": "AI에게 비즈니스에 대한 예시와 사실을 제공하세요. 최고의 게시물, 웹 페이지, 메모 등이 될 수 있습니다. AI는 이를 활용해 더 나답게 쓰고 세부 사항을 정확히 맞춥니다. 시작하는 데 아무것도 필수는 아닙니다.",
+  "knowledge_failed_jobs": "{{failedCount}}개의 지식 항목을 여러 번 시도한 후에도 학습하지 못했습니다. 다시 시도하려면 콘텐츠를 다시 저장하세요.",
   "knowledge_enabled": "이 조직에 지식이 활성화되었습니다",
   "knowledge_platform_enabled": "이 배포에서 지식 허용",
   "knowledge_status_failed": "지식을 불러올 수 없습니다. 다시 시도해 주세요.",
