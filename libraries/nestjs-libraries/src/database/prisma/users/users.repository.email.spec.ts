@@ -12,17 +12,15 @@ describe('UsersRepository email lookup', () => {
       { model: { user: { findFirst } } } as any,
       { model: { session: {} } } as any,
       { model: { userProfile: {} } } as any,
-      { model: { userOrganization: {} } } as any
+      { model: { userOrganization: {} } } as any,
     );
   });
 
   it('resolves a LOCAL account regardless of email letter case', async () => {
-    findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        id: 'user-1',
-        email: 'person@example.com',
-      });
+    findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: 'user-1',
+      email: 'person@example.com',
+    });
 
     const user = await repository.getUserByEmail('Person@Example.COM');
 
@@ -39,7 +37,7 @@ describe('UsersRepository email lookup', () => {
           providerName: Provider.LOCAL,
         },
         orderBy: { createdAt: 'asc' },
-      })
+      }),
     );
   });
 
@@ -56,7 +54,32 @@ describe('UsersRepository email lookup', () => {
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { email: 'Bob@example.com', providerName: Provider.LOCAL },
-      })
+      }),
     );
   });
+
+  it.each([
+    ['%@example.com', '\\%@example.com'],
+    ['a_c@example.com', 'a\\_c@example.com'],
+    ['a%b_c@example.com', 'a\\%b\\_c@example.com'],
+    ['a\\b@example.com', 'a\\\\b@example.com'],
+  ])(
+    'escapes LIKE metacharacters in the case-insensitive fallback for %s',
+    async (email, escaped) => {
+      findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+
+      await repository.getUserByEmail(email);
+
+      expect(findFirst).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: {
+            email: { equals: escaped, mode: 'insensitive' },
+            providerName: Provider.LOCAL,
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+      );
+    },
+  );
 });
