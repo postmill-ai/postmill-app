@@ -72,10 +72,15 @@ export class PostmarkAdapter implements EmailCapability {
       // SpamComplaint payloads use `Email`.
       recipient: payload.Recipient || payload.Email,
       status,
-      // Bounce and SpamComplaint payloads use `BouncedAt` instead of
-      // `ReceivedAt`/`OccurredAt`.
+      // Delivery payloads report the delivery time in `DeliveredAt`;
+      // other record types use `ReceivedAt`/`OccurredAt`, and Bounce and
+      // SpamComplaint payloads use `BouncedAt`.
       occurredAt: new Date(
-        payload.ReceivedAt || payload.OccurredAt || payload.BouncedAt || Date.now(),
+        payload.DeliveredAt ||
+          payload.ReceivedAt ||
+          payload.OccurredAt ||
+          payload.BouncedAt ||
+          Date.now(),
       ),
     }];
   }
