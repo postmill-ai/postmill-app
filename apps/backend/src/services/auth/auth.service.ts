@@ -88,13 +88,6 @@ function createProviderLoginTicket(
   return { ticket, jti };
 }
 
-export function signProviderLoginTicket(
-  provider: string,
-  user: ProviderLoginIdentity
-): string {
-  return createProviderLoginTicket(provider, user).ticket;
-}
-
 /**
  * Mint a single-use login ticket and register its jti in Redis. The raw
  * provider credential never leaves the server; the browser carries this ticket
