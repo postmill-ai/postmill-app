@@ -881,11 +881,16 @@ export class MediaJobLifecycleService {
     const path = await adapter.writeBuffer(params.buffer, mime);
 
     // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+    // only honour it when the caller's org owns it AND it resolves to the same
+    // backend the bytes were just written to. Attaching a platform write to a
+    // BYO-mounted folder (or vice versa) records a file under an adapter that
+    // cannot read or delete it, so a mismatched folder falls through to the
+    // org's standard folder below.
+    const storageProviderId = config?.storageProviderId || null;
+    const ownedFolderId = await this._fileService.resolveFolderOnStorage(
       params.organizationId,
       params.folderId,
+      storageProviderId,
     );
 
     const folderName = OPERATION_FOLDER[mediaType] || 'other';
@@ -905,8 +910,9 @@ export class MediaJobLifecycleService {
       path,
       type: mediaType,
       folderId,
+      storageProviderId,
       fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: config?.storageProviderId || null },
+      metadata: { ...params.metadata, mime, storageProviderId },
     });
 
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };

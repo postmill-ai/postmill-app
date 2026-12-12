@@ -30,7 +30,10 @@ describe('AiDesignerSaverService file naming', () => {
     writeBuffer: ReturnType<typeof vi.fn>;
     removeFile: ReturnType<typeof vi.fn>;
   };
-  let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
+  let storageService: {
+    resolveAdapterForFolderWithConfigId: ReturnType<typeof vi.fn>;
+    resolveStorageConfigIdForFolder: ReturnType<typeof vi.fn>;
+  };
   let fileService: { saveGeneratedMedia: ReturnType<typeof vi.fn> };
   let designService: {
     createDesign: ReturnType<typeof vi.fn>;
@@ -55,7 +58,11 @@ describe('AiDesignerSaverService file naming', () => {
       removeFile: vi.fn(async () => undefined),
     };
     storageService = {
-      getLocalAdapterForOrg: vi.fn(async () => adapter),
+      resolveAdapterForFolderWithConfigId: vi.fn(async () => ({
+        adapter,
+        configId: null,
+      })),
+      resolveStorageConfigIdForFolder: vi.fn(async () => null),
     };
     fileService = {
       saveGeneratedMedia: vi.fn(async (_org: string, data: { path: string }) => ({
@@ -332,7 +339,13 @@ describe('AiDesignerSaverService deferred preview registration', () => {
     };
     service = new AiDesignerSaverService(
       renderService as any,
-      { getLocalAdapterForOrg: vi.fn(async () => adapter) } as any,
+      {
+        resolveAdapterForFolderWithConfigId: vi.fn(async () => ({
+          adapter,
+          configId: null,
+        })),
+        resolveStorageConfigIdForFolder: vi.fn(async () => null),
+      } as any,
       fileService as any,
       designService as any
     );

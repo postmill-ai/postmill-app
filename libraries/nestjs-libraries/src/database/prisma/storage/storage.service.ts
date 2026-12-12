@@ -390,6 +390,15 @@ export class StorageService {
     if (config.mounted) {
       throw new Error('Cannot delete a mounted storage provider. Unmount first.');
     }
+    // Deleting the config would cascade-null the provenance on its Files and
+    // folders, silently repointing them at platform storage. Require the org to
+    // move or delete the objects first.
+    const remaining = await this._storageRepository.countFilesByProvider(orgId, id);
+    if (remaining > 0) {
+      throw new BadRequestException(
+        'Cannot delete a storage provider that still holds files. Move or delete them first.'
+      );
+    }
     const deleted = await this._storageRepository.delete(orgId, id);
     this.#audit('delete', orgId, config, userId);
     return deleted;
@@ -600,8 +609,11 @@ export class StorageService {
     const sourceAdapter = this.#buildAdapter(source);
     const targetAdapter = this.#buildAdapter(target);
 
-    // Where migrated files land in the folder tree (#52).
+    // Where migrated files land in the folder tree (#52), and the provenance to
+    // stamp on each moved File row (null = platform base).
     let targetFolderId: string | null = null;
+    const targetStorageProviderId =
+      target.type === StorageProviderType.LOCAL ? null : targetId;
     if (target.type !== StorageProviderType.LOCAL) {
       const existing = await this._storageRepository.findMountFolder(
         orgId,
@@ -644,7 +656,8 @@ export class StorageService {
           orgId,
           media.id,
           newPath,
-          targetFolderId
+          targetFolderId,
+          targetStorageProviderId
         );
         await sourceAdapter.removeFile(media.path);
         migrated++;
@@ -689,8 +702,10 @@ export class StorageService {
       throw new Error('Cannot unmount the local storage provider.');
     }
 
-    // Delete the auto-created root folder when empty, else detach it (#55).
-    await this._storageRepository.removeOrDetachMountFolders(orgId, id);
+    // Delete the auto-created root folder when empty. A non-empty root stays
+    // attached so files keep resolving to this provider's backend; the config
+    // itself is never deleted while it still holds files (see deleteConfig).
+    await this._storageRepository.removeEmptyMountFolders(orgId, id);
 
     const updated = await this._storageRepository.update(orgId, id, { mounted: false });
     this.#audit('unmount', orgId, updated);
@@ -881,9 +896,30 @@ export class StorageService {
     folderId: string | null | undefined,
     orgId: string
   ): Promise<{ adapter: IStorageAdapter; configId: string | null }> {
-    if (!folderId) {
-      return { adapter: await this.getBaseAdapterForOrg(orgId, true), configId: null };
+    const configId = await this.resolveStorageConfigIdForFolder(folderId, orgId);
+    if (configId) {
+      const config = await this._storageRepository.findById(orgId, configId);
+      if (config) {
+        return {
+          adapter: this.#buildAdapter(config as StorageConfigRow),
+          configId: config.id,
+        };
+      }
     }
+    return { adapter: await this.getBaseAdapterForOrg(orgId, true), configId: null };
+  }
+
+  /**
+   * Walk a folder's parentId chain and return the mount-root provider config id
+   * that owns it, or null for platform storage. Adapter construction is skipped
+   * so write paths can compare backends cheaply (e.g. "is this client folder on
+   * the same backend the artifact was written to?").
+   */
+  async resolveStorageConfigIdForFolder(
+    folderId: string | null | undefined,
+    orgId: string
+  ): Promise<string | null> {
+    if (!folderId) return null;
 
     const seen = new Set<string>();
     let currentId: string | null = folderId;
@@ -901,20 +937,53 @@ export class StorageService {
       }
 
       if (folder.storageProviderId) {
+        // Org-scope the lookup: a folder id could otherwise carry another
+        // tenant's config id into a File write.
         const config = await this._storageRepository.findById(
           orgId,
           folder.storageProviderId
         );
-        if (config) {
-          return {
-            adapter: this.#buildAdapter(config as StorageConfigRow),
-            configId: config.id,
-          };
-        }
-        break;
+        return config ? config.id : null;
       }
 
       currentId = folder.parentId;
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolve the adapter that holds a File's bytes. File.storageProviderId is the
+   * provenance written at storage time; a null value means the platform base.
+   * Folder ancestry is deliberately not consulted — the folder may since have
+   * been re-parented or detached from its mount. Rows that predate the column
+   * are backfilled by the 20261212000000 migration.
+   */
+  async resolveAdapterForFile(
+    file: {
+      folderId?: string | null;
+      storageProviderId?: string | null;
+    },
+    orgId: string
+  ): Promise<{ adapter: IStorageAdapter; configId: string | null }> {
+    if (file.storageProviderId) {
+      const config = await this._storageRepository.findById(
+        orgId,
+        file.storageProviderId
+      );
+      if (config) {
+        return {
+          adapter: this.#buildAdapter(config as StorageConfigRow),
+          configId: config.id,
+        };
+      }
+      // The provider row is gone. Falling back to the folder (or platform) would
+      // point at an unrelated backend, so fail loudly instead of stranding the
+      // object silently.
+      throw new HttpException(
+        'Storage provider for this file no longer exists',
+        409
+      );
     }
 
     return { adapter: await this.getBaseAdapterForOrg(orgId, true), configId: null };

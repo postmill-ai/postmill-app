@@ -176,7 +176,7 @@ describe('StorageRepository', () => {
     });
   });
 
-  describe('removeOrDetachMountFolders', () => {
+  describe('removeEmptyMountFolders', () => {
     it('deletes empty mount folders in one batch scoped to org', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
@@ -195,7 +195,7 @@ describe('StorageRepository', () => {
       mockModel.fileFolder.deleteMany = vi.fn().mockResolvedValue({ count: 2 });
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
       expect(mockModel.fileFolder.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', storageProviderId: 'provider-1' },
@@ -206,7 +206,7 @@ describe('StorageRepository', () => {
       });
     });
 
-    it('detaches non-empty folders in one batch instead of deleting scoped to org', async () => {
+    it('keeps non-empty folders attached so their files keep resolving to the provider', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
           id: 'folder-1',
@@ -221,17 +221,14 @@ describe('StorageRepository', () => {
           _count: { files: 0, children: 1 },
         },
       ]);
-      mockModel.fileFolder.updateMany = vi
-        .fn()
-        .mockResolvedValue({ count: 2 });
+      mockModel.fileFolder.updateMany = vi.fn();
+      mockModel.fileFolder.deleteMany = vi.fn();
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
-      expect(mockModel.fileFolder.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['folder-1', 'folder-2'] }, organizationId: 'org-1' },
-        data: { storageProviderId: null },
-      });
+      expect(mockModel.fileFolder.updateMany).not.toHaveBeenCalled();
+      expect(mockModel.fileFolder.deleteMany).not.toHaveBeenCalled();
     });
   });
 
