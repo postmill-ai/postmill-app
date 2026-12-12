@@ -619,6 +619,18 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
     warn.mockRestore();
   });
 
+  it('verifyNativePurchase rejects and writes no row when the live lookup throws', async () => {
+    const native = fakeCapability({ name: 'apple', capabilities: { ...fakeCapability().capabilities, checkoutMode: 'native' }, verifyPurchase: vi.fn() });
+    const { service, capability, subscriptionService, org } = build(native, { paymentId: null, paymentProvider: null });
+    capability.verifyPurchase.mockResolvedValue([activated({ customerRef: 'otx_1', orgIdHint: 'org-1' })]);
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('app store down'));
+    subscriptionService.getSubscription.mockResolvedValue(null);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await expect(service.verifyNativePurchase(org as any, 'apple', { jws: 'x' })).rejects.toThrow('app store down');
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('rebuilds an update from the authoritative live state, not the stale snapshot', async () => {
     const { service, capability, subscriptionService } = build();
     capability.fetchSubscriptionState.mockResolvedValue(

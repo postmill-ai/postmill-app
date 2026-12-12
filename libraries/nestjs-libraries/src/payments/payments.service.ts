@@ -736,8 +736,13 @@ export class PaymentsService {
    * indeterminate: it propagates so the webhook answers 500 and the vendor
    * redelivers, instead of permanently dropping a genuine update. A
    * (re)activation may fall back to its own snapshot only when the vendor
-   * returns an unknown (`null`) state, so a first purchase is never dropped on
-   * an API hiccup; an explicit non-entitled live state still rejects it.
+   * reports no state (`null`); an explicit non-entitled live state still
+   * rejects it. A first native purchase runs the same lookup
+   * (`verifyNativePurchase` → `applyEvent`), and Apple's and Google's
+   * `fetchSubscriptionState` throw on a store outage, so
+   * `POST /billing/native/verify` answers 500 and writes no row; the store's
+   * server notification (redelivered on a 500) or a repeated handover applies
+   * it later.
    *
    * Returns the state to apply, or `null` when the event must be ignored.
    */
