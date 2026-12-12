@@ -239,19 +239,28 @@ export const MobileView = () => {
       {totalPages > 1 && (
         <div className="shrink-0 flex items-center justify-center gap-[10px] select-none text-textColor pt-[2px]">
           <div className="border h-[36px] border-newTableBorder bg-newTableBorder gap-px flex items-center rounded-[8px] overflow-hidden">
-            <div
+            <button
+              type="button"
+              aria-label={t('previous_page', 'Previous page')}
               onClick={() => {
                 setPage((p) => Math.max(0, p - 1));
                 setCurrent(0);
               }}
+              disabled={safePage === 0}
               className={clsx(
-                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center',
+                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',
                 safePage > 0
                   ? 'cursor-pointer text-textColor hover:text-textItemFocused hover:bg-boxFocused'
                   : 'opacity-40 cursor-not-allowed text-textColor'
               )}
             >
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+              <svg
+                aria-hidden="true"
+                width="8"
+                height="12"
+                viewBox="0 0 8 12"
+                fill="none"
+              >
                 <path
                   d="M6.5 11L1.5 6L6.5 1"
                   stroke="currentColor"
@@ -260,26 +269,35 @@ export const MobileView = () => {
                   strokeLinejoin="round"
                 />
               </svg>
-            </div>
+            </button>
             <div className="min-w-[130px] text-center bg-newBgColorInner h-full flex items-center justify-center text-[13px] px-[9px]">
               {t('page_of', 'Page {{page}} of {{total}}', {
                 page: String(safePage + 1),
                 total: String(totalPages),
               })}
             </div>
-            <div
+            <button
+              type="button"
+              aria-label={t('next_page', 'Next page')}
               onClick={() => {
                 setPage((p) => Math.min(totalPages - 1, p + 1));
                 setCurrent(0);
               }}
+              disabled={safePage >= totalPages - 1}
               className={clsx(
-                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center',
+                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',
                 safePage < totalPages - 1
                   ? 'cursor-pointer text-textColor hover:text-textItemFocused hover:bg-boxFocused'
                   : 'opacity-40 cursor-not-allowed text-textColor'
               )}
             >
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+              <svg
+                aria-hidden="true"
+                width="8"
+                height="12"
+                viewBox="0 0 8 12"
+                fill="none"
+              >
                 <path
                   d="M1.5 11L6.5 6L1.5 1"
                   stroke="currentColor"
@@ -288,7 +306,7 @@ export const MobileView = () => {
                   strokeLinejoin="round"
                 />
               </svg>
-            </div>
+            </button>
           </div>
         </div>
       )}
