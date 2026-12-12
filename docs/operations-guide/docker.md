@@ -219,21 +219,29 @@ services:
           memory: 2G
 ```
 
-### Migrations on first boot
+### Migrations on boot
 
-The container does **not** apply migrations (or run `prisma-generate`) on boot — the Prisma client is
-generated at image build time and migrations are applied explicitly. Apply migrations after deploy
-using the canonical path described in [Database](../developer-docs/database.md). `pnpm` is not
-installed in the runtime image, but the pinned Prisma CLI (6.5.0) is, so no download is needed:
+The container applies committed migrations **before it starts the backend, frontend or nginx** (it
+does not run `prisma-generate`; the Prisma client is generated at image build time from the schema
+baked into the image). `docker/entrypoint.sh` calls `tools/db/migrate-deploy-safe.mjs`, which runs the
+canonical `prisma migrate deploy` and exits non-zero on failure so the container never serves traffic
+against an older schema. `pnpm` is not installed in the runtime image, but the pinned Prisma CLI
+(6.5.0) is, so no download is needed.
+
+Check the migration status after a deploy:
 
 ```bash
 # Run inside the container once the image is up
-docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
+docker exec -w /app postmill node_modules/.bin/prisma migrate status \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 
-# Or, from a source checkout, the helper that runs the same command for you
+# Or, from a source checkout, the helper that applies pending migrations for you
 ./tools/db/postmill-migrate.sh
 ```
+
+The helper and `docker exec` only work on a running container. If it is crash-looping after a failed
+migration, use the one-off `docker compose run` form in
+[Upgrading → Verify migrations](./upgrading.md#_5-verify-migrations).
 
 For local prototyping or reset only, `pnpm run prisma-db-push` is available; never use it against a
 shared or production database.

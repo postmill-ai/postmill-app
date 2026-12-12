@@ -184,8 +184,8 @@ jobs:
             --to-schema-datamodel libraries/nestjs-libraries/src/database/prisma/schema.prisma \
             --exit-code
 
-      - name: Destructive schema guard unit tests
-        run: node --test tools/db/schema-destructive-guard.test.mjs
+      - name: Database tooling unit tests
+        run: node --test tools/db/schema-destructive-guard.test.mjs tools/db/entrypoint-migrations.test.mjs
 
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch

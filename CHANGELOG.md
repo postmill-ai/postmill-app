@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Upgrades apply migrations before serving traffic.** `docker/entrypoint.sh` now runs the committed
+  Prisma migrations (through `tools/db/migrate-deploy-safe.mjs`) before starting nginx, the backend or
+  the frontend, so a new image cannot answer requests against the previous schema. If a migration
+  fails, the container exits instead of serving. An unattended boot never auto-baselines an unknown
+  database with no migration history (`--no-baseline`); it exits for operator review instead.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

@@ -32,7 +32,8 @@ nginx on container port **5000** (the only published port), the NestJS backend o
 and the Next.js frontend prod server on 127.0.0.1:**4200**. nginx routes `/api/*` to the backend
 (stripping the `/api` prefix — the backend serves routes at root), serves `/uploads/*` from the
 uploads volume, and proxies everything else to the frontend. There is no PM2: the entrypoint is a
-plain bash script that starts the three children, traps signals, and exits if any child dies, so the
+plain bash script that applies the committed Prisma migrations first (and exits if they fail), starts
+the three children only once the schema is current, traps signals, and exits if any child dies, so the
 container restart policy restores a healthy stack.
 
 **Install-agnostic frontend URL.** The frontend build bakes `NEXT_PUBLIC_BACKEND_URL` into the
@@ -115,6 +116,12 @@ Three endpoints, all unauthenticated and throttle-exempt:
 
 Wire liveness to `/health/live` and readiness to `/health/ready`. Don't use `/health/ready`
 for liveness — a transient DB blip would restart an otherwise healthy process.
+
+The entrypoint applies pending migrations before the backend starts, so `/health/live` doesn't
+answer during an upgrade's migrations. Give the liveness probe a startup allowance longer than the
+release's migrations (a Kubernetes `startupProbe`). With several replicas, roll out one replica first
+and scale up once it is healthy. Prisma lets only one replica apply migrations; the others exit when
+their advisory-lock wait times out and are restarted.
 
 ## Graceful shutdown
 

@@ -24,7 +24,7 @@ pnpm run prisma-migrate-dev
 pnpm run prisma-migrate-deploy
 ```
 
-`migrate deploy` is the canonical apply path — it runs the committed `migrations/` in order and is what CI, the backend boot (`pm2-run`), and production use. It is **forward-only**; to undo an applied migration you author a new contract/down migration (see [Schema rollback](../operations-guide/schema-rollback.md)).
+`migrate deploy` is the canonical apply path — it runs the committed `migrations/` in order and is what CI, the container entrypoint (`docker/entrypoint.sh`, before any process serves traffic), and production use. It is **forward-only**; to undo an applied migration you author a new contract/down migration (see [Schema rollback](../operations-guide/schema-rollback.md)).
 
 `prisma db push --accept-data-loss` (`pnpm run prisma-db-push`) is for **local prototyping / a quick reset only** — it diffs the schema straight onto a scratch DB without producing a migration, so it must **never** be the apply path for a shared/production database. `pnpm run prisma-reset` force-resets a local DB the same way. Anything you intend to ship must be captured as a migration via `prisma-migrate-dev`.
 
@@ -40,7 +40,7 @@ This also runs automatically after `pnpm install` via a `postinstall` script.
 
 A database that was created **before migrations existed** (any older local dev DB, or the first production DB stood up via `db push`) already has every table from `migrations/0_init`. A bare `migrate deploy` against it aborts with **P3005 "database schema is not empty"**.
 
-**You normally don't need to do anything** — the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB.
+**You normally don't need to do anything** — the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB. Pass `--no-baseline` to turn P3005 into a hard failure before any `migrate resolve`; the container entrypoint uses it so an unattended boot never guesses.
 
 To baseline manually (e.g. before switching a long-lived DB over by hand):
 

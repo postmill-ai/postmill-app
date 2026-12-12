@@ -57,6 +57,24 @@ fi
 # next boot re-runs the same substitution, which then no-ops).
 printf '%s\n%s\n' "$NEXT_PUBLIC_BACKEND_URL" "$BACKEND_ORIGIN" > "$STATE_FILE"
 
+# --- Apply committed migrations before ANY process serves traffic -----------
+# The Prisma client is generated at image build time from the schema baked into
+# this image. Starting the backend against an older database schema makes every
+# query that selects a newly added column fail (e.g. Post.pausedAt in v1.7.0),
+# so apply the committed migrations first — the same `migrate deploy` path CI and
+# production use. Prisma takes a Postgres advisory lock, so concurrent replicas
+# apply one at a time; a replica that times out waiting exits and is restarted by
+# its policy. `--no-baseline` is deliberate: a database with tables but no
+# migration history at boot is not the supported legacy db-push case (the upgrade
+# path always recorded history), so refuse rather than record a false baseline.
+# If a migration fails, exit non-zero and let the restart policy retry instead of
+# serving a schema-incompatible app.
+echo "[entrypoint] applying database migrations..."
+if ! node /app/tools/db/migrate-deploy-safe.mjs --no-baseline; then
+  echo "[entrypoint] database migrations failed; refusing to serve traffic." >&2
+  exit 1
+fi
+
 mkdir -p /tmp/nginx
 
 pids=()
