@@ -307,8 +307,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   credential names) redacts secrets in `request.url`, `query_string` (string, object and
   tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
   transaction `contexts.trace.data` and every `spans[].data` are scrubbed for
-  `url`, `http.url`, `http.target` and `http.query`, because sampled transactions
-  copy the OAuth callback query there outside `request`;
+  `url`, `url.full`, `http.url`, `http.target`, `http.query` and `url.query`,
+  because sampled transactions copy the OAuth callback query there outside `request`;
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.

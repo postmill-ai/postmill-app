@@ -222,6 +222,44 @@ describe('shared Sentry scrubber', () => {
     });
   });
 
+  it('redacts Sentry url.full and url.query fields in transactions and spans', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: {
+        trace: {
+          data: {
+            'url.full':
+              'https://app.example.test/integrations/social/x?code=abc&state=def&keep=visible',
+          },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: {
+            'url.full':
+              'https://graph.example.test/oauth/access_token?client_id=1&code=abc&keep=visible',
+            'url.query': '?client_id=1&code=abc&keep=visible',
+          },
+        },
+      ],
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('keep=visible');
+    expect(event.contexts.trace.data['url.full']).toBe(
+      'https://app.example.test/integrations/social/x?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[0].data['url.full']).toBe(
+      'https://graph.example.test/oauth/access_token?client_id=1&code=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[0].data['url.query']).toBe(
+      '?client_id=1&code=[REDACTED]&keep=visible'
+    );
+  });
+
   it('keeps non-secret transaction trace and span data untouched', () => {
     const event = scrubEvent({
       type: 'transaction',

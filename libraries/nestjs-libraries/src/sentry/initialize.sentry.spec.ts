@@ -100,6 +100,8 @@ describe('initializeSentry callbacks', () => {
               'http.target': '/auth/callback?code=abc&state=def&keep=visible',
               'http.query': 'code=abc&state=def&keep=visible',
               url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.full':
+                'https://app.example.test/auth/callback?code=abc&state=def',
               'http.url':
                 'https://app.example.test/auth/callback?code=abc&state=def',
             },
@@ -111,6 +113,9 @@ describe('initializeSentry callbacks', () => {
               'http.target': '/auth/callback?code=abc&state=def',
               'http.query': 'code=abc&state=def&keep=visible',
               url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.full':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.query': '?code=abc&state=def&keep=visible',
               'http.url':
                 'https://app.example.test/auth/callback?code=abc&state=def',
             },

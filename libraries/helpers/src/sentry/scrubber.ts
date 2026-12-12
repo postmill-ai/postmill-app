@@ -243,7 +243,7 @@ function isInngestRequest(request?: Record<string, any>): boolean {
 // Transaction trace and span data carry the same URL-shaped fields Sentry's
 // request integration uses. They are not covered by `request`, so a sampled
 // OAuth callback keeps `?code=…&state=…` there unless they are scrubbed too.
-const TRACE_URL_FIELDS = new Set(['url', 'http.url', 'http.target']);
+const TRACE_URL_FIELDS = new Set(['url', 'url.full', 'http.url', 'http.target']);
 
 function scrubTraceData(data: any): any {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
@@ -253,7 +253,7 @@ function scrubTraceData(data: any): any {
     const normalized = key.toLowerCase();
     if (TRACE_URL_FIELDS.has(normalized)) {
       scrubbed[key] = scrubUrl(value);
-    } else if (normalized === 'http.query') {
+    } else if (normalized === 'http.query' || normalized === 'url.query') {
       scrubbed[key] = scrubQueryString(value);
     }
   }
