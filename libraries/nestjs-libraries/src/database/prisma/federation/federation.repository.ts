@@ -9,11 +9,17 @@ export class FederationRepository {
   ) {}
 
   getIdentity() {
-    return this._instanceIdentity.model.instanceIdentity.findFirst();
+    // Deterministic read: a deployment upgraded from a release where concurrent
+    // first use could persist divergent rows must have every replica resolve the
+    // SAME row, so the oldest identity wins everywhere (and forever).
+    return this._instanceIdentity.model.instanceIdentity.findFirst({
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
   }
 
   createIdentity(data: {
     kid: string;
+    singletonKey: string;
     publicJwk: object;
     privateKeyEnc: string;
   }) {

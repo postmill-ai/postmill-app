@@ -121,7 +121,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key
   (`InstanceIdentity` table, private PEM encrypted via `EncryptionService`) — never
-  the HS256 `JWT_SECRET` session key, and never shared between instances.
+  the HS256 `JWT_SECRET` session key. The table is a **singleton per deployment**:
+  every insert carries the fixed `singletonKey` (`instance`), so replicas racing
+  their first use collide on the unique index and converge on one persisted identity
+  instead of persisting divergent keys; every replica then advertises that kid over
+  JWKS. Separate deployments never share a key.
   Enforcement: `libraries/nestjs-libraries/src/database/prisma/federation/federation.service.ts`.
 - There is **no client registration**: the audience is fixed
   (`postmill-template-store`) and codes are only sent to redirect URIs on the

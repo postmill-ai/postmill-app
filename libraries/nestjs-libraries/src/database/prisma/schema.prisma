@@ -1170,6 +1170,12 @@ model OAuthAuthorization {
 model InstanceIdentity {
   id            String    @id @default(uuid())
   kid           String    @unique
+  // Singleton anchor: every insert carries this fixed key, so two replicas racing
+  // their first use collide on the unique index instead of persisting divergent
+  // signing keys. Nullable so rows written before the column existed (including
+  // divergent duplicates) stay valid — NULLs do not collide. Keep in sync with
+  // FEDERATION_IDENTITY_SINGLETON_KEY in federation.service.ts.
+  singletonKey  String?   @unique @default("instance")
   publicJwk     Json
   privateKeyEnc String
   createdAt     DateTime  @default(now())
