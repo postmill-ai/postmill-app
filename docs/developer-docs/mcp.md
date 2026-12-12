@@ -14,7 +14,7 @@ MCP startup is gated by feature flags: `DEV_DISABLE_MCP` skips mounting the surf
 | `/mcp` | Bearer token | Streamable HTTP | `Authorization: Bearer <token>` |
 | `/mcp/:id` | API key in path | Streamable HTTP | `GET /mcp/<apiKey>` |
 | `/sse/:id` + `/message/:id` | API key in path | SSE | Server-Sent Events transport |
-| `/media-mcp` | Bearer token | Streamable HTTP | Media operations; gated by `mediaEnabled` in MCP settings |
+| `/media-mcp` | Bearer token | Streamable HTTP | Media operations; gated by `mediaEnabled` in MCP settings. **Not currently mounted** with the pinned packages — see [Current status](#media-mcp-server) |
 
 ### Supporting infrastructure endpoints
 
@@ -79,7 +79,7 @@ The MCP server is linked to the AI provider system via the `mcp` scope (`AIScope
 
 ## Media MCP server
 
-When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at `/media-mcp`. This uses `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
+When `mediaEnabled` is `true` in MCP settings, Postmill configures a second MCP server at `/media-mcp` (currently not mounted — see Current status below). This is intended to use `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
 
 - RBAC middleware (`pipeline:run`, `pipeline:define`, `artifact:read`, `cost:read`)
 - Rate limiting (60s window, 30 requests max)
@@ -89,7 +89,7 @@ When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at
 Postmill remains the authenticator: `pos_` OAuth tokens and API keys are opaque, so they are resolved by Postmill first and the resolved principal is adapted into the pinned security package's `AuthContext` (see `libraries/nestjs-libraries/src/chat/media-mcp-security.ts`). The pinned middleware never parses the Postmill token as a JWT, so `JWT_SECRET` is not required for `/media-mcp`. `/media-mcp` applies the same MCP scope ceiling as `/mcp` and requires both `mcp:read` and `mcp:posts:write` because pipelines spend money. Organization `owner`/`admin` roles receive the four media permissions above; any other role is read-only (`artifact:read`, `cost:read`) and is rejected by the route-level `pipeline:run` check.
 
 ::: warning Current status
-The pinned `@reaatech/media-pipeline-mcp-server` (0.3.x, latest) exposes `start()`/`stop()` but no `startHTTP()`. The backend therefore logs `Pinned media MCP server has no startHTTP() — /media-mcp not mounted` and does not register the route; a request that reached the old handler would throw and return a generic 500. Mounting the surface needs an API the package supports — tracked in KAN-1417. The security adaptation above is in place for when the mount lands.
+`/media-mcp` is **not currently mounted** with the pinned packages. The pinned `@reaatech/media-pipeline-mcp-server` (0.3.x, latest) exposes `start()`/`stop()` but no `startHTTP()`, so the backend refuses to register the route rather than shipping a handler that would throw and return a generic 500 on every request. Which log line you see depends on whether the keyvault optional peers are installed: without them the package import fails first and the backend logs `Media MCP server init failed …`; with them it logs `Pinned media MCP server has no startHTTP() — /media-mcp not mounted`. Mounting the surface needs an API the package supports — tracked in KAN-1437. The security adaptation above is in place for when the mount lands.
 :::
 
 ## OAuth server metadata
