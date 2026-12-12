@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { Button } from '@postmill-ai/react/form/button';
@@ -104,6 +104,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'approve' | 'request-changes' | null>(null);
+  const reviewInFlight = useRef(false);
   const [actionError, setActionError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => startDate.add(index, 'day')), [startDate]);
@@ -116,10 +117,12 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
   };
 
   const review = async (action: 'approve' | 'request-changes') => {
+    if (reviewInFlight.current) return;
     if (!selectedPost || !name.trim()) {
       setActionError(t('designer_approval_name_required', 'Enter your name before approving.'));
       return;
     }
+    reviewInFlight.current = true;
     setBusy(action);
     setActionError('');
     setActionMessage('');
@@ -140,6 +143,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
     } catch {
       setActionError(t('review_failed', 'Could not save your review. Please try again.'));
     } finally {
+      reviewInFlight.current = false;
       setBusy(null);
     }
   };
@@ -322,8 +326,8 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                     onChange={(event) => setNote(event.target.value)}
                   />
                   <div className="flex flex-wrap gap-[8px]">
-                    <Button loading={busy === 'approve'} onClick={() => review('approve')}>{t('approve', 'Approve')}</Button>
-                    <Button secondary loading={busy === 'request-changes'} onClick={() => review('request-changes')}>
+                    <Button disabled={busy !== null} loading={busy === 'approve'} onClick={() => review('approve')}>{t('approve', 'Approve')}</Button>
+                    <Button secondary disabled={busy !== null} loading={busy === 'request-changes'} onClick={() => review('request-changes')}>
                       {t('request_changes', 'Request changes')}
                     </Button>
                   </div>
