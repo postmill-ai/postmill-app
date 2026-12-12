@@ -15,8 +15,11 @@ export const createSendEmail = (emailActivity: EmailActivity) =>
     },
     async ({ step, event }) => {
       const { to, subject, html, replyTo } = event.data;
+      // The event id is stable across Inngest step retries, so it doubles as
+      // the provider idempotency key: a retried step cannot deliver an email
+      // the provider already accepted.
       await step.run('send', () =>
-        emailActivity.sendEmail(to, subject, html, replyTo)
+        emailActivity.sendEmail(to, subject, html, replyTo, event.id)
       );
     }
   );
