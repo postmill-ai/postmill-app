@@ -805,13 +805,7 @@ export class AnalyticsActivity {
   }
 
   async pruneEmailLogs(): Promise<void> {
-    const days = (() => {
-      const raw = process.env.EMAIL_LOG_RETENTION_DAYS;
-      if (raw === undefined || raw === '') return 90;
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || parsed <= 0) return 90;
-      return Math.floor(parsed);
-    })();
+    const days = getRetentionDays('EMAIL_LOG_RETENTION_DAYS', 90);
     await this._emailLogService.prune(days);
   }
 }

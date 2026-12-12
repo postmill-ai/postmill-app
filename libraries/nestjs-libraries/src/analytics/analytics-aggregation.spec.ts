@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   aggregatePostSnapshotTotal,
   buildPostSnapshotSeries,
   computeStockGrowth,
+  getRetentionDays,
   PostSnapshotLike,
 } from './analytics-aggregation';
 import type { SnapshotLike } from './analytics.types';
@@ -201,5 +202,26 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
     );
     // day1: 100-0=100 ; day2: gap → 0 ; day3: 130-100=30
     expect(toArr(series)).toEqual([100, 0, 30]);
+  });
+});
+
+describe('getRetentionDays', () => {
+  afterEach(() => {
+    delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+  });
+
+  it('preserves fractional days instead of flooring them to zero', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(0.5);
+  });
+
+  it('preserves fractional days above one day', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '1.5';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(1.5);
+  });
+
+  it('falls back when a positive value is too small to form a cutoff', () => {
+    process.env.ANALYTICS_POST_RETENTION_DAYS = '0.000000001';
+    expect(getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90)).toBe(90);
   });
 });

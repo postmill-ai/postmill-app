@@ -20,6 +20,9 @@ import {
 
 dayjs.extend(utc);
 
+const MS_PER_DAY = 86_400_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 export function getMetricDef(metric: string) {
   return (
     METRIC_REGISTRY[metric] || {
@@ -216,14 +219,23 @@ export function getRetentionDays(envKey: string, fallback: number): number {
   const raw = process.env[envKey];
   if (raw === undefined || raw === '') return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const windowMs = parsed * MS_PER_DAY;
+  if (
+    !Number.isFinite(parsed) ||
+    parsed <= 0 ||
+    !Number.isFinite(windowMs) ||
+    windowMs < 1 ||
+    windowMs > MAX_DATE_MS
+  ) {
     Logger.warn(
       `AnalyticsAggregation: invalid ${envKey}="${raw}", falling back to ${fallback}`,
       'AnalyticsAggregation'
     );
     return fallback;
   }
-  return Math.floor(parsed);
+  // Keep fractional days (0.5 = 12h). Flooring here produced a zero-day
+  // window, which prunes/rolls up data from before today immediately.
+  return parsed;
 }
 
 // ── 6.1: campaign-series granularity labelling ──
