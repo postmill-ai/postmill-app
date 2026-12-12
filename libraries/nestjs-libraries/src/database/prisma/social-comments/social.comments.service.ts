@@ -595,6 +595,22 @@ export class SocialCommentsService {
           continue;
         }
 
+        // Novelty is keyed by the row's unique (integrationId, platformCommentId),
+        // not by postId: a thread reply can be fetched by several posts of the
+        // same channel and the row belongs to whichever post synced first. Query
+        // per page so a later page sees ids upserted by an earlier one. The query
+        // intentionally has no deletedAt filter: a soft-deleted row that comes
+        // back is not a new comment either.
+        const knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              post.integrationId,
+              comments.map((comment) => comment.platformCommentId),
+              orgId,
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
+
         for (const comment of comments) {
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
@@ -615,16 +631,19 @@ export class SocialCommentsService {
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
-          try {
-            await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-              postId: post.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId: post.integrationId,
-            });
-          } catch {
-            // best-effort webhook dispatch
+          if (!knownCommentIds.has(comment.platformCommentId)) {
+            knownCommentIds.add(comment.platformCommentId);
+            try {
+              await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
+                postId: post.id,
+                commentId: comment.platformCommentId,
+                content: comment.content,
+                authorName: comment.author.name,
+                integrationId: post.integrationId,
+              });
+            } catch {
+              // best-effort webhook dispatch
+            }
           }
         }
 

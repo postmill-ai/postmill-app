@@ -667,6 +667,30 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getKnownCommentIds', () => {
+    it('matches the row unique key so a reply fetched by several posts is known, including soft-deleted rows', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        { platformCommentId: 'old-1' },
+      ]);
+
+      const result = await repository.getKnownCommentIds(
+        'integration-1',
+        ['old-1', 'new-1'],
+        'org1',
+      );
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org1',
+          integrationId: 'integration-1',
+          platformCommentId: { in: ['old-1', 'new-1'] },
+        },
+        select: { platformCommentId: true },
+      });
+      expect(result).toEqual([{ platformCommentId: 'old-1' }]);
+    });
+  });
+
   describe('getActiveCommentIds', () => {
     it('returns id + platformCommentId for active comments of a post scoped to org', async () => {
       mockSocialComment.findMany.mockResolvedValue([
