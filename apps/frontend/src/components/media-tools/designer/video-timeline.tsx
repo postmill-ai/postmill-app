@@ -24,7 +24,8 @@ import {
 } from './segment-regenerate';
 import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
-import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import { landClipTransformArtifact, runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import { beginClipMediaOperation, clipAt } from './clip-media';
 import { postTextToSpeech } from './text-to-speech';
 import { readErrorMessage } from './read-error-message';
 import { clipEdgeUpdate, planTrackDrop, resolveClipPlacement } from './clip-geometry';
@@ -3600,37 +3601,29 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       targetClipId = middleId;
     }
 
-    const finish = async (artifactUrl: string) => {
-      // Whole-clip window: identical to the existing whole-clip transform (src
-      // swap only, timing untouched).
-      if (wholeClip) {
-        const cur = store.getState();
-        if (cur.updateClipSilent(menu.outputIndex, menu.trackId, targetClipId, {
-          src: artifactUrl,
-          fileId: undefined,
-        })) cur.pushHistory();
-        return;
-      }
-      // The transform output duration may differ slightly from the segment —
-      // the clip is re-timed to the probed result (no ripple).
-      const { durationMs } = await probeVideoMetadata(artifactUrl);
-      const cur = store.getState();
-      const curVo = cur.doc.outputs[menu.outputIndex] as VideoOutput;
-      const middle = curVo.tracks
-        .find((t) => t.id === menu.trackId)
-        ?.clips.find((c) => c.id === targetClipId);
-      if (!middle || !mountedRef.current) return;
-      const endMs = middle.startMs + durationMs;
-      if (endMs > curVo.durationMs) {
-        cur.setVideoDuration(menu.outputIndex, endMs);
-      }
-      if (cur.updateClipSilent(menu.outputIndex, menu.trackId, targetClipId, {
-        src: artifactUrl,
-        fileId: undefined,
-        trimInMs: 0,
-        endMs,
-      })) cur.pushHistory();
+    // Remember the media this request started from. Both the whole-clip and
+    // segment paths must refuse a late artifact after the target was replaced
+    // or another transform superseded this one.
+    const target = {
+      outputIndex: menu.outputIndex,
+      trackId: menu.trackId,
+      clipId: targetClipId,
     };
+    const before = clipAt(store, target);
+    if (!before) return;
+    const operation = beginClipMediaOperation(store, target);
+    const designSession = store.getState().designSession;
+    const finish = (artifactUrl: string) => landClipTransformArtifact({
+      store,
+      target,
+      before,
+      operation,
+      designSession,
+      artifactUrl,
+      wholeClip,
+      probe: probeVideoMetadata,
+      isMounted: () => mountedRef.current,
+    });
 
     try {
       const res = await fetch(
