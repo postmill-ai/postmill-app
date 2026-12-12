@@ -517,15 +517,41 @@ export class PaymentsService {
    */
   async grantSubscription(organizationId: string, userId: string, tier: BillingTier) {
     const org = await this._org(organizationId);
-    await this._cancelVendorSubscriptionForGrant(org);
-    return this._subscriptionService.addSubscription(organizationId, userId, tier);
+    // Snapshot the plan/vendor before the grant rewrites both: the audit trail
+    // explicitly needs the previous vendor and tier, not just the new plan.
+    const previous = await this._subscriptionService.getSubscription(organizationId);
+    if (previous?.isLifetime) {
+      // A lifetime row cannot be modified (`modifySubscription` returns false), so
+      // the grant would only rebind the org to `manual` while the audit row claimed
+      // a tier the org never received. Refuse before any vendor read or write.
+      throw new BadRequestException(
+        'The organization has a lifetime plan, which an operator grant cannot replace.'
+      );
+    }
+    const cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
+    const result = await this._subscriptionService.addSubscription(
+      organizationId,
+      userId,
+      tier
+    );
+    await this._auditSubscriptionGranted({
+      organizationId,
+      userId,
+      tier,
+      previousTier: previous?.subscriptionTier ?? null,
+      previousProvider: previous?.provider ?? org.paymentProvider ?? null,
+      cancelledVendor,
+    });
+    return result;
   }
 
-  private async _cancelVendorSubscriptionForGrant(org: Organization) {
+  private async _cancelVendorSubscriptionForGrant(
+    org: Organization
+  ): Promise<{ provider: string; customerRef: string } | null> {
     const providerId = org.paymentProvider;
     const customerRef = org.paymentId;
     if (!providerId || providerId === MANUAL_PROVIDER || !customerRef) {
-      return;
+      return null;
     }
 
     const capability = this._config.tryResolve(providerId);
@@ -539,11 +565,11 @@ export class PaymentsService {
           `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before granting a plan.`
         );
       }
-      return;
+      return null;
     }
 
     if (!(await this._hasLiveVendorSubscription(org, providerId, customerRef, capability))) {
-      return;
+      return null;
     }
 
     const cancelNow = capability.cancelNow;
@@ -566,6 +592,7 @@ export class PaymentsService {
     this._logger.log(
       `Cancelled live ${providerId} subscription ${customerRef} before granting a manual plan to org ${org.id}`
     );
+    return { provider: providerId, customerRef };
   }
 
   private async _hasLiveVendorSubscription(
@@ -1339,6 +1366,37 @@ export class PaymentsService {
       }
     }
     return { ok: true, grace: true };
+  }
+
+  // Operator plan grants are privileged billing changes: record who granted
+  // what (and which vendor subscription, if any, the grant cancelled) even
+  // though Organization.paymentId now only holds the org-scoped manual ref.
+  private async _auditSubscriptionGranted(data: {
+    organizationId: string;
+    userId: string;
+    tier: BillingTier;
+    previousTier: string | null;
+    previousProvider: string | null;
+    cancelledVendor: { provider: string; customerRef: string } | null;
+  }) {
+    try {
+      await this._audit.record({
+        orgId: data.organizationId,
+        userId: data.userId,
+        action: 'billing.subscription.granted',
+        resource: 'subscription',
+        resourceId: data.organizationId,
+        resourceName: data.tier,
+        metadata: {
+          tier: data.tier,
+          previousTier: data.previousTier,
+          previousProvider: data.previousProvider,
+          cancelledVendorSubscription: data.cancelledVendor,
+        },
+      });
+    } catch {
+      /* non-fatal: a completed grant must not be rolled back by the audit table */
+    }
   }
 
   // F2(b): record a subscription state transition as a non-fatal audit event.

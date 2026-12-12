@@ -343,7 +343,8 @@ If the vendor cannot cancel — a provider that is no longer configured, or a fa
 the grant is refused with an error asking the operator to cancel first. An App Store or Google Play
 subscription is billed by the store, so only the customer can cancel it in their store settings;
 the grant succeeds once it has expired. Auto-renew off still counts as live until then. Organizations
-with no vendor binding are granted without any vendor call.
+with no vendor binding are granted without any vendor call. A grant to an organization on a lifetime
+plan is refused with a 400: a lifetime plan cannot be replaced.
 
 ## Lifetime codes
 
