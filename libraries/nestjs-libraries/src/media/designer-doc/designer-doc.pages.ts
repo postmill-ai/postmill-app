@@ -138,6 +138,27 @@ export const removePageAt = (
 };
 
 /**
+ * Page index to keep selected after `movePage(from, to)` reorders an output:
+ * the moved page stays selected when it was current, and a current page the
+ * move crosses stays selected (its index shifts one slot to keep the same page
+ * under the cursor). Any other page's index is unchanged. Mirrors
+ * `movePage`'s no-op/no-invalid rule.
+ */
+export const currentPageAfterReorder = (
+  currentPage: number,
+  from: number,
+  to: number
+): number => {
+  if (from === to) return currentPage;
+  if (currentPage === from) return to;
+  // Moving later (from < to) shifts pages in (from, to] one slot earlier.
+  if (from < currentPage && currentPage <= to) return currentPage - 1;
+  // Moving earlier (to < from) shifts pages in [to, from) one slot later.
+  if (to <= currentPage && currentPage < from) return currentPage + 1;
+  return currentPage;
+};
+
+/**
  * Move a page across the FULL page range [0..pageCount). Each page travels as
  * a {name, background, children} bundle; the base slot (page 1) contributes
  * `{background: undefined, children: output.children}` — "inherits output.bg".
