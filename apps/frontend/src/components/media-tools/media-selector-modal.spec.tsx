@@ -255,6 +255,24 @@ describe('MediaSelectorModal tabs', () => {
     );
   });
 
+  it('supports arrow-key navigation between media source tabs', () => {
+    render(
+      <MediaSelectorModal open onClose={noop} tabs={['My Files', 'Stock Photos']} />
+    );
+    const myFiles = screen.getByRole('tab', { name: 'My Files' });
+    const photos = screen.getByRole('tab', { name: 'Stock Photos' });
+
+    expect(myFiles.tabIndex).toBe(0);
+    expect(photos.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(myFiles, { key: 'ArrowRight' });
+
+    expect(photos.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(photos);
+    expect(photos.tabIndex).toBe(0);
+    expect(myFiles.tabIndex).toBe(-1);
+  });
+
   it('takes an explicit tab list verbatim, in order', () => {
     // `kinds` can't separate the image sub-sources — Photos, Vectors, Stickers
     // and Icons are all 'image' — so "My Files and stock photos, nothing else"

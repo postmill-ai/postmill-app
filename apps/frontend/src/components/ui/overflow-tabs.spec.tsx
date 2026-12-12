@@ -241,6 +241,64 @@ describe('OverflowTabs', () => {
     expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 6']);
   });
 
+  it('gives custom-rendered tabs roving focus and keyboard selection', () => {
+    const onSelect = vi.fn();
+    const renderCustom = (activeKey: string) => (
+      <OverflowTabs
+        items={items(7)}
+        activeKey={activeKey}
+        onSelect={onSelect}
+        ariaLabel="More tabs"
+        renderItem={(item, { active, slotProps, tabProps }) => (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={active}
+            {...slotProps}
+            {...tabProps}
+            onClick={() => onSelect(item.key)}
+          >
+            {item.label}
+          </button>
+        )}
+      />
+    );
+    const { rerender } = render(renderCustom('k0'));
+    const tab0 = screen.getByRole('tab', { name: 'Tab 0' });
+    const tab1 = screen.getByRole('tab', { name: 'Tab 1' });
+    const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+
+    expect(tab0.tabIndex).toBe(0);
+    expect(tab1.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(tab0, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenLastCalledWith('k1');
+    expect(document.activeElement).toBe(tab1);
+
+    fireEvent.keyDown(tab0, { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenLastCalledWith('k6');
+    expect(document.activeElement).toBe(tab6);
+
+    fireEvent.keyDown(tab0, { key: 'End' });
+    expect(onSelect).toHaveBeenLastCalledWith('k6');
+    fireEvent.keyDown(tab6, { key: 'Home' });
+    expect(onSelect).toHaveBeenLastCalledWith('k0');
+    expect(document.activeElement).toBe(tab0);
+
+    // Moving onto a tab that the folded layout hides pulls it inline and keeps
+    // the roving tab stop on the active item.
+    rerender(renderCustom('k5'));
+    const tab5 = screen.getByRole('tab', { name: 'Tab 5' });
+    fireEvent.keyDown(tab5, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenLastCalledWith('k6');
+    expect(document.activeElement).toBe(tab6);
+
+    rerender(renderCustom('k6'));
+    expect(tab6.getAttribute('data-overflow-slot')).toBe('inline');
+    expect(tab6.tabIndex).toBe(0);
+    expect(tab5.tabIndex).toBe(-1);
+  });
+
   it('scrolls the selected tab fully into the visible track', () => {
     const { rerender } = render(
       <OverflowTabs items={items(7)} activeKey="k5" ariaLabel="More tabs" />

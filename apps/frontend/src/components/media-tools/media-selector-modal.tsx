@@ -523,13 +523,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             ariaLabel={t('more_media_sources', 'More media sources')}
             listAriaLabel={t('media_source_aria', 'Media source')}
             className="mt-3 pb-2"
-            renderItem={(item, { active, slotProps }) => (
+            renderItem={(item, { active, slotProps, tabProps }) => (
               <button
                 key={item.key}
                 type="button"
                 role="tab"
                 aria-selected={active}
                 data-overflow-slot={slotProps['data-overflow-slot']}
+                {...tabProps}
                 className={clsx(
                   'px-4 py-1.5 rounded-sm text-sm font-medium whitespace-nowrap transition-colors',
                   slotProps.className,

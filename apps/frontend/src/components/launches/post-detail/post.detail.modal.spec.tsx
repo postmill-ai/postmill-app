@@ -808,6 +808,19 @@ describe('PostDetailModal', () => {
     fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
     expect(screen.getByText('Channel B content')).toBeTruthy();
     expect(screen.queryByText('Channel A content')).toBeNull();
+
+    // The custom channel tabs keep the same roving focus and arrow-key
+    // selection as the default renderer.
+    const channelA = screen.getByRole('tab', { name: 'X Channel' });
+    const channelB = screen.getByRole('tab', { name: /LinkedIn Page/ });
+    expect(channelB.tabIndex).toBe(0);
+    expect(channelA.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(channelB, { key: 'ArrowLeft' });
+    expect(screen.getByText('Channel A content')).toBeTruthy();
+    expect(screen.queryByText('Channel B content')).toBeNull();
+    expect(document.activeElement).toBe(channelA);
+    expect(channelA.tabIndex).toBe(0);
   });
 
   it('shows no channel tabs for single-channel groups', () => {
