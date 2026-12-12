@@ -244,6 +244,7 @@ function draftPostData(overrides?: Record<string, any>) {
         id: 'post-1',
         group: 'group-1',
         state: 'DRAFT',
+        publishDate: dayjs().add(1, 'day').toISOString(),
         releaseURL: undefined,
         releaseId: undefined,
         integration,
@@ -1337,6 +1338,26 @@ describe('PostDetailModal', () => {
       expect(mockCloseCurrentFn).not.toHaveBeenCalled();
     });
 
+    it('surfaces the server validation message when scheduling is rejected', async () => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({
+          message:
+            'Cannot schedule a post in the past. Choose a future date before scheduling.',
+        }),
+      });
+      stubData({ postData: draftPostData() });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
+          'warning',
+        ),
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
     it('treats a campaign draft without an approval status as pending', () => {
       stubData({
         postData: draftPostData({
@@ -1356,6 +1377,26 @@ describe('PostDetailModal', () => {
       expect(
         (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
       ).toBe(true);
+    });
+
+    it('disables scheduling and explains when the draft date is in the past', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().subtract(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        screen.getByText('Choose a future date before scheduling.'),
+      ).toBeTruthy();
     });
 
     it('requires campaign approval before scheduling', () => {
