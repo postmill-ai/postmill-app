@@ -181,10 +181,11 @@ needs it.
 For a draft the modal replaces analytics and replies with a **Schedule** panel: the draft's date (or
 "No date yet · pick a date and time"), a date picker, and **Best time**, which loads suggested times
 for the channel on request. A campaign draft also shows an **Approval** panel with **Approve** and
-**Reject**; a draft that still needs approval must be approved before it can be scheduled. The
-footer has **Edit draft** and **Schedule**. Changing the date, approving, and scheduling require
-`posts:update`. The post ID and group are available from **Copy post ID (for support)** in the
-**⋮** menu.
+**Reject**; a draft that still needs approval must be approved before it can be scheduled.
+**Schedule** is disabled while the selected date is in the past; pick a future date first. If the
+channel's checks fail, the draft stays a draft and the error is shown. The footer has **Edit draft**
+and **Schedule**. Changing the date, approving, and scheduling require `posts:update`. The post ID and
+group are available from **Copy post ID (for support)** in the **⋮** menu.
 
 ### Imported Posts
 

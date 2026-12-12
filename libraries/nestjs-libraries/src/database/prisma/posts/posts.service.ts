@@ -1736,6 +1736,105 @@ export class PostsService {
     return this._postRepository.changeState(id, state, orgId, err, body);
   }
 
+  /**
+   * Draft creation deliberately suppresses provider settings/media/length
+   * failures, so a draft can be stored with content that would never pass a
+   * normal scheduled creation. Promotion and the post-detail Schedule action
+   * must re-run those checks: campaign approval only approves the draft, it
+   * does not make invalid content publishable.
+   */
+  private async assertPostReadyToSchedule(orgId: string, post: any) {
+    // A past publishDate would be clamped to zero sleep by the worker and
+    // published immediately, without the user choosing a new date.
+    if (dayjs.utc(post.publishDate).isBefore(dayjs.utc())) {
+      throw new BadRequestException(
+        'Cannot schedule a post in the past. Choose a future date before scheduling.'
+      );
+    }
+
+    const integrationId = post.integrationId || post.integration?.id;
+    const groupPosts = post.group
+      ? await this._postRepository.getPostsByGroup(orgId, post.group)
+      : [post];
+    const validation = await this.validatePosts(orgId, [
+      {
+        integration: { id: integrationId },
+        value: this.buildThreadValuesForChannel(post, groupPosts),
+        settings: this._parsePostJson(post.settings, {}),
+      },
+    ]);
+
+    const result = validation[0];
+    if (!result) {
+      return;
+    }
+
+    const fail = (error: string) => {
+      throw new PostValidationException({
+        provider: result.identifier,
+        name: result.name,
+        error,
+      });
+    };
+
+    if (result.emptyContent) {
+      fail('Your post should have at least one character or one image.');
+    }
+    if (!result.valid) {
+      fail(result.settingsError || 'Please fix your settings');
+    }
+    if (result.errors !== true) {
+      fail(result.errors as string);
+    }
+    if (result.tooLong) {
+      fail('post is too long, please fix it');
+    }
+  }
+
+  /** Rebuild the stored thread values for one channel, root first. */
+  private buildThreadValuesForChannel(post: any, groupPosts: any[]) {
+    const integrationId = post.integrationId || post.integration?.id;
+    const channelPosts = (groupPosts || []).filter(
+      (candidate) =>
+        (candidate.integrationId || candidate.integration?.id) === integrationId
+    );
+    const byId = new Map(
+      channelPosts.map((candidate) => [candidate.id, candidate])
+    );
+
+    let root = byId.get(post.id) || post;
+    const seenRoots = new Set<string>();
+    while (
+      root?.parentPostId &&
+      byId.has(root.parentPostId) &&
+      !seenRoots.has(root.id)
+    ) {
+      seenRoots.add(root.id);
+      root = byId.get(root.parentPostId);
+    }
+
+    const values: Array<{
+      content: string;
+      image: Array<{ path: string; thumbnail?: string }>;
+      delay: number;
+    }> = [];
+    const visited = new Set<string>();
+    let current = root;
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      values.push({
+        content: current.content || '',
+        image: this._parsePostJson(current.image, []),
+        delay: current.delay || 0,
+      });
+      current = channelPosts.find(
+        (candidate) => candidate.parentPostId === current.id
+      );
+    }
+
+    return values;
+  }
+
   async changePostStatus(
     orgId: string,
     id: string,
@@ -1761,6 +1860,10 @@ export class PostsService {
       getPostById.approvalStatus !== 'approved'
     ) {
       throw new BadRequestException('Draft not approved');
+    }
+
+    if (status === 'schedule') {
+      await this.assertPostReadyToSchedule(orgId, getPostById);
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
@@ -1906,12 +2009,31 @@ export class PostsService {
     for (const id of postIds) {
       posts.push(await this._postRepository.getPostById(id, orgId));
     }
-    const eligibleCount = posts.filter(
-      (post) =>
-        post?.state === 'DRAFT' &&
-        post.campaignId === campaignId &&
-        post.approvalStatus === 'approved'
-    ).length;
+    // Count only drafts that can actually be promoted: a draft whose date has
+    // passed or whose content fails the channel's checks stays a draft, so it
+    // must not consume the monthly quota (KAN-508).
+    let eligibleCount = 0;
+    for (const post of posts) {
+      if (
+        !post ||
+        post.state !== 'DRAFT' ||
+        post.campaignId !== campaignId ||
+        post.approvalStatus !== 'approved'
+      ) {
+        continue;
+      }
+      try {
+        await this.assertPostReadyToSchedule(orgId, post);
+        eligibleCount++;
+      } catch (err) {
+        // A repairable draft issue blocks only that draft; the batch keeps
+        // going and the per-draft loop reports the reason. Unexpected
+        // failures still abort.
+        if (!(err instanceof HttpException)) {
+          throw err;
+        }
+      }
+    }
     await this._enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
@@ -1925,8 +2047,23 @@ export class PostsService {
         results.push({ id, status: 'blocked', reason: 'Draft must be approved before promotion' });
         continue;
       }
-      await this.changePostStatus(orgId, id, 'schedule');
-      results.push({ id, status: 'promoted' });
+      try {
+        await this.changePostStatus(orgId, id, 'schedule');
+        results.push({ id, status: 'promoted' });
+      } catch (err) {
+        // One invalid draft must not abort the rest of the batch: report why
+        // this one stayed a draft, exactly as a non-approved draft does.
+        // Unexpected (non-validation) failures still abort — they signal a
+        // systemic problem, not a repairable draft.
+        if (!(err instanceof HttpException)) {
+          throw err;
+        }
+        results.push({
+          id,
+          status: 'blocked',
+          reason: this._errorText(err),
+        });
+      }
     }
 
     const promotedCount = results.filter((r) => r.status === 'promoted').length;
