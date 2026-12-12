@@ -45,6 +45,14 @@ export interface SocialMediaContent {
   thumbnailTimestamp?: number;
 }
 
+export interface SocialPublishedPost {
+  id: string;
+  url: string;
+  text: string;
+  publishedAt: string;
+  media: SocialMediaContent[];
+}
+
 export interface SocialPollDetails {
   options: string[];
   duration: number;
@@ -116,11 +124,25 @@ export interface SocialAuthenticator {
   changeNickname?(id: string, accessToken: string, name: string): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
+  listPublishedPosts?(id: string, accessToken: string, since: Date, limit: number, integration: any, clientInformation?: SocialClientInformation): Promise<SocialPublishedPost[]>;
 }
+
+export type SocialDeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type SocialDeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
 
 export interface SocialMediaIntegration {
   post(id: string, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
   comment?(id: string, postId: string, lastCommentId: string | undefined, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
+  deletePost?(id: string, accessToken: string, postDetails: SocialDeletePostDetails, integration: any, clientInformation?: SocialClientInformation): Promise<SocialDeletePostResult>;
 }
 
 export interface SocialCommentsIntegration {

@@ -24,7 +24,8 @@ The interface language you are using when you sign up is saved as your language 
 
 A brand-new organization first lands on the one-time `/setup` wizard, where an owner or admin
 connects at least one AI provider before the app opens — see [First-run Setup](./first-run-setup.md).
-Moving from another Postmill organization? The wizard's first step, **Import**, restores an
+Moving from another Postmill organization? Owners and admins can choose **Moving from another
+Postmill workspace? Import it** near the wizard's welcome message to restore an
 [Organization export](./organization-export.md) archive instead.
 
 ## 2. Connect Your First Channel
@@ -93,13 +94,15 @@ active Skool session.
 ## 3. Create and Schedule Your First Post
 
 1. Go to the **Posts** page (`/posts`) — this is your content schedule.
-2. Click the **New Post** button (top-right).
+2. Open the **+** create menu in the header and choose **New post**.
 3. Select one or more channels you have connected.
 4. Write your post content in the text editor.
 5. Optionally attach media by dragging files into the upload area or selecting from your media
    library.
-6. Choose a publish date and time using the date/time picker.
-7. Click **Add to Calendar** to add the post to your queue, or **Post now** to send it immediately.
+6. Choose **Schedule** and pick a publish date and time with the date/time picker, or choose
+   **Post now**.
+7. Click **Schedule post** to add the post to your queue (or **Post now** to send it immediately).
+   **Save draft** keeps it as a draft instead.
 
 Your post appears on the calendar grid at the scheduled time. When the scheduled time arrives, the
 Postmill workflow engine publishes it to the selected channels.
@@ -113,7 +116,7 @@ Postmill is organized into these sections, accessible from the left sidebar:
 | Home            | `/dashboard`    | Command-center dashboard                               |
 | Posts           | `/posts`        | Post schedule (calendar) view for scheduling and managing content|
 | Agent           | `/agents`       | AI agent for content generation and automation         |
-| Replies         | `/replies`      | Unified inbox for social comments across all channels  |
+| Inbox           | `/replies`      | Unified inbox for social comments across all channels  |
 | Analytics       | `/analytics`    | Dashboard with overview, channel, post, and best-time metrics |
 | Files           | `/files`        | Media library (upload, organize, search)               |
 | Media           | `/media`        | Media studios (Designer, AI Designer, provider studios, stock) |
@@ -132,5 +135,8 @@ Postmill is organized into these sections, accessible from the left sidebar:
 - Configure AI providers in **Settings** → **AI** to enable AI-powered content generation.
 - Set up campaigns to organize posts into themed folders: [Campaigns](./campaigns.md).
 - Explore the full composer capabilities: [Composer](./composer.md).
+- The first time you open Create Post, the Posts calendar, or the Designer start screen, a short
+  guided tour points out the main controls. **Skip tour** closes it, ticking **Don't show tours
+  again** turns tours off, and the avatar menu → **Replay this page's tour** shows it again.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

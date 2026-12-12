@@ -45,6 +45,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `CREDENTIAL_HEADER_NAMES`, :41-49) are stripped once a redirect leaves the original origin.
 - Must use **npm undici's** `fetch`, not the global one — the v8 `Agent` dispatcher is
   incompatible with Node's built-in undici (comment :93-98).
+- **Channel-aware provider transports** (`SocialAbstract.fetch` in
+  `@postmill-ai/provider-kernel`) apply the SSRF-safe dispatcher plus per-channel
+  VPN egress, but by default do not require HTTPS or re-validate redirect hops. A
+  user-influenced URL routed through that transport (e.g. Bluesky post image/video
+  downloads) must first pass `isSafePublicHttpsUrl` (exported by the kernel) and
+  set `validateRedirects` so every manually followed hop is validated through the
+  same channel dispatcher and strips credential headers when a hop leaves the
+  original origin. `safeFetch` remains the requirement for other user URLs.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
@@ -162,6 +170,28 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   disabled link rotates its token and clears approval; every document update atomically clears approval
   for the new revision while retaining comments. Organization import regenerates and disables
   DesignShare tokens while retaining feedback.
+
+## Public calendar-share capabilities
+
+- Client calendar URLs carry a `randomBytes(32)` token in `/share/calendar/<token>` and
+  `/public/calendar-share/:token`. One manageable link exists per campaign, brand, or whole
+  organization. Management reads/writes require `posts:update` plus the `CAMPAIGNS` plan entitlement;
+  public routes have no session middleware.
+- Public reads return only an explicit display DTO: scope title, expiry, approval availability, and
+  sanitized post content/media, platform display data, date, state, review state, and opaque
+  share-scoped post references. Never return raw database IDs, organization metadata, credentials,
+  settings, analytics, or integration tokens. Strip URL query strings from stored media/avatar paths.
+- Resolve enabled + unexpired + non-deleted scope targets on every read and review mutation, using a
+  uniform 404 for unknown, disabled, rotated, or expired links. Public reads are limited to 60/minute/IP
+  and review mutations to 10/minute/IP; all return `private, no-store`.
+- Reviewer names cap at 80 characters and change notes at 2,000. Approvals are opt-in per link. Only an
+  in-scope campaign `DRAFT` currently `pending` may transition, using an atomic first-write-wins update.
+  Client approval stores the typed name/time but never schedules or promotes the post. Request changes
+  uses `rejected` and stores the requester/time plus optional note. Internal review transitions clear
+  stale client-review fields.
+- Re-enabling a disabled link rotates its token; settings updates retain it. Rotation does not erase
+  approvals already recorded on posts. Pro+ gates management; existing valid links remain usable until
+  expiry or explicit disable.
 
 ## CSRF
 
@@ -342,11 +372,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   mask them to per-field booleans; connect codes are returned only from link
   create/regenerate responses. Never log tokens, secrets, codes, or raw webhook bodies.
 
-## Organization portability — owner-only, encrypted, private
+## Organization portability — owner/admin import, owner-only export, encrypted, private
 
-- `/org-portability/*` management routes require the actual `owner` role and are in
-  `authenticatedController` (session + CSRF). The separate `/org-portability/download/:token`
-  controller is public only for a CSPRNG, five-minute, one-time token issued by that owner.
+- `/org-portability/*` management routes are in `authenticatedController` (session + CSRF). Export
+  requires the actual `owner` role; setup import requires `organization:update` at the guard and
+  then the actual `owner` or `admin` organization role in `OrgImportService`. Platform super-admins
+  get no special portability access: without an owner/admin membership in the destination
+  organization, import rejects them and export stays actual-owner-only. The separate
+  `/org-portability/download/:token` controller is public only for a CSPRNG, five-minute,
+  one-time token issued by that owner.
 - New exports use `postmill.org-export.v1.1`; import accepts v1 and v1.1. They store NDJSON domain
   payloads and content-addressed file and custom-brand-font assets. Provider credentials are removed
   from domain payloads and encrypted with a CSPRNG archive key using AES-256-GCM. The passphrase
@@ -361,18 +395,21 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Signed URL query strings are stripped. Archive/asset limits are configurable positive byte
   counts. The streaming writer has no ZIP64 support, so the archive ceiling is 4 GiB minus 1 MiB
   (4,293,918,720 bytes) and 65,000 entries, including when a larger override is supplied.
-- Setup import is owner-only, CSRF-protected, and restricted to an empty organization whose setup is
-  incomplete. Uploads use sequential chunks into the same private spool. HTTP reads only the
-  central-directory manifest; full domain/asset authentication runs in Inngest. The passphrase is
-  used only to unwrap the key, which is stored as deployment-encrypted ciphertext and cleared on
+- Setup import is owner/admin-only, CSRF-protected, and restricted to an empty organization
+  whose setup is incomplete. Uploads use sequential chunks into the same private spool. HTTP reads
+  only the central-directory manifest; full domain/asset authentication runs in Inngest. The
+  passphrase is used only to unwrap the key, which is stored as deployment-encrypted ciphertext and cleared on
   completion, failure and expiry. A transient validation failure also clears the key but preserves
   the spool for a fresh validation event without another upload; invalid archives are deleted. The
   worker verifies the archive SHA-256 before staging. All database changes and job completion share
   one transaction; staged paths are recorded for retry cleanup. Imported integrations/providers/
   automation are disabled, missing File rows are skipped with their references nulled, missing font
   entries are removed, thumbnails regenerate, and source bucket paths are never retained. Existing
-  destination users are never auto-joined: active members receive the standard team invite flow,
-  disabled memberships are skipped, and historical authorship falls back to the importing owner.
+  destination users are never auto-joined: active members receive the standard team invite flow
+  issued as the importing owner/admin, disabled memberships are skipped, and historical authorship
+  falls back to the destination organization owner (not the importing admin). An archive role above
+  the importer's own assignment ceiling is not invited; it is listed as a skipped invitation in the
+  job result and audit metadata so the owner can send it.
 
 ## Checklist
 

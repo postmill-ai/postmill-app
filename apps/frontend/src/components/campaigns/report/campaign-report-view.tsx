@@ -10,6 +10,10 @@ import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
 import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-labels';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 
 const stripHtml = (html?: string | null): string =>
@@ -61,11 +65,18 @@ interface ReportPost {
 }
 
 interface ReportChannelStats {
+  name?: string;
+  integrationId?: string | null;
   views: number;
   likes: number;
   comments: number;
   posts: number;
 }
+
+// Current payload is an array so same-named channels stay distinct; accept the
+// legacy name-keyed map too so a frontend can outlive a stale backend during a
+// rolling deploy.
+type ReportChannelBreakdown = ReportChannelStats[] | Record<string, ReportChannelStats>;
 
 interface ReportItem {
   id: string;
@@ -109,7 +120,7 @@ interface CampaignReport {
   campaign: ReportCampaign;
   engagement: ReportEngagement;
   posts: ReportPost[];
-  channelBreakdown: Record<string, ReportChannelStats>;
+  channelBreakdown: ReportChannelBreakdown;
   itemInventory: Record<string, ReportItem[]>;
   goals: ReportGoal[];
   analytics?: ReportAnalytics;
@@ -168,7 +179,11 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
   const color = campaign.color || '#2B5CD3';
 
   const sortedChannels = useMemo(() => {
-    return Object.entries(report.channelBreakdown || {}).sort((a, b) => b[1].views - a[1].views);
+    const raw = report.channelBreakdown || [];
+    const channels = Array.isArray(raw)
+      ? raw
+      : Object.entries(raw).map(([name, stats]) => ({ ...stats, name }));
+    return [...channels].sort((a, b) => b.views - a.views);
   }, [report.channelBreakdown]);
 
   const sortedPosts = useMemo(() => {
@@ -396,9 +411,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
             {report.goals.map((goal, idx) => (
               <div key={`${goal.metric}-${goal.target}-${idx}`} className="flex flex-col gap-[6px]">
                 <div className="flex items-center justify-between text-[13px]">
-                  <span className="text-textColor capitalize">{metricLabelT(goal.metric, t)}</span>
+                  <span className="text-textColor">{campaignGoalLabel(goal.metric, t)}</span>
                   <span className="text-newTableText">
-                    {formatNumber(goal.current)} / {formatNumber(goal.target)} ({goal.pct}%)
+                    {formatGoalValue(goal.metric, goal.current)} / {formatGoalValue(goal.metric, goal.target)} ({goal.pct}%)
                   </span>
                 </div>
                 <div className="h-[8px] bg-newBgColor border border-newTableBorder rounded-[4px] overflow-hidden">
@@ -472,13 +487,13 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
                 </tr>
               </thead>
               <tbody>
-                {sortedChannels.map(([name, stats]) => (
-                  <tr key={name} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
-                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{name}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.posts)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.views)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.likes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.comments)}</td>
+                {sortedChannels.map((channel, index) => (
+                  <tr key={`${channel.integrationId ?? channel.name ?? 'channel'}-${index}`} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
+                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{channel.name}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.views)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
                   </tr>
                 ))}
               </tbody>
