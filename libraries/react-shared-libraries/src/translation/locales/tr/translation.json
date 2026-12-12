@@ -1075,6 +1075,8 @@
   "campaigns": "Kampanyalar",
   "close_menu": "Menüyü kapat",
   "configure_channel": "Kanalı Yapılandır",
+  "configure_channels_in_settings": "{{channels}} kanalını Ayarlar → Kanallar bölümünden yapılandırın.",
+  "open_channel_settings": "Kanal ayarlarını aç",
   "confirm_delete": "Silmeyi Onayla",
   "could_not_validate_payment_method": "Ödeme yönteminizi doğrulayamadık, lütfen tekrar deneyin",
   "create_new": "Yeni oluştur",

@@ -1075,6 +1075,8 @@
   "campaigns": "活动",
   "close_menu": "关闭菜单",
   "configure_channel": "配置渠道",
+  "configure_channels_in_settings": "在设置 → 频道中配置 {{channels}}。",
+  "open_channel_settings": "打开频道设置",
   "confirm_delete": "确认删除",
   "could_not_validate_payment_method": "我们无法验证您的付款方式，请重试",
   "create_new": "新建",

@@ -1075,6 +1075,8 @@
   "campaigns": "Kampagnen",
   "close_menu": "Menü schließen",
   "configure_channel": "Kanal konfigurieren",
+  "configure_channels_in_settings": "Konfiguriere {{channels}} unter Einstellungen → Kanäle.",
+  "open_channel_settings": "Kanaleinstellungen öffnen",
   "confirm_delete": "Löschen bestätigen",
   "could_not_validate_payment_method": "Wir konnten Ihre Zahlungsmethode nicht validieren, bitte versuchen Sie es erneut",
   "create_new": "Neu erstellen",

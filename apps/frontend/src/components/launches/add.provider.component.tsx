@@ -20,6 +20,12 @@ import clsx from 'clsx';
 import Image from 'next/image';
 import copy from 'copy-to-clipboard';
 import { capitalize } from 'lodash';
+import {
+  canConnectFromAddChannel,
+  canInviteFromAddChannel,
+  getSettingsOnlyChannels,
+} from '@postmill-ai/frontend/components/launches/helpers/add-channel-visibility';
+
 export const useAddProvider = (
   update?: () => void,
   invite?: boolean,
@@ -423,6 +429,7 @@ export const AddProviderComponent: FC<{
     isExternal: boolean;
     isWeb3: boolean;
     isChromeExtension?: boolean;
+    authType?: 'oauth1' | 'oauth2' | 'token' | 'direct' | null;
     extensionCookies?: Array<{
       name: string;
       domain: string;
@@ -473,6 +480,13 @@ export const AddProviderComponent: FC<{
     }
     return map;
   }, [channelConfigs]);
+
+  // Token-auth channels (LINE) can't start a connect from Add Channel; their
+  // credential form and token validation live in Settings → Channels.
+  const settingsOnlyChannels = useMemo(
+    () => getSettingsOnlyChannels(social || []),
+    [social]
+  );
 
   const getSocialLink = useCallback(
     (
@@ -843,15 +857,10 @@ export const AddProviderComponent: FC<{
           {social
             .filter((item) => {
               if (!props.invite) {
-                return true;
+                return canConnectFromAddChannel(item);
               }
 
-              return (
-                !item.isExternal &&
-                !item.isWeb3 &&
-                !item.isChromeExtension &&
-                !item.customFields
-              );
+              return canInviteFromAddChannel(item);
             })
             .map((item) => (
               <div
@@ -982,6 +991,31 @@ export const AddProviderComponent: FC<{
             ))}
         </div>
       </div>
+      {!props.invite && settingsOnlyChannels.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-[10px] rounded-[8px] border border-newTableBorder bg-newBgColorInner px-[12px] py-[10px]">
+          <p className="text-[12px] leading-snug text-newTableText">
+            {t(
+              'configure_channels_in_settings',
+              'Configure {{channels}} in Settings → Channels.',
+              {
+                channels: settingsOnlyChannels
+                  .map((item) => item.name)
+                  .join(', '),
+              }
+            )}
+          </p>
+          <Button
+            secondary
+            size="compact"
+            onClick={() => {
+              modal.closeAll();
+              router.push('/settings/channels');
+            }}
+          >
+            {t('open_channel_settings', 'Open channel settings')}
+          </Button>
+        </div>
+      )}
     </div>
   );
 };

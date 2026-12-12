@@ -1078,6 +1078,8 @@
   "campaigns": "Campagne",
   "close_menu": "Chiudi menu",
   "configure_channel": "Configura canale",
+  "configure_channels_in_settings": "Configura {{channels}} in Impostazioni → Canali.",
+  "open_channel_settings": "Apri impostazioni canali",
   "confirm_delete": "Conferma eliminazione",
   "could_not_validate_payment_method": "Non è stato possibile convalidare il tuo metodo di pagamento, riprova",
   "create_new": "Crea nuovo",

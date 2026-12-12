@@ -1087,6 +1087,8 @@
   "campaigns": "الحملات",
   "close_menu": "إغلاق القائمة",
   "configure_channel": "تهيئة القناة",
+  "configure_channels_in_settings": "قم بتكوين {{channels}} من الإعدادات ← القنوات.",
+  "open_channel_settings": "فتح إعدادات القنوات",
   "confirm_delete": "تأكيد الحذف",
   "could_not_validate_payment_method": "تعذّر التحقق من طريقة الدفع الخاصة بك، يرجى المحاولة مرة أخرى",
   "create_new": "إنشاء جديد",

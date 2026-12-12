@@ -1081,6 +1081,8 @@
   "campaigns": "Кампании",
   "close_menu": "Закрыть меню",
   "configure_channel": "Настроить канал",
+  "configure_channels_in_settings": "Настройте {{channels}} в разделе «Настройки» → «Каналы».",
+  "open_channel_settings": "Открыть настройки каналов",
   "confirm_delete": "Подтвердить удаление",
   "could_not_validate_payment_method": "Не удалось проверить способ оплаты, попробуйте снова",
   "create_new": "Создать",
