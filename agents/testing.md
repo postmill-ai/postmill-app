@@ -384,6 +384,14 @@ class-definition time (a `makeId()` in a decorator, say) leaks into the artifact
 fail on every run. See `libraries/nestjs-libraries/src/dtos/auth/matches.property.validator.ts` for
 the pattern that replaced one such case.
 
+### Deployment config gate
+
+`railway.toml` pins Node through nixpacks' `nixPkgs`; it is not covered by the pnpm/CI toolchain
+version. `test.yml` step "Railway Node version matches engines.node" runs
+`node tools/deploy/check-node-version.mjs`, which fails when the pinned `nodejs_<major>` disagrees
+with the root `package.json` `engines.node` lower bound. Update both in the same change when bumping
+Node.
+
 ## Checklist
 
 - [ ] Specs co-located as `*.spec.ts` (unit) / `*.int-spec.ts` (DB or recorded-fixture integration), matching the package's include globs — frontend specs must land inside the `apps/frontend/vitest.config.ts` allowlist.

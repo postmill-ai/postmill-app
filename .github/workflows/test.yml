@@ -27,6 +27,11 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      # Railway builds with nixpacks, not this workflow. Keep its Node pin (in
+      # railway.toml) aligned with the engines.node range CI and Docker enforce.
+      - name: Railway Node version matches engines.node
+        run: node tools/deploy/check-node-version.mjs
+
       - name: Install pnpm
         uses: pnpm/action-setup@v6
         with:
