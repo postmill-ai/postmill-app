@@ -6,7 +6,7 @@ import {
   PostResponse,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId } from '@postmill-ai/provider-kernel';
+import { BadBody, makeId } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -194,6 +194,50 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  /**
+   * Build the publish result only for a message Kick actually accepted. A 200
+   * response can still carry `is_sent: false` (or omit `message_id`); treating
+   * that as success would persist a fabricated release id and notify the user
+   * that a rejected message was published.
+   */
+  private _acceptedChatResponse(
+    data: any,
+    postId: string,
+    integration: Integration
+  ): PostResponse {
+    const item = Array.isArray(data?.data) ? data.data[0] : (data?.data ?? data);
+    const isSent = item?.is_sent ?? data?.is_sent;
+    const messageId = item?.message_id ?? data?.message_id;
+    const reason = item?.message || item?.error || data?.message || data?.error;
+    const detail =
+      typeof reason === 'string' && reason.trim() ? `: ${reason.trim()}` : '';
+
+    if (isSent !== true) {
+      throw new BadBody(
+        'kick',
+        '{}',
+        {},
+        `Kick rejected the chat message${detail}`
+      );
+    }
+
+    if (!messageId) {
+      throw new BadBody(
+        'kick',
+        '{}',
+        {},
+        `Kick accepted the chat message but returned no message id${detail}`
+      );
+    }
+
+    return {
+      id: postId,
+      postId: String(messageId),
+      releaseURL: `https://kick.com/${integration.profile || 'channel'}`,
+      status: 'posted',
+    };
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -219,14 +263,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
 
     const data = await response.json();
 
-    return [
-      {
-        id: firstPost.id,
-        postId: data.data?.message_id || data.message_id || makeId(10),
-        releaseURL: `https://kick.com/${integration.profile || 'channel'}`,
-        status: data.data?.is_sent || data.is_sent ? 'posted' : 'error',
-      },
-    ];
+    return [this._acceptedChatResponse(data, firstPost.id, integration)];
   }
 
   async comment(
@@ -256,14 +293,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
 
     const data = await response.json();
 
-    return [
-      {
-        id: commentPost.id,
-        postId: data.data?.message_id || data.message_id || makeId(10),
-        releaseURL: `https://kick.com/${integration.profile || 'channel'}`,
-        status: data.data?.is_sent || data.is_sent ? 'posted' : 'error',
-      },
-    ];
+    return [this._acceptedChatResponse(data, commentPost.id, integration)];
   }
 }
 

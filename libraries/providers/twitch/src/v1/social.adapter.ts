@@ -6,7 +6,7 @@ import {
   PostResponse,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId } from '@postmill-ai/provider-kernel';
+import { BadBody, makeId } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
 import { TwitchDto } from '@postmill-ai/provider-kernel';
@@ -224,7 +224,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     message: string,
     clientId: string,
     replyToMessageId?: string
-  ): Promise<{ messageId: string; isSent: boolean }> {
+  ): Promise<{ messageId?: string; isSent: boolean; dropReason?: string }> {
     const body: Record<string, string> = {
       broadcaster_id: broadcasterId,
       sender_id: broadcasterId,
@@ -249,10 +249,58 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     );
 
     const data = await response.json();
+    const item = data.data?.[0];
+    const drop = item?.drop_reason;
 
     return {
-      messageId: data.data?.[0]?.message_id || makeId(10),
-      isSent: data.data?.[0]?.is_sent ?? false,
+      // Never synthesize an id for a message Twitch did not accept: a random
+      // value would be persisted as the platform release id.
+      messageId: item?.message_id,
+      isSent: item?.is_sent === true,
+      dropReason:
+        typeof drop?.message === 'string'
+          ? drop.message
+          : typeof drop?.code === 'string'
+            ? drop.code
+            : undefined,
+    };
+  }
+
+  /**
+   * Twitch returns HTTP 200 even when it drops a chat message. Surface that
+   * rejection as a non-retryable failure so the post is marked ERROR instead of
+   * PUBLISHED (and no fallback release id is stored).
+   */
+  private _acceptedChatResponse(
+    result: { messageId?: string; isSent: boolean; dropReason?: string },
+    postId: string,
+    releaseURL: string
+  ): PostResponse {
+    const reason = result.dropReason ? `: ${result.dropReason}` : '';
+
+    if (!result.isSent) {
+      throw new BadBody(
+        'twitch',
+        '{}',
+        {},
+        `Twitch rejected the chat message${reason}`
+      );
+    }
+
+    if (!result.messageId) {
+      throw new BadBody(
+        'twitch',
+        '{}',
+        {},
+        `Twitch accepted the chat message but returned no message id${reason}`
+      );
+    }
+
+    return {
+      id: postId,
+      postId: result.messageId,
+      releaseURL,
+      status: 'posted',
     };
   }
 
@@ -292,12 +340,11 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     const result = await this.sendChatMessage(id, accessToken, firstPost.message, clientId);
 
     return [
-      {
-        id: firstPost.id,
-        postId: result.messageId,
-        releaseURL: `https://twitch.tv/${integration.profile || integration.providerIdentifier}`,
-        status: result.isSent ? 'posted' : 'error',
-      },
+      this._acceptedChatResponse(
+        result,
+        firstPost.id,
+        `https://twitch.tv/${integration.profile || integration.providerIdentifier}`
+      ),
     ];
   }
 
@@ -345,12 +392,11 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     );
 
     return [
-      {
-        id: commentPost.id,
-        postId: result.messageId,
-        releaseURL: `https://twitch.tv/${integration.profile || integration.providerIdentifier}`,
-        status: result.isSent ? 'posted' : 'error',
-      },
+      this._acceptedChatResponse(
+        result,
+        commentPost.id,
+        `https://twitch.tv/${integration.profile || integration.providerIdentifier}`
+      ),
     ];
   }
 }

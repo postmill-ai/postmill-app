@@ -1151,11 +1151,12 @@ describe('kick deep', () => {
     expect(r[0].status).toBe('posted');
   });
 
-  it('post returns error status when not sent', async () => {
+  it('rejects an unsent chat message instead of returning a release id', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { message_id: 'msg-456', is_sent: false } })));
-    const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'Failed message', settings: {}, media: [] }], { profile: 'ch' } as any);
-    expect(r[0].status).toBe('error');
+    await expect(
+      provider.post('123', 'tok', [{ id: 'p1', message: 'Failed message', settings: {}, media: [] }], { profile: 'ch' } as any)
+    ).rejects.toThrow(BadBodyError);
   });
 
   it('comment sends reply message', async () => {
@@ -1233,11 +1234,12 @@ describe('twitch deep', () => {
     expect(r[0].status).toBe('posted');
   });
 
-  it('post returns error when message not sent', async () => {
+  it('rejects an unsent chat message instead of returning a release id', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ message_id: 'msg-456', is_sent: false }] })));
-    const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'Failed', settings: { messageType: 'message' }, media: [] }], { profile: 's' } as any);
-    expect(r[0].status).toBe('error');
+    await expect(
+      provider.post('123', 'tok', [{ id: 'p1', message: 'Failed', settings: { messageType: 'message' }, media: [] }], { profile: 's' } as any)
+    ).rejects.toThrow(BadBodyError);
   });
 
   it('comment sends chat reply', async () => {
