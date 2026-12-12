@@ -846,7 +846,7 @@ describe('web checkout + plan changes', () => {
   });
 
   it('finishTrial drives the provider and lets a provider failure escape', async () => {
-    const { service, capability, org } = build();
+    const { service, capability, org } = build(fakeCapability(), { isTrailing: true });
     await service.finishTrial(org as any);
     expect(capability.finishTrial).toHaveBeenCalledWith('cus_1');
 
@@ -855,8 +855,17 @@ describe('web checkout + plan changes', () => {
   });
 
   it('finishTrial refuses without a bound customer', async () => {
-    const { service, capability, org } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    const { service, capability, org } = build(fakeCapability(), { isTrailing: true, paymentId: null, paymentProvider: null });
     await expect(service.finishTrial(org as any)).rejects.toThrow('No payment customer found');
+    expect(capability.finishTrial).not.toHaveBeenCalled();
+  });
+
+  it('finishTrial acknowledges an already-finished trial without calling the provider', async () => {
+    const capability = fakeCapability();
+    capability.finishTrial.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'id')"));
+    const { service, org } = build(capability, { isTrailing: false });
+
+    await expect(service.finishTrial(org as any)).resolves.toBeUndefined();
     expect(capability.finishTrial).not.toHaveBeenCalled();
   });
 

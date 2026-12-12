@@ -507,6 +507,11 @@ export class PaymentsService {
   }
 
   async finishTrial(org: Organization) {
+    // The return URL keeps `?finishTrial=true`, so a reload or second tab posts
+    // again after the webhook cleared `isTrailing`; there is nothing left to end.
+    if (!org.isTrailing) {
+      return;
+    }
     const binding = await this._bind(org);
     await this._require(binding, 'finishTrial')(this._requireCustomer(binding));
   }

@@ -40,7 +40,10 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
         });
         if (!mounted) return;
         if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
+          // Nest's unhandled-error body is the untranslated "Internal server
+          // error"; only 4xx messages are meant for the user.
+          const body =
+            res.status < 500 ? await res.json().catch(() => ({})) : {};
           setFailure(typeof body?.message === 'string' ? body.message : '');
           return;
         }
