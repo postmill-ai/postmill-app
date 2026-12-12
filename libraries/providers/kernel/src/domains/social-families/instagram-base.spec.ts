@@ -52,6 +52,20 @@ describe('InstagramProvider', () => {
     setSocialFetchPorts({} as SocialFetchPorts);
   });
 
+  describe('comment likes', () => {
+    it('advertises read and reply but not like', () => {
+      expect(provider.commentsCapabilities).toEqual({
+        read: true,
+        reply: true,
+        like: false,
+      });
+    });
+
+    it('does not expose a likeComment method that would call a non-existent edge', () => {
+      expect((provider as any).likeComment).toBeUndefined();
+    });
+  });
+
   describe('POLL-02 — single-media upload IN_PROGRESS polling cap', () => {
     it('stops polling after the max attempt cap and rejects with a terminal error', async () => {
       const undiciFetch = vi.fn(async (url: string) => {

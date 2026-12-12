@@ -1112,8 +1112,11 @@ export class InstagramProvider
     }
   }
 
+  // Instagram comments expose no likes edge (unlike Facebook Page comments), so
+  // the inbox must not offer a Like action that can only fail. Re-enable only if
+  // Meta documents a supported comment-like endpoint.
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    return { read: true, reply: true, like: false };
   }
 
   async fetchComments(
@@ -1207,36 +1210,6 @@ export class InstagramProvider
         content: message,
         createdAt: new Date().toISOString(),
       };
-    }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    _integration: Integration
-  ) {
-    try {
-      if (like) {
-        await this.fetch(
-          `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'POST' }
-        );
-
-        return { liked: true };
-      } else {
-        await this.fetch(
-          `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'DELETE' }
-        );
-
-        return { liked: false };
-      }
-    } catch (err) {
-      this.logger.error(`Instagram likeComment error: ${(err as Error)?.message || String(err)}`);
-      throw err;
     }
   }
 }

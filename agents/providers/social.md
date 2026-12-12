@@ -193,6 +193,8 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
 
+**Instagram comment likes are disabled.** Instagram's Comment object has no `likes` edge (Facebook Page comments do), so `commentsCapabilities.like` is `false` and no `likeComment` method is exposed. Re-enable only if Meta documents a supported comment-like endpoint.
+
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
 ## 8. Outbound HTTP and error semantics
