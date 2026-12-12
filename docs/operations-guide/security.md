@@ -284,6 +284,53 @@ with per-session revoke under Profile → Security (`GET /user/sessions`,
 `POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). The JWT access token above
 is unchanged.
 
+## Shared provider login identities
+
+Facebook and LinkedIn login can fall back to a synthetic identity when the provider rejects a
+token. Releases without the v2.0.0 identity guard (production `v1.6.0`, and the `v1.7.0` line
+until #1823 merges) could mint `providerId = 'undefined'` and the e-mail
+`fb_undefined@facebook.login.postmill.local`, so every caller with a rejected token resolved to
+one shared account — even with registration disabled. The adapters and the central identity
+guard are fixed in v2.0.0; older deployments must audit and unlink any account created through
+that path.
+
+Read-only audit (safe on production; ends with `ROLLBACK`):
+
+```bash
+docker exec -i postmill-postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  < tools/db/audit-shared-undefined-login-accounts.sql
+```
+
+Or run the operator tool without flags, which also emits JSON/Markdown evidence:
+
+```bash
+DATABASE_URL=... node tools/db/disable-shared-undefined-login-accounts.mjs \
+  --evidence ./shared-identity-audit.json --report ./shared-identity-audit.md
+```
+
+Remediation (explicit `--apply --yes`) unlinks `providerId` so `getUserByProvider` can no longer
+match the shared identity, sets `activated = false`, disables the user's organization memberships,
+revokes sessions, API keys, OAuth and federation grants, deactivates push tokens, and sets the
+FACEBOOK/LINKEDIN `AuthProviderConfig` rows to `enabled = false`. Everything runs in one
+transaction that re-audits before commit; it refuses to run when a match is a super admin or when
+more than 25 users match (review first, then raise `--max-matches` deliberately).
+
+```bash
+DATABASE_URL=... node tools/db/disable-shared-undefined-login-accounts.mjs \
+  --apply --yes --evidence ./shared-identity-audit.json --report ./shared-identity-audit.md
+```
+
+**Version caveat.** On those releases, disabling an `AuthProviderConfig` row or
+`FACEBOOK_SSO_ENABLED` / `LINKEDIN_SSO_ENABLED` does **not** stop `POST /auth/register|login` from
+resolving a provider token: those releases never checked provider configuration, and the adapters'
+`getUser()` calls the provider with the supplied token without requiring configured credentials.
+There is no supported env-only switch on those releases. Until v2.0.0 ships, the provider-identity
+unlink above (plus `DISABLE_REGISTRATION=true`) is what makes the shared account unreachable. A
+deployment that can reject requests at its proxy/WAF may also block provider logins there.
+
+Evidence files contain user agents and IP addresses. Keep them mode `0600` (the tool does) and attach
+only the Markdown summary to an incident ticket, not the credential-adjacent JSON.
+
 ## Sentry scrubbing
 
 Error and breadcrumb data sent to Sentry is scrubbed of secrets and PII before transmission.
