@@ -763,7 +763,7 @@ export class SocialCommentsService {
             isOwn: this._isOwnComment(comment, post.integration) || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-          });
+          }, { restoreDeleted: true });
 
           if (!knownCommentIds.has(comment.platformCommentId)) {
             newCommentIds.push(comment.platformCommentId);

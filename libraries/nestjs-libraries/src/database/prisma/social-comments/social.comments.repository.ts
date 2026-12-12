@@ -160,7 +160,12 @@ export class SocialCommentsRepository {
   ) {
     if (!commentIds.length) return { count: 0 };
     return this._socialComment.model.socialComment.updateMany({
-      where: { id: { in: commentIds }, organizationId, status: 'needs_reply' },
+      where: {
+        id: { in: commentIds },
+        organizationId,
+        status: 'needs_reply',
+        deletedAt: null,
+      },
       data: {
         status: 'handled',
         handledAt: new Date(),
@@ -213,30 +218,39 @@ export class SocialCommentsRepository {
     });
   }
 
+  // Only live comments are addressable by user actions (reply/like/status/
+  // assignment). Soft-deleted rows stay retained but must not be actionable.
   getCommentById(id: string, organizationId: string) {
     return this._socialComment.model.socialComment.findFirst({
-      where: { id, organizationId, post: { deletedAt: null } },
+      where: { id, organizationId, deletedAt: null, post: { deletedAt: null } },
     });
   }
 
-  upsertComment(data: {
-    organizationId: string;
-    postId: string;
-    integrationId: string;
-    platformCommentId: string;
-    parentPlatformCommentId?: string;
-    authorId: string;
-    authorName: string;
-    authorUsername?: string;
-    authorPicture?: string;
-    content: string;
-    likeCount?: number;
-    replyCount?: number;
-    likedByMe?: boolean;
-    isOwn?: boolean;
-    platformCreatedAt: Date;
-    raw?: string;
-  }) {
+  // `restoreDeleted` is opt-in and reserved for authoritative platform syncs: a
+  // comment that disappeared and later reappears upstream may be un-pruned.
+  // Action-driven upserts (e.g. a like toggle) must leave `deletedAt` untouched
+  // so they can never resurrect a retention-pruned row.
+  upsertComment(
+    data: {
+      organizationId: string;
+      postId: string;
+      integrationId: string;
+      platformCommentId: string;
+      parentPlatformCommentId?: string;
+      authorId: string;
+      authorName: string;
+      authorUsername?: string;
+      authorPicture?: string;
+      content: string;
+      likeCount?: number;
+      replyCount?: number;
+      likedByMe?: boolean;
+      isOwn?: boolean;
+      platformCreatedAt: Date;
+      raw?: string;
+    },
+    options?: { restoreDeleted?: boolean },
+  ) {
     return this._socialComment.model.socialComment.upsert({
       where: {
         integrationId_platformCommentId: {
@@ -268,7 +282,7 @@ export class SocialCommentsRepository {
         // account's own must stay own even if a later sync cannot prove it.
         ...(data.isOwn ? { isOwn: true } : {}),
         ...(data.raw !== undefined ? { raw: data.raw } : {}),
-        deletedAt: null,
+        ...(options?.restoreDeleted ? { deletedAt: null } : {}),
       },
     });
   }
@@ -371,14 +385,14 @@ export class SocialCommentsRepository {
         : { status, handledAt: null, handledById: null };
 
     return this._socialComment.model.socialComment.update({
-      where: { id: commentId, organizationId },
+      where: { id: commentId, organizationId, deletedAt: null },
       data,
     });
   }
 
   assignComment(commentId: string, organizationId: string, assigneeId: string | null) {
     return this._socialComment.model.socialComment.update({
-      where: { id: commentId, organizationId },
+      where: { id: commentId, organizationId, deletedAt: null },
       data: { assigneeId },
     });
   }
