@@ -88,7 +88,9 @@ describe('CalendarColumn past-row gating', () => {
   beforeEach(() => {
     // The calendar zone deliberately differs from the runtime zone: that is the
     // brand/client-zone case and the one where zoned startOf/isBefore go wrong.
-    process.env.TZ = 'UTC';
+    // The rows and "now" are explicit UTC instants and the comparison is
+    // numeric, so no host-zone switch is needed (and `process.env.TZ` would not
+    // move a Vitest worker thread's zone anyway).
     vi.stubGlobal('localStorage', {
       getItem: () => calendarZone,
     });

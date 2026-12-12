@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { PostsRepository } from './posts.repository';
@@ -907,8 +908,10 @@ describe('group date changes', () => {
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
     (repository as any)._transaction = { model: { $transaction } };
 
-    const previousTz = process.env.TZ;
-    process.env.TZ = 'America/Los_Angeles';
+    // Simulate a Los Angeles host. Assigning `process.env.TZ` would be a no-op
+    // in a Vitest worker thread, so the local-time parse this guards against
+    // would silently keep passing on a UTC CI host.
+    vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
     try {
       // The calendar sends `targetDate.utc().format(...)` without a zone
       // suffix; it must not be reinterpreted as server-local time.
@@ -919,7 +922,7 @@ describe('group date changes', () => {
         'schedule'
       );
     } finally {
-      process.env.TZ = previousTz;
+      vi.unstubAllGlobals();
     }
 
     expect(update.mock.calls[0][0].data.publishDate.toISOString()).toBe(

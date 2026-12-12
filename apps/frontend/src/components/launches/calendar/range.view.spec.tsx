@@ -1,14 +1,7 @@
 import React from 'react';
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import utc from 'dayjs/plugin/utc';
@@ -66,17 +59,11 @@ const renderRange = (start: string, end: string, calendarZone: string) => {
 describe('RangeView', () => {
   // `newDayjs` resolves the calendar zone with the runtime zone's date fields,
   // so a user whose saved timezone differs from their browser's (Settings →
-  // Current Timezone) is where the range grid drops days. Pin the runtime zone
-  // so the cross-zone cases below reproduce on any machine.
-  const runtimeZone = process.env.TZ;
-
-  beforeAll(() => {
-    process.env.TZ = 'UTC';
-  });
-
-  afterAll(() => {
-    if (runtimeZone === undefined) delete process.env.TZ;
-    else process.env.TZ = runtimeZone;
+  // Current Timezone) is where the range grid drops days. Simulate a UTC host
+  // so the cross-zone cases below reproduce on any machine. Assigning
+  // `process.env.TZ` would be a no-op in a Vitest worker thread.
+  beforeEach(() => {
+    vi.stubGlobal('Date', createHostDate('UTC'));
   });
 
   afterEach(() => {

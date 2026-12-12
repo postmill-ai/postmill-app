@@ -90,6 +90,31 @@ vendor docs rather than a real API key, mark it at the top of the spec with a
 - Never disable `react-hooks/rules-of-hooks` to make a test pass; each SWR call must be its
   own hook.
 
+### Timezone-dependent specs
+
+**Do not set `process.env.TZ` in a spec.** Vitest workers are threads, and changing `TZ`
+after the worker starts does not move its time zone; the assignment is a silent no-op, so
+the test passes in every zone and guards nothing. Simulate the host zone instead with
+`createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
+
+```ts
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
+
+beforeEach(() => {
+  vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+```
+
+The stub keeps real instants and UTC methods, but makes the multi-argument `Date`
+constructor and local getters/setters behave as if the host ran in that zone. Only use it
+where host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
+numerically. A conversion should fail when the production code is made deliberately
+TZ-naive and run under `TZ=UTC`.
+
 ## E2E (`e2e/`)
 
 Playwright (`@playwright/test 1.58.2`, separate `e2e/package.json` outside the pnpm
