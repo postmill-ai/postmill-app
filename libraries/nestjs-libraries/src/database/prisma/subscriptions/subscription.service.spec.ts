@@ -130,7 +130,8 @@ describe('SubscriptionService', () => {
   describe('addSubscription', () => {
     function setupAddSubscriptionMocks(repo: any) {
       repo.setCustomerId.mockResolvedValue(undefined);
-      repo.getOrganizationByCustomerId.mockResolvedValue({ id: orgId });
+      repo.getSubscription.mockResolvedValue(null);
+      repo.getOrganizationByCustomerId.mockResolvedValue({ id: 'org-other' });
       repo.getSubscriptionByCustomerId.mockResolvedValue(null);
     }
 
@@ -142,13 +143,13 @@ describe('SubscriptionService', () => {
 
       expect(subscriptionRepository.setCustomerId).toHaveBeenCalledWith(
         orgId,
-        userId,
+        `manual:${orgId}`,
         'manual'
       );
       expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
         false,
         expect.any(String),
-        userId,
+        `manual:${orgId}`,
         pricing.TEAM.channel,
         'TEAM',
         'MONTHLY',
@@ -161,6 +162,38 @@ describe('SubscriptionService', () => {
       const call = subscriptionRepository.createOrUpdateSubscription.mock.calls[0];
       expect(pricing[call[4] as BillingTier]).toBeDefined();
       expect(call[3]).toBe(pricing[call[4] as BillingTier].channel);
+    });
+
+    it('prunes only the targeted org when the same user granted another org', async () => {
+      const otherOrgId = 'org-other';
+      const { service, subscriptionRepository, integrationService } = buildService({
+        subscriptionRepository: {
+          getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: otherOrgId }),
+          getSubscriptionByCustomerId: vi.fn().mockResolvedValue(null),
+        },
+        integrationService: {
+          getIntegrationsList: vi.fn().mockResolvedValue([
+            { id: 'c1', disabled: false },
+            { id: 'c2', disabled: false },
+            { id: 'c3', disabled: false },
+            { id: 'c4', disabled: false },
+          ]),
+        },
+      });
+      setupAddSubscriptionMocks(subscriptionRepository);
+
+      await service.addSubscription(orgId, userId, 'STARTER');
+
+      // The old customer-id lookup would have returned `otherOrgId` and pruned
+      // that org to STARTER while leaving the grant's target untouched.
+      expect(subscriptionRepository.getOrganizationByCustomerId).not.toHaveBeenCalled();
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalledWith(otherOrgId);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(orgId, 1);
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalledWith(
+        otherOrgId,
+        expect.anything()
+      );
     });
 
     it.each(['STARTER', 'PRO', 'TEAM', 'AGENCY'] as const)(

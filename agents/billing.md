@@ -84,7 +84,7 @@ super-admin branch to the billing path.
 | Model | Key fields |
 |---|---|
 | `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
-| `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken); `paymentProvider?` — which provider issued it |
+| `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken; operator grants use the org-unique `manual:<orgId>`); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider; upcoming reminders atomically claim their per-charge id before sending and release it on failure |
 | `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
@@ -169,6 +169,12 @@ super-admin branch to the billing path.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
+- **Manual grants address the org by id, never by a shared customer ref.** An operator can
+  grant several orgs, so `addSubscription` binds `manual:<orgId>` and
+  `createOrUpdateSubscription` hands the known `org` id to `modifySubscription`; pruning
+  then targets that id. The `20261212120000_manual_org_customer_ids` migration rewrites
+  pre-existing manual `paymentId` values (which held the granting user's id) to the same
+  org-unique form.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with

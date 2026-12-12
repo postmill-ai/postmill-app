@@ -176,23 +176,30 @@ export class SubscriptionService {
     customerId: string,
     totalChannels: number,
     billing: BillingTier,
-    provider?: string
+    provider?: string,
+    organizationId?: string
   ) {
-    if (!customerId) {
+    if (!customerId && !organizationId) {
       return false;
     }
 
-    const getOrgByCustomerId =
-      await this._subscriptionRepository.getOrganizationByCustomerId(
-        customerId,
-        provider
-      );
+    // When the caller already knows the org (manual grants, webhook events),
+    // resolve by id. A customer ref is not unique in the manual namespace: the
+    // same operator can grant several orgs, and older grants stored the user id
+    // in Organization.paymentId.
+    const getOrgByCustomerId = organizationId
+      ? { id: organizationId }
+      : await this._subscriptionRepository.getOrganizationByCustomerId(
+          customerId,
+          provider
+        );
 
-    const getCurrentSubscription =
-      (await this._subscriptionRepository.getSubscriptionByCustomerId(
-        customerId,
-        provider
-      ))!;
+    const getCurrentSubscription = organizationId
+      ? await this._subscriptionRepository.getSubscription(organizationId)
+      : (await this._subscriptionRepository.getSubscriptionByCustomerId(
+          customerId,
+          provider
+        ))!;
 
     if (
       !getOrgByCustomerId ||
@@ -229,7 +236,8 @@ export class SubscriptionService {
           customerId,
           totalChannels,
           billing,
-          provider
+          provider,
+          org
         );
         if (!load) {
           return {};
@@ -264,11 +272,15 @@ export class SubscriptionService {
   }
 
   async addSubscription(orgId: string, userId: string, subscription: BillingTier) {
-    await this._subscriptionRepository.setCustomerId(orgId, userId, 'manual');
+    // Manual customer refs must identify one org. Using the granting user's id
+    // made every org that operator granted share a paymentId, so a later lookup
+    // by that ref could resolve (and prune) the wrong organization.
+    const customerId = `manual:${orgId}`;
+    await this._subscriptionRepository.setCustomerId(orgId, customerId, 'manual');
     return this.createOrUpdateSubscription(
       false,
       makeId(5),
-      userId,
+      customerId,
       pricing[subscription].channel,
       subscription,
       'MONTHLY',
