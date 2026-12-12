@@ -1,17 +1,75 @@
-// Keep this in sync with the URL detection used by the short linking service
-const urlRegex = () =>
-  /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
+// Shared by the composer's link detection, the short-linking service, and the
+// post-publish text sanitizers so they all recognize the same destinations.
+//
+// The pattern deliberately matches greedily up to whitespace and then trims the
+// punctuation that belongs to the surrounding sentence. That keeps balanced
+// parentheses inside a URL (Wikipedia-style links) while leaving an unbalanced
+// closing bracket, full stop, comma, etc. in the text. It is also ReDoS-safe:
+// the only quantifier is a single greedy character class, and trimming is a
+// linear scan of the matched candidate.
+export const linkRegex = () => /https?:\/\/[^\s<>"']+/g;
+
+const TRAILING_URL_PUNCTUATION = /[)\]}>.,;:!?'"<]$/;
+
+const OPENING_FOR_CLOSING: Record<string, string> = {
+  ')': '(',
+  ']': '[',
+  '}': '{',
+};
+
+const count = (text: string, char: string) => text.split(char).length - 1;
+
+// Trim punctuation that ends the sentence, not the URL. A closing bracket stays
+// when the URL opened it, e.g. https://en.wikipedia.org/wiki/Mercury_(planet).
+const trimTrailingUrlPunctuation = (url: string) => {
+  let end = url.length;
+  const opened: Record<string, number> = {};
+  const closed: Record<string, number> = {};
+
+  for (const [closing, opening] of Object.entries(OPENING_FOR_CLOSING)) {
+    opened[closing] = count(url, opening);
+    closed[closing] = count(url, closing);
+  }
+
+  while (end > 0 && TRAILING_URL_PUNCTUATION.test(url[end - 1])) {
+    const char = url[end - 1];
+    if (char in OPENING_FOR_CLOSING) {
+      if (opened[char] >= closed[char]) break;
+      closed[char]--;
+    }
+    end--;
+  }
+
+  return url.slice(0, end);
+};
+
+export function extractLinks(text?: string | null): string[] {
+  return ((text || '').match(linkRegex()) ?? []).map(
+    trimTrailingUrlPunctuation
+  );
+}
+
+export function replaceLinks(
+  text: string,
+  replacer: (url: string) => string
+): string {
+  return text.replace(linkRegex(), (matchedUrl) => {
+    const url = trimTrailingUrlPunctuation(matchedUrl);
+    return `${replacer(url)}${matchedUrl.slice(url.length)}`;
+  });
+}
 
 export function hasLinks(text?: string | null): boolean {
-  return !!(text || '').match(urlRegex());
+  return !!(text || '').match(linkRegex());
 }
 
 export function stripLinks(text?: string | null): string {
-  return (text || '')
-    .replace(urlRegex(), '')
-    // collapse the whitespace / empty anchor leftovers the removed link left behind
-    .replace(/<a\b[^>]*>\s*<\/a>/gi, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/ +\n/g, '\n')
-    .trim();
+  return (
+    replaceLinks(text || '', () => '')
+      // collapse the whitespace / empty anchor leftovers the removed link left behind
+      .replace(/<a\b[^>]*>\s*<\/a>/gi, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/ +\n/g, '\n')
+      .trim()
+  );
 }
