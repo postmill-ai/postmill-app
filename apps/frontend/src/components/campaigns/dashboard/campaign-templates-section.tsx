@@ -67,18 +67,24 @@ export const CampaignTemplatesSection: FC<{
   );
 
   // Open a tagged Post Template (Set) in the planner, pre-applied as a new post.
+  // Never open the composer until the template has loaded and parsed: a failed,
+  // missing, or malformed template must stay on the list (with an error) instead
+  // of silently becoming a blank new-post draft.
   const openTemplate = useCallback(
     async (setId: string) => {
-      let parsed: any = null;
+      let parsed: any;
       try {
         const r = await fetch('/sets');
         if (!r.ok) throw new Error();
         const data = await r.json();
         const list = Array.isArray(data) ? data : data.sets || [];
         const found = list.find((s: any) => s.id === setId);
-        if (found) parsed = JSON.parse(found.content);
+        if (!found?.content) throw new Error();
+        parsed = JSON.parse(found.content);
+        if (!parsed || typeof parsed !== 'object') throw new Error();
       } catch {
-        /* fall through to an empty template */
+        toaster.show(t('failed_loading_templates', 'Failed to load templates'), 'warning');
+        return;
       }
       setLaunchCampaignId(campaignId);
       const close = () => {
@@ -107,7 +113,7 @@ export const CampaignTemplatesSection: FC<{
         ),
       });
     },
-    [campaignId, fetch, integrations, modal, onMutate, setLaunchCampaignId]
+    [campaignId, fetch, integrations, modal, onMutate, setLaunchCampaignId, t, toaster]
   );
 
   const openAddModal = useCallback(() => {
