@@ -8457,5 +8457,9 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Successful platform deletions cannot be undone. The post remains in Postmill so you can retry the failed channels.",
   "remote_delete_confirmation_one": "Permanently delete {{count}} published release from Postmill and every supported platform. This cannot be undone.",
-  "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone."
+  "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
+  "remove_team_member_failed": "Failed to remove team member",
+  "change_team_member_role_failed": "Failed to change team member role",
+  "remove_selected_failed": "Failed to remove the selected members",
+  "remove_selected_partial_failed": "{{failed}} of {{total}} selected members could not be removed"
 }

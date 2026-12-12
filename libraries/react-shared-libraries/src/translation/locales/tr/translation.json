@@ -8457,5 +8457,9 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Platformlarda başarılı olan silme işlemleri geri alınamaz. Gönderi Postmill'de kalır; böylece başarısız kanalları yeniden deneyebilirsiniz.",
   "remote_delete_confirmation_one": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
-  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz."
+  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
+  "remove_team_member_failed": "Ekip üyesi kaldırılamadı",
+  "change_team_member_role_failed": "Ekip üyesinin rolü değiştirilemedi",
+  "remove_selected_failed": "Seçilen üyeler kaldırılamadı",
+  "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı"
 }

@@ -8785,5 +8785,9 @@
   "remote_delete_confirmation_two": "حذف {{count}} إصدارين منشورين نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_few": "حذف {{count}} إصدارات منشورة نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_many": "حذف {{count}} إصدارًا منشورًا نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
-  "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء."
+  "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
+  "remove_team_member_failed": "تعذرت إزالة عضو الفريق",
+  "change_team_member_role_failed": "تعذر تغيير دور عضو الفريق",
+  "remove_selected_failed": "تعذرت إزالة الأعضاء المحددين",
+  "remove_selected_partial_failed": "تعذرت إزالة {{failed}} من {{total}} من الأعضاء المحددين"
 }

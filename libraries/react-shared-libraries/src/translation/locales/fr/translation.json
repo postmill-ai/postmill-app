@@ -8463,5 +8463,9 @@
   "remote_delete_partial_explanation": "Les suppressions réussies sur les plateformes sont irréversibles. La publication reste dans Postmill pour vous permettre de réessayer les canaux en échec.",
   "remote_delete_confirmation_one": "Supprimer définitivement {{count}} publication publiée de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
   "remote_delete_confirmation_many": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
-  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible."
+  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
+  "remove_team_member_failed": "Impossible de supprimer le membre de l'équipe",
+  "change_team_member_role_failed": "Impossible de modifier le rôle du membre de l'équipe",
+  "remove_selected_failed": "Impossible de supprimer les membres sélectionnés",
+  "remove_selected_partial_failed": "{{failed}} membres sélectionnés sur {{total}} n'ont pas pu être supprimés"
 }
