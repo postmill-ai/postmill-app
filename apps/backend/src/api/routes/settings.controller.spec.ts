@@ -28,11 +28,19 @@ import { SettingsController } from './settings.controller';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { CreateTeamUserDto } from '@postmill-ai/nestjs-libraries/dtos/settings/create-team-user.dto';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as any;
 
 const permissionOf = (method: string) =>
   Reflect.getMetadata(REQUIRE_PERMISSION_KEY, SettingsController.prototype[method]);
+
+const policiesOf = (method: string) =>
+  Reflect.getMetadata(CHECK_POLICIES_KEY, SettingsController.prototype[method]);
 
 describe('SettingsController', () => {
   let controller: SettingsController;
@@ -87,5 +95,23 @@ describe('SettingsController', () => {
       resource: 'settings',
       action: 'read',
     });
+  });
+
+  it('reserves the TEAM_MEMBERS seat cap for the routes that add a member', () => {
+    expect(policiesOf('getTeam')).toEqual([
+      [AuthorizationActions.Read, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('inviteTeamMember')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('createTeamUser')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('changeTeamMemberRole')).toEqual([
+      [AuthorizationActions.Update, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('deleteTeamMember')).toEqual([
+      [AuthorizationActions.Delete, Sections.TEAM_MEMBERS],
+    ]);
   });
 });

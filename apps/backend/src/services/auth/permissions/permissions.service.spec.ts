@@ -326,6 +326,40 @@ describe('PermissionsService — subscription matrix', () => {
       });
       expect(await can(service, Sections.TEAM_MEMBERS)).toBe(true);
     });
+
+    it.each([
+      { position: 'at', extraSeats: 0 },
+      { position: 'above', extraSeats: 2 },
+    ])(
+      'blocks only seat additions $position the cap',
+      async ({ extraSeats }) => {
+        const { service, subscriptionService, organizationService } =
+          buildService();
+        subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+          subscriptionFixture('PRO')
+        );
+        organizationService.getTeam.mockResolvedValue({
+          users: Array.from(
+            { length: pricing.PRO.team_members + extraSeats },
+            () => ({})
+          ),
+        });
+
+        expect(
+          await can(service, Sections.TEAM_MEMBERS, AuthorizationActions.Create)
+        ).toBe(false);
+        for (const action of [
+          AuthorizationActions.Read,
+          AuthorizationActions.Update,
+          AuthorizationActions.Delete,
+        ]) {
+          expect(
+            await can(service, Sections.TEAM_MEMBERS, action),
+            `${action} should remain available at the seat cap`
+          ).toBe(true);
+        }
+      }
+    );
   });
 
   describe('WEBHOOKS', () => {

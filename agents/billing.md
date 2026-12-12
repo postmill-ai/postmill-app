@@ -59,7 +59,9 @@ Per-section enforcement inside `check()`:
   existing org channel) bypasses the limit.
 - `POSTS_PER_MONTH` — `PostsService.countPostsFromDay` from the billing-month anniversary
   (`subscription.createdAt` else org `createdAt`).
-- `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
+- `TEAM_MEMBERS` — seat capacity gates only `Create` (adding a member). `Read`, `Update`, and
+  `Delete` stay available at and above the cap so an admin can still load the team/role catalog and
+  remove seats; only **enabled** seats count (disabled pruned members don't).
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).

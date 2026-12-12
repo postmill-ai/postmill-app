@@ -225,6 +225,13 @@ export class PermissionsService {
       }
 
       if (section === Sections.TEAM_MEMBERS) {
+        // Seat capacity only gates operations that ADD an enabled membership.
+        // Reads, role management, and removals must stay available at and above
+        // the cap; otherwise an owner cannot reduce seat usage to restore access.
+        if (action !== AuthorizationActions.Create) {
+          can(action, section);
+          continue;
+        }
         const team = await teamPromise;
         // Count only ENABLED seats — a disabled member (e.g. one pruned on downgrade) must
         // not consume the cap, or an entitled active invite would be wrongly blocked.

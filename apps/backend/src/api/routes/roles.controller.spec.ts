@@ -10,8 +10,16 @@ vi.mock(
 );
 
 import { RolesController } from './roles.controller';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as never;
+
+const policiesOf = (method: string) =>
+  Reflect.getMetadata(CHECK_POLICIES_KEY, RolesController.prototype[method]);
 
 interface MockRolesService {
   getRoles: ReturnType<typeof vi.fn>;
@@ -169,6 +177,30 @@ describe('RolesController', () => {
         'user-2',
         'r1'
       );
+    });
+  });
+
+  describe('billing policies', () => {
+    it('does not seat-cap role management, and creates roles without a billing policy', () => {
+      expect(policiesOf('list')).toEqual([
+        [AuthorizationActions.Read, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('listPermissions')).toEqual([
+        [AuthorizationActions.Read, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('get')).toEqual([
+        [AuthorizationActions.Read, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('update')).toEqual([
+        [AuthorizationActions.Update, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('assignRole')).toEqual([
+        [AuthorizationActions.Update, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('delete')).toEqual([
+        [AuthorizationActions.Delete, Sections.TEAM_MEMBERS],
+      ]);
+      expect(policiesOf('create')).toBeUndefined();
     });
   });
 });
