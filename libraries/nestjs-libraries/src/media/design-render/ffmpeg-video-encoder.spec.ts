@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as path from 'path';
 
 // Capture the filter_complex graph handed to ffmpeg and fake a successful run.
 const spawnCalls: { args: string[] }[] = [];
@@ -27,6 +29,27 @@ import {
   posterCaptureFrameNumber,
   posterSeekSeconds,
 } from './ffmpeg-video-encoder.service';
+
+// `encode()` keeps its private mkdtemp work dir on success for the caller. A
+// test that ignores the result must not leak a `postmill-render-*` directory
+// into the OS temp dir, so collect the dirs and remove them after each test
+// (mirrors the video-render spec's cleanup).
+const encodeTmpDirs: string[] = [];
+async function encodeTracked(
+  service: FfmpegVideoEncoderService,
+  output: any,
+  options?: any,
+) {
+  const result = await service.encode(output, options);
+  encodeTmpDirs.push(path.dirname(result.videoPath));
+  return result;
+}
+
+afterEach(() => {
+  for (const dir of encodeTmpDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('poster frame selection', () => {
   it('retains the legacy midpoint when posterTimeMs is absent', () => {
@@ -116,7 +139,7 @@ describe('FfmpegVideoEncoderService.mixAudio filter graph', () => {
     const service = new FfmpegVideoEncoderService(frameCapture as any);
     vi.spyOn(service as any, 'mixAudio').mockResolvedValue('/tmp/mixed-audio.wav');
 
-    await service.encode(output, { fps: 30, format: 'mp4' });
+    await encodeTracked(service, output, { fps: 30, format: 'mp4' });
 
     // Find the final mux call: the one whose inputs are the frame pattern.
     const muxCall = spawnCalls.find((c) =>
@@ -140,7 +163,7 @@ describe('FfmpegVideoEncoderService.mixAudio filter graph', () => {
     const service = new FfmpegVideoEncoderService(frameCapture as any);
     vi.spyOn(service as any, 'mixAudio').mockResolvedValue(null);
 
-    await service.encode(output, { fps: 30, format: 'mp4', posterTimeMs: 1250 });
+    await encodeTracked(service, output, { fps: 30, format: 'mp4', posterTimeMs: 1250 });
 
     const posterCall = spawnCalls[spawnCalls.length - 1];
     expect(posterCall.args[posterCall.args.indexOf('-ss') + 1]).toBe('1.25');
@@ -150,7 +173,8 @@ describe('FfmpegVideoEncoderService.mixAudio filter graph', () => {
     const frameCapture = { captureFrames: vi.fn().mockResolvedValue(36) };
     const service = new FfmpegVideoEncoderService(frameCapture as any);
 
-    await service.encode(
+    await encodeTracked(
+      service,
       { ...output, durationMs: 3000, tracks: [] },
       { fps: 12, format: 'webp-animated', posterTimeMs: 1050 },
     );
@@ -164,7 +188,8 @@ describe('FfmpegVideoEncoderService.mixAudio filter graph', () => {
     const service = new FfmpegVideoEncoderService(frameCapture as any);
     vi.spyOn(service as any, 'mixAudio').mockResolvedValue(null);
 
-    await service.encode(
+    await encodeTracked(
+      service,
       { ...output, width: 1080, height: 1920 },
       { fps: 30, scale: 0.56, format },
     );
@@ -314,7 +339,7 @@ describe('formatExtension', () => {
       width: 540, height: 540, fps: 12, durationMs: 3000,
       tracks: [{ type: 'video', gain: 1, clips: [] }],
     };
-    await service.encode(out, { fps: 12, format: 'webp-animated' });
+    await encodeTracked(service, out, { fps: 12, format: 'webp-animated' });
     const muxCall = spawnCalls.find((c) =>
       c.args.some((a) => a.includes('frame-%05d')),
     );
@@ -376,7 +401,7 @@ describe('FfmpegVideoEncoderService.mixAudio loudness and hidden tracks', () => 
     const frameCapture = { captureFrames: vi.fn().mockResolvedValue(10) };
     const service = new FfmpegVideoEncoderService(frameCapture as any);
     const mix = vi.spyOn(service as any, 'mixAudio').mockResolvedValue('/tmp/mixed-audio.wav');
-    await service.encode(output, { fps: 30, format: 'mp4', normalizeLoudness: true });
+    await encodeTracked(service, output, { fps: 30, format: 'mp4', normalizeLoudness: true });
     expect(mix).toHaveBeenCalledWith(output, expect.any(String), true);
   });
 
