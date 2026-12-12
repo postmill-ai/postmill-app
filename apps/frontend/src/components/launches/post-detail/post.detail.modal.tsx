@@ -973,12 +973,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
+  const draftDateInPast =
+    !!selectedDraftDateValue && selectedDraftDate.isBefore(newDayjs());
   const scheduleDisabled =
     !canUpdate ||
     !!pendingAction ||
     !selectedDraftDateValue ||
     !integration?.id ||
-    needsApproval;
+    needsApproval ||
+    draftDateInPast;
   const accountName = integration?.name || null;
   const channelPlatform = platformLabel(integration?.providerIdentifier);
   const headerTitle =
@@ -1082,8 +1085,19 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         body: JSON.stringify({ status: 'schedule' }),
       });
       if (!res.ok) {
+        const data =
+          typeof res.json === 'function'
+            ? await res.json().catch(() => null)
+            : null;
+        const serverMessage = Array.isArray(data?.message)
+          ? data.message.join('; ')
+          : typeof data?.message === 'string'
+          ? data.message
+          : typeof data?.error === 'string'
+          ? data.error
+          : null;
         toaster.show(
-          t('schedule_failed', 'Failed to schedule draft'),
+          serverMessage || t('schedule_failed', 'Failed to schedule draft'),
           'warning',
         );
         return;
@@ -1536,6 +1550,17 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                     {t(
                       'approve_before_schedule',
                       'Approve this draft before scheduling.',
+                    )}
+                  </div>
+                )}
+                {draftDateInPast && !needsApproval && (
+                  <div
+                    className="text-[12px] text-newTableText"
+                    data-testid="draft-date-in-past"
+                  >
+                    {t(
+                      'choose_future_date',
+                      'Choose a future date before scheduling.',
                     )}
                   </div>
                 )}
