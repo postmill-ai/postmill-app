@@ -57,6 +57,32 @@ describe('OrgBudgetCard', () => {
     expect(mockFetchFn).toHaveBeenCalledWith('/settings/ai/budget');
   });
 
+  it('shows an explicit error and retry, and never renders the form when the initial load fails', async () => {
+    let getCalls = 0;
+    mockFetchFn.mockImplementation((url: unknown, init?: { method?: string }) => {
+      if (url === '/settings/ai/budget' && !init?.method) {
+        getCalls += 1;
+        if (getCalls === 1) return Promise.resolve({ ok: false, json: async () => ({}) });
+      }
+      return fetchImpl(url, init);
+    });
+    const { OrgBudgetCard } = await import('./org-budget.card');
+    render(<OrgBudgetCard />, { wrapper });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to load organization budget');
+    expect(screen.queryByPlaceholderText('e.g. 100')).toBeNull();
+    expect(screen.queryByText('Save budget')).toBeNull();
+    expect(lastPutBody()).toBeUndefined();
+
+    fireEvent.click(screen.getByText('Try again'));
+
+    const monthly = (await screen.findByPlaceholderText('e.g. 100')) as HTMLInputElement;
+    expect(monthly.value).toBe('10');
+    expect(getCalls).toBe(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('saves monthly/daily caps and the slider as a 0–1 fraction, then toasts and refreshes usage', async () => {
     const { OrgBudgetCard } = await import('./org-budget.card');
     render(<OrgBudgetCard />, { wrapper });
