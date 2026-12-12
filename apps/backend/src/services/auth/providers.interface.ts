@@ -22,6 +22,12 @@ export abstract class AuthProviderAbstract {
     providerToken: string,
     orgId: string
   ): Promise<void> {}
+
+  // Optional: most provider tokens (OAuth access tokens) are reusable. A
+  // provider that mints one-time credentials (Wallet) implements it and throws
+  // when the credential was already consumed; AuthService calls it right
+  // before issuing a session.
+  consumeToken?(providerToken: string): Promise<void>;
 }
 
 export interface AuthProviderParams {

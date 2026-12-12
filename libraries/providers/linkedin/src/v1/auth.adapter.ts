@@ -97,12 +97,18 @@ class LinkedinAuthCapability implements AuthCapability {
     return access_token;
   }
 
-  async getUser(access_token: string): Promise<AuthUserInfo> {
+  async getUser(access_token: string): Promise<AuthUserInfo | false> {
     const userData = await (
       await this.ctx.fetch('https://api.linkedin.com/v2/userinfo', {
         headers: { Authorization: `Bearer ${access_token}` },
       })
     ).json();
+
+    // A LinkedIn 401/error body has no OIDC subject. Fail closed instead of
+    // minting the shared 'undefined' identity (KAN-1332).
+    if (!userData?.sub) {
+      return false;
+    }
 
     // OIDC userinfo: `sub` is the stable subject identifier.
     return {

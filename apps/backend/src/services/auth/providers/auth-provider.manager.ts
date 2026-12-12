@@ -42,6 +42,99 @@ export class AuthProviderManager {
   }
 
   /**
+   * The providers a deployment can actually authenticate with from env alone.
+   *
+   * Mirrors the adapters' env resolution
+   * (libraries/providers/<id>/src/v1/auth.adapter.ts): a provider is offered
+   * only when the complete env credential set its resolver requires is
+   * present. Never key on IS_GENERAL — that flag marks the hosted build, not
+   * whether a provider is configured at the platform level.
+   *
+   * Shared by `getProviders` (advertising) and `isConfigured` (request
+   * admission) so the two can never drift.
+   */
+  private _envProviders(): { provider: string; displayName: string }[] {
+    const providers: { provider: string; displayName: string }[] = [];
+
+    if (
+      process.env.POSTMILL_GENERIC_OAUTH === 'true' &&
+      process.env.POSTMILL_OAUTH_CLIENT_ID &&
+      process.env.POSTMILL_OAUTH_CLIENT_SECRET &&
+      process.env.POSTMILL_OAUTH_AUTH_URL &&
+      process.env.POSTMILL_OAUTH_TOKEN_URL &&
+      process.env.POSTMILL_OAUTH_USERINFO_URL
+    ) {
+      providers.push({
+        provider: 'GENERIC',
+        displayName:
+          process.env.NEXT_PUBLIC_POSTMILL_OAUTH_DISPLAY_NAME || 'OIDC',
+      });
+    }
+
+    if (process.env.YOUTUBE_CLIENT_ID && process.env.YOUTUBE_CLIENT_SECRET) {
+      providers.push({ provider: 'GOOGLE', displayName: 'Google' });
+    }
+
+    if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
+      providers.push({ provider: 'GITHUB', displayName: 'GitHub' });
+    }
+
+    if (process.env.NEYNAR_CLIENT_ID) {
+      providers.push({ provider: 'FARCASTER', displayName: 'Farcaster' });
+    }
+
+    // NOTE: Wallet's env gate is a billing var, not a wallet-auth config —
+    // known misalignment, out of scope for the phantom-provider fix.
+    if (billingEnabled()) {
+      providers.push({ provider: 'WALLET', displayName: 'Wallet' });
+    }
+
+    // Dual-use channel OAuth apps: a platform's social-channel env credentials
+    // double as SSO login when its <CHANNEL>_SSO_ENABLED flag is set.
+    if (
+      process.env.FACEBOOK_SSO_ENABLED === 'true' &&
+      process.env.FACEBOOK_APP_ID &&
+      process.env.FACEBOOK_APP_SECRET
+    ) {
+      providers.push({ provider: 'FACEBOOK', displayName: 'Facebook' });
+    }
+
+    // X is the exception to dual-use: OAuth 2.0 login needs the app's separate
+    // "OAuth 2.0 Client ID and Client Secret" (X_CLIENT_ID / X_CLIENT_SECRET),
+    // not the OAuth 1.0a consumer key pair the channel adapter posts with.
+    if (
+      process.env.X_SSO_ENABLED === 'true' &&
+      process.env.X_CLIENT_ID &&
+      process.env.X_CLIENT_SECRET
+    ) {
+      providers.push({ provider: 'X', displayName: 'X' });
+    }
+
+    if (
+      process.env.LINKEDIN_SSO_ENABLED === 'true' &&
+      process.env.LINKEDIN_CLIENT_ID &&
+      process.env.LINKEDIN_CLIENT_SECRET
+    ) {
+      providers.push({ provider: 'LINKEDIN', displayName: 'LinkedIn' });
+    }
+
+    // Apple is a standalone login-only provider (no channel app dual-use).
+    // Apple has no static client secret — the adapter mints an ES256 JWT from
+    // the Team ID / Key ID / .p8 private key, so the gate needs all four.
+    if (
+      process.env.APPLE_SSO_ENABLED === 'true' &&
+      process.env.APPLE_CLIENT_ID &&
+      process.env.APPLE_TEAM_ID &&
+      process.env.APPLE_KEY_ID &&
+      process.env.APPLE_PRIVATE_KEY
+    ) {
+      providers.push({ provider: 'APPLE', displayName: 'Apple' });
+    }
+
+    return providers;
+  }
+
+  /**
    * Compose the public list of enabled login providers.
    *
    * LOCAL is always present. The env-derived list advertises a provider only
@@ -62,120 +155,11 @@ export class AuthProviderManager {
       status: string;
     }[] = [
       { provider: 'LOCAL', displayName: 'Email', ...this._versionInfo('LOCAL') },
+      ...this._envProviders().map((p) => ({
+        ...p,
+        ...this._versionInfo(p.provider),
+      })),
     ];
-
-    // Mirror the adapters' env resolution
-    // (libraries/providers/<id>/src/v1/auth.adapter.ts): a provider is offered
-    // only when the complete env credential set its resolver requires is
-    // present. Never key on IS_GENERAL — that flag marks the hosted build, not
-    // whether a provider is configured at the platform level.
-    if (
-      process.env.POSTMILL_GENERIC_OAUTH === 'true' &&
-      process.env.POSTMILL_OAUTH_CLIENT_ID &&
-      process.env.POSTMILL_OAUTH_CLIENT_SECRET &&
-      process.env.POSTMILL_OAUTH_AUTH_URL &&
-      process.env.POSTMILL_OAUTH_TOKEN_URL &&
-      process.env.POSTMILL_OAUTH_USERINFO_URL
-    ) {
-      providers.push({
-        provider: 'GENERIC',
-        displayName:
-          process.env.NEXT_PUBLIC_POSTMILL_OAUTH_DISPLAY_NAME || 'OIDC',
-        ...this._versionInfo('GENERIC'),
-      });
-    }
-
-    if (process.env.YOUTUBE_CLIENT_ID && process.env.YOUTUBE_CLIENT_SECRET) {
-      providers.push({
-        provider: 'GOOGLE',
-        displayName: 'Google',
-        ...this._versionInfo('GOOGLE'),
-      });
-    }
-
-    if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
-      providers.push({
-        provider: 'GITHUB',
-        displayName: 'GitHub',
-        ...this._versionInfo('GITHUB'),
-      });
-    }
-
-    if (process.env.NEYNAR_CLIENT_ID) {
-      providers.push({
-        provider: 'FARCASTER',
-        displayName: 'Farcaster',
-        ...this._versionInfo('FARCASTER'),
-      });
-    }
-
-    // NOTE: Wallet's env gate is a billing var, not a wallet-auth config —
-    // known misalignment, out of scope for the phantom-provider fix.
-    if (billingEnabled()) {
-      providers.push({
-        provider: 'WALLET',
-        displayName: 'Wallet',
-        ...this._versionInfo('WALLET'),
-      });
-    }
-
-    // Dual-use channel OAuth apps: a platform's social-channel env credentials
-    // double as SSO login when its <CHANNEL>_SSO_ENABLED flag is set.
-    if (
-      process.env.FACEBOOK_SSO_ENABLED === 'true' &&
-      process.env.FACEBOOK_APP_ID &&
-      process.env.FACEBOOK_APP_SECRET
-    ) {
-      providers.push({
-        provider: 'FACEBOOK',
-        displayName: 'Facebook',
-        ...this._versionInfo('FACEBOOK'),
-      });
-    }
-
-    // X is the exception to dual-use: OAuth 2.0 login needs the app's separate
-    // "OAuth 2.0 Client ID and Client Secret" (X_CLIENT_ID / X_CLIENT_SECRET),
-    // not the OAuth 1.0a consumer key pair the channel adapter posts with.
-    if (
-      process.env.X_SSO_ENABLED === 'true' &&
-      process.env.X_CLIENT_ID &&
-      process.env.X_CLIENT_SECRET
-    ) {
-      providers.push({
-        provider: 'X',
-        displayName: 'X',
-        ...this._versionInfo('X'),
-      });
-    }
-
-    if (
-      process.env.LINKEDIN_SSO_ENABLED === 'true' &&
-      process.env.LINKEDIN_CLIENT_ID &&
-      process.env.LINKEDIN_CLIENT_SECRET
-    ) {
-      providers.push({
-        provider: 'LINKEDIN',
-        displayName: 'LinkedIn',
-        ...this._versionInfo('LINKEDIN'),
-      });
-    }
-
-    // Apple is a standalone login-only provider (no channel app dual-use).
-    // Apple has no static client secret — the adapter mints an ES256 JWT from
-    // the Team ID / Key ID / .p8 private key, so the gate needs all four.
-    if (
-      process.env.APPLE_SSO_ENABLED === 'true' &&
-      process.env.APPLE_CLIENT_ID &&
-      process.env.APPLE_TEAM_ID &&
-      process.env.APPLE_KEY_ID &&
-      process.env.APPLE_PRIVATE_KEY
-    ) {
-      providers.push({
-        provider: 'APPLE',
-        displayName: 'Apple',
-        ...this._versionInfo('APPLE'),
-      });
-    }
 
     // Overlay enabled DB-backed configs: DB wins per provider key (DB
     // displayName preferred), env-only providers stay listed.
@@ -198,6 +182,29 @@ export class AuthProviderManager {
     }
 
     return { providers };
+  }
+
+  /**
+   * Whether this deployment can actually authenticate with `provider`.
+   *
+   * Kernel resolution alone is not admission: every auth module is registered
+   * regardless of config, so without this check an unadvertised provider
+   * (e.g. Farcaster on a deployment with no Neynar credentials) is reachable
+   * through /auth/register and /auth/oauth/:provider/exists. A provider counts
+   * as configured when it is LOCAL, when its env credential gate is satisfied,
+   * or when an enabled DB config row exists — exactly the set `getProviders`
+   * advertises, kept in lockstep via `_envProviders`.
+   */
+  async isConfigured(provider: string): Promise<boolean> {
+    const providerId = String(provider).toUpperCase();
+    if (providerId === 'LOCAL') {
+      return true;
+    }
+    if (this._envProviders().some((p) => p.provider === providerId)) {
+      return true;
+    }
+    const dbProviders = await this._authProviderRepo.list();
+    return dbProviders.some((p) => p.provider === providerId && p.enabled);
   }
 
   /**

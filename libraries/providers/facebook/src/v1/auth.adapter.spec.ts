@@ -230,5 +230,18 @@ describe('facebookAuthModule', () => {
       expect(user.email).toBe('fb_123@facebook.login.postmill.local');
       expect(user.id).toBe('123');
     });
+
+    it('fails closed when the Graph response has no id (KAN-1332)', async () => {
+      // A bad/expired token gives a Graph error body, not a profile. Without
+      // this guard the adapter minted the shared 'undefined' identity.
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(mockResponse({ error: { code: 190 } }));
+      const { ctx } = makeCtx({ fetch: fetchMock });
+
+      await expect(
+        facebookAuthModule.create(ctx).getUser('bad-token')
+      ).resolves.toBe(false);
+    });
   });
 });

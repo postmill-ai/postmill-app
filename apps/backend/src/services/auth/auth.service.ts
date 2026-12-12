@@ -6,6 +6,7 @@ import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/user
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
+import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot-return.password.dto';
@@ -13,6 +14,18 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+
+// A provider's identity must be a real, non-blank string. Adapters that
+// stringify a missing subject (`String(userData.id)`) or receive a numeric
+// subject used to yield the literal ids 'undefined'/'null' or a non-string,
+// which matched one shared account or threw a TypeError (KAN-1511).
+function isUsableProviderId(id: unknown): id is string {
+  if (typeof id !== 'string') {
+    return false;
+  }
+  const trimmed = id.trim();
+  return trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null';
+}
 
 @Injectable()
 export class AuthService {
@@ -252,6 +265,32 @@ export class AuthService {
     }
   }
 
+  /**
+   * Atomically consume a single-use provider credential (Wallet challenge)
+   * right before this exchange issues a session. Optional on the adapter: OAuth
+   * access tokens are reusable, so most providers omit it.
+   * A failed consumption means the payload was already redeemed — never mint a
+   * session for a replay.
+   */
+  private async _consumeProviderToken(
+    providerInstance: AuthProviderAbstract,
+    providerToken: string
+  ) {
+    try {
+      await providerInstance.consumeToken?.(providerToken);
+    } catch (error) {
+      Logger.warn(
+        `Provider credential consumption failed: ${
+          (error as Error)?.message ?? String(error)
+        }`,
+        AuthService.name
+      );
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -259,12 +298,22 @@ export class AuthService {
     userAgent: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ): Promise<{ user: User; addedOrg: UserOrganization | false }> {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     const providerUser = await providerInstance.getUser(body.providerToken);
 
-    if (!providerUser) {
-      throw new Error('Invalid provider token');
+    // Central backstop: an adapter that cannot verify the caller must never
+    // yield an identity. An empty id used to resolve to one shared provider
+    // account, so anyone repeating the request was logged into it (KAN-1332).
+    // The same holds for a stringified missing subject (KAN-1511).
+    if (!providerUser || !isUsableProviderId(providerUser.id)) {
+      throw new BadRequestException('Invalid provider token');
     }
+
+    // The signed payload is the credential, so burn it before touching the
+    // account: a replay must fail even if the first exchange stopped at the
+    // register screen. (checkExists leaves the token intact for this hop.)
+    await this._consumeProviderToken(providerInstance, body.providerToken);
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
@@ -480,12 +529,28 @@ export class AuthService {
     return providerInstance.generateLink(query);
   }
 
+  /**
+   * Refuse a provider this deployment cannot authenticate with before any
+   * adapter or user lookup. Every auth module is registered in the kernel
+   * regardless of its credentials, so kernel resolution alone let an
+   * unconfigured provider (e.g. Farcaster with no Neynar key) reach the
+   * account lookup (KAN-1332).
+   */
+  private async assertProviderConfigured(provider: string) {
+    if (!(await this._providerManager.isConfigured(provider))) {
+      throw new BadRequestException(
+        `${provider} sign-in is not configured on this deployment`
+      );
+    }
+  }
+
   async checkExists(
     provider: string,
     code: string,
     redirectUri?: string,
     state?: string
   ) {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
@@ -503,15 +568,31 @@ export class AuthService {
       }
       throw error;
     }
+    // An adapter returns '' when it could not verify the caller (Farcaster's
+    // unapproved signer, wallet's missing/expired/bad signature), and a
+    // one-time credential that was already consumed or has expired (Wallet)
+    // yields no token either. Fail with the same recoverable 400, never a 500,
+    // and never let getUser('') reach the account lookup.
+    if (!token || !token.trim()) {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
     const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    if (!user || !isUsableProviderId(user.id)) {
+      throw new BadRequestException('Invalid user');
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,
       provider as Provider
     );
     if (checkExists) {
+      // Single-use credentials are burned here — before the session JWT is
+      // minted — so replaying the same callback payload cannot mint a second
+      // session while the provider-side TTL is still running. The no-account
+      // branch below returns the token for the /auth/register hop, which
+      // consumes it when it creates the account.
+      await this._consumeProviderToken(providerInstance, token);
       const jwt = await this.jwt(checkExists);
       return { jwt, userId: checkExists.id };
     }
