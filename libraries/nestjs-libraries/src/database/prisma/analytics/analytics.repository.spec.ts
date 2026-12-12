@@ -66,6 +66,23 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(where.post).toEqual({ campaignId: { in: ['A', 'B'] }, deletedAt: null });
   });
 
+  it('getPostSnapshotsByCampaigns treats [] as match-nothing, not no filter (KAN-1143)', async () => {
+    const { repo, findMany } = makeRepo();
+
+    const rows = await repo.getPostSnapshotsByCampaigns(
+      'org1',
+      ['A'],
+      new Date('2024-01-01'),
+      new Date('2024-01-31'),
+      [],
+    );
+
+    expect(rows).toEqual([]);
+    const where = findMany.mock.calls[0][0].where;
+    // `in: []` matches no rows. Dropping the key here would widen to all of A.
+    expect(where.integrationId).toEqual({ in: [] });
+  });
+
   // R1.3 baselines are read via a raw DISTINCT ON query (Prisma client-side
   // `distinct` would ship every pre-window row from the DB — see the repo
   // comment). The spec asserts the raw path is used, its params ride through,
