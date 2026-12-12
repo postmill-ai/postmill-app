@@ -190,7 +190,9 @@ export class AuthService {
       }
 
       if (!existingUser.activated) {
-        throw new Error('User is not activated');
+        // Same failure as an unknown email or wrong password: the login
+        // response must never reveal whether an account exists (KAN-641).
+        throw new Error('Invalid user name or password');
       }
 
       user = existingUser;

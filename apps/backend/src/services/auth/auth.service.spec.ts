@@ -594,7 +594,7 @@ describe('AuthService (backend)', () => {
       ).rejects.toThrow('Invalid user name or password');
     });
 
-    it('rejects a non-activated user', async () => {
+    it('rejects a non-activated user with the same generic message as an unknown email', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         ...existingUser,
         activated: false,
@@ -603,7 +603,7 @@ describe('AuthService (backend)', () => {
 
       await expect(
         service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
-      ).rejects.toThrow('User is not activated');
+      ).rejects.toThrow('Invalid user name or password');
     });
 
     it('logs in: signs a jwt without the password and opens a session', async () => {

@@ -225,6 +225,35 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
     });
 
+    it('uses the same failure response for an unknown email and an unactivated account', async () => {
+      const failures = ['Invalid user name or password', 'User is not activated'];
+      const bodies: string[] = [];
+
+      for (const failure of failures) {
+        const { controller } = makeController({
+          authService: {
+            getOrgFromCookie: vi.fn().mockReturnValue(false),
+            routeAuth: vi.fn().mockRejectedValue(new Error(failure)),
+          } as any,
+        });
+        const res = mockResponse();
+
+        await controller.login(
+          { cookies: {} } as any,
+          { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.cookie).not.toHaveBeenCalled();
+        bodies.push(res.send.mock.calls[0][0]);
+      }
+
+      expect(bodies).toEqual(['Invalid credentials', 'Invalid credentials']);
+    });
+
     it('logs in without joining and clears an invalid invite', async () => {
       const { controller, authService } = makeController({
         authService: {
