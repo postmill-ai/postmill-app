@@ -66,6 +66,7 @@ export class AiSettingsRepository {
 
   // ── AISpendLog ──
   createSpendLog(data: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;

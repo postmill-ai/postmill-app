@@ -565,6 +565,7 @@ describe('AiMediaService', () => {
       });
       expect(mockRecordSpend).toHaveBeenCalledTimes(1);
       expect(mockRecordSpend.mock.calls[0][0]).toMatchObject({
+        id: 'media-charge-tracked-job-1',
         organizationId: 'org-1',
         provider: 'luma',
         scope: 'media',
@@ -990,6 +991,22 @@ describe('AiMediaService', () => {
         'https://x/clip.mp4',
         expect.objectContaining({ model: undefined }),
       );
+    });
+
+    it('charges with a job-derived ledger id so a later failure can reverse it', async () => {
+      const removeVideoBackground = vi.fn().mockResolvedValue({ jobId: 'rep-job-1' });
+      const { service, lifecycle } = setup([videoBgAdapter(removeVideoBackground)]);
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1' });
+
+      // The job row exists before the charge, so the charge id can carry its id.
+      expect(lifecycle.createPendingJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockRecordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-tracked-job-1', costUsd: 0.5 }),
+      );
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', { costUsd: 0.5 });
     });
 
     it('rejects a model outside the video-background allowlist with 400 before any adapter call', async () => {

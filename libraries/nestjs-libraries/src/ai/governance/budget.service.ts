@@ -744,6 +744,7 @@ export class BudgetService {
   }
 
   private async _persistSpend(spend: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;
@@ -770,26 +771,15 @@ export class BudgetService {
     });
   }
 
-  async recordSpend(data: {
+  // Add a signed ledger amount to the in-process accumulator. Positive for spend,
+  // negative for a compensating credit. Kept separate from recordSpend so a credit
+  // never re-fires threshold alerts.
+  private async _trackInAccumulator(data: {
     organizationId?: string;
-    userId?: string;
     provider: string;
-    model: string;
     scope: string;
-    inputTokens: number;
-    outputTokens: number;
     costUsd: number;
-    reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
-    const spend = {
-      ...unresolved,
-      reservationId,
-      costUsd: await this._resolveCost(unresolved),
-    };
-    await this._persistSpend(spend);
-    data = spend;
-
     await this._ensureAccum();
 
     const seq = this._sequenceNumber++;
@@ -861,6 +851,102 @@ export class BudgetService {
         this._logger.warn('Concurrent modification detected on _spendAccum');
       }
     }
+  }
+
+  /**
+   * Compensate a spend row that should not stand — e.g. an async media job the
+   * provider accepted and then failed, or that timed out. Writes a negative
+   * `AISpendLog` row so every DB aggregate (org budget, provider cap, usage
+   * report) nets to zero, and decrements the in-process accumulator.
+   *
+   * The reversal is keyed to the charge row (`chargeId`) rather than to a job
+   * estimate: rows written outside the charge funnels (Replicate Studio, HeyGen,
+   * caption/slide pipelines) leave the ledger untouched when they fail, and a
+   * charge whose write was swallowed is not credited either. The refund copies
+   * the charge row's amount, provider, model and scope, so it can never hand
+   * back more headroom than was actually spent.
+   *
+   * `idempotencyKey` becomes the refund row's primary key: a webhook replay or
+   * sweep re-run collides with the existing credit (P2002) and is a no-op, so a
+   * job can only ever be reversed once.
+   */
+  async creditSpend(data: {
+    organizationId: string;
+    chargeId: string;
+    idempotencyKey: string;
+  }): Promise<boolean> {
+    let refund: {
+      id: string;
+      organizationId: string;
+      userId?: string;
+      provider: string;
+      model: string;
+      scope: string;
+      inputTokens: number;
+      outputTokens: number;
+      costUsd: number;
+      createdAt: Date;
+    } | null = null;
+
+    try {
+      await this._transaction.model.$transaction(async (tx: any) => {
+        await this._lockOrganization(tx, data.organizationId);
+        const charge = await tx.aISpendLog.findUnique({ where: { id: data.chargeId } });
+        // No charge row for this job (never charged, or the write failed) — a
+        // refund would be free budget headroom the org never spent.
+        if (!charge || charge.organizationId !== data.organizationId) return;
+        if (!(charge.costUsd > 0)) return;
+
+        refund = {
+          id: data.idempotencyKey,
+          organizationId: data.organizationId,
+          userId: charge.userId ?? undefined,
+          provider: charge.provider,
+          model: charge.model,
+          scope: charge.scope,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: -charge.costUsd,
+          // Date the refund to the charge so it nets out inside the same daily
+          // and monthly windows. A timeout refund always lands on a later day,
+          // and a refund dated "now" would free headroom in a window it was
+          // never charged to while the charged window keeps the debit.
+          createdAt: charge.createdAt,
+        };
+        await tx.aISpendLog.create({ data: refund });
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') return false;
+      throw err;
+    }
+
+    if (!refund) return false;
+    await this._trackInAccumulator(refund);
+    return true;
+  }
+
+  async recordSpend(data: {
+    id?: string;
+    organizationId?: string;
+    userId?: string;
+    provider: string;
+    model: string;
+    scope: string;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    reservationId?: string;
+  }): Promise<void> {
+    const { reservationId, ...unresolved } = data;
+    const spend = {
+      ...unresolved,
+      reservationId,
+      costUsd: await this._resolveCost(unresolved),
+    };
+    await this._persistSpend(spend);
+    data = spend;
+
+    await this._trackInAccumulator(data);
 
     const caps = await this._getCaps();
     const threshold = caps.alertThresholdPct ?? this.DEFAULT_ALERT_THRESHOLD;

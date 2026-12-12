@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockGroupBy = vi.fn().mockResolvedValue([]);
 const mockCreateSpendLog = vi.fn().mockResolvedValue(undefined);
+const mockFindUniqueSpendLog = vi.fn().mockResolvedValue(null);
 const mockGetSettings = vi.fn().mockResolvedValue(null);
 const mockGetOrgBudget = vi.fn().mockResolvedValue(null);
 
@@ -54,6 +55,7 @@ const mockTx = {
   aISpendLog: {
     groupBy: mockGroupBy,
     create: mockCreateSpendLog,
+    findUnique: mockFindUniqueSpendLog,
   },
   aIBudgetReservation: {
     groupBy: mockReservationGroupBy,
@@ -88,6 +90,8 @@ describe('BudgetService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateSpendLog.mockReset().mockResolvedValue(undefined);
+    mockFindUniqueSpendLog.mockReset().mockResolvedValue(null);
     mockGroupBy.mockReset().mockResolvedValue([]);
     mockReservationGroupBy.mockReset().mockResolvedValue([]);
     mockReservationCreate.mockReset().mockResolvedValue({ id: 'reservation-1' });
@@ -594,6 +598,166 @@ describe('BudgetService', () => {
         });
       }
       expect(mockCreateSpendLog).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('creditSpend', () => {
+    const charge = {
+      id: 'media-charge-job-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      provider: 'luma',
+      model: 'luma',
+      scope: 'media',
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0.04,
+    };
+    const credit = {
+      organizationId: 'org-1',
+      chargeId: 'media-charge-job-1',
+      idempotencyKey: 'media-refund-job-1',
+    };
+
+    it('writes a compensating negative ledger row and restores the accumulator', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.04);
+      mockFindUniqueSpendLog.mockResolvedValue(charge);
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockFindUniqueSpendLog).toHaveBeenCalledWith({
+        where: { id: 'media-charge-job-1' },
+      });
+      expect(mockCreateSpendLog).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          provider: 'luma',
+          model: 'luma',
+          scope: 'media',
+          costUsd: -0.04,
+        }),
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+      expect((service as any)._spendAccum.providerMonthly.get('org-1::luma')).toBeCloseTo(0);
+      expect(mockAdvisoryLock).toHaveBeenCalled();
+    });
+
+    it('dates the refund to the charge so it nets out in the charge window', async () => {
+      const chargedAt = new Date('2026-11-30T23:30:00.000Z');
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, createdAt: chargedAt });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockCreateSpendLog).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          costUsd: -0.04,
+          createdAt: chargedAt,
+        }),
+      });
+    });
+
+    it('records the deterministic charge id on the spend row', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+
+      expect(mockCreateSpendLog).toHaveBeenCalledWith({
+        data: expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.04 }),
+      });
+    });
+
+    it('credits nothing when the job has no charge row', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'replicate',
+        model: 'replicate',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.05,
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.05);
+
+      // A job that never wrote `media-charge-<id>` (Replicate Studio, HeyGen,
+      // caption/slide pipelines) must not hand back headroom it never spent.
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+
+      expect(mockCreateSpendLog).toHaveBeenCalledTimes(1);
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.05);
+    });
+
+    it('does not credit a charge row owned by another organization', async () => {
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, organizationId: 'org-2' });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
+    });
+
+    it('does not credit a zero or negative charge row', async () => {
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, costUsd: 0 });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when the same credit was already written (P2002)', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+      mockFindUniqueSpendLog.mockResolvedValue(charge);
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+      mockCreateSpendLog.mockRejectedValueOnce(
+        Object.assign(new Error('duplicate id'), { code: 'P2002' }),
+      );
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+
+      // The replay did not decrement the accumulator a second time.
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+    });
+
+    it('rethrows unexpected ledger failures', async () => {
+      mockFindUniqueSpendLog.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.creditSpend(credit)).rejects.toThrow('db down');
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
     });
   });
 

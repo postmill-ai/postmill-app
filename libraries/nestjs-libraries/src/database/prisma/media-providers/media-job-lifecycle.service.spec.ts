@@ -139,6 +139,7 @@ function makeService() {
 
   const videoThumbnailService = { enqueueGenerate: vi.fn() };
   const redis = { client: { set: vi.fn().mockResolvedValue('OK') } };
+  const budget = { creditSpend: vi.fn().mockResolvedValue(true) };
 
   const service = new MediaJobLifecycleService(
     aiSettings as never,
@@ -149,6 +150,7 @@ function makeService() {
     notificationService as never,
     videoThumbnailService as never,
     redis as never,
+    budget as never,
   );
 
   return {
@@ -164,6 +166,7 @@ function makeService() {
     notificationService,
     videoThumbnailService,
     redis,
+    budget,
   };
 }
 
@@ -654,6 +657,115 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       orgSettings.getConfigForProvider.mockResolvedValue(null);
 
       expect(await service.processJob('job-1')).toBe('failed');
+    });
+  });
+
+  describe('spend reversal (KAN-1549)', () => {
+    it('reverses the charge when the provider reports failure', async () => {
+      const { service, jobs, pollJob, budget } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'failed', error: 'NSFW rejected' });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+
+      expect(budget.creditSpend).toHaveBeenCalledTimes(1);
+      expect(budget.creditSpend).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        chargeId: 'media-charge-job-1',
+        idempotencyKey: 'media-refund-job-1',
+      });
+    });
+
+    it('reverses the charge when the job times out', async () => {
+      const { service, jobs, budget } = makeService();
+      jobs.set(
+        'old-1',
+        makeJob({ id: 'old-1', createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }),
+      );
+
+      expect(await service.processJob('old-1')).toBe('failed');
+
+      expect(budget.creditSpend).toHaveBeenCalledTimes(1);
+      expect(budget.creditSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          chargeId: 'media-charge-old-1',
+          idempotencyKey: 'media-refund-old-1',
+        }),
+      );
+    });
+
+    it('keeps the charge when storage fails after the provider completed', async () => {
+      const { service, jobs, pollJob, budget } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/gone.mp4',
+      });
+      mockSafeFetch.mockResolvedValue({ ok: false, status: 404, headers: new Headers() });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+
+      expect(budget.creditSpend).not.toHaveBeenCalled();
+    });
+
+    it('reverses a replayed failure only once', async () => {
+      const { service, jobs, pollJob, budget } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'failed', error: 'NSFW rejected' });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      // A webhook replay / next sweep sees a terminal row and short-circuits.
+      expect(await service.processJob('job-1')).toBe('skipped');
+
+      expect(budget.creditSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries against the same ledger key so the credit is idempotent', async () => {
+      const { service, jobs, budget } = makeService();
+      budget.creditSpend.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const job = makeJob();
+      jobs.set(job.id, job);
+
+      await service.failJob(job, 'provider down', { notify: false });
+      await service.failJob(job, 'provider down', { notify: false });
+
+      expect(budget.creditSpend).toHaveBeenCalledTimes(2);
+      expect(budget.creditSpend.mock.calls[0][0].idempotencyKey).toBe(
+        budget.creditSpend.mock.calls[1][0].idempotencyKey,
+      );
+    });
+
+    it('keys the reversal to the job charge row even for providers that never charged', async () => {
+      const { service, jobs, budget } = makeService();
+      // Replicate Studio writes `costUsd` on its job row without a spend row;
+      // the budget service skips the refund because `media-charge-<id>` is absent.
+      budget.creditSpend.mockResolvedValue(false);
+      const job = makeJob({ provider: 'replicate', operation: 'image', costUsd: 0.05 });
+      jobs.set(job.id, job);
+
+      await service.failJob(job, 'prediction failed', { notify: false });
+
+      expect(budget.creditSpend).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        chargeId: 'media-charge-job-1',
+        idempotencyKey: 'media-refund-job-1',
+      });
+    });
+
+    it('does not let a failed compensation block the terminal state', async () => {
+      const { service, jobs, budget, aiSettings } = makeService();
+      budget.creditSpend.mockRejectedValue(new Error('ledger down'));
+      const job = makeJob();
+      jobs.set(job.id, job);
+
+      await expect(service.failJob(job, 'provider down', { notify: false })).resolves.toBeUndefined();
+
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        'org-1',
+        'job-1',
+        expect.objectContaining({ status: 'failed' }),
+      );
     });
   });
 
