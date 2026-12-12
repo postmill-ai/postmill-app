@@ -1849,8 +1849,15 @@ export class PostsRepository {
     });
   }
 
-  getCampaignDrafts(campaignId: string, orgId: string) {
-    return this._post.model.post.findMany({
+  async getCampaignDrafts(campaignId: string, orgId: string) {
+    const include = {
+      integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
+    };
+    // Roots are the drafts attached to the campaign. Follow-ups must be loaded
+    // by thread `group`, not by `campaignId`: editing a campaign draft from the
+    // calendar or attaching a draft via `setPostCampaign` stores the campaign
+    // on the root row only, so child rows can have `campaignId: null`.
+    const roots = await this._post.model.post.findMany({
       where: {
         campaignId,
         organizationId: orgId,
@@ -1863,10 +1870,21 @@ export class PostsRepository {
         ],
       },
       orderBy: { publishDate: 'asc' },
-      include: {
-        integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
-      },
+      include,
     });
+    if (!roots.length) return roots;
+
+    const followUps = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: { not: null },
+        group: { in: [...new Set(roots.map((root) => root.group))] },
+      },
+      orderBy: { createdAt: 'asc' },
+      include,
+    });
+    return [...roots, ...followUps];
   }
 
   getCampaignPosts(campaignId: string, orgId: string) {

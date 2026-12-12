@@ -684,6 +684,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getPostRootsByGroup: vi.fn(),
+    getCampaignDrafts: vi.fn().mockResolvedValue([]),
     getTags: vi.fn().mockResolvedValue([]),
     hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
     updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
@@ -1073,6 +1074,51 @@ describe('draft completeness guards', () => {
 
     expect(body.date).toBeUndefined();
     expect(body.posts[0].integration).toBeUndefined();
+  });
+
+  it('flattens every nested follow-up in order with content, media and delay', () => {
+    const { service } = makePostsService();
+    const body = service.buildCreateDtoFromPost({
+      content: 'Root message',
+      image: '[{"id":"media-root","path":"root.png"}]',
+      delay: 0,
+      settings: '{}',
+      integration: { id: 'channel-1' },
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      childrenPost: [
+        {
+          content: 'Second message',
+          image: '[{"id":"media-2","path":"second.png"}]',
+          delay: 5,
+          childrenPost: [
+            {
+              content: 'Third message',
+              image: '[]',
+              delay: 10,
+              childrenPost: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(body.posts[0].value).toEqual([
+      {
+        content: 'Root message',
+        image: [{ id: 'media-root', path: 'root.png' }],
+        delay: 0,
+      },
+      {
+        content: 'Second message',
+        image: [{ id: 'media-2', path: 'second.png' }],
+        delay: 5,
+      },
+      {
+        content: 'Third message',
+        image: [],
+        delay: 10,
+      },
+    ]);
   });
 });
 
@@ -2216,6 +2262,59 @@ describe('getPostsByGroup', () => {
       picture: 'picture.png',
       profile: 'profile',
     });
+  });
+});
+
+describe('getCampaignDrafts', () => {
+  it('rebuilds nested draft threads and exposes only each thread root', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getCampaignDrafts.mockResolvedValue([
+      {
+        id: 'root-1',
+        parentPostId: null,
+        group: 'group-1',
+        content: 'Root',
+        image: '[]',
+        delay: 0,
+      },
+      {
+        id: 'child-1',
+        parentPostId: 'root-1',
+        group: 'group-1',
+        content: 'Second',
+        image: '[]',
+        delay: 5,
+      },
+      {
+        id: 'child-2',
+        parentPostId: 'child-1',
+        group: 'group-1',
+        content: 'Third',
+        image: '[]',
+        delay: 10,
+      },
+      {
+        id: 'root-2',
+        parentPostId: null,
+        group: 'group-2',
+        content: 'Other draft',
+        image: '[]',
+        delay: 0,
+      },
+    ]);
+
+    const result = await service.getCampaignDrafts('org-1', 'campaign-1');
+
+    expect(Object.keys(result)).toEqual(['group-1', 'group-2']);
+    expect(result['group-1']).toHaveLength(1);
+    expect(result['group-1'][0].id).toBe('root-1');
+    expect(result['group-1'][0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-1',
+    ]);
+    expect(result['group-1'][0].childrenPost[0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-2',
+    ]);
+    expect(result['group-2'].map((post: any) => post.id)).toEqual(['root-2']);
   });
 });
 

@@ -1772,11 +1772,35 @@ export class PostsService {
 
   async getCampaignDrafts(orgId: string, campaignId: string) {
     const drafts = await this._postRepository.getCampaignDrafts(campaignId, orgId);
-    const grouped: Record<string, typeof drafts> = {};
+
+    // The repository returns the whole thread so copy can preserve follow-ups.
+    // Rebuild the parentPostId chain into nested children and expose only the
+    // roots here — the campaign drafts list treats one root as one draft.
+    const childrenByParent = new Map<string, typeof drafts>();
+    const roots: typeof drafts = [];
     for (const draft of drafts) {
-      const key = draft.group || 'Uncategorized';
+      if (!draft.parentPostId) {
+        roots.push(draft);
+        continue;
+      }
+      const siblings = childrenByParent.get(draft.parentPostId);
+      if (siblings) {
+        siblings.push(draft);
+      } else {
+        childrenByParent.set(draft.parentPostId, [draft]);
+      }
+    }
+
+    const withThread = (draft: (typeof drafts)[number]): any => ({
+      ...draft,
+      childrenPost: (childrenByParent.get(draft.id) || []).map(withThread),
+    });
+
+    const grouped: Record<string, typeof drafts> = {};
+    for (const root of roots) {
+      const key = root.group || 'Uncategorized';
       if (!grouped[key]) grouped[key] = [];
-      grouped[key].push(draft);
+      grouped[key].push(withThread(root));
     }
     return grouped;
   }
@@ -1923,25 +1947,22 @@ export class PostsService {
     // Post.settings and Post.image are JSON strings in the DB — parse them
     // before handing them back to createOrUpdatePost, which stringifies again.
     const settings = this._parsePostJson(post.settings, {});
-    const image = this._parsePostJson(post.image, []);
-    const values = [
-      {
-        content: post.content || '',
-        image,
-        delay: post.delay || 0,
-      },
-    ];
+    const values: Array<{ content: string; image: any; delay: number }> = [];
 
-    // Preserve direct thread children if they were loaded (best-effort).
-    if (Array.isArray(post.childrenPost)) {
-      for (const child of post.childrenPost) {
-        values.push({
-          content: child.content || '',
-          image: this._parsePostJson(child.image, []),
-          delay: child.delay || 0,
-        });
+    // Flatten the whole parentPostId chain. createOrUpdatePost recreates the
+    // thread by chaining one row per value, so every follow-up must be present
+    // in order or the clone silently truncates.
+    const appendValues = (threadPost: any) => {
+      values.push({
+        content: threadPost.content || '',
+        image: this._parsePostJson(threadPost.image, []),
+        delay: threadPost.delay || 0,
+      });
+      for (const child of threadPost.childrenPost || []) {
+        appendValues(child);
       }
-    }
+    };
+    appendValues(post);
 
     return {
       type: 'draft',
