@@ -513,12 +513,17 @@ describe('FileRepository — design metadata backfill', () => {
     await repo.findDesignFilesForMetadataBackfill('org-1', 25, 'file-1');
 
     expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ organizationId: 'org-1', deletedAt: null }),
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        id: { gt: 'file-1' },
+      }),
       take: 25,
-      cursor: { id: 'file-1' },
-      skip: 1,
       orderBy: { id: 'asc' },
     }));
+    const call = model.file.findMany.mock.calls[0][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
   });
 
   it('updates metadata only for an active row in the same org', async () => {
