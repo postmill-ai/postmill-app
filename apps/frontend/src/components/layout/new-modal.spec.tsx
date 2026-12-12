@@ -19,7 +19,7 @@ import {
 const CALLER_CLASSES =
   'w-[100%] max-w-[min(820px,calc(100vw-24px))] text-textColor';
 
-const Harness: FC = () => {
+const CardHarness: FC = () => {
   const { openModal, closeAll } = useModals();
   return (
     <>
@@ -59,10 +59,11 @@ describe('modal card', () => {
   it('renders caller classNames.modal on the card alongside the viewport cap', async () => {
     render(
       <ModalManager>
-        <Harness />
+        <CardHarness />
       </ModalManager>
     );
 
+    fireEvent.click(screen.getByText('close all'));
     fireEvent.click(screen.getByText('open'));
     await waitFor(() => screen.getByRole('dialog'));
 
@@ -100,6 +101,7 @@ describe('modal card', () => {
       </ModalManager>
     );
 
+    fireEvent.click(screen.getByText('close all'));
     fireEvent.click(screen.getByText('open plain'));
     await waitFor(() => screen.getByRole('dialog'));
 
