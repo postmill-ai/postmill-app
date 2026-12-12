@@ -93,29 +93,58 @@ export class AiRagRepository {
   }
 
   /**
+   * Allocates the next monotonically increasing submission version for a source.
+   * Called before an index job is queued, so job order is submission order even
+   * when workers process jobs concurrently (or out of order).
+   */
+  async allocateSourceVersion(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<bigint> {
+    const row = await this._raw.aIRagSourceVersion.upsert({
+      where: {
+        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
+      },
+      create: { organizationId, sourceType, sourceId, version: BigInt(1) },
+      update: { version: { increment: BigInt(1) } },
+      select: { version: true },
+    });
+    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *
    * Order preserved exactly: deleteMany → create N rows → raw embedding upserts
-   * (skipping empty embeddings) — all inside a single `$transaction`. Returns the
-   * created chunk rows so the caller can perform the post-commit Qdrant upsert.
+   * (skipping empty embeddings) — all inside a single `$transaction`. Returns
+   * whether the batch was applied plus the created chunk rows so the caller can
+   * perform the post-commit Qdrant upsert.
+   *
+   * Out-of-order protection: the transaction first locks the source's version row
+   * (the same row allocateSourceVersion increments) and compares the job's
+   * captured version. A job older than the newest submitted version is a no-op,
+   * so a slow worker can never overwrite content committed by a newer job.
    */
   async replaceSourceChunks(params: {
     organizationId: string;
     sourceType: string;
     sourceId: string;
     contentHash: string;
+    indexVersion: bigint | string;
     chunks: string[];
     embeddings: number[][];
     pgvectorAvailable: boolean;
     brandProfileId?: string;
     formatVector: (arr: number[]) => string;
-  }): Promise<Array<{ id: string; chunkIndex: number; chunk: string }>> {
+  }): Promise<{ applied: boolean; rows: Array<{ id: string; chunkIndex: number; chunk: string }> }> {
     const {
       organizationId,
       sourceType,
       sourceId,
       contentHash,
+      indexVersion,
       chunks,
       embeddings,
       pgvectorAvailable,
@@ -128,6 +157,45 @@ export class AiRagRepository {
     }
 
     return this._raw.$transaction(async (tx: any) => {
+      // Materialize the version row before taking the lock. A job queued before
+      // version capture existed has no row yet; without this insert the SELECT
+      // below would find nothing to lock, and a submission made after the
+      // upgrade could commit while the legacy replacement is still in flight.
+      // The baseline row uses version 0, so a legacy job still applies when it
+      // is the only work, while any post-upgrade allocation waits on (or wins
+      // against) the same row.
+      await tx.aIRagSourceVersion.createMany({
+        data: [
+          {
+            organizationId,
+            sourceType,
+            sourceId,
+            version: BigInt(0),
+            updatedAt: new Date(),
+          },
+        ],
+        skipDuplicates: true,
+      });
+
+      // Serializes with allocateSourceVersion (an UPDATE of this same row) and
+      // with any other replacement for this source. The lock is held through the
+      // delete/insert, so no newer version can be allocated mid-replacement.
+      const versionRows = (await tx.$queryRawUnsafe(
+        `SELECT "version" FROM "AIRagSourceVersion" WHERE "organizationId" = $1 AND "sourceType" = $2 AND "sourceId" = $3 FOR UPDATE`,
+        organizationId,
+        sourceType,
+        sourceId,
+      )) as Array<{ version: bigint | string | number }>;
+
+      const newest = versionRows?.[0]?.version;
+      if (newest !== undefined && newest !== null) {
+        const incoming = BigInt(indexVersion);
+        const current = typeof newest === 'bigint' ? newest : BigInt(newest);
+        if (incoming < current) {
+          return { applied: false, rows: [] };
+        }
+      }
+
       await tx.aIContentIndex.deleteMany({
         where: { organizationId, sourceType, sourceId },
       });
@@ -170,7 +238,7 @@ export class AiRagRepository {
         }
       }
 
-      return indices;
+      return { applied: true, rows: indices };
     });
   }
 
