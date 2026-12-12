@@ -48,7 +48,11 @@ adapter's `cancelNow` **before** `SubscriptionService.addSubscription` rebinds t
 provider, or a failed vendor call) instead of orphaning a subscription that can keep charging.
 For an App Store or Google Play subscription only the customer can cancel, in their store
 settings; the grant succeeds once it has expired, and auto-renew off still counts as live until
-then. Unbound orgs make no vendor call.
+then. If the vendor confirms the subscription is already canceled or gone (such as a missed
+`customer.subscription.deleted` webhook), the grant proceeds and its row upsert overwrites the
+stale local row in place, with no Starter teardown; vendor auth/network failures still refuse it.
+Unbound orgs make no vendor call. `cancelNow` reports `{ canceled: false }` when the vendor had
+nothing left to cancel.
 
 ## Capability flags → methods
 

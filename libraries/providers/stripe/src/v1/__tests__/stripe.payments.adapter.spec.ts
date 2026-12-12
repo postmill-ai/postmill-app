@@ -430,9 +430,66 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
-  it('cancelNow throws without a live subscription', async () => {
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 's', status: 'canceled' }] });
-    await expect(adapter.cancelNow('cus_1')).rejects.toThrow('No active subscription found');
+  it('cancelNow reports not-canceled and skips rows that can no longer bill', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 's1', status: 'canceled' },
+        { id: 's2', status: 'incomplete_expired' },
+      ],
+    });
+    expect(await adapter.cancelNow('cus_1')).toEqual({ canceled: false });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancelNow treats a missing Stripe customer as already canceled', async () => {
+    mockStripe.subscriptions.list.mockRejectedValue(
+      Object.assign(new Error('No such customer'), { statusCode: 404, code: 'resource_missing' }),
+    );
+    expect(await adapter.cancelNow('cus_gone')).toEqual({ canceled: false });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancelNow throws on a Stripe auth failure', async () => {
+    mockStripe.subscriptions.list.mockRejectedValue(
+      Object.assign(new Error('Invalid API Key provided'), { statusCode: 401, code: 'api_key_invalid' }),
+    );
+    await expect(adapter.cancelNow('cus_1')).rejects.toThrow('Invalid API Key');
+  });
+
+  it('cancelNow reports canceled after tearing down the base subscription and every add-on', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base(), { id: 'sub_addon', status: 'active', metadata: { addon: 'storage' } }],
+    });
+    expect(await adapter.cancelNow('cus_1')).toEqual({ canceled: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
+  });
+
+  it('cancelNow still cancels the other rows when one lost a race, and throws on a real error', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_1', status: 'active' },
+        { id: 'sub_2', status: 'active' },
+      ],
+    });
+    mockStripe.subscriptions.cancel
+      .mockRejectedValueOnce(
+        Object.assign(new Error('No such subscription'), { statusCode: 404, code: 'resource_missing' }),
+      )
+      .mockResolvedValueOnce({});
+    expect(await adapter.cancelNow('cus_1')).toEqual({ canceled: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenNthCalledWith(2, 'sub_2');
+
+    mockStripe.subscriptions.cancel.mockReset();
+    mockStripe.subscriptions.cancel
+      .mockRejectedValueOnce(
+        Object.assign(new Error('No such subscription'), { statusCode: 404, code: 'resource_missing' }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Invalid API Key provided'), { statusCode: 401, code: 'api_key_invalid' }),
+      );
+    await expect(adapter.cancelNow('cus_1')).rejects.toThrow('Invalid API Key');
   });
 });
 
