@@ -262,7 +262,20 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.
    - In-process fallback: `FfmpegVideoEncoderService` (+ `ChromiumFrameCaptureService`)
-     under `withTimeout(renderTimeoutMs)`.
+     under `runWithRenderDeadline(renderTimeoutMs)` (`design-render/render-deadline.ts`).
+     The deadline is a real cancellation, not a `Promise.race` that abandons work:
+     the signal is aborted BEFORE the job fails, `captureFrames` closes the Chromium
+     browser and rejects its strides, every ffmpeg/ffprobe child (`runFfmpeg`,
+     audio probes, `mergeLocalFiles`) is SIGKILLed, and in-flight audio downloads
+     abort. The encoder is handed a directory inside the job workdir
+     (`renderWorkDir(jobId)/encode`) so its frame sequence/output is removable even
+     when the encode settles after the deadline; the encoder also removes its own
+     private `mkdtemp` dir on any failure/abort. The deadline waits (bounded) for
+     the aborted work to unwind before the caller's `finally` deletes shared temp
+     dirs, and a task that resolves successfully while the abort fires is still
+     treated as timed out. The in-process merge path uses the same deadline around
+     `mergeLocalFiles` (`getRenderTimeoutMs()`), so a hung trim/xfade/ffprobe child
+     cannot outlive its failed job and the workdir cleanup that follows.
    - `renderTimeoutMs` = `max(getRenderTimeoutMs(), ceil(frames * 250ms * megapixels * scale²))`
      where `frames = ceil(durationMs/1000 * fps)` and `megapixels =
      (width * height)/1e6` of the unscaled canvas (1 MP fallback when unknown) —

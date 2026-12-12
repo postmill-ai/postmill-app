@@ -16,6 +16,7 @@ import {
   sampleVolumeEnvelope,
   volumeEnvelopeExpr,
 } from './volume-envelope';
+import { renderAbortError, throwIfAborted } from './render-deadline';
 import type { VideoClip, VideoOutput, VideoTrack } from './design-render.types';
 
 function getFfmpegPath(): string {
@@ -37,19 +38,71 @@ export function ffmpegErrorDetail(stderr: string): string {
   return (rootCause || stderr.trim().slice(-800)).slice(0, 800);
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
+/**
+ * Run ffmpeg to completion. When `signal` aborts (render deadline), the child
+ * is SIGKILLed — SIGTERM is ignored by ffmpeg while it is writing — and the
+ * promise rejects with the deadline reason, so the encoder unwinds promptly
+ * instead of leaving an orphaned encoder burning CPU.
+ */
+export function runFfmpeg(args: string[], signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(renderAbortError(signal));
   return new Promise((resolve, reject) => {
     const binary = getFfmpegPath();
     const proc = spawn(binary, args, { stdio: 'pipe' });
     let stderr = '';
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onAbort = () => {
+      proc.kill('SIGKILL');
+      finish(() => reject(renderAbortError(signal)));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     proc.stderr?.on('data', (d) => {
       stderr += d.toString();
     });
-    proc.on('error', (err) => reject(err));
+    proc.on('error', (err) => finish(() => reject(err)));
     proc.on('close', (code) => {
-      if (code === 0) return resolve();
-      reject(new Error(`ffmpeg exited ${code}: ${ffmpegErrorDetail(stderr)}`));
+      if (settled) return;
+      if (code === 0) return finish(resolve);
+      finish(() => reject(new Error(`ffmpeg exited ${code}: ${ffmpegErrorDetail(stderr)}`)));
     });
+  });
+}
+
+/**
+ * Run a short ffmpeg probe (`-i file`) and resolve with its stderr. Abortable
+ * on the same deadline as the render: a wedged probe must not outlive it.
+ */
+function probeFfmpeg(args: string[], signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(renderAbortError(signal));
+  return new Promise((resolve, reject) => {
+    const binary = getFfmpegPath();
+    const proc = spawn(binary, args, { stdio: 'pipe' });
+    let stderr = '';
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onAbort = () => {
+      proc.kill('SIGKILL');
+      finish(() => reject(renderAbortError(signal)));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    proc.stderr?.on('data', (d) => {
+      stderr += d.toString();
+    });
+    proc.on('error', (err) => finish(() => reject(err)));
+    proc.on('close', () => finish(() => resolve(stderr)));
   });
 }
 
@@ -129,6 +182,20 @@ export interface VideoEncodeOptions {
   normalizeLoudness?: boolean;
   /** Timeline timestamp for poster extraction; absent retains midpoint behavior. */
   posterTimeMs?: number;
+  /**
+   * Caller-owned work directory for frames/audio/output. The orchestrator
+   * passes a directory inside the job's shared workdir so its own `finally`
+   * can always remove the artifacts — even if this encode settles after the
+   * deadline. When absent the encoder creates (and removes on failure) its own
+   * `postmill-render-*` mkdtemp directory.
+   */
+  tmpDir?: string;
+  /**
+   * Render deadline signal. On abort the capture browser is closed, ffmpeg
+   * children are SIGKILLed, and this encoder removes its work dir before
+   * rejecting — no detached compute or leaked temp output.
+   */
+  signal?: AbortSignal;
 }
 
 export interface EncodeResult {
@@ -156,7 +223,10 @@ export class FfmpegVideoEncoderService {
     output: VideoOutput,
     options: VideoEncodeOptions,
   ): Promise<EncodeResult> {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-render-'));
+    const tmpDir =
+      options.tmpDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-render-'));
+    if (options.tmpDir) fs.mkdirSync(tmpDir, { recursive: true });
+    const signal = options.signal;
     const fps = options.fps || output.fps || 30;
     const scale = options.scale && options.scale > 0 ? options.scale : 1;
     // Frames are captured at canvas×scale, so the encoded raster is scaled too.
@@ -164,8 +234,10 @@ export class FfmpegVideoEncoderService {
     const outHeight = Math.round(output.height * scale);
     const bitrateKbps = options.bitrateKbps || 8000;
     const format = options.format || 'mp4';
+    let succeeded = false;
 
     try {
+      throwIfAborted(signal);
       // 1. Capture frame sequence.
       const routeOptions =
         options.jobId && options.orgId && options.renderToken
@@ -179,7 +251,8 @@ export class FfmpegVideoEncoderService {
       await this._frameCapture.captureFrames(output, fps, tmpDir, (p) => {
         this._logger.debug(`Frame ${p.frame}/${p.total}`);
         options.onProgress?.(p);
-      }, routeOptions, scale);
+      }, routeOptions, scale, signal);
+      throwIfAborted(signal);
 
       const durationS = output.durationMs / 1000;
       const videoPath = path.join(tmpDir, `output.${formatExtension(format)}`);
@@ -200,7 +273,7 @@ export class FfmpegVideoEncoderService {
             '-loop',
             '0',
             videoPath,
-          ]);
+          ], signal);
         } else {
           // Animated WebP via libwebp.
           const webpQuality = Math.round((options.quality ?? 0.8) * 100);
@@ -221,7 +294,7 @@ export class FfmpegVideoEncoderService {
             '-q:v',
             String(webpQuality),
             videoPath,
-          ]);
+          ], signal);
         }
       } else {
         // 2. Mix audio if present. When the composition has no audible clips
@@ -230,7 +303,7 @@ export class FfmpegVideoEncoderService {
         // treat video-only files inconsistently (no duration, no mute toggle,
         // occasional upload rejection), and editors like CapCut export silence
         // the same way.
-        const audioPath = await this.mixAudio(output, tmpDir, options.normalizeLoudness === true);
+        const audioPath = await this.mixAudio(output, tmpDir, options.normalizeLoudness === true, signal);
         const audioInput = audioPath
           ? ['-i', audioPath]
           : ['-f', 'lavfi', '-i', 'anullsrc=cl=stereo:r=44100'];
@@ -279,7 +352,7 @@ export class FfmpegVideoEncoderService {
         );
 
         args.push(videoPath);
-        await runFfmpeg(args);
+        await runFfmpeg(args, signal);
       }
 
       // 4. Extract the selected poster, or retain the legacy midpoint when absent.
@@ -292,7 +365,7 @@ export class FfmpegVideoEncoderService {
           tmpDir,
           `frame-${String(frameNumber).padStart(5, '0')}.png`,
         );
-        await runFfmpeg(['-y', '-i', posterFrame, '-frames:v', '1', '-q:v', '2', thumbnailPath]);
+        await runFfmpeg(['-y', '-i', posterFrame, '-frames:v', '1', '-q:v', '2', thumbnailPath], signal);
       } else {
         await runFfmpeg([
           '-y',
@@ -305,9 +378,11 @@ export class FfmpegVideoEncoderService {
           '-q:v',
           '2',
           thumbnailPath,
-        ]);
+        ], signal);
       }
 
+      throwIfAborted(signal);
+      succeeded = true;
       return { videoPath, thumbnailPath };
     } catch (err) {
       const detail = err instanceof Error && err.message.startsWith('ffmpeg exited')
@@ -318,8 +393,12 @@ export class FfmpegVideoEncoderService {
       this._logger.warn(
         `Video encode failed (${outWidth}x${outHeight}, scale=${scale}, fps=${fps}, format=${format}, bitrate=${bitrateKbps}k): ${detail}`
       );
-      this.cleanup(tmpDir);
       throw err;
+    } finally {
+      // On abort/failure the encoder's private directory must not outlive the
+      // render: no caller is left to consume or delete the partial artifacts.
+      // On success the caller reads the returned paths and removes the dir.
+      if (!succeeded) this.cleanup(tmpDir);
     }
   }
 
@@ -327,17 +406,24 @@ export class FfmpegVideoEncoderService {
    * Mix all audio clips into a single WAV file aligned to the timeline.
    * Returns the mixed audio path, or null if there are no audible clips.
    */
-  async mixAudio(output: VideoOutput, tmpDir: string, normalizeLoudness = false): Promise<string | null> {
+  async mixAudio(
+    output: VideoOutput,
+    tmpDir: string,
+    normalizeLoudness = false,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     const audioInputs: AudioInput[] = [];
     const downloadCache = new Map<string, string>();
 
     for (const track of output.tracks) {
+      throwIfAborted(signal);
       // A muted track contributes nothing to the mix (the preview engine skips
       // it the same way) — and it must not feed the ducking sidechain either.
       // A hidden track is excluded from every renderer, so its audio goes too.
       if (track.muted || track.hidden) continue;
       const trackGain = track.gain ?? 1;
       for (const clip of track.clips) {
+        throwIfAborted(signal);
         const effectiveEnd = getEffectiveEnd(clip);
         const timelineDuration = effectiveEnd - clip.startMs;
         if (timelineDuration <= 0) continue;
@@ -358,7 +444,7 @@ export class FfmpegVideoEncoderService {
 
         let filePath = downloadCache.get(url);
         if (!filePath) {
-          filePath = await this.downloadAudio(url, tmpDir, audioInputs.length);
+          filePath = await this.downloadAudio(url, tmpDir, audioInputs.length, signal);
           downloadCache.set(url, filePath);
         }
 
@@ -366,14 +452,14 @@ export class FfmpegVideoEncoderService {
         // source file carries no audio stream at all — referencing `[i:a]`
         // for such an input aborts the whole mix with "Stream specifier ':a'
         // ... matches no streams". Silence contributes nothing, so skip it.
-        if (!(await this.hasAudioStream(filePath))) {
+        if (!(await this.hasAudioStream(filePath, signal))) {
           this._logger.warn(
             `Clip ${clip.id} has no audio stream in its source; skipping it in the mix`,
           );
           continue;
         }
 
-        const sourceDurationMs = await this.getAudioDurationMs(filePath);
+        const sourceDurationMs = await this.getAudioDurationMs(filePath, signal);
         audioInputs.push({
           index: audioInputs.length,
           clip,
@@ -547,7 +633,7 @@ export class FfmpegVideoEncoderService {
       '-ar',
       '48000',
       mixedPath,
-    ]);
+    ], signal);
 
     return mixedPath;
   }
@@ -556,8 +642,9 @@ export class FfmpegVideoEncoderService {
     url: string,
     tmpDir: string,
     index: number,
+    signal?: AbortSignal,
   ): Promise<string> {
-    const res = await safeFetch(url);
+    const res = await safeFetch(url, { signal });
     if (!res.ok) {
       throw new Error(`Audio download failed (${res.status}): ${url}`);
     }
@@ -587,22 +674,13 @@ export class FfmpegVideoEncoderService {
    * probe in tests) keeps the previous behavior and lets the mix surface the
    * real error (resolve true).
    */
-  private hasAudioStream(filePath: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const binary = getFfmpegPath();
-      const proc = spawn(binary, ['-i', filePath], { stdio: 'pipe' });
-      let stderr = '';
-      proc.stderr?.on('data', (d) => {
-        stderr += d.toString();
-      });
-      proc.on('close', () => {
-        if (/Stream #.*Audio/.test(stderr)) return resolve(true);
-        resolve(!/Stream #/.test(stderr));
-      });
-    });
+  private async hasAudioStream(filePath: string, signal?: AbortSignal): Promise<boolean> {
+    const stderr = await probeFfmpeg(['-i', filePath], signal);
+    if (/Stream #.*Audio/.test(stderr)) return true;
+    return !/Stream #/.test(stderr);
   }
 
-  private async getAudioDurationMs(filePath: string): Promise<number> {
+  private async getAudioDurationMs(filePath: string, signal?: AbortSignal): Promise<number> {
     try {
       const mm = await import('music-metadata');
       const meta = await mm.parseFile(filePath);
@@ -610,22 +688,13 @@ export class FfmpegVideoEncoderService {
       if (duration) return duration * 1000;
     } catch {}
     // Fallback: probe with ffmpeg.
-    return new Promise((resolve) => {
-      const binary = getFfmpegPath();
-      const proc = spawn(binary, ['-i', filePath], { stdio: 'pipe' });
-      let stderr = '';
-      proc.stderr?.on('data', (d) => {
-        stderr += d.toString();
-      });
-      proc.on('close', () => {
-        const m = stderr.match(/Duration:\s(\d+):(\d+):(\d+\.\d+)/);
-        if (!m) return resolve(0);
-        const hours = parseInt(m[1], 10);
-        const minutes = parseInt(m[2], 10);
-        const seconds = parseFloat(m[3]);
-        resolve((hours * 3600 + minutes * 60 + seconds) * 1000);
-      });
-    });
+    const stderr = await probeFfmpeg(['-i', filePath], signal);
+    const m = stderr.match(/Duration:\s(\d+):(\d+):(\d+\.\d+)/);
+    if (!m) return 0;
+    const hours = parseInt(m[1], 10);
+    const minutes = parseInt(m[2], 10);
+    const seconds = parseFloat(m[3]);
+    return (hours * 3600 + minutes * 60 + seconds) * 1000;
   }
 
   cleanup(tmpDir: string): void {

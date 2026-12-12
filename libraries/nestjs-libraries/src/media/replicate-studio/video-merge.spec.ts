@@ -24,7 +24,7 @@ vi.mock('fs/promises', () => ({
   rm: (...args: any[]) => mockRm(...args),
 }));
 
-import { mergeClips } from './video-merge';
+import { mergeClips, mergeLocalFiles } from './video-merge';
 
 const MAX_CLIP_SIZE = 500 * 1024 * 1024;
 
@@ -345,5 +345,51 @@ describe('mergeClips', () => {
         async (fileId) => `/storage/${fileId}`,
       ),
     ).rejects.toThrow('Could not determine duration');
+  });
+});
+
+describe('mergeLocalFiles deadline cancellation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExecFile.mockReset();
+    mockSafeFetch.mockReset();
+    mockWriteFile.mockResolvedValue(undefined);
+    mockReadFile.mockResolvedValue(Buffer.from('clip'));
+  });
+
+  it('forwards the render deadline signal to every ffmpeg/ffprobe child', async () => {
+    setExecFileMock({ [clipPath(0)]: 5, [clipPath(1)]: 5 });
+    mockUrlResponse(Buffer.alloc(1024));
+    const controller = new AbortController();
+
+    await mergeClips(
+      [{ url: 'https://example.com/a.mp4' }, { url: 'https://example.com/b.mp4' }],
+      [{ type: 'fade' }],
+      'org1',
+      mockStorageWithBuffer(Buffer.alloc(1024)),
+      async (fileId) => `/storage/${fileId}`,
+      controller.signal,
+    );
+
+    expect(mockExecFile.mock.calls.length).toBeGreaterThan(0);
+    for (const call of mockExecFile.mock.calls) {
+      expect(call[2]).toEqual({ signal: controller.signal });
+    }
+  });
+
+  it('rejects before spawning any child when the deadline already fired', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('render deadline'));
+
+    await expect(
+      mergeLocalFiles(
+        [{ path: clipPath(0) }],
+        [],
+        WORK_DIR,
+        `${WORK_DIR}/output.mp4`,
+        controller.signal,
+      ),
+    ).rejects.toThrow('render deadline');
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });

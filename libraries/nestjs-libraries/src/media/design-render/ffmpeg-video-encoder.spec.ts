@@ -1,14 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 // Capture the filter_complex graph handed to ffmpeg and fake a successful run.
 const spawnCalls: { args: string[] }[] = [];
+const spawnProcs: any[] = [];
+// When true the next spawned child never closes on its own, so an abort test
+// controls exactly how the child settles.
+let holdSpawn = false;
 vi.mock('child_process', () => ({
   spawn: (bin: string, args: string[]) => {
     spawnCalls.push({ args });
     const proc = new EventEmitter() as any;
     proc.stderr = new EventEmitter();
-    queueMicrotask(() => proc.emit('close', 0));
+    proc.kill = vi.fn();
+    spawnProcs.push(proc);
+    if (!holdSpawn) queueMicrotask(() => proc.emit('close', 0));
     return proc;
   },
 }));
@@ -26,6 +35,7 @@ import {
   ffmpegErrorDetail,
   posterCaptureFrameNumber,
   posterSeekSeconds,
+  runFfmpeg,
 } from './ffmpeg-video-encoder.service';
 
 describe('poster frame selection', () => {
@@ -377,7 +387,7 @@ describe('FfmpegVideoEncoderService.mixAudio loudness and hidden tracks', () => 
     const service = new FfmpegVideoEncoderService(frameCapture as any);
     const mix = vi.spyOn(service as any, 'mixAudio').mockResolvedValue('/tmp/mixed-audio.wav');
     await service.encode(output, { fps: 30, format: 'mp4', normalizeLoudness: true });
-    expect(mix).toHaveBeenCalledWith(output, expect.any(String), true);
+    expect(mix).toHaveBeenCalledWith(output, expect.any(String), true, undefined);
   });
 
   it('does not download audio for a zero-volume video clip', async () => {
@@ -471,5 +481,99 @@ describe('FfmpegVideoEncoderService.mixAudio loudness and hidden tracks', () => 
     expect(fileInputs).toHaveLength(1);
     expect(mixCall!.args).toContain('/tmp/audible.mp4');
     expect(mixCall!.args).not.toContain('/tmp/silent.mp4');
+  });
+});
+
+describe('render deadline cancellation', () => {
+  beforeEach(() => {
+    spawnCalls.length = 0;
+    spawnProcs.length = 0;
+    holdSpawn = false;
+  });
+
+  it('runFfmpeg SIGKILLs the child and rejects with the deadline reason', async () => {
+    holdSpawn = true;
+    try {
+      const controller = new AbortController();
+      const deadline = new Error('deadline exceeded');
+      const running = runFfmpeg(['-i', 'in.mp4', 'out.mp4'], controller.signal);
+      controller.abort(deadline);
+      await expect(running).rejects.toBe(deadline);
+      expect(spawnProcs[0].kill).toHaveBeenCalledWith('SIGKILL');
+    } finally {
+      holdSpawn = false;
+    }
+  });
+
+  it('runFfmpeg rejects immediately when the signal already aborted (no child spawned)', async () => {
+    const controller = new AbortController();
+    const deadline = new Error('already over');
+    controller.abort(deadline);
+    await expect(runFfmpeg(['-i', 'x'], controller.signal)).rejects.toBe(deadline);
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  it('encode() forwards the deadline signal to frame capture', async () => {
+    const frameCapture = { captureFrames: vi.fn().mockResolvedValue(30) };
+    const service = new FfmpegVideoEncoderService(frameCapture as any);
+    vi.spyOn(service as any, 'mixAudio').mockResolvedValue(null);
+    const controller = new AbortController();
+    const out: any = {
+      width: 540, height: 540, fps: 30, durationMs: 1000, tracks: [],
+    };
+
+    await service.encode(out, { fps: 30, format: 'mp4', signal: controller.signal });
+
+    expect(frameCapture.captureFrames).toHaveBeenCalledWith(
+      out,
+      30,
+      expect.any(String),
+      expect.any(Function),
+      undefined,
+      1,
+      controller.signal,
+    );
+  });
+
+  it('encode() removes its private work dir when a deadline aborts capture', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'encoder-abort-'));
+    const controller = new AbortController();
+    const deadline = new Error('render deadline');
+    const frameCapture = {
+      captureFrames: vi.fn(async () => {
+        // Simulate an in-flight capture that is torn down by the deadline.
+        controller.abort(deadline);
+        throw deadline;
+      }),
+    };
+    const service = new FfmpegVideoEncoderService(frameCapture as any);
+    const out: any = {
+      width: 540, height: 540, fps: 30, durationMs: 1000, tracks: [],
+    };
+
+    await expect(
+      service.encode(out, { fps: 30, format: 'mp4', tmpDir, signal: controller.signal }),
+    ).rejects.toBe(deadline);
+    // No caller remains to consume the partial frames/output: the encoder must
+    // remove the whole directory itself.
+    expect(fs.existsSync(tmpDir)).toBe(false);
+  });
+
+  it('encode() keeps a caller-owned work dir on success for artifact consumption', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'encoder-keep-'));
+    const frameCapture = { captureFrames: vi.fn().mockResolvedValue(30) };
+    const service = new FfmpegVideoEncoderService(frameCapture as any);
+    vi.spyOn(service as any, 'mixAudio').mockResolvedValue(null);
+    const out: any = {
+      width: 540, height: 540, fps: 30, durationMs: 1000, tracks: [],
+    };
+
+    try {
+      const result = await service.encode(out, { fps: 30, format: 'mp4', tmpDir });
+      expect(result.videoPath.startsWith(tmpDir)).toBe(true);
+      expect(fs.existsSync(tmpDir)).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
