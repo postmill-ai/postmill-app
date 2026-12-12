@@ -21,6 +21,20 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   'access_token', 'refresh_token', 'id_token', 'token',
 ]);
 
+// `code` and `state` are single-use OAuth secrets, but also ordinary names
+// (error codes, state machines) in non-auth bodies. Scrub them in request
+// bodies only when the event belongs to an OAuth handshake.
+const OAUTH_BODY_FIELDS = new Set(['code', 'state']);
+
+const OAUTH_BODY_ROUTES = [
+  /^\/integrations\/social(?:-connect)?\/[^/]+(?:\/connect)?\/?$/,
+  /^\/integrations\/(?:public\/)?provider\/[^/]+\/connect\/?$/,
+  /^\/auth\/oauth(?:-mobile-callback)?(?:\/[^/]+(?:\/exists)?)?\/?$/,
+  /^\/oauth\/[^/]+\/?$/,
+  /^\/settings\/comms\/oauth\/[^/]+\/callback\/?$/,
+  /^\/settings\/shortlinks\/config\/[^/]+\/oauth\/callback\/?$/,
+];
+
 const SENSITIVE_LOG_ATTRIBUTES = new Set([
   'user.email', 'user.name', 'user.username',
 ]);
@@ -121,9 +135,35 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
   return scrubbed;
 }
 
+function requestPathname(request: Record<string, any>): string | undefined {
+  const raw =
+    typeof request.url === 'string'
+      ? request.url
+      : typeof request.path === 'string'
+        ? request.path
+        : undefined;
+  if (!raw) return undefined;
+
+  let pathname: string;
+  try {
+    pathname = new URL(raw, 'http://localhost').pathname;
+  } catch {
+    pathname = raw.split(/[?#]/, 1)[0];
+  }
+  // Sentry may report the externally-prefixed URL; routes themselves have no
+  // `/api` prefix.
+  return pathname.replace(/^\/api(?=\/)/, '');
+}
+
+function isOAuthBodyRequest(request: Record<string, any>): boolean {
+  const pathname = requestPathname(request);
+  return !!pathname && OAUTH_BODY_ROUTES.some((route) => route.test(pathname));
+}
+
 function scrubRequestData(data: any): any {
   if (!data || typeof data !== 'object') return data;
   const scrubbed = { ...data };
+  const scrubOAuthBody = isOAuthBodyRequest(scrubbed);
   if (typeof scrubbed.url === 'string') scrubbed.url = scrubUrl(scrubbed.url);
   if (scrubbed.query_string !== undefined) {
     scrubbed.query_string = scrubQueryParams(scrubbed.query_string);
@@ -134,27 +174,32 @@ function scrubRequestData(data: any): any {
     if (typeof scrubbed.data === 'string') {
       try {
         const parsed = JSON.parse(scrubbed.data);
-        scrubbed.data = JSON.stringify(scrubRequestBody(parsed));
+        scrubbed.data = JSON.stringify(scrubRequestBody(parsed, scrubOAuthBody));
       } catch {
         scrubbed.data = REDACTED;
       }
     } else {
-      scrubbed.data = scrubRequestBody(scrubbed.data);
+      scrubbed.data = scrubRequestBody(scrubbed.data, scrubOAuthBody);
     }
   }
   return scrubbed;
 }
 
-function scrubRequestBody(body: any): any {
+function scrubRequestBody(body: any, scrubOAuthBody = false): any {
   if (typeof body === 'string') return scrubText(body);
   if (!body || typeof body !== 'object') return body;
-  if (Array.isArray(body)) return body.map(scrubRequestBody);
+  if (Array.isArray(body)) {
+    return body.map((entry) => scrubRequestBody(entry, scrubOAuthBody));
+  }
   const scrubbed: Record<string, any> = {};
   for (const [key, val] of Object.entries(body)) {
-    if (isSensitiveField(key)) {
+    if (
+      isSensitiveField(key) ||
+      (scrubOAuthBody && OAUTH_BODY_FIELDS.has(key.toLowerCase()))
+    ) {
       scrubbed[key] = REDACTED;
     } else {
-      scrubbed[key] = scrubRequestBody(val);
+      scrubbed[key] = scrubRequestBody(val, scrubOAuthBody);
     }
   }
   return scrubbed;

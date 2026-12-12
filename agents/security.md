@@ -305,6 +305,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `proxy-authorization`, `set-cookie` and `client_secret`; `SENSITIVE_QUERY_PARAMS`
   (`code`, `state`, `signature` plus the credential names) redacts secrets in
   `request.url`, `query_string` (string, object and tuple forms) and breadcrumb URLs;
+  OAuth request bodies are narrower: `code`/`state` are scrubbed only when the
+  event route is an OAuth handshake (`/integrations/social*`,
+  `/integrations/(public/)provider/*/connect`, `/auth/oauth*`, `/oauth/*` and the
+  comms/shortlink OAuth callbacks), so a generic `code` on any other route is kept;
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.

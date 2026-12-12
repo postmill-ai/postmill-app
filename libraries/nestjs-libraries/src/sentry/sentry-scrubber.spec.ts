@@ -291,3 +291,42 @@ describe('scrubLog', () => {
     expect(log.message.__sentry_template_values__).toEqual(['[REDACTED]']);
   });
 });
+
+describe('OAuth request bodies', () => {
+  it('redacts code and state in the channel-connect body', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: 'https://app.example.test/integrations/social/x/connect',
+        data: JSON.stringify({
+          code: 'oauth-code',
+          state: 'oauth-state',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('oauth-code');
+    expect(event.request.data).not.toContain('oauth-state');
+  });
+
+  it('keeps a body field named code on another route', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/integrations/provider/x/settings',
+        data: JSON.stringify({ code: 'validation_error', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: 'validation_error',
+      keep: 'visible',
+    });
+  });
+});
