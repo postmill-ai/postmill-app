@@ -113,6 +113,61 @@ describe('PublicIntegrationsController.deletePost — 4.2b unknown-id guard', ()
   });
 });
 
+describe('PublicIntegrationsController.deleteChannel', () => {
+  const org = { id: 'org-1' } as any;
+
+  const make = () => {
+    const integrationService = {
+      deleteChannel: vi.fn().mockResolvedValue({ id: 'int-1' }),
+    };
+    const postsService = {
+      deletePostsForChannel: vi.fn().mockResolvedValue(undefined),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      postsService,
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {}
+    );
+    return { ctrl, integrationService, postsService };
+  };
+
+  it('cleans up the channel posts before soft-deleting the channel', async () => {
+    const { ctrl, integrationService, postsService } = make();
+
+    await expect(ctrl.deleteChannel(org, 'int-1')).resolves.toEqual({
+      id: 'int-1',
+    });
+
+    expect(postsService.deletePostsForChannel).toHaveBeenCalledWith(
+      'org-1',
+      'int-1'
+    );
+    expect(integrationService.deleteChannel).toHaveBeenCalledWith(
+      'org-1',
+      'int-1'
+    );
+  });
+
+  it('surfaces post cleanup failures and leaves the channel intact', async () => {
+    const { ctrl, integrationService, postsService } = make();
+    postsService.deletePostsForChannel.mockRejectedValue(
+      new Error('post cleanup failed')
+    );
+
+    await expect(ctrl.deleteChannel(org, 'int-1')).rejects.toThrow(
+      'post cleanup failed'
+    );
+
+    expect(integrationService.deleteChannel).not.toHaveBeenCalled();
+  });
+});
+
 describe('PublicIntegrationsController.createPost — 4.2d disabled-channel guard', () => {
   const org = { id: 'org-1' } as any;
 
