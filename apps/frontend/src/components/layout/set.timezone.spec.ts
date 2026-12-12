@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
 import { newDayjs } from './set.timezone';
 
-// The dayjs timezone plugin reads the runtime zone, so these specs simulate a
-// host in that zone. Assigning `process.env.TZ` would be a no-op in a Vitest
-// worker thread.
+const originalTz = process.env.TZ;
+
+// The dayjs timezone plugin reads the runtime zone, so these specs have to move
+// the host into the calendar zone to reproduce the repeated-hour bug.
 const useZones = (runtime: string, calendar: string) => {
-  vi.stubGlobal('Date', createHostDate(runtime));
+  process.env.TZ = runtime;
   vi.stubGlobal('localStorage', { getItem: () => calendar });
 };
 
@@ -16,6 +16,7 @@ describe('newDayjs', () => {
   });
 
   afterEach(() => {
+    process.env.TZ = originalTz;
     vi.unstubAllGlobals();
   });
 
@@ -249,12 +250,13 @@ describe('newDayjs', () => {
 });
 
 describe('newDayjs on the runtime zone DST day', () => {
+  const original = process.env.TZ;
   afterEach(() => {
-    vi.unstubAllGlobals();
+    process.env.TZ = original;
   });
 
   it('keeps the calendar date when the runtime zone changes clocks that day', () => {
-    vi.stubGlobal('Date', createHostDate('Australia/Sydney')); // Sydney starts DST on 2026-10-04
+    process.env.TZ = 'Australia/Sydney'; // Sydney starts DST on 2026-10-04
     const d = newDayjs('2026-10-04', 'Europe/Berlin');
     expect(d.format('YYYY-MM-DD HH:mm')).toBe('2026-10-04 00:00');
     expect(d.endOf('day').format('YYYY-MM-DD')).toBe('2026-10-04');

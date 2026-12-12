@@ -92,10 +92,12 @@ vendor docs rather than a real API key, mark it at the top of the spec with a
 
 ### Timezone-dependent specs
 
-**Do not set `process.env.TZ` in a spec.** Vitest workers are threads, and changing `TZ`
-after the worker starts does not move its time zone; the assignment is a silent no-op, so
-the test passes in every zone and guards nothing. Simulate the host zone instead with
-`createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
+**Don't rely on `process.env.TZ` in `apps/backend` or `libraries/nestjs-libraries`
+specs.** Those packages run Vitest with `pool: 'threads'`, and assigning `TZ` in a worker
+thread does not move its time zone, so the test passes in every zone and guards nothing.
+Packages on Vitest's default `forks` pool, `apps/frontend` among them, can switch
+`process.env.TZ` inside a test; restore it in `afterEach`. Simulate the host zone instead
+with `createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
 
 ```ts
 import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
@@ -110,8 +112,10 @@ afterEach(() => {
 ```
 
 The stub keeps real instants and UTC methods, but makes the multi-argument `Date`
-constructor and local getters/setters behave as if the host ran in that zone. Only use it
-where host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
+constructor, zone-less string parsing (including `Date.parse`) and local getters/setters
+behave as if the host ran in that zone. `toString()`, `toLocaleString()` without a
+`timeZone`, and `Intl`'s default zone still report the real zone. Only use it where
+host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
 numerically. A conversion should fail when the production code is made deliberately
 TZ-naive and run under `TZ=UTC`.
 

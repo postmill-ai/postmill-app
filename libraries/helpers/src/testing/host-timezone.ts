@@ -2,8 +2,9 @@
  * A `Date` implementation whose local-time methods and multi-argument
  * constructor behave as if the host process ran in `timeZone`.
  *
- * Vitest runs specs in worker threads, and changing `process.env.TZ` there does
- * not change the worker's time zone. Installing this constructor with
+ * Packages that run Vitest with `pool: 'threads'` execute specs in worker
+ * threads, where changing `process.env.TZ` does not change the worker's time
+ * zone. Installing this constructor with
  * `vi.stubGlobal('Date', createHostDate('America/Los_Angeles'))` lets a spec
  * exercise host-zone behaviour without depending on (or mutating) the machine
  * zone the test process happened to start with.
@@ -126,7 +127,39 @@ const instantFromWall = (
   return utcGuess - before * MINUTE_MS;
 };
 
+// A zone-less date-time string (ISO or not) parses as local time; a date-only
+// ISO string and a string with Z, an offset or GMT/UTC name an instant. The real
+// engine parses local strings in the real zone, so re-read that wall clock and
+// resolve it in the simulated zone. dayjs's tz() relies on this round trip.
+const EXPLICIT_ZONE = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:GMT|UTC)\b.*)$/i;
+
+const parseInZone = (value: string, timeZone: string) => {
+  const real = new RealDate(value);
+  const text = value.trim();
+  if (
+    Number.isNaN(real.getTime()) ||
+    /^\d{4}-\d{2}-\d{2}$/.test(text) ||
+    EXPLICIT_ZONE.test(text)
+  ) {
+    return real.getTime();
+  }
+  return instantFromWall(
+    real.getFullYear(),
+    real.getMonth(),
+    real.getDate(),
+    real.getHours(),
+    real.getMinutes(),
+    real.getSeconds(),
+    real.getMilliseconds(),
+    timeZone
+  );
+};
+
 class HostDate extends RealDate {
+  static parse(value: string) {
+    return parseInZone(String(value), currentTimeZone);
+  }
+
   private parts() {
     return zonedParts(this.getTime(), this.timeZone);
   }
@@ -238,7 +271,11 @@ class HostDate extends RealDate {
     if (args.length === 0) {
       super(RealDate.now());
     } else if (args.length === 1) {
-      super(args[0] as string | number);
+      super(
+        typeof args[0] === 'string'
+          ? parseInZone(args[0], timeZone)
+          : (args[0] as number)
+      );
     } else {
       const [year, month, day = 1, hour = 0, minute = 0, second = 0, ms = 0] =
         args as number[];
