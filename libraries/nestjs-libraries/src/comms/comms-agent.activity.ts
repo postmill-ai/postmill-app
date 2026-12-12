@@ -11,6 +11,7 @@ import {
   CommsConfirmationGate,
   PendingAction,
 } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
+import { CommsLinkRepository } from './comms-link.repository';
 
 type CommsAgentContext = {
   organization: string;
@@ -51,6 +52,11 @@ const NOT_CONFIGURED_REPLY =
   'AI is not configured for this workspace yet — ask an admin to add an AI provider in settings.';
 const ERROR_REPLY =
   "Sorry — I couldn't finish that reply. Please try again in a moment.";
+// Membership can be revoked after a link was claimed. The link row outlives
+// the membership, so every agent turn re-checks it instead of trusting the
+// row's agentChatEnabled flag.
+export const ACCESS_REVOKED_REPLY =
+  'Your access to this workspace is no longer active. Ask an admin to restore your membership.';
 
 /**
  * Headless agent turn for an inbound comms message. Mirrors
@@ -71,6 +77,7 @@ export class CommsAgentActivity {
     private _aiModelProvider: AIModelProvider,
     private _telemetryService: TelemetryService,
     private _gate: CommsConfirmationGate,
+    private _links: CommsLinkRepository,
   ) {}
 
   threadId(linkId: string, externalThreadKey: string): string {
@@ -86,6 +93,15 @@ export class CommsAgentActivity {
   }): Promise<CommsAgentReply> {
     const { orgId, userId, linkId, externalThreadKey, text } = params;
     const threadId = this.threadId(linkId, externalThreadKey);
+
+    // A comms link is a durable chat identity, not an authorization grant:
+    // removed or disabled members must not keep reading org data through it.
+    if (!(await this._links.isOrgMember(orgId, userId))) {
+      this._logger.warn(
+        `Comms agent reply refused for ${orgId}: user ${userId} is not an active member`,
+      );
+      return { text: ACCESS_REVOKED_REPLY, threadId };
+    }
 
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
     if (!budgetCheck.allowed) {
@@ -178,6 +194,15 @@ export class CommsAgentActivity {
         `Comms confirmed action refused: pending action belongs to another org/user/link (thread=${threadId})`,
       );
       return { ok: false, error: 'that confirmation is not yours to give' };
+    }
+
+    // Re-check membership here too: the action may have been parked before
+    // access was revoked, and a pending record must never outlive membership.
+    if (!(await this._links.isOrgMember(orgId, userId))) {
+      this._logger.warn(
+        `Comms confirmed action refused for ${orgId}: user ${userId} is not an active member`,
+      );
+      return { ok: false, error: 'your access to this workspace is no longer active' };
     }
 
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId);

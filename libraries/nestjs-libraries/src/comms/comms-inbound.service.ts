@@ -4,7 +4,7 @@ import { CommsConfigRepository } from './comms-config.repository';
 import { CommsConfigService } from './comms-config.service';
 import { CommsLinkRepository } from './comms-link.repository';
 import { CommsLinkService } from './comms-link.service';
-import { CommsAgentActivity } from './comms-agent.activity';
+import { ACCESS_REVOKED_REPLY, CommsAgentActivity } from './comms-agent.activity';
 import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
 
 export interface CommsInboundEvent {
@@ -121,6 +121,14 @@ export class CommsInboundService {
         return { handled: 'link_hint_unknown_sender' };
       }
       return { handled: 'ignored_unknown_sender' };
+    }
+
+    // The link row survives membership removal/disable, so it cannot be the
+    // only gate: check the live membership before touching the link or
+    // starting an agent turn (CommsAgentActivity re-checks as defense in depth).
+    if (!(await this._links.isOrgMember(organizationId, link.userId))) {
+      await this._reply(event, ACCESS_REVOKED_REPLY);
+      return { handled: 'membership_disabled' };
     }
 
     if (

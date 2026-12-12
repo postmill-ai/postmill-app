@@ -90,11 +90,16 @@ credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no
 - **Inngest** (`apps/backend/src/inngest/functions/comms-inbound.ts`, `comms-matrix-sync.ts`):
   `comms-inbound` (concurrency 1 per config) runs `CommsInboundService.process` — connect-code
   claim (+ in-app "account linked" notification to the user), silent-ignore for unknown
-  senders, or an agent turn. `comms-matrix-sync` is a minutely cron fanning out
-  `comms/matrix.sync-one` per enabled matrix config (concurrency 1 per config protects the
-  cursor).
-- **Agent turn** (`CommsAgentActivity`, mirrors `agent-digest.activity.ts`): budget + AI-config
-  pre-checks (each degrades to a short DM), then `mastra.getAgent('postmill').generate` with
+  senders, or an agent turn. A linked sender whose user is no longer an active member of the
+  org (membership removed or disabled, or the account not activated;
+  `CommsLinkRepository.isOrgMember`) gets a fixed "access no longer active" DM instead: no
+  agent turn runs and a parked action is not executed. The link row is a chat identity, not an
+  authorization grant, so this is re-checked on every message. `comms-matrix-sync` is a minutely
+  cron fanning out `comms/matrix.sync-one` per enabled matrix config (concurrency 1 per config
+  protects the cursor).
+- **Agent turn** (`CommsAgentActivity`, mirrors `agent-digest.activity.ts`): membership, budget
+  and AI-config pre-checks (each degrades to a short DM), then
+  `mastra.getAgent('postmill').generate` with
   `memory: {resource: orgId, thread: 'comms:{linkId}:{channelKey}'}` (deterministic → multi-turn,
   visible under `/agents/[id]`), RequestContext `user = the real linked user`,
   `access.mode = 'comms'` (recognized read+write in `chat/tools/tool.helpers.ts`), bounded by

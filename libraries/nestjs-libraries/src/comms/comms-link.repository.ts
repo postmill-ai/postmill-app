@@ -76,9 +76,17 @@ export class CommsLinkRepository {
     });
   }
 
+  // Active member = an enabled membership on an activated account: the rule
+  // the comms member picker (comms-settings.controller.ts) already shows.
+  // Gates link creation and every inbound agent turn / confirmed action.
   isOrgMember(orgId: string, userId: string) {
     return this._prisma.userOrganization.findFirst({
-      where: { organizationId: orgId, userId, disabled: false },
+      where: {
+        organizationId: orgId,
+        userId,
+        disabled: false,
+        user: { activated: true },
+      },
     });
   }
 
