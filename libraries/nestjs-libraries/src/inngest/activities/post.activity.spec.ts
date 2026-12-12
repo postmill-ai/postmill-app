@@ -35,7 +35,10 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
+    _channelEgressService: {
+      resolve: vi.fn().mockResolvedValue(undefined),
+      run: vi.fn((_integration: any, operation: () => any) => operation()),
+    },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,
@@ -881,6 +884,84 @@ describe('PostActivity.postThreadFinisher', () => {
       makePost(settings) as any
     )).resolves.toEqual([]);
     expect(postComment).not.toHaveBeenCalled();
+  });
+});
+
+describe('PostActivity provider acceptance guard', () => {
+  const post = {
+    id: 'p1',
+    content: 'hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'kick',
+    internalId: '123',
+    token: 'TOKEN',
+  } as any;
+
+  const buildWithProvider = (method: 'post' | 'comment', response: any) =>
+    build({
+      _postService: {
+        updateTags: vi.fn().mockResolvedValue([post]),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          [method]: vi.fn().mockResolvedValue(response),
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+  it('postSocial rejects a provider status error before it can be persisted', async () => {
+    const { activity } = buildWithProvider('post', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+        error: 'Kick rejected the chat message',
+      },
+    ]);
+
+    await expect(
+      activity.postSocial(integration, [post as any])
+    ).rejects.toThrow('Kick rejected the chat message');
+  });
+
+  it('postComment rejects a provider status failed response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'failed',
+      },
+    ]);
+
+    await expect(
+      activity.postComment('root-id', undefined, integration, [post as any])
+    ).rejects.toThrow('Provider kick did not publish the post (status: failed)');
+  });
+
+  it('postFirstComment rejects a provider status error response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+      },
+    ]);
+
+    await expect(
+      activity.postFirstComment('root-id', integration, 'first comment')
+    ).rejects.toThrow('Provider kick did not publish the post (status: error)');
   });
 });
 
