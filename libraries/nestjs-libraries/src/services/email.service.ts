@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { EmailAdapterRegistry } from '@postmill-ai/nestjs-libraries/emails/email-adapter.registry';
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
+import type { EmailSendResult } from '@postmill-ai/nestjs-libraries/emails/email-adapter.interface';
 import {
   inngest,
   isInngestEnabled,
@@ -63,6 +64,12 @@ export class EmailService {
       text?: string;
       notificationPreferences?: { before: string; link: string; after: string };
     },
+    /**
+     * Stable key for the logical delivery, supplied by the caller when the
+     * same email can be attempted more than once (e.g. the Inngest event id,
+     * which survives step retries). Falls back to the log row id.
+     */
+    deliveryKey?: string,
   ): Promise<{ status: 'sent' | 'skipped'; logId: string } | undefined> {
     if (to.indexOf('@') === -1) {
       return;
@@ -156,30 +163,32 @@ export class EmailService {
       return { status: 'skipped', logId: log.id };
     }
 
+    // A stable provider idempotency key guards the whole logical delivery:
+    // in-band retries reuse the same log row, and outer Inngest step retries
+    // reuse the caller-supplied delivery key (the event id).
+    const idempotencyKey = `postmill-${deliveryKey ?? log.id}`;
+    const sendParams = {
+      to,
+      subject,
+      html: modifiedHtml,
+      fromName: process.env.EMAIL_FROM_NAME!,
+      fromAddress: process.env.EMAIL_FROM_ADDRESS!,
+      replyTo,
+      ...(modifiedText ? { text: modifiedText } : {}),
+      idempotencyKey,
+    };
+
     // NOTIF-08: retry any provider error up to 3 times so transient failures
     // surface to Inngest for step-level retry. Business-level rejections are
     // still terminal once the attempts are exhausted.
     let lastErr: unknown;
+    let result: EmailSendResult | undefined;
+    let acknowledged = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const result = await adapter.send({
-          to,
-          subject,
-          html: modifiedHtml,
-          fromName: process.env.EMAIL_FROM_NAME!,
-          fromAddress: process.env.EMAIL_FROM_ADDRESS!,
-          replyTo,
-          ...(modifiedText ? { text: modifiedText } : {}),
-          ...(campaign ? { idempotencyKey: `postmill-${log.id}` } : {}),
-        });
-
-        if (result.providerMessageId) {
-          await this._emailLogService.markSent(log.id, result.providerMessageId, log.organizationId ?? null);
-        } else {
-          await this._emailLogService.markSent(log.id, 'no-id', log.organizationId ?? null);
-        }
-
-        return { status: 'sent', logId: log.id };
+        result = await adapter.send(sendParams);
+        acknowledged = true;
+        break;
       } catch (err) {
         lastErr = err;
         const errorMsg = (err as Error)?.message || 'Unknown error';
@@ -192,10 +201,55 @@ export class EmailService {
       }
     }
 
-    const errorMsg = (lastErr as Error)?.message || 'Unknown error';
-    this._logger.warn(`Email failed after 3 attempts for recipient ${this._redactedId(to)}: ${errorMsg}`);
-    await this._emailLogService.markFailed(log.id, errorMsg, log.organizationId ?? null);
-    throw lastErr;
+    if (!acknowledged) {
+      const errorMsg = (lastErr as Error)?.message || 'Unknown error';
+      this._logger.warn(`Email failed after 3 attempts for recipient ${this._redactedId(to)}: ${errorMsg}`);
+      try {
+        await this._emailLogService.markFailed(log.id, errorMsg, log.organizationId ?? null);
+      } catch (logErr) {
+        this._logger.warn(
+          `Could not mark email log ${log.id} as failed: ${(logErr as Error)?.message || 'Unknown error'}`,
+        );
+      }
+      throw lastErr;
+    }
+
+    // The provider has acknowledged the message. Bookkeeping happens strictly
+    // after the send and never feeds back into the send retry loop: a failed
+    // markSent would otherwise re-deliver an email the provider already
+    // accepted. Keep the write retryable and record the provider id so a
+    // permanently failed update can still be reconciled.
+    await this._markSentWithRetry(
+      log.id,
+      result?.providerMessageId ?? 'no-id',
+      log.organizationId ?? null,
+    );
+    return { status: 'sent', logId: log.id };
+  }
+
+  private async _markSentWithRetry(
+    logId: string,
+    providerMessageId: string,
+    organizationId: string | null,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this._emailLogService.markSent(logId, providerMessageId, organizationId);
+        return;
+      } catch (err) {
+        const errorMsg = (err as Error)?.message || 'Unknown error';
+        if (attempt === 2) {
+          this._logger.error(
+            `Email ${providerMessageId} was accepted by the provider, but delivery log ${logId} could not be updated after 3 attempts: ${errorMsg}. Do not re-send; reconcile the log from the provider message id.`,
+          );
+          return;
+        }
+        this._logger.warn(
+          `Delivery log ${logId} update failed (attempt ${attempt + 1}/3): ${errorMsg}`,
+        );
+        await timer(700);
+      }
+    }
   }
 
   private _redactedId(to: string): string {
