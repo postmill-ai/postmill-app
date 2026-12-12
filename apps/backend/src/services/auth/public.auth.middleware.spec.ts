@@ -407,6 +407,99 @@ describe('PublicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
+  describe('subscription liveness gate when billing is enabled', () => {
+    const HOUR = 60 * 60 * 1000;
+    const at = (ms: number) => new Date(Date.now() + ms);
+
+    const lapsedSubscriptions: Array<[string, Record<string, unknown>]> = [
+      ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+      ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+      ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+    ];
+
+    it.each(lapsedSubscriptions)(
+      'rejects an API key whose subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        apiKeysService.findActiveByHash.mockResolvedValue(
+          makeApiKey({ organization: { id: 'org-1', subscription } }),
+        );
+        const req = mockReq('pm_live_goodkey');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+        expect(res.json).toHaveBeenCalledWith({ msg: 'No subscription found' });
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(lapsedSubscriptions)(
+      'rejects an OAuth token whose subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        oauthService.getOrgByOAuthToken.mockResolvedValue({
+          organizationId: 'org-1',
+          scope: 'mcp:read',
+          organization: { id: 'org-1', subscription },
+          user: { id: 'user-1', organizations: [] },
+        });
+        const req = mockReq('pos_oauthtoken', 'GET');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+        expect(res.json).toHaveBeenCalledWith({ msg: 'No subscription found' });
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    const liveSubscriptions: Array<[string, Record<string, unknown>]> = [
+      ['still inside grace', { subscriptionTier: 'PRO', gracePeriodEnd: at(HOUR) }],
+      ['scheduled to cancel later', { subscriptionTier: 'PRO', cancelAt: at(HOUR) }],
+      ['inside the cancelAt slack window', { subscriptionTier: 'PRO', cancelAt: at(-HOUR) }],
+    ];
+
+    it.each(liveSubscriptions)(
+      'still allows an API key when the subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        apiKeysService.findActiveByHash.mockResolvedValue(
+          makeApiKey({ organization: { id: 'org-1', subscription } }),
+        );
+        const req = mockReq('pm_live_goodkey');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('still allows an OAuth token inside the cancelAt slack window', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+      oauthService.getOrgByOAuthToken.mockResolvedValue({
+        organizationId: 'org-1',
+        scope: 'mcp:read',
+        organization: {
+          id: 'org-1',
+          subscription: { subscriptionTier: 'PRO', cancelAt: at(-HOUR) },
+        },
+        user: { id: 'user-1', organizations: [] },
+      });
+      const req = mockReq('pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('wraps unexpected lookup errors in HttpForbiddenException', async () => {
     apiKeysService.findActiveByHash.mockRejectedValue(new Error('db down'));
     const req = mockReq('pm_live_goodkey');

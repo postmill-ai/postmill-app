@@ -45,7 +45,7 @@ Two credential types are accepted:
 
 API keys are per-user, per-org. The resolved org and user's role are attached to the request, so RBAC and billing gates still apply. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`.
 
 ## Rate limiting
 
@@ -328,7 +328,7 @@ Used during OAuth callbacks and public provider-page connection.
 Common status codes:
 
 - `400` — Validation error, missing fields, or malformed dates.
-- `401` — Missing or invalid API key/OAuth token, or no active subscription.
+- `401` — Missing or invalid API key/OAuth token, or no live subscription.
 - `403` — Insufficient OAuth scope or RBAC permission.
 - `404` — Unknown resource.
 - `409` — Idempotency conflict.
