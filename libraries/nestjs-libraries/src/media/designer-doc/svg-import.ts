@@ -13,7 +13,8 @@
  * Shape and ancestor-group `transform` attributes are folded into the nodes;
  * a transform the parser cannot represent is disclosed as skipped too.
  * `fill`, `stroke` and `stroke-width` are inherited through the group chain and
- * resolved with inline `style` declarations, as the SVG cascade specifies.
+ * resolved with inline `style` declarations and simple class/element/id rules
+ * from `<style>` blocks, as the SVG cascade specifies.
  *
  * Parsing is done with a single-pass tokenizer rather than a DOM: this module
  * is imported by the browser and by the server, and the server has no
@@ -45,7 +46,10 @@ export interface SvgImportResult {
   shapes: ImportedShape[];
   /** The source viewBox (including its origin), or the width/height attributes, or null. */
   viewBox: { minX: number; minY: number; width: number; height: number } | null;
-  /** Tags whose visible content cannot be expressed, or `transform` when one could not be applied. */
+  /**
+   * Tags whose visible content cannot be expressed, `transform` when one could
+   * not be applied, or `style-class` for a selector the importer cannot evaluate.
+   */
   skipped: string[];
 }
 
@@ -363,35 +367,241 @@ interface ResolvedPaint {
 
 const INITIAL_PAINT: ResolvedPaint = { fill: '#000000', stroke: null };
 
-/** Declarations from an inline `style` attribute, keyed by lower-case property. */
-const styleDeclarations = (tag: string): Map<string, string> => {
-  const declarations = new Map<string, string>();
-  const raw = attr(tag, 'style');
-  if (!raw) return declarations;
-  for (const declaration of raw.split(';')) {
-    const colon = declaration.indexOf(':');
+/** One CSS declaration value, with its `!important` flag separated out. */
+interface CssDeclaration {
+  value: string;
+  important: boolean;
+}
+
+type CssDeclarations = Map<string, CssDeclaration>;
+
+interface CssSelector {
+  tag?: string;
+  id?: string;
+  classes: string[];
+  specificity: number;
+}
+
+interface CssRule {
+  selector: CssSelector;
+  declarations: CssDeclarations;
+  specificity: number;
+  order: number;
+}
+
+interface CompiledStyleSheet {
+  rules: CssRule[];
+  /** Selectors that may paint statically but cannot be evaluated by this importer. */
+  unsupported: string[];
+}
+
+/** Properties whose value changes the imported paint. */
+const PAINT_PROPERTIES = new Set(['fill', 'stroke', 'stroke-width']);
+
+/**
+ * Split CSS on a delimiter at nesting depth zero, so commas/semicolons inside
+ * `url(...)`, strings or attribute selectors do not break a rule apart.
+ */
+const splitCss = (raw: string, delimiter: string): string[] => {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (quote) {
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth = Math.max(0, depth - 1);
+    else if (char === delimiter && depth === 0) {
+      parts.push(raw.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start));
+  return parts;
+};
+
+/** Declarations from a `style` attribute or a CSS rule body. */
+const parseDeclarations = (raw: string): CssDeclarations => {
+  const declarations: CssDeclarations = new Map();
+  for (const part of splitCss(raw, ';')) {
+    const colon = part.indexOf(':');
     if (colon === -1) continue;
-    const property = declaration.slice(0, colon).trim().toLowerCase();
-    const value = declaration
-      .slice(colon + 1)
-      .replace(/!\s*important\s*$/i, '')
-      .trim();
-    if (property && value) declarations.set(property, value);
+    const property = part.slice(0, colon).trim().toLowerCase();
+    const rawValue = part.slice(colon + 1);
+    const important = /!\s*important\s*$/i.test(rawValue);
+    const value = rawValue.replace(/!\s*important\s*$/i, '').trim();
+    if (property && value) declarations.set(property, { value, important });
   }
   return declarations;
 };
 
+/** Pseudo-classes whose rule only paints a transient state, not the static import. */
+const STATE_PSEUDO =
+  /:(?:hover|focus|focus-within|focus-visible|active|visited|target|checked|disabled|enabled|link|any-link)\b/i;
+
 /**
- * The winning declaration for a paint property: an inline style outranks a
- * presentation attribute on the same element, as in the CSS cascade. An
- * inherited value never competes with a declaration on the element itself —
- * inheritance only applies when the element sets nothing.
+ * A simple selector: an optional element/`*`, an optional id and any number of
+ * classes. Anything with a combinator, attribute or pseudo-class is left for
+ * `unsupported` (the importer cannot know which elements it would match).
  */
-const declaration = (
+const parseSelector = (raw: string): CssSelector | null => {
+  const selector = raw.trim();
+  if (!selector || /[\s>+~[\]():]/.test(selector)) return null;
+  const match = /^(\*|[a-zA-Z][a-zA-Z0-9_-]*)?((?:[.#][a-zA-Z0-9_-]+)*)$/.exec(selector);
+  if (!match || (!match[1] && !match[2])) return null;
+  const ids = [...match[2].matchAll(/#([a-zA-Z0-9_-]+)/g)];
+  const classes = [...match[2].matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((item) => item[1]);
+  const tag = match[1] && match[1] !== '*' ? match[1].toLowerCase() : undefined;
+  return {
+    tag,
+    // Repeated ids only occur in invalid CSS; keeping the last is harmless.
+    id: ids.at(-1)?.[1],
+    classes,
+    specificity: ids.length * 100 + classes.length * 10 + (tag ? 1 : 0),
+  };
+};
+
+/**
+ * Rules from `<style>` elements. Comments and CDATA wrappers are stripped;
+ * at-rules (`@media`, `@font-face`, …) are not evaluated.
+ */
+const compileStyleSheet = (svg: string): CompiledStyleSheet => {
+  const result: CompiledStyleSheet = { rules: [], unsupported: [] };
+  // A commented-out <style> element is markup, not a stylesheet. The comment
+  // wrappers *inside* an old-style `<style><!-- … --></style>` are not.
+  const css = [...svg.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)]
+    .filter((match) => {
+      const index = match.index ?? 0;
+      return svg.lastIndexOf('<!--', index) <= svg.lastIndexOf('-->', index);
+    })
+    .map((match) => match[1].replace(/<!--|-->/g, ''))
+    .join('\n')
+    .replace(/<!\[CDATA\[|\]\]>/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  if (!css.trim()) return result;
+
+  let index = 0;
+  let order = 0;
+  while (index < css.length) {
+    const open = css.indexOf('{', index);
+    if (open === -1) break;
+    const prelude = css.slice(index, open).trim();
+    let depth = 1;
+    let cursor = open + 1;
+    let quote: string | null = null;
+    for (; cursor < css.length; cursor++) {
+      const char = css[cursor];
+      if (quote) {
+        if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === '{') depth += 1;
+      else if (char === '}' && --depth === 0) break;
+    }
+    if (depth !== 0) break;
+    const declarations = parseDeclarations(css.slice(open + 1, cursor));
+    index = cursor + 1;
+    // At-rules wrap conditions/vendor blocks; evaluating their body as if
+    // unconditional would be wrong, and none of them is a simple class rule.
+    if (!prelude || prelude.startsWith('@')) continue;
+    for (const part of splitCss(prelude, ',')) {
+      const selector = parseSelector(part);
+      if (selector) {
+        result.rules.push({
+          selector,
+          declarations,
+          specificity: selector.specificity,
+          order: order++,
+        });
+        continue;
+      }
+      const paints = [...declarations.keys()].some((property) => PAINT_PROPERTIES.has(property));
+      // State-only rules do not affect the rendered static image.
+      if (paints && part.trim() && !STATE_PSEUDO.test(part)) {
+        result.unsupported.push(part.trim().includes('.') ? 'style-class' : 'style');
+      }
+    }
+  }
+  return result;
+};
+
+const selectorMatches = (
+  selector: CssSelector,
+  name: string,
+  id: string | undefined,
+  classes: Set<string>
+): boolean =>
+  (!selector.tag || selector.tag === name) &&
+  (!selector.id || selector.id === id) &&
+  selector.classes.every((className) => classes.has(className));
+
+interface RankedDeclaration extends CssDeclaration {
+  specificity: number;
+  order: number;
+}
+
+const outranks = (candidate: RankedDeclaration, current?: RankedDeclaration): boolean =>
+  !current ||
+  (candidate.important !== current.important
+    ? candidate.important
+    : candidate.specificity !== current.specificity
+      ? candidate.specificity > current.specificity
+      : candidate.order > current.order);
+
+/**
+ * The winning declaration for a paint property: a CSS rule outranks a
+ * presentation attribute, and an inline style outranks both (unless a CSS rule
+ * is `!important`). Inherited values only apply when the element sets nothing.
+ */
+const winningDeclaration = (
+  name: string,
   tag: string,
-  style: Map<string, string>,
+  style: CssDeclarations,
+  sheet: CompiledStyleSheet,
   property: string
-): string | undefined => style.get(property) ?? attr(tag, property);
+): string | undefined => {
+  let winner: RankedDeclaration | undefined;
+  const presentation = attr(tag, property);
+  if (presentation !== undefined) {
+    winner = { value: presentation, important: false, specificity: 0, order: -1 };
+  }
+
+  const id = attr(tag, 'id');
+  const attributeClasses = (attr(tag, 'class') ?? '').trim().split(/\s+/);
+  const classes = new Set(attributeClasses.filter(Boolean));
+  for (const rule of sheet.rules) {
+    if (!selectorMatches(rule.selector, name, id, classes)) continue;
+    const declaration = rule.declarations.get(property);
+    if (!declaration) continue;
+    const candidate: RankedDeclaration = {
+      ...declaration,
+      specificity: rule.specificity,
+      order: rule.order,
+    };
+    if (outranks(candidate, winner)) winner = candidate;
+  }
+
+  const own = style.get(property);
+  if (own) {
+    const candidate: RankedDeclaration = {
+      ...own,
+      specificity: 1000,
+      order: Number.MAX_SAFE_INTEGER,
+    };
+    if (outranks(candidate, winner)) winner = candidate;
+  }
+  return winner?.value;
+};
+
+/** Declarations from an inline `style` attribute. */
+const styleDeclarations = (tag: string): CssDeclarations => {
+  const raw = attr(tag, 'style');
+  return raw ? parseDeclarations(raw) : new Map();
+};
 
 /** A fill/stroke declaration as a colour, `null` for no paint, or undefined when absent. */
 const resolvePaint = (raw: string | undefined): string | null | undefined => {
@@ -421,11 +631,18 @@ const resolveStrokeWidth = (raw: string | undefined): number | undefined => {
  * ancestors. Presentation attributes and inline styles are inherited through
  * the group chain, exactly like `fill`, `stroke` and `stroke-width` in SVG.
  */
-const applyPaint = (inherited: ResolvedPaint, tag: string): ResolvedPaint => {
+const applyPaint = (
+  inherited: ResolvedPaint,
+  name: string,
+  tag: string,
+  sheet: CompiledStyleSheet
+): ResolvedPaint => {
   const style = styleDeclarations(tag);
-  const fill = resolvePaint(declaration(tag, style, 'fill'));
-  const stroke = resolvePaint(declaration(tag, style, 'stroke'));
-  const strokeWidth = resolveStrokeWidth(declaration(tag, style, 'stroke-width'));
+  const fill = resolvePaint(winningDeclaration(name, tag, style, sheet, 'fill'));
+  const stroke = resolvePaint(winningDeclaration(name, tag, style, sheet, 'stroke'));
+  const strokeWidth = resolveStrokeWidth(
+    winningDeclaration(name, tag, style, sheet, 'stroke-width')
+  );
   return {
     fill: fill === undefined ? inherited.fill : fill,
     stroke: stroke === undefined ? inherited.stroke : stroke,
@@ -510,6 +727,7 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
   const shapes: ImportedShape[] = [];
   const skipped: string[] = [];
   const tokens = Array.from(svgTags(svg));
+  const sheet = compileStyleSheet(svg);
 
   const root = tokens.find((token) => !token.closing && token.name === 'svg')?.raw ?? '';
   const viewBoxRaw = attr(root, 'viewBox');
@@ -583,7 +801,7 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
 
       const d = tagPathData(name, tag);
       if (d) {
-        const paintState = applyPaint(currentPaint(), tag);
+        const paintState = applyPaint(currentPaint(), name, tag, sheet);
         if (
           paintState.stroke !== null &&
           !isConformal(matrix) &&
@@ -617,10 +835,14 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
         name,
         matrix: subtreeHidden ? currentMatrix() : matrix,
         hidden: subtreeHidden,
-        paint: subtreeHidden ? currentPaint() : applyPaint(currentPaint(), tag),
+        paint: subtreeHidden ? currentPaint() : applyPaint(currentPaint(), name, tag, sheet),
       });
       if (subtreeHidden) hiddenDepth += 1;
     }
+  }
+
+  for (const unsupported of sheet.unsupported) {
+    if (!skipped.includes(unsupported)) skipped.push(unsupported);
   }
 
   return { shapes, viewBox, skipped };
