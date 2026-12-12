@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import crypto from 'crypto';
+import { Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
@@ -891,5 +892,324 @@ describe('BackfillService — TIFF media rows', () => {
     expect(written).toHaveLength(1);
     expect(removed).toEqual([written[0].path]);
     expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+});
+
+describe('BackfillService — inline TIFF design assets', () => {
+  type Row = {
+    id: string;
+    path: string;
+    name: string;
+    originalName: string | null;
+    type: string;
+    metadata: Record<string, unknown> | null;
+    organizationId: string;
+    folderId: string | null;
+    fileSize: number;
+  };
+  type DocRow = { id: string; doc: Record<string, unknown> };
+  type DocKind = 'design' | 'designVersion' | 'designTemplate';
+
+  const row = (overrides: Partial<Row> & Pick<Row, 'id' | 'path'>): Row => ({
+    name: 'designer-inline-asset.tiff',
+    originalName: null,
+    type: 'image',
+    metadata: {
+      internal: 'design-asset',
+      source: 'designer-inline',
+      designerInlineSha256: 'old-tiff-hash',
+      mime: 'image/tiff',
+    },
+    organizationId: 'org-1',
+    folderId: null,
+    fileSize: 0,
+    ...overrides,
+  });
+
+  const makeTiff = (width = 37, height = 21) =>
+    sharp({
+      create: { width, height, channels: 3, background: { r: 0, g: 128, b: 255 } },
+    })
+      .tiff()
+      .toBuffer();
+
+  const makeStorage = (objects: Map<string, Buffer>) => {
+    let writes = 0;
+    const written: Array<{ path: string; buffer: Buffer; contentType?: string }> =
+      [];
+    const removed: string[] = [];
+    const adapter = {
+      readFile: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return bytes;
+      }),
+      writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
+        const path = `https://cdn.example.com/inline-${++writes}.png`;
+        const copy = Buffer.from(buffer);
+        objects.set(path, copy);
+        written.push({ path, buffer: copy, contentType });
+        return path;
+      }),
+      removeFile: vi.fn(async (path: string) => {
+        if (!objects.delete(path)) throw new Error(`missing object ${path}`);
+        removed.push(path);
+      }),
+      deleteFile: vi.fn(async (path: string) => {
+        objects.delete(path);
+        removed.push(path);
+      }),
+    };
+    return {
+      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      adapter,
+      written,
+      removed,
+    };
+  };
+
+  const makeFileDelegate = (data: Row[]) => ({
+    findMany: vi.fn(async (args: any) => {
+      let matching = data
+        .filter((row) => row.type === args.where.type)
+        .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.where.id?.gt) {
+        matching = matching.filter((row) => row.id > args.where.id.gt);
+      }
+      // Prisma returns fresh objects; do not hand the delegate's internal row
+      // to the service (the update mutates the stored row in this fake).
+      return matching
+        .slice(0, args.take)
+        .map((row) => ({ ...row, metadata: row.metadata && { ...row.metadata } }));
+    }),
+    updateMany: vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id || row.type !== args.where.type) continue;
+        if (args.where.path !== undefined && row.path !== args.where.path) {
+          continue;
+        }
+        if (args.where.name !== undefined && row.name !== args.where.name) {
+          continue;
+        }
+        if (
+          args.where.originalName !== undefined &&
+          row.originalName !== args.where.originalName
+        ) {
+          continue;
+        }
+        if (args.where.metadata) {
+          const expected = args.where.metadata.equals;
+          const matches =
+            expected === Prisma.DbNull
+              ? row.metadata === null
+              : JSON.stringify(row.metadata) === JSON.stringify(expected);
+          if (!matches) continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    }),
+  });
+
+  const makeDocDelegate = (data: DocRow[]) => ({
+    findUnique: vi.fn(async (args: any) =>
+      data.find((row) => row.id === args.where.id) ?? null,
+    ),
+    updateMany: vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id) continue;
+        if (
+          args.where.doc &&
+          JSON.stringify(row.doc) !== JSON.stringify(args.where.doc.equals)
+        ) {
+          continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    }),
+  });
+
+  const makeDb = (
+    rows: Row[],
+    docs: Record<DocKind, DocRow[]>,
+  ) => {
+    const data = rows.map((row) => ({ ...row, metadata: { ...row.metadata } }));
+    const docData = {
+      design: docs.design.map((row) => ({ ...row, doc: structuredClone(row.doc) })),
+      designVersion: docs.designVersion.map((row) => ({
+        ...row,
+        doc: structuredClone(row.doc),
+      })),
+      designTemplate: docs.designTemplate.map((row) => ({
+        ...row,
+        doc: structuredClone(row.doc),
+      })),
+    };
+    const db = {
+      file: makeFileDelegate(data),
+      design: makeDocDelegate(docData.design),
+      designVersion: makeDocDelegate(docData.designVersion),
+      designTemplate: makeDocDelegate(docData.designTemplate),
+      $queryRaw: vi.fn(async () => [
+        ...docData.design.map((row) => ({ kind: 'design', id: row.id })),
+        ...docData.designVersion.map((row) => ({
+          kind: 'designVersion',
+          id: row.id,
+        })),
+        ...docData.designTemplate.map((row) => ({
+          kind: 'designTemplate',
+          id: row.id,
+        })),
+      ]),
+    };
+    return { db, data, docData };
+  };
+
+  const runStep = (db: unknown, storage: unknown) =>
+    (
+      new BackfillService(
+        {} as never,
+        undefined,
+        undefined,
+        storage as never,
+      ) as any
+    ).backfillInlineTiffAssets(db);
+
+  const designDoc = (src: string, fileId = 'file-1') => ({
+    outputs: [{
+      children: [{ id: 'element-1', src, fileId }],
+      pages: [{ children: [{ id: 'element-2', src, fileId }] }],
+    }],
+  });
+
+  it('converts a stored inline TIFF to PNG and repoints design references', async () => {
+    const tiff = await makeTiff();
+    const oldPath = '/uploads/2026/01/01/design-asset.tif';
+    const objects = new Map([[oldPath, tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const otherPath = '/uploads/2026/01/01/other.png';
+    const { db, data, docData } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          fileSize: tiff.length,
+        }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath) }],
+        designVersion: [{ id: 'version-1', doc: designDoc(oldPath) }],
+        designTemplate: [{ id: 'template-1', doc: designDoc(oldPath) }],
+      },
+    );
+    db.design = makeDocDelegate([
+      ...docData.design,
+      { id: 'design-2', doc: designDoc(otherPath) },
+    ]);
+
+    await runStep(db, storage);
+
+    expect(written[0].contentType).toBe('image/png');
+    const newPath = written[0].path;
+    expect(Buffer.from(written[0].buffer).subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(data[0]).toMatchObject({
+      id: 'file-1',
+      path: newPath,
+      name: 'designer-inline-asset.png',
+      type: 'image',
+      fileSize: written[0].buffer.length,
+      metadata: {
+        source: 'designer-inline',
+        mime: 'image/png',
+        designerInlineSha256: crypto
+          .createHash('sha256')
+          .update(written[0].buffer)
+          .digest('hex'),
+      },
+    });
+    for (const doc of [
+      ...docData.design,
+      ...docData.designVersion,
+      ...docData.designTemplate,
+    ]) {
+      expect(doc.doc).toMatchObject({
+        outputs: [{
+          children: [{ id: 'element-1', src: newPath, fileId: 'file-1' }],
+          pages: [{ children: [{ id: 'element-2', src: newPath, fileId: 'file-1' }] }],
+        }],
+      });
+    }
+    // The unrelated design is untouched.
+    expect(
+      (db.design as any).updateMany.mock.calls.some(
+        ([args]: any[]) => args.where.id === 'design-2',
+      ),
+    ).toBe(false);
+    // The old TIFF object is removed only after the row and documents commit.
+    expect(removed).toEqual([oldPath]);
+    expect(objects.has(oldPath)).toBe(false);
+    expect(objects.has(newPath)).toBe(true);
+  });
+
+  it('skips a bad TIFF, logs it and leaves the row and references alone', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const oldPath = '/uploads/2026/01/01/broken.tif';
+    const objects = new Map([[oldPath, Buffer.from('not a tiff')]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [row({ id: 'file-bad', path: oldPath })],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath, 'file-bad') }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    await runStep(db, storage);
+
+    expect(written).toEqual([]);
+    expect(removed).toEqual([]);
+    expect(data[0]).toMatchObject({
+      type: 'image',
+      path: oldPath,
+      metadata: { source: 'designer-inline', mime: 'image/tiff' },
+    });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-bad'));
+    expect(objects.has(oldPath)).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('Inline TIFF design asset file-bad left unchanged'),
+    );
+    warn.mockRestore();
+  });
+
+  it('leaves TIFF image rows that are not inline design assets alone', async () => {
+    const oldPath = '/uploads/2026/01/01/photo.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written } = makeStorage(objects);
+    const { db, data } = makeDb(
+      [
+        row({
+          id: 'file-photo',
+          path: oldPath,
+          metadata: { source: 'pixabay', mime: 'image/tiff' },
+        }),
+      ],
+      { design: [], designVersion: [], designTemplate: [] },
+    );
+
+    await runStep(db, storage);
+
+    expect(written).toEqual([]);
+    expect(data[0].path).toBe(oldPath);
+    expect(data[0].metadata).toEqual({ source: 'pixabay', mime: 'image/tiff' });
+    expect(db.$queryRaw).not.toHaveBeenCalled();
   });
 });
