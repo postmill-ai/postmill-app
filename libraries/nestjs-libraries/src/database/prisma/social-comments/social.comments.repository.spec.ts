@@ -634,6 +634,73 @@ describe('SocialCommentsRepository', () => {
       });
     });
 
+    it('stores a replied-to parent on create and never re-parents in the update', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'parent-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: 'parent-1',
+      });
+
+      await repository.upsertComment(replyData);
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.create.parentPlatformCommentId).toBe('parent-1');
+      expect(call.update).not.toHaveProperty('parentPlatformCommentId');
+      expect(mockSocialComment.findFirst).not.toHaveBeenCalled();
+      expect(mockSocialComment.update).not.toHaveBeenCalled();
+    });
+
+    it('fills a missing parent on an existing reply when the parent is a stored comment', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'parent-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: null,
+      });
+      mockSocialComment.findFirst.mockResolvedValue({ id: 'parent-row' });
+
+      await repository.upsertComment(replyData);
+
+      expect(mockSocialComment.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          integrationId: 'i1',
+          platformCommentId: 'parent-1',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      expect(mockSocialComment.update).toHaveBeenCalledWith({
+        where: { id: 'reply-id' },
+        data: { parentPlatformCommentId: 'parent-1' },
+      });
+    });
+
+    it('does not attach a top-level reply to a parent that is not a stored comment (the post itself)', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'post-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: null,
+      });
+      mockSocialComment.findFirst.mockResolvedValue(null);
+
+      await repository.upsertComment(replyData);
+
+      expect(mockSocialComment.findFirst).toHaveBeenCalled();
+      expect(mockSocialComment.update).not.toHaveBeenCalled();
+    });
+
     it('does not clobber unspecified counts on a partial update (e.g. a like toggle)', async () => {
       const partial = {
         organizationId: 'org-1',
@@ -664,6 +731,7 @@ describe('SocialCommentsRepository', () => {
       });
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
+      expect(call.update).not.toHaveProperty('parentPlatformCommentId');
     });
   });
 

@@ -631,6 +631,29 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
 
+    it('persists the fetched replied-to parent during sync', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'reply-1',
+            parentPlatformCommentId: 'parent-1',
+            author: { id: 'user-2', name: 'Reply User' },
+            content: 'A reply',
+            createdAt: '2024-01-02T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'reply-1',
+          parentPlatformCommentId: 'parent-1',
+        })
+      );
+    });
+
     it('reconciles deletions after a successful authoritative empty response', async () => {
       provider.fetchComments.mockResolvedValue({ comments: [] });
 
