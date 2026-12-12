@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "remove_team_member_failed": "Kan teamlid niet verwijderen",
+  "change_team_member_role_failed": "Kan de rol van het teamlid niet wijzigen",
+  "remove_selected_failed": "Kan de geselecteerde leden niet verwijderen",
+  "remove_selected_partial_failed": "{{failed}} van de {{total}} geselecteerde leden konden niet worden verwijderd"
 }

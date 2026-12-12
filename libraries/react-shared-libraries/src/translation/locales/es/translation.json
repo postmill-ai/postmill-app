@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "remove_team_member_failed": "No se pudo eliminar al miembro del equipo",
+  "change_team_member_role_failed": "No se pudo cambiar el rol del miembro del equipo",
+  "remove_selected_failed": "No se pudieron eliminar los miembros seleccionados",
+  "remove_selected_partial_failed": "No se pudieron eliminar {{failed}} de {{total}} miembros seleccionados"
 }

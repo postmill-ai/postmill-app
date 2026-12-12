@@ -9114,5 +9114,9 @@
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
   "designer_submenu_video": "Видео",
-"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
+"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов.",
+  "remove_team_member_failed": "Не удалось удалить участника команды",
+  "change_team_member_role_failed": "Не удалось изменить роль участника команды",
+  "remove_selected_failed": "Не удалось удалить выбранных участников",
+  "remove_selected_partial_failed": "Не удалось удалить {{failed}} из {{total}} выбранных участников"
 }

@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "선명하게",
   "designer_submenu_stylize": "스타일화",
   "designer_submenu_video": "비디오",
-"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다."
+"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다.",
+  "remove_team_member_failed": "팀 구성원을 제거하지 못했습니다",
+  "change_team_member_role_failed": "팀 구성원의 역할을 변경하지 못했습니다",
+  "remove_selected_failed": "선택한 구성원을 제거하지 못했습니다",
+  "remove_selected_partial_failed": "선택한 구성원 {{total}}명 중 {{failed}}명을 제거하지 못했습니다"
 }

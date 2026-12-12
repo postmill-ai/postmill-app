@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "remove_team_member_failed": "Impossibile rimuovere il membro del team",
+  "change_team_member_role_failed": "Impossibile modificare il ruolo del membro del team",
+  "remove_selected_failed": "Impossibile rimuovere i membri selezionati",
+  "remove_selected_partial_failed": "Impossibile rimuovere {{failed}} membri selezionati su {{total}}"
 }

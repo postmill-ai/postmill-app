@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "remove_team_member_failed": "Không thể xóa thành viên nhóm",
+  "change_team_member_role_failed": "Không thể thay đổi vai trò của thành viên nhóm",
+  "remove_selected_failed": "Không thể xóa các thành viên đã chọn",
+  "remove_selected_partial_failed": "Không thể xóa {{failed}} trong số {{total}} thành viên đã chọn"
 }

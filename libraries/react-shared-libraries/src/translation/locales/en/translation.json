@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "remove_team_member_failed": "Failed to remove team member",
+  "change_team_member_role_failed": "Failed to change team member role",
+  "remove_selected_failed": "Failed to remove the selected members",
+  "remove_selected_partial_failed": "{{failed}} of {{total}} selected members could not be removed"
 }

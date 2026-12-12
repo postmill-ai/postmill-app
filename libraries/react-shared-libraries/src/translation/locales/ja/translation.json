@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "remove_team_member_failed": "チームメンバーを削除できませんでした",
+  "change_team_member_role_failed": "チームメンバーの役割を変更できませんでした",
+  "remove_selected_failed": "選択したメンバーを削除できませんでした",
+  "remove_selected_partial_failed": "選択した{{total}}人のうち{{failed}}人を削除できませんでした"
 }

@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "remove_team_member_failed": "Ekip üyesi kaldırılamadı",
+  "change_team_member_role_failed": "Ekip üyesinin rolü değiştirilemedi",
+  "remove_selected_failed": "Seçilen üyeler kaldırılamadı",
+  "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı"
 }

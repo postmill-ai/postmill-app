@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "remove_team_member_failed": "无法移除团队成员",
+  "change_team_member_role_failed": "无法更改团队成员的角色",
+  "remove_selected_failed": "无法移除所选成员",
+  "remove_selected_partial_failed": "无法移除所选 {{total}} 名成员中的 {{failed}} 名"
 }

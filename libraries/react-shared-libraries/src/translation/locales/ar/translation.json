@@ -9278,5 +9278,9 @@
   "designer_submenu_sharpen": "حدة",
   "designer_submenu_stylize": "تنميط",
   "designer_submenu_video": "فيديو",
-"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
+"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية.",
+  "remove_team_member_failed": "تعذرت إزالة عضو الفريق",
+  "change_team_member_role_failed": "تعذر تغيير دور عضو الفريق",
+  "remove_selected_failed": "تعذرت إزالة الأعضاء المحددين",
+  "remove_selected_partial_failed": "تعذرت إزالة {{failed}} من {{total}} من الأعضاء المحددين"
 }

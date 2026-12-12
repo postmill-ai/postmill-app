@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "remove_team_member_failed": "Teammitglied konnte nicht entfernt werden",
+  "change_team_member_role_failed": "Rolle des Teammitglieds konnte nicht geändert werden",
+  "remove_selected_failed": "Die ausgewählten Mitglieder konnten nicht entfernt werden",
+  "remove_selected_partial_failed": "{{failed}} von {{total}} ausgewählten Mitgliedern konnten nicht entfernt werden"
 }

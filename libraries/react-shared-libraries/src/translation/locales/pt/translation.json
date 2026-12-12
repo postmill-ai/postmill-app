@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
+"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
+  "remove_team_member_failed": "Não foi possível remover o membro da equipe",
+  "change_team_member_role_failed": "Não foi possível alterar a função do membro da equipe",
+  "remove_selected_failed": "Não foi possível remover os membros selecionados",
+  "remove_selected_partial_failed": "Não foi possível remover {{failed}} de {{total}} membros selecionados"
 }

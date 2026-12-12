@@ -9122,5 +9122,9 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "remove_team_member_failed": "Nie udało się usunąć członka zespołu",
+  "change_team_member_role_failed": "Nie udało się zmienić roli członka zespołu",
+  "remove_selected_failed": "Nie udało się usunąć wybranych członków",
+  "remove_selected_partial_failed": "Nie udało się usunąć {{failed}} z {{total}} wybranych członków"
 }
