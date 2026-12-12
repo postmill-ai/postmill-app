@@ -1041,7 +1041,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       const result = await client.v2.search(
         `conversation_id:${postId}`,
         {
-          'tweet.fields': ['author_id', 'created_at', 'public_metrics', 'conversation_id'],
+          'tweet.fields': [
+            'author_id',
+            'created_at',
+            'public_metrics',
+            'conversation_id',
+            'referenced_tweets',
+          ],
           'user.fields': ['username', 'name', 'profile_image_url'],
           expansions: ['author_id'],
           max_results: 100,
@@ -1059,11 +1065,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',

@@ -218,7 +218,7 @@ export class SocialCommentsRepository {
     });
   }
 
-  upsertComment(data: {
+  async upsertComment(data: {
     organizationId: string;
     postId: string;
     integrationId: string;
@@ -236,7 +236,7 @@ export class SocialCommentsRepository {
     platformCreatedAt: Date;
     raw?: string;
   }) {
-    return this._socialComment.model.socialComment.upsert({
+    const row = await this._socialComment.model.socialComment.upsert({
       where: {
         integrationId_platformCommentId: {
           integrationId: data.integrationId,
@@ -268,6 +268,30 @@ export class SocialCommentsRepository {
         deletedAt: null,
       },
     });
+
+    // Fill a missing parent after the upsert, but never re-parent: an existing
+    // comment keeps the parent it was stored with. Only a stored comment of this
+    // same integration qualifies, so a post-id parent cannot hide a top-level
+    // reply. The update block above intentionally omits parentPlatformCommentId.
+    if (data.parentPlatformCommentId && row && !row.parentPlatformCommentId) {
+      const parent = await this._socialComment.model.socialComment.findFirst({
+        where: {
+          organizationId: data.organizationId,
+          integrationId: data.integrationId,
+          platformCommentId: data.parentPlatformCommentId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (parent) {
+        return this._socialComment.model.socialComment.update({
+          where: { id: row.id },
+          data: { parentPlatformCommentId: data.parentPlatformCommentId },
+        });
+      }
+    }
+
+    return row;
   }
 
   getActiveCommentIds(postId: string, orgId: string) {
