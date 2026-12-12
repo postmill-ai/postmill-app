@@ -576,6 +576,37 @@ export class PostsRepository {
     return { count, post: posts[0] ?? null, posts };
   }
 
+  /**
+   * Hard-delete imported snapshots in a group. Imported rows hold content and
+   * media URLs obtained from the platform, so legal data-deletion requests must
+   * remove them instead of soft-deleting them (which would keep the payload).
+   *
+   * Dependents without an `onDelete: Cascade` relation are removed first so the
+   * post rows can be deleted; comments/analytics/comment-reads cascade.
+   */
+  async deleteImportedPostsByGroup(orgId: string, group: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const posts = await tx.post.findMany({
+        where: {
+          organizationId: orgId,
+          group,
+          creationMethod: CreationMethod.IMPORT,
+        },
+        select: { id: true },
+      });
+      const ids = posts.map((post) => post.id);
+      if (!ids.length) {
+        return { count: 0, ids };
+      }
+
+      await tx.comments.deleteMany({ where: { postId: { in: ids } } });
+      await tx.errors.deleteMany({ where: { postId: { in: ids } } });
+      await tx.tagsPosts.deleteMany({ where: { postId: { in: ids } } });
+      const { count } = await tx.post.deleteMany({ where: { id: { in: ids } } });
+      return { count, ids };
+    });
+  }
+
   // Publish-time delete guard: cheap deletedAt re-read by primary key. A group
   // delete landing after the atomic publish claim (state PUBLISHING) is
   // otherwise never re-checked before postSocial/postComment publish.

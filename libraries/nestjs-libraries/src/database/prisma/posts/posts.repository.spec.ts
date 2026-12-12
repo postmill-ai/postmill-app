@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { CreationMethod, Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { PostsRepository } from './posts.repository';
@@ -945,5 +945,64 @@ describe('group date changes', () => {
       pausedAt: null,
     });
     expect(update.mock.calls[0][0].where.state).toBeUndefined();
+  });
+});
+
+describe('PostsRepository.deleteImportedPostsByGroup', () => {
+  const makeRepository = () => {
+    const tx = {
+      post: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'imported-1' }, { id: 'imported-2' }]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
+      },
+      comments: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      errors: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      tagsPosts: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const $transaction = vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+    return { repository, tx };
+  };
+
+  it('hard-deletes only imported rows in the group and clears non-cascading dependents first', async () => {
+    const { repository, tx } = makeRepository();
+
+    await expect(repository.deleteImportedPostsByGroup('org-1', 'group-1')).resolves.toEqual({
+      count: 2,
+      ids: ['imported-1', 'imported-2'],
+    });
+
+    expect(tx.post.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        group: 'group-1',
+        creationMethod: CreationMethod.IMPORT,
+      },
+      select: { id: true },
+    });
+    const ids = { in: ['imported-1', 'imported-2'] };
+    expect(tx.comments.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.errors.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.tagsPosts.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.post.deleteMany).toHaveBeenCalledWith({ where: { id: ids } });
+    // Dependents must go before the post row, otherwise FK Restrict blocks it.
+    expect(tx.comments.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.post.deleteMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('is a no-op when the group has no imported rows', async () => {
+    const { repository, tx } = makeRepository();
+    tx.post.findMany.mockResolvedValue([]);
+
+    await expect(repository.deleteImportedPostsByGroup('org-1', 'group-1')).resolves.toEqual({
+      count: 0,
+      ids: [],
+    });
+    expect(tx.comments.deleteMany).not.toHaveBeenCalled();
+    expect(tx.errors.deleteMany).not.toHaveBeenCalled();
+    expect(tx.tagsPosts.deleteMany).not.toHaveBeenCalled();
+    expect(tx.post.deleteMany).not.toHaveBeenCalled();
   });
 });

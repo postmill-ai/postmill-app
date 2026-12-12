@@ -948,8 +948,53 @@ export class PostsService {
 
   async deletePost(orgId: string, group: string) {
     await this._assertGroupNotImported(orgId, group);
-    const { count, posts } = await this._postRepository.deletePost(orgId, group);
+    return this._deletePostGroup(orgId, group);
+  }
 
+  /**
+   * Legal data-deletion path. Imported snapshots are Meta-derived content, not
+   * restorable user drafts, so they are hard-deleted here instead of hitting
+   * the read-only guard. Everything else keeps the normal soft-delete
+   * behaviour. A partial imported delete throws so the caller can report
+   * `failed` rather than a false `completed`.
+   */
+  async deletePostForDataDeletion(orgId: string, group: string) {
+    const posts = await this._postRepository.getPostsByGroupIncludingDeleted(
+      orgId,
+      group
+    );
+    const imported = posts.filter(
+      (post) => post.creationMethod === CreationMethod.IMPORT
+    );
+
+    if (imported.length) {
+      const { count } = await this._postRepository.deleteImportedPostsByGroup(
+        orgId,
+        group
+      );
+      if (count !== imported.length) {
+        throw new Error(
+          `Deleted ${count} of ${imported.length} imported posts in group ${group}`
+        );
+      }
+    }
+
+    const { error } = await this._deletePostGroup(orgId, group);
+    // A group made only of imported snapshots legitimately matches no rows in
+    // the soft-delete pass; it is not a failure.
+    return { error: error && imported.length === 0 };
+  }
+
+  private async _deletePostGroup(orgId: string, group: string) {
+    const { count, posts } = await this._postRepository.deletePost(orgId, group);
+    await this._cancelPendingPublishes(posts);
+
+    // Was an unconditional `{ error: true }` — every successful delete reported
+    // failure to the caller. Report whether the soft-delete actually matched.
+    return { error: count === 0 };
+  }
+
+  private async _cancelPendingPublishes(posts: Array<{ id: string }>) {
     // One pending publish run per parent (channel) post — cancel them all.
     for (const post of posts) {
       try {
@@ -971,10 +1016,6 @@ export class PostsService {
         );
       }
     }
-
-    // Was an unconditional `{ error: true }` — every successful delete reported
-    // failure to the caller. Report whether the soft-delete actually matched.
-    return { error: count === 0 };
   }
 
   async countPostsFromDay(orgId: string, date: Date) {
