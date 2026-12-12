@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { FederationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.repository';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { sign } from 'jsonwebtoken';
 import crypto from 'crypto';
@@ -283,7 +284,7 @@ export class FederationService {
       user: {
         id: string;
         email: string;
-        activated: boolean;
+        emailVerified: boolean;
         organizations: { organizationId: string; roleRef?: { key: string } | null }[];
         profile?: {
           name?: string | null;
@@ -312,7 +313,13 @@ export class FederationService {
 
     if (scopes.includes('email')) {
       claims.email = grant.user.email;
-      claims.email_verified = grant.user.activated;
+      // Verification is an explicit, stored proof — never `activated`, which
+      // is true for OAuth sign-ups, auto-activated LOCAL accounts when email
+      // delivery is off, and accounts whose address the user typed after a
+      // provider withheld one. Placeholder addresses can never be verified.
+      claims.email_verified =
+        grant.user.emailVerified === true &&
+        !isPlaceholderLoginEmail(grant.user.email);
     }
 
     if (scopes.includes('org')) {

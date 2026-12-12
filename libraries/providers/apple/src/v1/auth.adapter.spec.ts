@@ -206,6 +206,25 @@ describe('appleAuthModule', () => {
       expect(user).toEqual({
         id: '000123.abc',
         email: 'user@example.com',
+        emailVerified: false,
+        name: '',
+      });
+    });
+
+    it('reports emailVerified only when Apple asserted the claim', async () => {
+      const { ctx } = makeCtx();
+      const idToken = signIdToken({
+        sub: '000123.abc',
+        email: 'user@example.com',
+        email_verified: true,
+      });
+
+      const user = await appleAuthModule.create(ctx).getUser(idToken);
+
+      expect(user).toEqual({
+        id: '000123.abc',
+        email: 'user@example.com',
+        emailVerified: true,
         name: '',
       });
     });
@@ -216,7 +235,12 @@ describe('appleAuthModule', () => {
 
       const user = await appleAuthModule.create(ctx).getUser(idToken);
 
-      expect(user).toEqual({ id: '000123.abc', email: undefined, name: '' });
+      expect(user).toEqual({
+        id: '000123.abc',
+        email: undefined,
+        emailVerified: false,
+        name: '',
+      });
     });
 
     it('returns false for a malformed id_token', async () => {

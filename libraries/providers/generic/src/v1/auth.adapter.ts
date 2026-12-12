@@ -170,6 +170,7 @@ class OidcAuthCapability implements AuthCapability {
 
     const data = (await response.json()) as {
       email: string;
+      email_verified?: boolean | string;
       sub?: string;
       id?: string;
       picture?: string | null;
@@ -178,6 +179,8 @@ class OidcAuthCapability implements AuthCapability {
 
     return {
       email: data.email,
+      emailVerified:
+        data.email_verified === true || data.email_verified === 'true',
       id: data.sub || data.id || '',
       picture: data.picture || null,
       name: data.name || null,

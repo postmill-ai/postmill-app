@@ -269,6 +269,7 @@ describe('xAuthModule', () => {
       expect(init.headers.Authorization).toBe('Bearer x-token');
       expect(user).toEqual({
         email: 'x_456@x.login.postmill.local',
+        emailVerified: false,
         id: '456',
         picture: 'https://pic.example.com/ann.jpg',
         name: 'Ann Example',
@@ -291,6 +292,7 @@ describe('xAuthModule', () => {
       const user = await xAuthModule.create(ctx).getUser('x-token');
 
       expect(user.email).toBe('ann@example.com');
+      expect(user.emailVerified).toBe(true);
       expect(user.picture).toBeNull();
     });
 

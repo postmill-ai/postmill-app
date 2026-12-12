@@ -30,6 +30,7 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
     id: 'user-1',
     email: 'jane@acme.com',
     activated: true,
+    emailVerified: true,
     organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
     profile: {
       name: 'Jane',
@@ -40,6 +41,11 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
   },
   ...overrides,
 });
+
+const withUser = (overrides: Record<string, unknown>) => {
+  const grant = makeGrant();
+  return makeGrant({ user: { ...grant.user, ...overrides } });
+};
 
 describe('FederationService (Postmill ID)', () => {
   let repository: any;
@@ -348,6 +354,49 @@ describe('FederationService (Postmill ID)', () => {
       expect(claims.email).toBe('jane@acme.com');
       expect(claims.email_verified).toBe(true);
       expect(claims.org).toEqual({ id: 'org-1', name: 'Acme', role: 'owner' });
+    });
+
+    it('reports email_verified false when the account is activated but the address was never proven', async () => {
+      // The regression: `activated` is true for every OAuth sign-up and for
+      // LOCAL accounts auto-activated while email delivery is off.
+      repository.findByCode.mockResolvedValue(
+        withUser({ activated: true, emailVerified: false })
+      );
+
+      const result = await exchange();
+      const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
+      const claims = verify(result.id_token, publicKey, {
+        algorithms: ['RS256'],
+        audience: FEDERATION_AUDIENCE,
+        issuer: ISSUER,
+      }) as Record<string, unknown>;
+
+      expect(claims.email).toBe('jane@acme.com');
+      expect(claims.email_verified).toBe(false);
+    });
+
+    it('never reports a placeholder address as verified, even if the stored flag is set', async () => {
+      for (const email of [
+        'x_123@x.login.postmill.local',
+        'fb_123@facebook.login.postmill.local',
+        'wallet_abc123',
+        'farcaster_42',
+      ]) {
+        repository.findByCode.mockResolvedValue(
+          withUser({ email, emailVerified: true })
+        );
+
+        const result = await exchange();
+        const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
+        const claims = verify(result.id_token, publicKey, {
+          algorithms: ['RS256'],
+          audience: FEDERATION_AUDIENCE,
+          issuer: ISSUER,
+        }) as Record<string, unknown>;
+
+        expect(claims.email).toBe(email);
+        expect(claims.email_verified).toBe(false);
+      }
     });
 
     it('omits email and org claims when those scopes were not granted', async () => {

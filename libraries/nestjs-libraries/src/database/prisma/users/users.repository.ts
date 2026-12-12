@@ -163,13 +163,28 @@ export class UsersRepository {
     });
   }
 
-  activateUser(id: string) {
+  activateUser(id: string, emailVerified = false) {
     return this._user.model.user.update({
       where: {
         id,
       },
       data: {
         activated: true,
+        // Only clicking the emailed activation link proves address control.
+        // Login auto-activation while email delivery is off calls this with
+        // the default, so it stays unverified.
+        ...(emailVerified ? { emailVerified: true } : {}),
+      },
+    });
+  }
+
+  verifyUserEmail(id: string) {
+    return this._user.model.user.update({
+      where: {
+        id,
+      },
+      data: {
+        emailVerified: true,
       },
     });
   }

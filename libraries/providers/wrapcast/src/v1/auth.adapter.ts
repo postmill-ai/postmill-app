@@ -96,6 +96,8 @@ class FarcasterAuthCapability implements AuthCapability {
     return {
       id: String('farcaster_' + status.fid),
       email: String('farcaster_' + status.fid),
+      // Farcaster identities have no inbox at all — never verified.
+      emailVerified: false,
       name: display_name || displayName || null,
     };
   }

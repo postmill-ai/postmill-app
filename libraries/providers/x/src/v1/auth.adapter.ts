@@ -235,6 +235,9 @@ class XAuthCapability implements AuthCapability {
     // (newsletter/welcome email) to skip sending.
     return {
       email: data.confirmed_email || `x_${data.id}@x.login.postmill.local`,
+      // `confirmed_email` is returned only when X has confirmed the address;
+      // the synthetic fallback is never verified.
+      emailVerified: Boolean(data.confirmed_email),
       id: String(data.id),
       picture: data.profile_image_url || null,
       name: data.name || data.username || null,

@@ -3,6 +3,11 @@ export interface AuthUserInfo {
   // hidden relay address) leave it undefined; AuthService.checkExists then
   // flags the registration flow to re-prompt for one (emailRequired).
   email?: string;
+  // True only when the provider itself asserts that it verified this address
+  // (e.g. Google's verified_email, GitHub's emails[].verified, Apple's
+  // email_verified). Never set it for a synthetic placeholder or an address
+  // the user typed to fill an email-less provider.
+  emailVerified?: boolean;
   id: string;
   picture?: string | null;
   name?: string | null;
