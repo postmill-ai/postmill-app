@@ -407,7 +407,9 @@ export class BudgetService {
   // transaction-scoped advisory lock. The lock is held only for the short
   // check/insert or insert/delete transaction, never for the provider call.
   private async _lockOrganization(tx: any, organizationId: string): Promise<void> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`;
+    // Namespaced per subsystem: seat admission also locks by organization id
+    // (KAN-1035), and holding one while waiting on the other would deadlock.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${organizationId}:ai_budget`}))`;
   }
 
   private async _reservedIn(
@@ -498,26 +500,30 @@ export class BudgetService {
         where: { organizationId, expiresAt: { lt: now } },
       });
 
+      // Lease only what is still admissible. The rejection rule stays the
+      // release rule (`used >= cap - buffer`), so a caller is never rejected
+      // merely because its conservative estimate exceeds a small remaining
+      // headroom; instead it leases the headroom that is left.
+      let leaseUsd = amountUsd;
+
       if (hasOrgCap) {
         const [spend, reserved] = await Promise.all([
           this._spendIn(tx, organizationId, undefined, startOfMonth, startOfDay),
           this._reservedIn(tx, organizationId, undefined, now),
         ]);
         const monthlyUsed = spend.monthly + reserved;
-        if (
-          orgCaps!.monthlyCap != null &&
-          (monthlyUsed >= orgCaps!.monthlyCap - buffer ||
-            monthlyUsed + amountUsd > orgCaps!.monthlyCap)
-        ) {
-          return { allowed: false, reason: 'org_budget_exceeded' };
+        if (orgCaps!.monthlyCap != null) {
+          if (monthlyUsed >= orgCaps!.monthlyCap - buffer) {
+            return { allowed: false, reason: 'org_budget_exceeded' };
+          }
+          leaseUsd = Math.min(leaseUsd, orgCaps!.monthlyCap - monthlyUsed);
         }
         const dailyUsed = spend.daily + reserved;
-        if (
-          orgCaps!.dailyCap != null &&
-          (dailyUsed >= orgCaps!.dailyCap - buffer ||
-            dailyUsed + amountUsd > orgCaps!.dailyCap)
-        ) {
-          return { allowed: false, reason: 'org_budget_exceeded' };
+        if (orgCaps!.dailyCap != null) {
+          if (dailyUsed >= orgCaps!.dailyCap - buffer) {
+            return { allowed: false, reason: 'org_budget_exceeded' };
+          }
+          leaseUsd = Math.min(leaseUsd, orgCaps!.dailyCap - dailyUsed);
         }
       }
 
@@ -527,28 +533,29 @@ export class BudgetService {
           this._reservedIn(tx, organizationId, provider, now),
         ]);
         const monthlyUsed = spend.monthly + reserved;
-        if (
-          providerCaps!.monthlyCap != null &&
-          (monthlyUsed >= providerCaps!.monthlyCap - buffer ||
-            monthlyUsed + amountUsd > providerCaps!.monthlyCap)
-        ) {
-          return {
-            allowed: false,
-            reason: 'provider_budget_exceeded',
-            provider,
-          };
+        if (providerCaps!.monthlyCap != null) {
+          if (monthlyUsed >= providerCaps!.monthlyCap - buffer) {
+            return {
+              allowed: false,
+              reason: 'provider_budget_exceeded',
+              provider,
+            };
+          }
+          leaseUsd = Math.min(
+            leaseUsd,
+            providerCaps!.monthlyCap - monthlyUsed,
+          );
         }
         const dailyUsed = spend.daily + reserved;
-        if (
-          providerCaps!.dailyCap != null &&
-          (dailyUsed >= providerCaps!.dailyCap - buffer ||
-            dailyUsed + amountUsd > providerCaps!.dailyCap)
-        ) {
-          return {
-            allowed: false,
-            reason: 'provider_budget_exceeded',
-            provider,
-          };
+        if (providerCaps!.dailyCap != null) {
+          if (dailyUsed >= providerCaps!.dailyCap - buffer) {
+            return {
+              allowed: false,
+              reason: 'provider_budget_exceeded',
+              provider,
+            };
+          }
+          leaseUsd = Math.min(leaseUsd, providerCaps!.dailyCap - dailyUsed);
         }
       }
 
@@ -557,7 +564,7 @@ export class BudgetService {
           organizationId,
           provider: provider ?? null,
           scope,
-          amountUsd,
+          amountUsd: leaseUsd,
           expiresAt,
         },
       });
@@ -729,30 +736,11 @@ export class BudgetService {
     tx: any,
     organizationId: string,
     reservationId: string | undefined,
-    provider: string | undefined,
-    scope: string,
   ): Promise<void> {
-    if (reservationId) {
-      await tx.aIBudgetReservation.deleteMany({
-        where: { id: reservationId, organizationId },
-      });
-      return;
-    }
-
-    // Legacy callers do not thread the lease id. Settle the oldest matching
-    // lease; any lease amount removed is correct in aggregate because this
-    // transaction also writes the call's real spend.
-    const oldest = await tx.aIBudgetReservation.findFirst({
-      where: {
-        organizationId,
-        scope,
-        ...(provider ? { provider } : {}),
-      },
-      orderBy: { createdAt: 'asc' },
+    if (!reservationId) return;
+    await tx.aIBudgetReservation.deleteMany({
+      where: { id: reservationId, organizationId },
     });
-    if (oldest) {
-      await tx.aIBudgetReservation.deleteMany({ where: { id: oldest.id } });
-    }
   }
 
   private async _persistSpend(spend: {
@@ -778,13 +766,7 @@ export class BudgetService {
     await this._transaction.model.$transaction(async (tx: any) => {
       await this._lockOrganization(tx, log.organizationId!);
       await tx.aISpendLog.create({ data: log });
-      await this._releaseInTx(
-        tx,
-        log.organizationId!,
-        reservationId,
-        log.provider,
-        log.scope,
-      );
+      await this._releaseInTx(tx, log.organizationId!, reservationId);
     });
   }
 

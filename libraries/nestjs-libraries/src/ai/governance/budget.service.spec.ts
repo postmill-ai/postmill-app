@@ -355,6 +355,9 @@ describe('BudgetService', () => {
         }),
       });
       expect(mockAdvisoryLock).toHaveBeenCalled();
+      // Namespaced so seat admission (KAN-1035) and AI budget admission for the
+      // same organization never serialize on the same advisory lock.
+      expect(mockAdvisoryLock.mock.calls[0]).toContain('org-1:ai_budget');
     });
 
     it('counts another caller’s in-flight reservation as spent headroom', async () => {
@@ -420,6 +423,33 @@ describe('BudgetService', () => {
       expect(mockReservationCreate).toHaveBeenCalledWith({
         data: expect.objectContaining({ amountUsd: 2.5 }),
       });
+    });
+
+    it('admits a call under a cap smaller than the default lease and leases only the headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 0.5));
+      ledger(0, 0);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result).toEqual({ allowed: true, reservationId: 'reservation-1' });
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ amountUsd: 0.5 }),
+      });
+    });
+
+    it('rejects the next caller once a clamped lease has taken the remaining headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(9.2, 9.2);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: null, _sum: { amountUsd: 0.8 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result).toEqual({ allowed: false, reason: 'org_budget_exceeded' });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
     });
   });
 

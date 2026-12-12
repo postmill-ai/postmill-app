@@ -246,12 +246,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `ai-error-display` recognises it. Admission is an **atomic in-flight lease**, not a read-only
   comparison: `checkBudget` takes a transaction-scoped PostgreSQL advisory lock per organization,
   counts `AIBudgetReservation` rows alongside live `AISpendLog` spend, and inserts a conservative
-  lease before the provider call; `recordSpend` writes the real spend and drops that lease in the
-  same locked transaction. This makes concurrent callers on any instance share headroom instead
-  of each spending the same remaining budget. Pre-flight/whole-run gates pass
-  `{ checkOnly: true }` and must never be used immediately before a provider call. Abandoned
-  leases expire after `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is
-  `AI_BUDGET_RESERVATION_USD`.
+  lease before the provider call, clamped to the remaining headroom across every applicable cap;
+  `recordSpend` writes the real spend and drops that lease in the same locked transaction. This
+  makes concurrent callers on any instance share headroom instead of each spending the same
+  remaining budget. A caller is rejected only once spend plus in-flight leases reaches the cap
+  (minus the reservation buffer), not merely because the default estimate exceeds a small
+  remaining headroom. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never be used
+  immediately before a provider call. Abandoned leases expire after
+  `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is `AI_BUDGET_RESERVATION_USD`. Every lease
+  site must release in a `finally` (streams also on error/cancel), because a leaked lease holds
+  cap headroom until it expires.
 
 ## NOT_SECURED — dev-only toggle
 
