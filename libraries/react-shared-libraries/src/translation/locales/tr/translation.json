@@ -4768,6 +4768,7 @@
   "views": "Görüntülenme",
   "likes": "Beğeniler",
   "could_not_load_posts": "Gönderiler yüklenemedi",
+  "could_not_load_undated_drafts": "Tarihsiz taslaklar yüklenemedi",
   "retry_or_check_connection": "Bağlantınızı kontrol edin ve tekrar deneyin",
   "open_on_platform": "Platformda aç",
   "analytics_vs_range": "vs {{range}}",

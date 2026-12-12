@@ -4772,6 +4772,7 @@
   "views": "Vistas",
   "likes": "Me gusta",
   "could_not_load_posts": "No se pudieron cargar las publicaciones",
+  "could_not_load_undated_drafts": "No se pudieron cargar los borradores sin fecha",
   "retry_or_check_connection": "Verifica tu conexión e inténtalo de nuevo",
   "open_on_platform": "Abrir en la plataforma",
   "analytics_vs_range": "vs {{range}}",

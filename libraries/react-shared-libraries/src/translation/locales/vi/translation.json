@@ -4768,6 +4768,7 @@
   "views": "Lượt xem",
   "likes": "Lượt thích",
   "could_not_load_posts": "Không thể tải bài đăng",
+  "could_not_load_undated_drafts": "Không thể tải bản nháp không có ngày",
   "retry_or_check_connection": "Kiểm tra kết nối và thử lại",
   "open_on_platform": "Mở trên nền tảng",
   "analytics_vs_range": "vs {{range}}",

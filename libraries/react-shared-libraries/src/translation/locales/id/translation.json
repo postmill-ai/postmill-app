@@ -4768,6 +4768,7 @@
   "views": "Tayangan",
   "likes": "Suka",
   "could_not_load_posts": "Tidak dapat memuat postingan",
+  "could_not_load_undated_drafts": "Tidak dapat memuat draf tanpa tanggal",
   "retry_or_check_connection": "Periksa koneksi Anda dan coba lagi",
   "open_on_platform": "Buka di platform",
   "analytics_vs_range": "vs {{range}}",

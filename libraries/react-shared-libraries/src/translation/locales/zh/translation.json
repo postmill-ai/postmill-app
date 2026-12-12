@@ -4768,6 +4768,7 @@
   "views": "浏览量",
   "likes": "点赞",
   "could_not_load_posts": "无法加载帖子",
+  "could_not_load_undated_drafts": "无法加载没有日期的草稿",
   "retry_or_check_connection": "请检查网络连接后重试",
   "open_on_platform": "在平台上打开",
   "analytics_vs_range": "vs {{range}}",

@@ -4768,6 +4768,7 @@
   "views": "조회수",
   "likes": "좋아요",
   "could_not_load_posts": "게시물을 불러올 수 없습니다",
+  "could_not_load_undated_drafts": "날짜 없는 임시 저장을 불러올 수 없습니다",
   "retry_or_check_connection": "연결을 확인하고 다시 시도하세요",
   "open_on_platform": "플랫폼에서 열기",
   "analytics_vs_range": "vs {{range}}",

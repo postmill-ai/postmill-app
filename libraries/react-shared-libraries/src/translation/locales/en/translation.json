@@ -4785,6 +4785,7 @@
   "views": "Views",
   "likes": "Likes",
   "could_not_load_posts": "Couldn't load posts",
+  "could_not_load_undated_drafts": "Couldn't load undated drafts",
   "retry_or_check_connection": "Check your connection and retry",
   "open_on_platform": "Open on platform",
   "analytics_vs_range": "vs {{range}}",
