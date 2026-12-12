@@ -232,6 +232,7 @@ describe('CommonInspector tab ownership', () => {
     for (const label of ['X', 'Y', 'W', 'H', 'Rotation', 'Lock', 'Flip', 'Align to canvas', 'Layer order', 'Reset to original size']) {
       expect(screen.getByText(label).closest('[hidden]')).toBeNull();
     }
+    expect(screen.getByRole('switch', { name: 'Lock' })).toBeTruthy();
     expect(screen.getByText('Opacity').closest('[hidden]')).not.toBeNull();
     expect(screen.getByRole('combobox', { name: 'Blend mode', hidden: true }).closest('[hidden]')).not.toBeNull();
   });

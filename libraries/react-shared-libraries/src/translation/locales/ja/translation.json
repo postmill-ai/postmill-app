@@ -3874,6 +3874,7 @@
   "designer_label_fade_in": "フェードイン",
   "designer_label_fade_out": "フェードアウト",
   "designer_label_speed": "速度",
+  "designer_label_speed_ramp": "スピードランプ",
   "designer_label_reverse": "反転",
   "designer_label_freeze_frame": "静止フレーム（ms）",
   "designer_label_filters": "フィルター",

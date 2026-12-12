@@ -3874,6 +3874,7 @@
   "designer_label_fade_in": "Einblenden",
   "designer_label_fade_out": "Ausblenden",
   "designer_label_speed": "Geschwindigkeit",
+  "designer_label_speed_ramp": "Geschwindigkeitsrampe",
   "designer_label_reverse": "Umkehren",
   "designer_label_freeze_frame": "Standbild (ms)",
   "designer_label_filters": "Filter",

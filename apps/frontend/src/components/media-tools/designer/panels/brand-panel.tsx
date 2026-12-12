@@ -374,6 +374,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
             type="button"
             role="switch"
             aria-checked={enforcementEnabled}
+            aria-label={t('designer_brand_enforcement', 'Brand Enforcement')}
             disabled={!activeBrand || !canManage}
             onClick={() =>
               persist({

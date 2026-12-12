@@ -3884,6 +3884,7 @@
   "designer_label_fade_in": "Плавное появление",
   "designer_label_fade_out": "Плавное затухание",
   "designer_label_speed": "Скорость",
+  "designer_label_speed_ramp": "Плавное изменение скорости",
   "designer_label_reverse": "Реверс",
   "designer_label_freeze_frame": "Стоп-кадр (мс)",
   "designer_label_filters": "Фильтры",

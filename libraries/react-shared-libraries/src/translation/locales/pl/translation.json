@@ -3913,6 +3913,7 @@
   "designer_label_fade_in": "Pojawianie się",
   "designer_label_fade_out": "Zanikanie",
   "designer_label_speed": "Prędkość",
+  "designer_label_speed_ramp": "Rampa prędkości",
   "designer_label_reverse": "Odwróć",
   "designer_label_freeze_frame": "Stopklatka (ms)",
   "designer_label_filters": "Filtry",

@@ -3901,6 +3901,7 @@
   "designer_label_fade_in": "Fade in",
   "designer_label_fade_out": "Fade out",
   "designer_label_speed": "Kecepatan",
+  "designer_label_speed_ramp": "Ramp kecepatan",
   "designer_label_reverse": "Putar balik",
   "designer_label_freeze_frame": "Bekukan frame (ms)",
   "designer_label_filters": "Filter",

@@ -3877,6 +3877,7 @@
   "designer_label_fade_in": "Fondu d'entrée",
   "designer_label_fade_out": "Fondu de sortie",
   "designer_label_speed": "Vitesse",
+  "designer_label_speed_ramp": "Rampe de vitesse",
   "designer_label_reverse": "Inverser",
   "designer_label_freeze_frame": "Image figée (ms)",
   "designer_label_filters": "Filtres",

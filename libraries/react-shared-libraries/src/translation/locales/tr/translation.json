@@ -3874,6 +3874,7 @@
   "designer_label_fade_in": "Yavaş Açılış",
   "designer_label_fade_out": "Yavaş Kapanış",
   "designer_label_speed": "Hız",
+  "designer_label_speed_ramp": "Hız rampası",
   "designer_label_reverse": "Ters Çevir",
   "designer_label_freeze_frame": "Dondurulmuş kare (ms)",
   "designer_label_filters": "Filtreler",
