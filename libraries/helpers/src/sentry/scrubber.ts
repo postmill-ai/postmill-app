@@ -108,6 +108,33 @@ function scrubText(value: string): string {
     .replace(ABSOLUTE_URL, (url) => scrubUrl(url));
 }
 
+// Replay custom frames are the only recording events `beforeAddRecordingEvent`
+// can rewrite. URLs arrive as the navigation/resource span `description` and
+// `name`, as breadcrumb `data.url` / `data.from` / `data.to` / `data.previous`,
+// and in messages/console arguments. Scrub every string: `scrubUrl` redacts
+// credential query values (including relative paths) and `scrubText` catches
+// inline `pm_live_`/`pos_` tokens and `token=…` pairs in free-form text.
+function scrubReplayValue(value: unknown): unknown {
+  if (typeof value === 'string') return scrubText(scrubUrl(value));
+  if (Array.isArray(value)) return value.map((entry) => scrubReplayValue(entry));
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    for (const [childKey, childValue] of Object.entries(record)) {
+      record[childKey] = scrubReplayValue(childValue);
+    }
+  }
+  return value;
+}
+
+/**
+ * Redacts OAuth codes/states and other credential query parameters from the
+ * custom frames Sentry Replay emits (navigation/resource spans and breadcrumbs).
+ */
+export function scrubReplayEvent(event: any): any {
+  if (!event || typeof event !== 'object') return event;
+  return scrubReplayValue(event);
+}
+
 function scrubHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
   if (!headers) return headers;
   const scrubbed: Record<string, string> = {};
