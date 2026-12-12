@@ -5,6 +5,11 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import {
+  assertAnotherEnabledOwnerRemains,
+  getOwnerRoleIdInTransaction,
+  lockOwnerMembershipChanges,
+} from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -671,13 +676,33 @@ export class OrganizationRepository {
   }
 
   async deleteTeamMember(orgId: string, userId: string) {
-    return this._userOrg.model.userOrganization.delete({
-      where: {
-        userId_organizationId: {
-          userId,
-          organizationId: orgId,
+    return this._transaction.model.$transaction(async (tx) => {
+      // Lock and re-check inside the mutation transaction: the service-level
+      // count is only an early rejection and can race another owner change.
+      await lockOwnerMembershipChanges(tx, orgId);
+
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId, organizationId: orgId },
+        select: { roleId: true, disabled: true },
+      });
+      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      if (
+        membership &&
+        ownerRoleId &&
+        membership.roleId === ownerRoleId &&
+        !membership.disabled
+      ) {
+        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+      }
+
+      return tx.userOrganization.delete({
+        where: {
+          userId_organizationId: {
+            userId,
+            organizationId: orgId,
+          },
         },
-      },
+      });
     });
   }
 
@@ -692,14 +717,36 @@ export class OrganizationRepository {
       : await this._appRole.model.appRole.findFirst({
           where: { organizationId: null, key: role === 'ADMIN' ? 'admin' : 'member', isSystem: true },
         });
-    return this._userOrg.model.userOrganization.update({
-      where: {
-        userId_organizationId: {
-          userId,
-          organizationId: orgId,
+
+    return this._transaction.model.$transaction(async (tx) => {
+      // Same lock as every other owner-mutating path so the count below sees
+      // any owner change that committed while this request was in flight.
+      await lockOwnerMembershipChanges(tx, orgId);
+
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId, organizationId: orgId },
+        select: { roleId: true, disabled: true },
+      });
+      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      if (
+        membership &&
+        ownerRoleId &&
+        membership.roleId === ownerRoleId &&
+        !membership.disabled &&
+        appRole?.id !== ownerRoleId
+      ) {
+        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+      }
+
+      return tx.userOrganization.update({
+        where: {
+          userId_organizationId: {
+            userId,
+            organizationId: orgId,
+          },
         },
-      },
-      data: { roleId: appRole?.id },
+        data: { roleId: appRole?.id },
+      });
     });
   }
 

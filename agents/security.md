@@ -327,6 +327,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
 
+## Last enabled Owner invariant
+
+- Every path that can remove an Owner — primary role assignment, the legacy role route, and
+  member removal — takes a transaction-scoped PostgreSQL advisory lock keyed by organization,
+  then re-reads the enabled-Owner count and mutates in the same transaction. Why: a standalone
+  count followed by a separate update/delete lets two concurrent requests each observe two
+  Owners and remove both, stranding the organization. Enforcement:
+  `database/prisma/owner-membership.guard.ts` used by `RolesRepository.assignRoleToMember`,
+  `OrganizationRepository.changeTeamMemberRole`, and `OrganizationRepository.deleteTeamMember`.
+
 ## Brand Kits and Knowledge isolation
 
 - Brand reads require `brands:read`; brand, font, template, and Knowledge mutations require the
@@ -426,6 +436,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
+- [ ] New owner-destructive membership writes use the transaction-scoped owner lock and guard.
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
