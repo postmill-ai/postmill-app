@@ -28,6 +28,20 @@ vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
   MastraService: class MockMastraService {},
 }));
 
+// The media surface is mounted when mediaEnabled is true at boot. Stub the
+// optional media packages so booting it in tests does not load the real server.
+vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
+  MCPServer: class MockMediaMCPServer {},
+  ProviderRegistry: class MockMediaProviderRegistry {},
+  loadConfig: () => ({}),
+}));
+
+vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
+  createRBACMiddleware: () => () => undefined,
+  createRateLimiter: () => () => undefined,
+  createAuditLogger: () => ({}),
+}));
+
 // start.mcp now statically imports LoadToolsService (for the in-repo tool union),
 // which transitively pulls mastra.store's eager PostgresStore. Stub both so the
 // suite doesn't need a live DATABASE_URL at import time.
@@ -221,9 +235,10 @@ describe('startMcp feature-flag scoping', () => {
         return {};
       },
       use: (path: string | string[], handler?: (req: any, res: any) => Promise<void>) => {
-        mounts.push(...(Array.isArray(path) ? path : [path]));
-        if (!Array.isArray(path) && handler) {
-          handlers.set(path, handler);
+        const paths = Array.isArray(path) ? path : [path];
+        mounts.push(...paths);
+        if (handler) {
+          for (const p of paths) handlers.set(p, handler);
         }
       },
     } as any;
@@ -342,6 +357,58 @@ describe('startMcp feature-flag scoping', () => {
         error_description: 'MCP server is disabled',
       });
     }
+  });
+
+  it('refuses /media-mcp per request when governance disables media or MCP after boot', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    vi.stubEnv('JWT_SECRET', 'test-secret');
+    let settings: any = { mcpSettings: { enabled: true, mediaEnabled: true } };
+    const { app, handlers } = makeApp(() => false, async () => settings);
+
+    // Boot with both surfaces on, so /media-mcp is mounted.
+    await startMcp(app);
+
+    // Disabling media stops the already-mounted surface without a restart.
+    settings = { mcpSettings: { enabled: true, mediaEnabled: false } };
+    let res = makeResponse();
+    await handlers.get('/media-mcp')!(
+      {
+        method: 'POST',
+        path: '/',
+        originalUrl: '/media-mcp',
+        headers: { authorization: 'Bearer token' },
+        rawHeaders: [],
+      },
+      res,
+      () => {},
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: 'media_mcp_disabled',
+      error_description: 'Media MCP server is disabled',
+    });
+
+    // The master switch also governs /media-mcp, even with mediaEnabled still on.
+    settings = { mcpSettings: { enabled: false, mediaEnabled: true } };
+    res = makeResponse();
+    await handlers.get('/media-mcp')!(
+      {
+        method: 'POST',
+        path: '/',
+        originalUrl: '/media-mcp',
+        headers: { authorization: 'Bearer token' },
+        rawHeaders: [],
+      },
+      res,
+      () => {},
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: 'mcp_disabled',
+      error_description: 'MCP server is disabled',
+    });
   });
 });
 
@@ -470,7 +537,7 @@ describe('startMcp idempotency', () => {
             }),
           };
         }
-        if (token === AiSettingsManager) return { getSettings };
+        if (token === AiSettingsManager) return { getSettings: async () => ({}) };
         if (token === LoadToolsService) return { loadTools: async () => ({}) };
         if (token === ApiKeysService) {
           return { findActiveByHash: async (hash: string) => apiKeys.get(hash) ?? null };
