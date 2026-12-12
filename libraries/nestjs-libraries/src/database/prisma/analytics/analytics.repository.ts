@@ -558,6 +558,9 @@ export class AnalyticsRepository {
         integrationId,
         metric,
         date: { gte: from, lte: to },
+        // Channel drill-down rows are clickable; the post detail read filters
+        // deletedAt, so a soft-deleted post would render a 404 link.
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
       orderBy: { value: 'desc' },

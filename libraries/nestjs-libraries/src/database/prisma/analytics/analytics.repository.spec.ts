@@ -487,6 +487,55 @@ describe('AnalyticsRepository — channel synchronization times', () => {
   });
 });
 
+describe('AnalyticsRepository — channel metric top posts', () => {
+  it('getChannelPostSnapshots excludes a soft-deleted post with snapshots', async () => {
+    const date = new Date('2026-01-02');
+    const rows = [
+      {
+        id: 'live',
+        postId: 'p-live',
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 10,
+        date,
+        deletedAt: null,
+        post: { content: 'live', publishDate: date },
+      },
+      {
+        id: 'gone',
+        postId: 'p-gone',
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 999,
+        date,
+        deletedAt: new Date('2026-01-03'),
+        post: { content: 'soft-deleted', publishDate: date },
+      },
+    ];
+    const findMany = vi.fn(async (args: any) => {
+      const postFilter = args.where.post as { deletedAt?: null } | undefined;
+      return rows
+        .filter((row) => postFilter?.deletedAt !== null || row.deletedAt === null)
+        .map(({ deletedAt, ...row }) => row);
+    });
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    const result = await repo.getChannelPostSnapshots(
+      'org1',
+      'i1',
+      'impressions',
+      new Date('2026-01-01'),
+      new Date('2026-01-07')
+    );
+
+    expect(result.map((r) => r.postId)).toEqual(['p-live']);
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+});
+
 describe('AnalyticsRepository — best-time post eligibility', () => {
   it('queries only published posts up to now', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
