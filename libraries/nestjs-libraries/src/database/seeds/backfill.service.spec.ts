@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import crypto from 'crypto';
+import sharp from 'sharp';
+import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
@@ -22,6 +24,11 @@ type Tx = {
   mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
+  file: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  post: { findFirst: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
   integration: { findMany: ReturnType<typeof vi.fn> };
@@ -51,6 +58,11 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+  file: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
+  post: { findFirst: vi.fn().mockResolvedValue(null) },
   integration: { findMany: vi.fn().mockResolvedValue([]) },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -420,5 +432,464 @@ describe('BackfillService — fal Kling default models', () => {
     for (const [args] of tx.orgDefaultModel.updateMany.mock.calls) {
       expect(Object.keys(args.data)).toEqual(['model']);
     }
+  });
+});
+
+describe('BackfillService — TIFF media rows', () => {
+  type Row = {
+    id: string;
+    path: string;
+    name: string;
+    originalName: string | null;
+    type: string;
+    metadata: Record<string, unknown> | null;
+    organizationId: string;
+    folderId: string | null;
+    fileSize: number;
+  };
+
+  type PostRow = { id: string; image: string; deletedAt: Date | null };
+
+  const row = (overrides: Partial<Row> & Pick<Row, 'id' | 'path' | 'type'>): Row => ({
+    name: 'scan.tif',
+    originalName: null,
+    metadata: null,
+    organizationId: 'org-1',
+    folderId: null,
+    fileSize: 0,
+    ...overrides,
+  });
+
+  const makeTiff = (width = 37, height = 21) =>
+    sharp({
+      create: { width, height, channels: 3, background: { r: 255, g: 0, b: 0 } },
+    })
+      .tiff()
+      .toBuffer();
+
+  const makeStorage = (objects: Map<string, Buffer>) => {
+    let writes = 0;
+    const written: Array<{ path: string; buffer: Buffer; contentType?: string }> =
+      [];
+    const removed: string[] = [];
+    const adapter = {
+      readFile: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return bytes;
+      }),
+      writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
+        const path = `https://cdn.example.com/converted-${++writes}.png`;
+        const copy = Buffer.from(buffer);
+        objects.set(path, copy);
+        written.push({ path, buffer: copy, contentType });
+        return path;
+      }),
+      removeFile: vi.fn(async (path: string) => {
+        if (!objects.delete(path)) throw new Error(`missing object ${path}`);
+        removed.push(path);
+      }),
+      deleteFile: vi.fn(async (path: string) => {
+        objects.delete(path);
+        removed.push(path);
+      }),
+    };
+    return {
+      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      adapter,
+      written,
+      removed,
+    };
+  };
+
+  const makeFileDelegate = (data: Row[]) => {
+    const findMany = vi.fn(async (args: any) => {
+      let matching = data
+        .filter((row) => row.type === args.where.type)
+        .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.where.id?.gt) {
+        matching = matching.filter((row) => row.id > args.where.id.gt);
+      }
+      if (args.cursor) {
+        // Prisma ANDs the cursor into the WHERE (after the type filter already
+        // dropped the just-converted cursor row), then applies OFFSET skip.
+        matching = matching.filter((row) => row.id >= args.cursor.id);
+        matching = matching.slice(args.skip ?? 0);
+      }
+      return matching.slice(0, args.take).map((row) => ({
+        id: row.id,
+        path: row.path,
+        name: row.name,
+        originalName: row.originalName,
+        metadata: row.metadata,
+        organizationId: row.organizationId,
+        folderId: row.folderId,
+        fileSize: row.fileSize,
+      }));
+    });
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id || row.type !== args.where.type) continue;
+        if (args.where.path !== undefined && row.path !== args.where.path) {
+          continue;
+        }
+        if (args.where.name !== undefined && row.name !== args.where.name) {
+          continue;
+        }
+        if (
+          args.where.originalName !== undefined &&
+          row.originalName !== args.where.originalName
+        ) {
+          continue;
+        }
+        if (args.where.metadata) {
+          const expected = args.where.metadata.equals;
+          const matches =
+            expected === Prisma.DbNull
+              ? row.metadata === null
+              : JSON.stringify(row.metadata) === JSON.stringify(expected);
+          if (!matches) continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    });
+    return { findMany, updateMany };
+  };
+
+  const makePostDelegate = (posts: PostRow[]) => ({
+    findFirst: vi.fn(async (args: any) => {
+      for (const post of posts) {
+        if (args.where.deletedAt === null && post.deletedAt !== null) continue;
+        const image = args.where.image;
+        if (typeof image === 'string') {
+          if (post.image !== image) continue;
+        } else if (image && typeof image.contains === 'string') {
+          if (!post.image.includes(image.contains)) continue;
+        }
+        return { id: post.id };
+      }
+      return null;
+    }),
+  });
+
+  const makeFileTx = (rows: Row[], posts: PostRow[] = []) => {
+    const data = rows.map((row) => ({ ...row }));
+    return {
+      tx: {
+        file: makeFileDelegate(data),
+        post: makePostDelegate(posts),
+      },
+      data,
+    };
+  };
+
+  const runStep = (tx: { file: unknown; post: unknown }, storage: unknown) =>
+    (
+      new BackfillService(
+        {} as never,
+        undefined,
+        undefined,
+        storage as never,
+      ) as any
+    ).backfillTiffMediaTypes(tx);
+
+  it('converts a legacy TIFF row to a PNG object and updates the row', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        name: 'scan.tif',
+        originalName: 'Scan.TIFF',
+        type: 'document',
+        metadata: {
+          originalName: 'scan.tif',
+          mimeType: 'application/octet-stream',
+        },
+        fileSize: tiff.length,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(1);
+    expect(written[0].contentType).toBe('image/png');
+    // PNG signature — the stored bytes are a real PNG, not a relabelled TIFF.
+    expect(written[0].buffer.subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(data[0]).toEqual({
+      id: 'file-1',
+      path: written[0].path,
+      name: 'scan.png',
+      originalName: 'Scan.png',
+      type: 'image',
+      metadata: {
+        originalName: 'scan.tif',
+        mimeType: 'image/png',
+        width: 37,
+        height: 21,
+      },
+      organizationId: 'org-1',
+      folderId: null,
+      fileSize: written[0].buffer.length,
+    });
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('matches .tiff, upper-case extensions and query strings on remote paths', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([
+      ['https://cdn.example.com/SCAN.TIFF?sig=abc', tiff],
+      ['/uploads/scan.Tif', tiff],
+    ]);
+    const { storage, written } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: 'https://cdn.example.com/SCAN.TIFF?sig=abc',
+        type: 'document',
+      }),
+      row({ id: 'file-2', path: '/uploads/scan.Tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(2);
+    expect(data.map((row) => row.type)).toEqual(['image', 'image']);
+    expect(data.map((row) => row.metadata?.mimeType)).toEqual([
+      'image/png',
+      'image/png',
+    ]);
+  });
+
+  it('leaves non-TIFF documents and already-classified rows alone', async () => {
+    const { storage, written, removed } = makeStorage(new Map());
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/docs/report.pdf', type: 'document' }),
+      row({ id: 'file-2', path: '/uploads/already.tif', type: 'image' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+  });
+
+  it('continues past an undecodable object and leaves it a document', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([
+      ['/uploads/broken.tif', Buffer.from('not a tiff')],
+      ['/uploads/good.tif', tiff],
+    ]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/broken.tif', type: 'document' }),
+      row({ id: 'file-2', path: '/uploads/good.tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+    expect(data[1].metadata?.mimeType).toBe('image/png');
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual(['/uploads/good.tif']);
+  });
+
+  it('keeps the TIFF object when a live post still references it', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx(
+      [row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' })],
+      [
+        {
+          id: 'post-1',
+          // Post.image is the JSON text of the media array, not the bare path.
+          image: JSON.stringify([
+            { id: 'file-1', path: '/uploads/scan.tif', alt: 'scan' },
+          ]),
+          deletedAt: null,
+        },
+      ],
+    );
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(1);
+    expect(data[0].type).toBe('image');
+    expect(data[0].path).toBe(written[0].path);
+    expect(removed).toHaveLength(0);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+
+  it('removes the TIFF when only deleted posts or other media reference it', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx(
+      [row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' })],
+      [
+        {
+          id: 'post-deleted',
+          image: JSON.stringify([{ path: '/uploads/scan.tif' }]),
+          deletedAt: new Date(),
+        },
+        {
+          id: 'post-other',
+          image: JSON.stringify([{ path: '/uploads/other.png' }]),
+          deletedAt: null,
+        },
+      ],
+    );
+
+    await runStep(tx, storage);
+
+    expect(data[0].type).toBe('image');
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(objects.has('/uploads/scan.tif')).toBe(false);
+  });
+
+  it('is a no-op on a second run', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(data[0].type).toBe('image');
+  });
+
+  it('converts a backlog in id-ordered pages', async () => {
+    const tiff = await makeTiff();
+    const rows = Array.from({ length: 501 }, (_, index) =>
+      row({
+        id: `file-${String(index).padStart(4, '0')}`,
+        path: `/uploads/scan-${index}.tif`,
+        type: 'document',
+      }),
+    );
+    const objects = new Map(rows.map((row) => [row.path, tiff]));
+    const { storage } = makeStorage(objects);
+    const { tx, data } = makeFileTx(rows);
+
+    await runStep(tx, storage);
+
+    expect(tx.file.findMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+    expect(data.every((row) => row.path.endsWith('.png'))).toBe(true);
+  });
+
+  it('runs outside the boot transaction so a large backlog cannot time out', async () => {
+    const tiff = await makeTiff();
+    const rows = Array.from({ length: 501 }, (_, index) =>
+      row({
+        id: `file-${String(index).padStart(4, '0')}`,
+        path: `/uploads/scan-${index}.tif`,
+        type: 'document',
+      }),
+    );
+    const objects = new Map(rows.map((row) => [row.path, tiff]));
+    const { storage } = makeStorage(objects);
+    const data = rows.map((row) => ({ ...row }));
+    const tx = makeTx();
+    tx.file = makeFileDelegate(data);
+    tx.post.findFirst.mockResolvedValue(null);
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      file: makeFileDelegate(data),
+      post: { findFirst: vi.fn().mockResolvedValue(null) },
+    };
+
+    await new BackfillService(
+      prisma as never,
+      undefined,
+      undefined,
+      storage as never,
+    ).backfill();
+
+    expect(prisma.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+    const txTiffQueries = tx.file.findMany.mock.calls.filter(
+      ([args]: any[]) => args?.where?.type === 'document',
+    );
+    expect(txTiffQueries).toHaveLength(0);
+  });
+
+  it('leaves a row alone when its metadata changed after the read', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        metadata: { originalName: 'scan.tif' },
+      }),
+    ]);
+    const read = tx.file.findMany.getMockImplementation()!;
+    tx.file.findMany.mockImplementationOnce(async (args: any) => {
+      const rows = await (read as any)(args);
+      // A concurrent request edits the row between our SELECT and UPDATE.
+      data[0].metadata = { originalName: 'scan.tif', editedByUser: true };
+      return rows;
+    });
+
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].metadata).toEqual({
+      originalName: 'scan.tif',
+      editedByUser: true,
+    });
+    // The PNG written for the failed compare-and-set is cleaned up, and the
+    // TIFF is left in place for the next boot.
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+
+  it('leaves a row alone when it was renamed after the read', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' }),
+    ]);
+    const read = tx.file.findMany.getMockImplementation()!;
+    tx.file.findMany.mockImplementationOnce(async (args: any) => {
+      const rows = await (read as any)(args);
+      // A concurrent rename lands between our SELECT and UPDATE.
+      data[0].name = 'renamed.tif';
+      return rows;
+    });
+
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].name).toBe('renamed.tif');
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
   });
 });

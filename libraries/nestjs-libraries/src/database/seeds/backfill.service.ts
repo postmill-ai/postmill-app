@@ -1,13 +1,64 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
+import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { stat } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
+import {
+  ConvertedPng,
+  convertTiffToPng,
+} from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+const TIFF_MEDIA_BATCH_SIZE = 500;
+const TIFF_CONVERSION_CONCURRENCY = 4;
+
+type TiffBackfillRow = {
+  id: string;
+  path: string;
+  name: string;
+  originalName: string | null;
+  metadata: Prisma.JsonValue | null;
+  organizationId: string;
+  folderId: string | null;
+  fileSize: number;
+};
+
+function isTiffPath(path: string): boolean {
+  // Ignore query strings/hash fragments on remote URLs before reading the extension.
+  const cleanPath = path.split(/[?#]/, 1)[0];
+  const ext = extname(cleanPath).toLowerCase();
+  return ext === '.tif' || ext === '.tiff';
+}
+
+function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // A non-JSON string is not a metadata object; replace it below.
+    }
+    return {};
+  }
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
+// The stored bytes become PNG, so the display/download name must say so too
+// (`scan.tif` -> `scan.png`), as the store-time conversion names new uploads.
+function pngName<T extends string | null>(name: T): T {
+  return (name === null ? name : name.replace(/\.tiff?$/i, '.png')) as T;
+}
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
@@ -25,6 +76,9 @@ export class BackfillService {
     private prisma: PrismaService,
     private _ledger: MigrationLedgerRepository,
     private _defaultsSeed?: DefaultsSeedService,
+    // Optional so the existing unit specs and non-storage deployments can still
+    // construct the service; production DI always supplies it.
+    @Optional() private _storage?: StorageService,
   ) {}
 
   async backfill() {
@@ -50,6 +104,21 @@ export class BackfillService {
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
     );
+    // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
+    // `.tif` were stored as documents. New legacy rows can keep appearing until
+    // that fix is deployed, so re-scan every boot; after the first pass this is
+    // a no-op. Deliberately outside `_runStep`: each row's write commits on its
+    // own, so a backlog that outlives Prisma's 5 s interactive-transaction
+    // timeout keeps progressing instead of rolling back and repeating forever.
+    try {
+      await this.backfillTiffMediaTypes();
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "TIFF media rows" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+    }
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
     // RAG media providers self-disables by stripping its blob, but ledger-gate it too so a
@@ -466,6 +535,231 @@ export class BackfillService {
       where: { id: aiSettings.id },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
+  }
+
+  /**
+   * KAN-998: before the upload MIME map learned `.tif`, `mimeFromName()` fell
+   * back to `application/octet-stream`, so TIFF uploads were persisted with
+   * `type: 'document'`. That leaves old rows invisible to the image pickers.
+   * Under the agreed approach (a) we cannot just relabel them: a raw TIFF in
+   * the Designer/pickers reintroduces the bug #1434 fixes. Convert each legacy
+   * object to PNG with {@link convertTiffToPng}, store the PNG through the
+   * row's own adapter, then update the row and remove the TIFF once the update
+   * commits and no live post still references it.
+   *
+   * Idempotent: converted rows are `image` rows with `.png` paths and no longer
+   * match the scan. Reads in id-ordered pages, processes rows with bounded
+   * concurrency, and writes each row in its own short round trip (outside the
+   * boot transaction), so a crash or a large backlog resumes on the next boot.
+   * Each update is compare-and-set on the path, names and metadata it read, so
+   * a concurrent edit or replacement leaves the row untouched for a later pass.
+   */
+  private async backfillTiffMediaTypes(
+    db: Pick<PrismaService, 'file' | 'post'> = this.prisma,
+  ) {
+    if (!this._storage) {
+      this._logger.warn(
+        'TIFF media conversion skipped: StorageService is unavailable',
+      );
+      return;
+    }
+    const storage = this._storage;
+    let cursor: string | undefined;
+    let converted = 0;
+    let referenced = 0;
+    let failed = 0;
+
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'document',
+          path: { contains: '.tif', mode: 'insensitive' },
+          // Keyset paging on the id, not a Prisma cursor: a converted row no
+          // longer matches `type: 'document'`, so a cursor + skip would drop
+          // the first unprocessed row of the page.
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          path: true,
+          name: true,
+          originalName: true,
+          metadata: true,
+          organizationId: true,
+          folderId: true,
+          fileSize: true,
+        },
+        orderBy: { id: 'asc' },
+        take: TIFF_MEDIA_BATCH_SIZE,
+      });
+
+      if (!rows.length) break;
+
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(TIFF_CONVERSION_CONCURRENCY, rows.length) },
+        async () => {
+          while (next < rows.length) {
+            const row = rows[next++];
+            if (!isTiffPath(row.path)) continue;
+            const outcome = await this.convertTiffRow(db, storage, row);
+            if (outcome === 'converted') converted += 1;
+            else if (outcome === 'referenced') referenced += 1;
+            else failed += 1;
+          }
+        },
+      );
+      await Promise.all(workers);
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
+    }
+
+    if (converted || referenced || failed) {
+      this._logger.log(
+        `TIFF media rows: ${converted} converted to PNG, ${referenced} kept ` +
+          `(still referenced), ${failed} left as documents`,
+      );
+    }
+  }
+
+  private async convertTiffRow(
+    db: Pick<PrismaService, 'file' | 'post'>,
+    storage: StorageService,
+    row: TiffBackfillRow,
+  ): Promise<'converted' | 'referenced' | 'failed'> {
+    let adapter: IStorageAdapter;
+    try {
+      adapter = await storage.resolveAdapterForFolder(
+        row.folderId,
+        row.organizationId,
+      );
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: could not resolve its ` +
+          `storage adapter (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
+      const tiff = await adapter.readFile(row.path);
+      png = await convertTiffToPng(tiff);
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    let pngPath: string;
+    try {
+      pngPath = await adapter.writeBuffer(png.data, 'image/png');
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: could not store the PNG (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+      return 'failed';
+    }
+
+    let count = 0;
+    try {
+      const result = await db.file.updateMany({
+        where: {
+          id: row.id,
+          type: 'document',
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          // Compare-and-set what we read: a concurrent path, name or metadata
+          // edit leaves the row untouched and the next boot retries it.
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          path: pngPath,
+          name: pngName(row.name),
+          originalName: pngName(row.originalName),
+          type: 'image',
+          fileSize: png.data.length,
+          metadata: {
+            ...metadataRecord(row.metadata),
+            mimeType: 'image/png',
+            width: png.width,
+            height: png.height,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      count = result.count;
+    } catch (e) {
+      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    if (count === 0) {
+      // Another writer changed the row between our read and write; the PNG we
+      // just stored is orphaned and the TIFF must stay.
+      await this._removeTiffObject(adapter, pngPath, row.id, 'orphaned PNG');
+      return 'failed';
+    }
+
+    // The row now points at the PNG. Post.image is the JSON text of the post's
+    // media array (see PostsRepository), so match the path inside that text —
+    // an exact column match would never find a real post.
+    let post: { id: string } | null;
+    try {
+      post = await db.post.findFirst({
+        where: { image: { contains: row.path }, deletedAt: null },
+        select: { id: true },
+      });
+    } catch (e) {
+      // Without the reference check we cannot safely delete the TIFF.
+      this._logger.warn(
+        `TIFF media row ${row.id} converted, but its references could not be ` +
+          `checked; keeping the TIFF object (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'referenced';
+    }
+    if (post) {
+      this._logger.warn(
+        `TIFF media row ${row.id} converted, but post ${post.id} still ` +
+          `references ${row.path}; keeping the TIFF object`,
+      );
+      return 'referenced';
+    }
+
+    await this._removeTiffObject(adapter, row.path, row.id, 'old TIFF');
+    return 'converted';
+  }
+
+  private async _removeTiffObject(
+    adapter: IStorageAdapter,
+    path: string,
+    rowId: string,
+    what: string,
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${rowId}: could not remove ${what} ${path} (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+    }
   }
 
   /**
