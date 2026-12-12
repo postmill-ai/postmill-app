@@ -134,6 +134,8 @@ class WalletAuthCapability implements AuthCapability {
     return {
       id: String(`wallet_${publicKey}`),
       email: String(`wallet_${publicKey}`),
+      // Wallet identities have no inbox at all — never verified.
+      emailVerified: false,
     };
   }
 

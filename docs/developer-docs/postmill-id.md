@@ -77,7 +77,7 @@ Only these scopes exist in federation; anything else is rejected (`invalid_scope
 | Scope | Grants |
 |---|---|
 | `profile` | `name`, `picture` claims (avatar URL) |
-| `email` | `email`, `email_verified` claims (true when the account is activated) |
+| `email` | `email`, `email_verified` claims — `email_verified` is **true only when the address was explicitly proven**: a LOCAL account activated by clicking its emailed link, or a provider-supplied address the provider asserts as verified (Google/GitHub/LinkedIn/OIDC/Apple/X). It is never derived from `activated` — OAuth sign-ups without a provider assertion and LOCAL accounts auto-activated while email delivery is off stay `false`, as do addresses the user typed after a provider withheld one. Placeholder addresses (`*.login.postmill.local`, wallet/Farcaster ids) are never verified. |
 | `org` | `org: { id, name, role }` claim — the consent-context org and the user's role key in it (`owner`/`admin`/`editor`/`member`/`viewer`) |
 | `templates:install` | **Capability, no claims** — authorizes `POST /federation/install-template` |
 

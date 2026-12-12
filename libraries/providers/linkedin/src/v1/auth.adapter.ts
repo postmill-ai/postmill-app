@@ -107,6 +107,7 @@ class LinkedinAuthCapability implements AuthCapability {
     // OIDC userinfo: `sub` is the stable subject identifier.
     return {
       email: userData.email,
+      emailVerified: userData.email_verified === true,
       id: String(userData.sub),
       picture: userData.picture || null,
       name: userData.name || null,

@@ -3,6 +3,7 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
+import { isProviderVerifiedEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
@@ -38,6 +39,7 @@ const PROVIDER_LOGIN_TICKET_KEY_PREFIX = 'provider-login-ticket:';
 export interface ProviderLoginIdentity {
   id: string;
   email?: string;
+  emailVerified?: boolean;
   name?: string | null;
   picture?: string | null;
 }
@@ -51,6 +53,7 @@ interface ProviderLoginTicketPayload extends JwtPayload {
   provider?: string;
   providerId?: string;
   email?: string;
+  emailVerified?: boolean;
   name?: string | null;
   picture?: string | null;
 }
@@ -72,6 +75,7 @@ function createProviderLoginTicket(
       provider: provider.toUpperCase(),
       providerId: user.id,
       email: user.email,
+      emailVerified: user.emailVerified === true,
       name: user.name ?? null,
       picture: user.picture ?? null,
     },
@@ -143,6 +147,7 @@ function readProviderLoginTicket(
   return {
     id: payload.providerId,
     email: typeof payload.email === 'string' ? payload.email : undefined,
+    emailVerified: payload.emailVerified === true,
     name: typeof payload.name === 'string' ? payload.name : null,
     picture: typeof payload.picture === 'string' ? payload.picture : null,
     jti: payload.jti,
@@ -413,6 +418,24 @@ export class AuthService {
     }
   }
 
+  // Existing provider accounts created before the explicit flag existed (or
+  // before the provider started asserting verification) get it upgraded on a
+  // later sign-in, but only when the provider-supplied address is the one
+  // already on the account. Never trust a typed address.
+  private async _upgradeProviderEmailVerification(
+    user: User,
+    providerUser: { email?: string; emailVerified?: boolean }
+  ): Promise<User> {
+    if (
+      user.emailVerified !== true &&
+      isProviderVerifiedEmail(providerUser.email, providerUser.emailVerified) &&
+      providerUser.email?.toLowerCase() === user.email.toLowerCase()
+    ) {
+      return this._userService.verifyUserEmail(user.id);
+    }
+    return user;
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -449,7 +472,10 @@ export class AuthService {
       provider
     );
     if (user) {
-      return { user, addedOrg: false as const };
+      return {
+        user: await this._upgradeProviderEmailVerification(user, providerUser),
+        addedOrg: false as const,
+      };
     }
 
     if (!(await this.canRegister(provider))) {
@@ -472,6 +498,13 @@ export class AuthService {
       password: '',
       provider,
       providerId: providerUser.id,
+      // Only a provider-supplied address can be verified by the provider; when
+      // the provider returned none, the address above is user-typed (Apple with
+      // a hidden relay) and is unverified until an activation-style proof.
+      emailVerified: isProviderVerifiedEmail(
+        providerUser.email,
+        providerUser.emailVerified
+      ),
       datafast_visitor_id: body.datafast_visitor_id,
       name: providerUser.name || body.name || undefined,
       lastName: body.lastName || undefined,
@@ -608,7 +641,9 @@ export class AuthService {
       if (getUserAgain.activated) {
         return false;
       }
-      await this._userService.activateUser(user.id);
+      // Clicking the emailed activation link is the only path that proves the
+      // address; login auto-activation (email off) must not mark it verified.
+      await this._userService.activateUser(user.id, true);
       user.activated = true;
       this._track('register', user.email, tracking).catch((err) => {});
       await NewsletterService.register(user.email);
@@ -701,8 +736,14 @@ export class AuthService {
       // minted — so replaying the same callback payload cannot mint a second
       // session while the provider-side TTL is still running.
       await this._consumeProviderToken(providerInstance, token);
-      const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id };
+      // Existing users sign in through this shorter path (not routeAuth), so
+      // the upgrade has to happen here too.
+      const verified = await this._upgradeProviderEmailVerification(
+        checkExists,
+        user
+      );
+      const jwt = await this.jwt(verified);
+      return { jwt, userId: verified.id };
     }
 
     // No account yet: this exchange is the only chance to verify the provider

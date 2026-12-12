@@ -155,6 +155,7 @@ class AppleAuthCapability implements AuthCapability {
     const payload = jwt.decode(idToken) as {
       sub?: string;
       email?: string;
+      email_verified?: boolean | string;
     } | null;
     if (!payload?.sub) {
       return false;
@@ -163,6 +164,10 @@ class AppleAuthCapability implements AuthCapability {
     return {
       id: String(payload.sub),
       email: payload.email || undefined,
+      // Apple asserts this claim for the address it returns. It can arrive as
+      // a boolean or the string "true" depending on the issuer version.
+      emailVerified:
+        payload.email_verified === true || payload.email_verified === 'true',
       name: '',
     };
   }

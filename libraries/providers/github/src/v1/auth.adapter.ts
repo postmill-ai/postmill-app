@@ -100,10 +100,21 @@ class GithubAuthCapability implements AuthCapability {
       ).json(),
     ]);
 
-    const { email } = emailsData[0];
+    const emails = Array.isArray(emailsData)
+      ? (emailsData as { email?: string; primary?: boolean; verified?: boolean }[])
+      : [];
+    // Prefer a verified address (and a primary one among those) so the account
+    // is created on an address GitHub has actually proven. `emails[0]` is not
+    // necessarily verified — it can be an unconfirmed address the user added.
+    const chosen =
+      emails.find((entry) => entry.primary && entry.verified) ||
+      emails.find((entry) => entry.verified) ||
+      emails.find((entry) => entry.primary) ||
+      emails[0];
 
     return {
-      email,
+      email: chosen?.email,
+      emailVerified: chosen?.verified === true,
       id: String(userData.id),
       picture: userData.avatar_url || null,
       name: userData.name || userData.login || null,

@@ -141,10 +141,27 @@ describe('linkedinAuthModule', () => {
       expect(init.headers.Authorization).toBe('Bearer li-token');
       expect(user).toEqual({
         email: 'ann@example.com',
+        emailVerified: false,
         id: 'abc123',
         picture: 'https://pic.example.com/ann.jpg',
         name: 'Ann Example',
       });
+    });
+
+    it('trusts the OIDC email_verified assertion', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        mockResponse({
+          sub: 'abc123',
+          email: 'ann@example.com',
+          email_verified: true,
+          name: 'Ann Example',
+        })
+      );
+      const { ctx } = makeCtx({ fetch: fetchMock });
+
+      const user = await linkedinAuthModule.create(ctx).getUser('li-token');
+
+      expect(user.emailVerified).toBe(true);
     });
   });
 });
