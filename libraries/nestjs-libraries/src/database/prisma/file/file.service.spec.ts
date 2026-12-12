@@ -731,7 +731,9 @@ describe('FileService — media reclassification', () => {
 });
 
 describe('FileService — importFromPath error mapping', () => {
-  const ownedPath = 'https://app.example.com/uploads/owned.png';
+  // An org-owned path: both the prefix check (release) and the namespace check
+  // (#1908) must accept it, so this suite survives either version of the guard.
+  const ownedPath = 'https://app.example.com/uploads/org-1/owned.png';
 
   function makeImportService() {
     const adapter = {
@@ -741,7 +743,11 @@ describe('FileService — importFromPath error mapping', () => {
       getOrgStoragePublicPrefixes: vi
         .fn()
         .mockResolvedValue(['https://app.example.com/uploads/']),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     };
     const service = new FileService({} as any, storageService as any);
@@ -783,6 +789,13 @@ describe('FileService — importFromPath error mapping', () => {
       fileSize: 5,
     });
     expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
-    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 5);
+    // Assert the quota call without pinning the argument count: release and
+    // #1643 differ only by the trailing destination configId (null here).
+    expect(storageService.assertWithinQuota).toHaveBeenCalledTimes(1);
+    const [orgId, bytes, configId] =
+      storageService.assertWithinQuota.mock.calls[0];
+    expect(orgId).toBe('org-1');
+    expect(bytes).toBe(5);
+    expect(configId ?? null).toBeNull();
   });
 });
