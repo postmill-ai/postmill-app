@@ -4,7 +4,6 @@ import {
   ClientInformation,
   PostDetails,
   PostResponse,
-  SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -178,8 +177,11 @@ export class InstagramStandaloneProvider
     return this.instagramProvider.handleErrors(body, status);
   }
 
+  // Instagram comments expose no likes edge (unlike Facebook Page comments), so
+  // the inbox must not offer a Like action that can only fail. Re-enable only if
+  // Meta documents a supported comment-like endpoint.
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    return { read: true, reply: true, like: false };
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
@@ -380,24 +382,6 @@ export class InstagramStandaloneProvider
       postId,
       parentCommentId,
       message,
-      integration
-    );
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ) {
-    return this.instagramProvider.likeComment(
-      id,
-      accessToken,
-      postId,
-      commentId,
-      like,
       integration
     );
   }
