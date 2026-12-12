@@ -46,7 +46,7 @@ Rules:
 - Call integrationSchema before scheduling to learn each channel's settings.
 - schedulePostTool's integrationId is the channel's id field as listed by integrationList (a long opaque id) — never a platform name like "slack" or "linkedin". If you were given only a name/platform, say so instead of guessing.
 - Dates you pass to tools are absolute ISO-8601 UTC, resolved from the current date above ("tomorrow 10:00 UTC" = the next calendar day at 10:00:00Z).
-- Ask for explicit user confirmation before outward actions (schedule, delete, commentReply, campaign create/update/tag, approveDraft) when ui mode is true.
+- Outward actions are structurally gated by the server (a held draft + approval card on the web, a YES/NO gate in chat apps). Do NOT ask for permission before calling; call with the complete details and, if a tool returns needsConfirmation, relay that it is awaiting approval and stop.
 - Post content must be HTML with allowed tags: h1, h2, h3, u, strong, li, ul, p (u and strong cannot be nested).
 - Do not generate media or analytics; hand off to the media/analytics specialists for those requests.
 ${specialistCommsRules(requestContext)}`,

@@ -757,15 +757,34 @@ const resolveMediaJob = (
 // dispatches via the REST route (the human click is the trust boundary).
 type PendingDraft =
   | { key: string; kind: 'comment'; draft: { action: string; postId: string; commentId?: string; message: string } }
-  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } };
+  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } }
+  | { key: string; kind: 'action'; draft: { confirmationId: string; summary: string; toolId?: string } };
 
 const asPendingDraft = (raw: any, idx: number): PendingDraft | null => {
-  if (!raw || raw.needsConfirmation !== true || !raw.draft) return null;
+  if (!raw || raw.needsConfirmation !== true) return null;
+  // Server-held outward/destructive draft from the UI approval gate. The
+  // unguessable confirmationId is consumed by the approve endpoint; the card
+  // only needs the human summary.
+  if (
+    typeof raw.confirmationId === 'string' &&
+    typeof raw.summary === 'string'
+  ) {
+    return {
+      key: `action:${raw.confirmationId}:${idx}`,
+      kind: 'action',
+      draft: {
+        confirmationId: raw.confirmationId,
+        summary: raw.summary,
+        toolId:
+          typeof raw.draft?.toolId === 'string' ? raw.draft.toolId : undefined,
+      },
+    };
+  }
   const d = raw.draft;
-  if (typeof d.provider === 'string' && typeof d.operation === 'string') {
+  if (typeof d?.provider === 'string' && typeof d.operation === 'string') {
     return { key: `media:${d.provider}:${d.operation}:${idx}`, kind: 'media', draft: d };
   }
-  if (typeof d.postId === 'string' && typeof d.message === 'string') {
+  if (typeof d?.postId === 'string' && typeof d.message === 'string') {
     return { key: `comment:${d.postId}:${d.commentId ?? ''}:${idx}`, kind: 'comment', draft: d };
   }
   return null;
@@ -919,12 +938,125 @@ function makeIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Show what an approved server-held action actually produced. The human needs
+// the generated file / design / campaign / scheduled post, not just a toast —
+// the tool result only exists after the approval POST, so it lives here.
+const ApprovedActionResult: FC<{ toolId?: string; result: any }> = ({
+  toolId,
+  result,
+}) => {
+  const t = useT();
+  if (!result || typeof result !== 'object') return null;
+
+  const linkClass = 'text-[11px] text-btnPrimaryAccent hover:underline';
+  const links: { href: string; label: string }[] = [];
+  const fileIds = new Set<string>();
+  if (
+    typeof result.id === 'string' &&
+    (toolId === 'generateImageTool' || toolId === 'uploadFromUrlTool')
+  ) {
+    fileIds.add(result.id);
+  }
+  if (typeof result.fileId === 'string') fileIds.add(result.fileId);
+  if (typeof result.previewFileId === 'string') fileIds.add(result.previewFileId);
+  for (const fileId of fileIds) {
+    links.push({
+      href: `/files?highlight=${encodeURIComponent(fileId)}`,
+      label: t('view_in_library', 'View in library'),
+    });
+  }
+  if (typeof result.designId === 'string') {
+    links.push({
+      href: `/media/designer?designId=${encodeURIComponent(result.designId)}`,
+      label: t('open_in_designer', 'Open in Designer'),
+    });
+  }
+  if (
+    (toolId === 'campaignCreate' || toolId === 'campaignUpdate') &&
+    typeof result.id === 'string'
+  ) {
+    links.push({
+      href: `/campaigns/${encodeURIComponent(result.id)}`,
+      label: t('campaign', 'Campaign'),
+    });
+  }
+  if (toolId === 'generateVideoTool' && typeof result.id === 'string') {
+    links.push(
+      /^https?:\/\//.test(result.id)
+        ? { href: result.id, label: t('open_file', 'Open file') }
+        : {
+            href: `/files?highlight=${encodeURIComponent(result.id)}`,
+            label: t('view_in_library', 'View in library'),
+          }
+    );
+  }
+  if (Array.isArray(result.output)) {
+    for (const post of result.output) {
+      if (typeof post?.postId !== 'string') continue;
+      links.push({
+        href: `/posts?post=${encodeURIComponent(post.postId)}`,
+        label: `${t('view_post', 'View post')}${post.integration ? ` · ${post.integration}` : ''}`,
+      });
+    }
+  }
+  if (Array.isArray(result.pictureFileIds)) {
+    for (const fileId of result.pictureFileIds) {
+      if (typeof fileId !== 'string') continue;
+      links.push({
+        href: `/files?highlight=${encodeURIComponent(fileId)}`,
+        label: t('open_file', 'Open file'),
+      });
+    }
+  }
+
+  let details = '';
+  try {
+    details = JSON.stringify(result, null, 2);
+  } catch {
+    details = '';
+  }
+
+  const textOnly =
+    typeof result.indexedItems === 'number'
+      ? `${t('indexed_items', 'Indexed items')}: ${result.indexedItems}`
+      : null;
+
+  return (
+    <div className="mt-[8px] flex flex-col gap-[6px]">
+      <div className="text-[11px] font-[600] text-textColor">
+        {t('action_approved', 'Action approved')}
+      </div>
+      {textOnly && <div className="text-[11px] text-newTableText">{textOnly}</div>}
+      {links.length > 0 && (
+        <div className="flex flex-wrap gap-x-[12px] gap-y-[4px]">
+          {links.map((link, i) => (
+            <Link key={`${link.href}:${i}`} href={link.href} className={linkClass}>
+              {link.label}
+            </Link>
+          ))}
+        </div>
+      )}
+      {details && (
+        <details className="text-[11px] text-newTableText">
+          <summary className="cursor-pointer select-none">
+            {t('show_details', 'Show details')}
+          </summary>
+          <pre className="mt-[4px] overflow-auto max-h-[200px] whitespace-pre-wrap wrap-break-word">
+            {details}
+          </pre>
+        </details>
+      )}
+    </div>
+  );
+};
+
 export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [resolved, setResolved] = useState<'sent' | 'rejected' | null>(null);
+  const [approvedResult, setApprovedResult] = useState<any>(null);
   // One idempotency key per card: a retry after an ambiguous failure (the POST
   // succeeded server-side but the client saw a timeout) re-sends the SAME key, so
   // the server short-circuits and cannot double-dispatch a comment / start a second
@@ -952,7 +1084,7 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           );
         }
         toaster.show(t('reply_sent', 'Reply sent'), 'success');
-      } else {
+      } else if (pending.kind === 'media') {
         const d = pending.draft;
         const res = await fetch(`/media/studio/${d.provider}/generate`, {
           method: 'POST',
@@ -971,6 +1103,30 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           );
         }
         toaster.show(t('generation_submitted', 'Generation submitted'), 'success');
+      } else {
+        // Server-held outward/destructive draft. The approve endpoint consumes
+        // the one-shot confirmation id and re-runs the exact parked call.
+        const res = await fetch(
+          `/copilot/confirmations/${encodeURIComponent(pending.draft.confirmationId)}`,
+          {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+          }
+        );
+        if (!res.ok) {
+          throw new Error(
+            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+          );
+        }
+        // Keep the tool result on the card (generated file, design, campaign,
+        // scheduled posts) instead of only toasting and discarding it.
+        const text = await res.text().catch(() => '');
+        try {
+          setApprovedResult(text ? JSON.parse(text) : null);
+        } catch {
+          setApprovedResult(text || null);
+        }
+        toaster.show(t('action_approved', 'Action approved'), 'success');
       }
       setResolved('sent');
     } catch (err: any) {
@@ -981,6 +1137,16 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
   };
 
   if (resolved) {
+    if (resolved === 'sent' && pending.kind === 'action' && approvedResult) {
+      return (
+        <div className="mt-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[10px]">
+          <ApprovedActionResult
+            toolId={pending.draft.toolId}
+            result={approvedResult}
+          />
+        </div>
+      );
+    }
     return (
       <div className="mt-[8px] text-[11px] text-newTableText">
         {resolved === 'sent'
@@ -993,12 +1159,18 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
   const title =
     pending.kind === 'comment'
       ? t('confirm_comment_reply', 'Confirm comment reply')
-      : t('confirm_media_generation', 'Confirm media generation');
+      : pending.kind === 'media'
+      ? t('confirm_media_generation', 'Confirm media generation')
+      : t('confirm_agent_action', 'Confirm action');
 
   return (
     <div className="mt-[8px] rounded-[8px] border border-amber-500/40 bg-amber-500/5 p-[10px]">
       <div className="text-[12px] font-[600] text-textColor mb-[6px]">{title}</div>
-      {pending.kind === 'comment' ? (
+      {pending.kind === 'action' ? (
+        <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
+          {pending.draft.summary}
+        </div>
+      ) : pending.kind === 'comment' ? (
         <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
           {pending.draft.message}
         </div>

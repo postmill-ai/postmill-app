@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
@@ -80,9 +80,27 @@ vi.mock('@postmill-ai/nestjs-libraries/feature-flags', () => ({
   },
 }));
 
+const mockGetEffectivePermissions = vi
+  .fn()
+  .mockResolvedValue({ role: 'editor', permissions: ['posts:create'] });
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service', () => ({
+  RolesService: class {
+    getEffectivePermissions = mockGetEffectivePermissions;
+  },
+}));
+
 vi.mock('@ag-ui/mastra', () => ({
   MastraAgent: {
     getLocalAgents: vi.fn().mockReturnValue({}),
+  },
+}));
+
+const mockConsumeUiPending = vi.fn();
+const mockExecuteConfirmed = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate', () => ({
+  CommsConfirmationGate: class {
+    consumeUiPending = mockConsumeUiPending;
+    executeConfirmed = mockExecuteConfirmed;
   },
 }));
 
@@ -102,6 +120,8 @@ import {
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
 import { RequestContext } from '@mastra/core/di';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
@@ -114,12 +134,24 @@ describe('CopilotController', () => {
     vi.clearAllMocks();
     mockResolveConfigForScope.mockResolvedValue(null);
     mockGovernedLanguageModel.mockResolvedValue(mockLanguageModel);
+    mockGetEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['posts:create'],
+    });
 
     mastraService = new (MastraService as any)();
     aiModelProvider = new (AIModelProvider as any)();
 
     const featureFlagsService = new (FeatureFlagsService as any)();
-    controller = new CopilotController(mastraService, aiModelProvider, featureFlagsService);
+    const rolesService = new (RolesService as any)();
+    const confirmationGate = new (CommsConfirmationGate as any)();
+    controller = new CopilotController(
+      mastraService,
+      aiModelProvider,
+      featureFlagsService,
+      rolesService,
+      confirmationGate,
+    );
   });
 
   describe('/chat endpoint', () => {
@@ -301,6 +333,120 @@ describe('CopilotController', () => {
       const keys = setSpy.mock.calls.map((c) => c[0]).sort();
       expect(keys).toEqual(['access', 'organization', 'ui', 'user']);
       setSpy.mockRestore();
+    });
+  });
+
+  describe('/confirmations/:id endpoint', () => {
+    const org = { id: 'org-1' } as any;
+    const user = { id: 'user-1' } as any;
+    const pending = {
+      confirmationId: 'abcdef123456',
+      toolId: 'deletePost',
+      args: { group: 'g-1' },
+      orgId: 'org-1',
+      userId: 'user-1',
+      summary: 'Delete post group g-1',
+      expiresAt: Date.now() + 60_000,
+    };
+
+    beforeEach(() => {
+      mockConsumeUiPending.mockReset();
+      mockExecuteConfirmed.mockReset();
+    });
+
+    it('consumes the parked action and re-runs it with ui=false under the user identity', async () => {
+      mockConsumeUiPending.mockResolvedValue(pending);
+      let captured: any;
+      mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
+        captured = rc;
+        return { success: true, group: 'g-1' };
+      });
+
+      const result = await controller.confirmAgentAction(
+        org,
+        user,
+        pending.confirmationId,
+      );
+
+      expect(result).toEqual({ success: true, group: 'g-1' });
+      expect(mockConsumeUiPending).toHaveBeenCalledWith(
+        pending.confirmationId,
+        'org-1',
+        'user-1',
+      );
+      expect(captured.get('ui')).toBe('false');
+      // KAN-1159 (#1617) requires the re-run to carry the current effective
+      // RBAC snapshot, not just `mode: user`, or every approval is denied.
+      expect(JSON.parse(captured.get('access'))).toEqual({
+        mode: 'user',
+        confirmed: pending.confirmationId,
+        role: 'editor',
+        permissions: ['posts:create'],
+      });
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(JSON.parse(captured.get('user'))).toEqual({ id: 'user-1' });
+    });
+
+    it('forbids a member who no longer resolves effective permissions without consuming the record', async () => {
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      expect(mockConsumeUiPending).not.toHaveBeenCalled();
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('gives a super-admin the bypass snapshot', async () => {
+      const superAdmin = { id: 'user-1', isSuperAdmin: true } as any;
+      mockConsumeUiPending.mockResolvedValue(pending);
+      let captured: any;
+      mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
+        captured = rc;
+        return { success: true };
+      });
+
+      await controller.confirmAgentAction(org, superAdmin, pending.confirmationId);
+
+      expect(mockGetEffectivePermissions).not.toHaveBeenCalled();
+      expect(JSON.parse(captured.get('access'))).toMatchObject({
+        mode: 'user',
+        role: 'super-admin',
+        permissions: [],
+        superAdmin: true,
+      });
+    });
+
+    it('404s when the confirmation is unknown, expired, or owned by someone else', async () => {
+      mockConsumeUiPending.mockResolvedValue(null);
+      await expect(
+        controller.confirmAgentAction(org, user, 'abcdef123456'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed confirmation id without touching Redis', async () => {
+      await expect(
+        controller.confirmAgentAction(org, user, '../nope'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(mockConsumeUiPending).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a model-facing tool error as a 400 so the card can show the reason', async () => {
+      mockConsumeUiPending.mockResolvedValue(pending);
+      mockExecuteConfirmed.mockResolvedValue({
+        errors: 'Monthly post limit reached for this plan',
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toThrow('Monthly post limit reached for this plan');
+    });
+
+    it('maps an unexpected tool failure to a 400 rather than a bare 500', async () => {
+      mockConsumeUiPending.mockResolvedValue(pending);
+      mockExecuteConfirmed.mockRejectedValue(new Error('channel disconnected'));
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toThrow('channel disconnected');
     });
   });
 
