@@ -87,6 +87,8 @@ model Organization {
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
   calendarShares       CalendarShare[]
+  analyticsShares      AnalyticsShare[]
+  analyticsAlertRules  AnalyticsAlertRule[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -462,6 +464,9 @@ model AnalyticsAlertRule {
   // (a dangling rule would silently never fire; SetNull would silently widen
   // the rule to every channel).
   integration     Integration? @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  // Org-scope is the lifetime owner: organization erasure must remove both
+  // channel-scoped and org-wide (integrationId = null) rules.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   metric          String
   comparator      String   // 'gte' | 'lte' | 'change_pct'
   threshold       Float
@@ -485,6 +490,10 @@ model AnalyticsShare {
   config          Json?    // { integrations?: string[], rangePreset?: string }
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  // The public token's lifetime is the organization's: erasure cascades the
+  // share row so the old URL becomes unknown (404), not an orphaned report.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }
 
 // Platform-wide (super-admin curated) list of "featured" providers. A provider

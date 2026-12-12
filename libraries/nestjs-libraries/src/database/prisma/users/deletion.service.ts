@@ -170,6 +170,10 @@ export class DeletionService {
     await tx.socialComment.deleteMany({ where: org });
     await tx.postAnalyticsSnapshot.deleteMany({ where: org });
     await tx.analyticsSnapshot.deleteMany({ where: org });
+    // Explicit org-wide delete: integration deletion only cascades channel-scoped
+    // rules, and the public share must not survive its organization.
+    await tx.analyticsAlertRule.deleteMany({ where: org });
+    await tx.analyticsShare.deleteMany({ where: org });
     await tx.errors.deleteMany({ where: org });
     await tx.shortLinkSnapshot.deleteMany({ where: org });
     await tx.shortLink.deleteMany({ where: org });
