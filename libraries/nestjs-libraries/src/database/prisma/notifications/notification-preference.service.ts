@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { CommsLinkRepository } from '@postmill-ai/nestjs-libraries/comms/comms-link.repository';
 import { Prisma } from '@prisma/client';
 import {
   ChannelToggles,
@@ -38,7 +39,10 @@ export const DEFAULT_MASTERS: ChannelToggles = {
 @Injectable()
 export class NotificationPreferenceService {
   constructor(
-    private _preferences: PrismaRepository<'notificationPreference'>
+    private _preferences: PrismaRepository<'notificationPreference'>,
+    // Comms is the fourth delivery bucket: its opt-ins live on CommsUserLink,
+    // not NotificationPreference, so org eligibility must consult both.
+    private _commsLinks: CommsLinkRepository
   ) {}
 
   private _defaultData(): NotificationPreferenceData {
@@ -187,6 +191,13 @@ export class NotificationPreferenceService {
     return prefs.masters[channel] && prefs.categories[category][channel];
   }
 
+  /**
+   * Whether the org has at least one *deliverable* recipient for `category`.
+   * That means an active member with a non-disabled membership that opted in on
+   * at least one standard channel (email/push/in-app), or a linked comms app
+   * whose per-link category checkbox is on. Inactive/disabled members must not
+   * keep org-wide jobs (e.g. the weekly agent digest) alive on their own.
+   */
   async orgHasCategoryEnabled(
     orgId: string,
     category: NotificationCategory
@@ -194,6 +205,7 @@ export class NotificationPreferenceService {
     const rows = await this._preferences.model.notificationPreference.findMany({
       where: {
         user: {
+          activated: true,
           organizations: {
             some: {
               organizationId: orgId,
@@ -215,7 +227,7 @@ export class NotificationPreferenceService {
       }
     }
 
-    return false;
+    return this._commsLinks.hasCategoryOptInForOrg(orgId, category);
   }
 
   async getDigestFrequencies(userIds: string[]): Promise<

@@ -103,7 +103,10 @@ credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no
 - **Notifications**: `notify()` (notification.service.ts) collects the active-member comms
   bucket and calls `CommsDeliveryService.sendToUsers` — gated per link row's `categories`
   (`override` bypasses, so broadcasts reach every linked user); failures are logged redacted
-  and swallowed.
+  and swallowed. Org-wide eligibility for the weekly agent digest also counts a linked
+  row's `categories.agent` opt-in (`CommsLinkRepository.hasCategoryOptInForOrg`), but only
+  for `linked` rows with an enabled config, a claimed external identity, and an activated
+  user with a non-disabled membership.
 
 ## Settings surface
 
