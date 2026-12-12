@@ -423,6 +423,7 @@ export class MediaJobLifecycleService {
     options?: {
       notify?: boolean;
       poster?: { customPath?: string; timestamp: number };
+      baseName?: string;
     },
   ): Promise<boolean> {
     // M-06: idempotent, crash-safe completion for buffer-based jobs (local render,
@@ -445,7 +446,7 @@ export class MediaJobLifecycleService {
         organizationId: current.organizationId,
         provider: current.provider,
         operation: current.operation,
-        baseName: `${current.operation}-${current.id}`,
+        baseName: options?.baseName || `${current.operation}-${current.id}`,
         buffer,
         mime,
         folderId,
@@ -454,7 +455,7 @@ export class MediaJobLifecycleService {
           mediaJobId: current.id,
           provider: metadata?.provider || current.provider,
           mime,
-          source: 'ai-media',
+          source: metadata?.source || 'ai-media',
         },
       });
 
