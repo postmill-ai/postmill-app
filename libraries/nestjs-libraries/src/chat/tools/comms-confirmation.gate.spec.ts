@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RequestContext } from '@mastra/core/di';
 import { CommsConfirmationGate } from './comms-confirmation.gate';
+import { requireToolPermission } from './tool.helpers';
 
 const makeRedis = () => {
   const store = new Map<string, string>();
@@ -109,16 +110,149 @@ describe('CommsConfirmationGate', () => {
     expect(redis.set).not.toHaveBeenCalled();
   });
 
-  it('user UI sessions pass non-outward tools straight through', async () => {
+  it('parks a previously unlisted write tool in a user UI session (fail closed)', async () => {
     const tool = { id: 'generateImageTool', mcp: { annotations: { readOnlyHint: false } }, execute: vi.fn(async () => ({ ok: true })) };
     const wrapped = gate.wrap('generateImageTool', tool);
     const result = await wrapped.execute(
       { prompt: 'a cat' },
       ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
     );
-    expect(tool.execute).toHaveBeenCalled();
-    expect(result).toEqual({ ok: true });
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      needsConfirmation: true,
+      confirmationId: expect.stringMatching(/^[0-9a-f]{12}$/),
+      summary: expect.stringContaining('Generate an image'),
+      draft: { toolId: 'generateImageTool', args: { prompt: 'a cat' } },
+    });
+    expect(redis.set).toHaveBeenCalledWith(
+      `ui:pending:${result.confirmationId}`,
+      expect.any(String),
+      900,
+    );
+  });
+
+  it('refuses a new, unlisted non-read-only tool in a user UI session (fail closed)', async () => {
+    const tool = {
+      id: 'brandNewWriteTool',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async () => ({ ok: true })),
+    };
+    const wrapped = gate.wrap('brandNewWriteTool', tool);
+    await expect(
+      wrapped.execute(
+        { thing: 'new' },
+        ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+      ),
+    ).rejects.toThrow(/no permission policy registered/);
+    expect(tool.execute).not.toHaveBeenCalled();
     expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('denies a UI call the member may not perform, before parking', async () => {
+    const tool = {
+      id: 'deletePost',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async () => ({ ok: true })),
+    };
+    const wrapped = gate.wrap('deletePost', tool);
+    await expect(
+      wrapped.execute(
+        { group: 'g1' },
+        ctx({
+          access: JSON.stringify({ mode: 'user', permissions: ['posts:create'] }),
+          ui: 'true',
+        }),
+      ),
+    ).rejects.toThrow('Access denied: posts:delete permission required');
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('runs an approved UI action with the approver permissions and refuses it without them', async () => {
+    const tool = {
+      id: 'deletePost',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async (input: any, context: any) => {
+        requireToolPermission(context, 'deletePost', input);
+        return { ok: true };
+      }),
+    };
+    const wrapped = gate.wrap('deletePost', tool);
+    const parked = await wrapped.execute(
+      { group: 'g1' },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    const pending = await gate.consumeUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+    );
+    expect(pending).not.toBeNull();
+
+    const withPermission = ctx({
+      access: JSON.stringify({
+        mode: 'user',
+        confirmed: parked.confirmationId,
+        permissions: ['posts:delete'],
+      }),
+      ui: 'false',
+    }).requestContext;
+    await expect(gate.executeConfirmed(pending!, withPermission)).resolves.toEqual({
+      ok: true,
+    });
+
+    const withoutPermission = ctx({
+      access: JSON.stringify({
+        mode: 'user',
+        confirmed: parked.confirmationId,
+        permissions: ['posts:create'],
+      }),
+      ui: 'false',
+    }).requestContext;
+    await expect(
+      gate.executeConfirmed(pending!, withoutPermission),
+    ).rejects.toThrow('Access denied: posts:delete permission required');
+  });
+
+  it('leaves commentReply to its own typed UI draft', async () => {
+    const draft = {
+      needsConfirmation: true,
+      draft: { action: 'replyToPost', postId: 'p1', message: 'hi' },
+    };
+    const tool = {
+      id: 'commentReply',
+      mcp: { annotations: { readOnlyHint: false } },
+      execute: vi.fn(async () => draft),
+    };
+    const wrapped = gate.wrap('commentReply', tool);
+    const result = await wrapped.execute(
+      { postId: 'p1', message: 'hi' },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(tool.execute).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(draft);
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('includes the full post body in a UI parked summary (no 140-char cut)', async () => {
+    const tail = 'TAIL-OF-THE-LONG-POST';
+    const content = `<p>${'x'.repeat(200)} ${tail}</p>`;
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const result = await wrapped.execute(
+      {
+        socialPost: [
+          {
+            integrationId: 'int-1',
+            date: '2026-09-15T10:00:00Z',
+            type: 'schedule',
+            postsAndComments: [{ content, attachments: [] }],
+          },
+        ],
+      },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    expect(result.summary).toContain(tail);
+    expect(result.summary).not.toContain('…');
   });
 
   it('parks an outward UI call: non-executing draft, confirmation id, Redis record', async () => {

@@ -427,11 +427,45 @@ describe('CopilotController', () => {
         'user-1',
       );
       expect(captured.get('ui')).toBe('false');
+      // KAN-1159 (#1617) requires the re-run to carry the current effective
+      // RBAC snapshot, not just `mode: user`, or every approval is denied.
       expect(JSON.parse(captured.get('access'))).toEqual({
         mode: 'user',
         confirmed: pending.confirmationId,
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
       });
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
       expect(JSON.parse(captured.get('user'))).toEqual({ id: 'user-1' });
+    });
+
+    it('forbids a member who no longer resolves effective permissions without consuming the record', async () => {
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      expect(mockConsumeUiPending).not.toHaveBeenCalled();
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('gives a super-admin the bypass snapshot', async () => {
+      const superAdmin = { id: 'user-1', isSuperAdmin: true } as any;
+      mockConsumeUiPending.mockResolvedValue(pending);
+      let captured: any;
+      mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
+        captured = rc;
+        return { success: true };
+      });
+
+      await controller.confirmAgentAction(org, superAdmin, pending.confirmationId);
+
+      expect(mockGetEffectivePermissions).not.toHaveBeenCalled();
+      expect(JSON.parse(captured.get('access'))).toMatchObject({
+        mode: 'user',
+        role: 'super-admin',
+        permissions: [],
+        superAdmin: true,
+      });
     });
 
     it('404s when the confirmation is unknown, expired, or owned by someone else', async () => {

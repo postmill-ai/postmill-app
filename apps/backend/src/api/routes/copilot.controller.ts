@@ -259,6 +259,20 @@ export class CopilotController {
       throw new NotFoundException('Confirmation not found or expired');
     }
 
+    // Resolve the approving member's CURRENT effective permissions before
+    // consuming the one-shot record. The re-run must carry the same access
+    // snapshot `/copilot/agent` would have given it (KAN-1159 #1617), otherwise
+    // the per-tool RBAC guard denies every approval except super-admins.
+    const effective = user.isSuperAdmin
+      ? { role: 'super-admin', permissions: [] as string[] }
+      : await this._rolesService.getEffectivePermissions(
+          organization.id,
+          user.id,
+        );
+    if (!effective) {
+      throw new ForbiddenException('Not a member of this organization');
+    }
+
     // A pending record can outlive a process restart, so make sure the wrapped
     // tool registry the gate re-invokes through is populated BEFORE consuming
     // the one-shot record.
@@ -280,7 +294,13 @@ export class CopilotController {
     requestContext.set('ui', 'false');
     requestContext.set(
       'access',
-      JSON.stringify({ mode: 'user', confirmed: pending.confirmationId }),
+      JSON.stringify({
+        mode: 'user',
+        confirmed: pending.confirmationId,
+        role: effective.role,
+        permissions: effective.permissions,
+        ...(user.isSuperAdmin ? { superAdmin: true } : {}),
+      }),
     );
 
     try {
