@@ -53,8 +53,9 @@ export function isLocalRenderJob(job: { provider: string; model?: string | null 
 }
 
 // Outcome of a buffer completion:
-//  - `completed` — this caller performed the `landing → completed` transition (and so
-//    owns the success notification and the `video_export` charge);
+//  - `completed` — this caller performed the terminal completion transition from a
+//    non-completed state (and so owns the success notification and the `video_export`
+//    charge);
 //  - `lost` — another caller (normally the stale-landing sweep) already finalized the
 //    row; this caller must not notify, charge, or overwrite the terminal state;
 //  - `failed` — the artifact could not be stored and the job was failed.
@@ -532,14 +533,19 @@ export class MediaJobLifecycleService {
         }
       }
 
-      // Finalize with a compare-and-set from `landing`, exactly like the
-      // stale-landing sweep. Whichever path wins this transition also owns the
-      // notification and the `video_export` charge: if the sweep already recovered
-      // this artifact, do not notify or overwrite its terminal state.
+      // Finalize with a compare-and-set that lets this live run win from any
+      // non-completed state. On the fast path the row is still `landing`; a slow
+      // upload can outlive the stale window, so the sweep may have already moved it
+      // out of `landing` to `pending` (design render), `processing` (buffer job) or
+      // `failed` (merge). Completing from those states still lands the finished
+      // output instead of orphaning it. Only `completed` is off-limits: the sweep
+      // already recovered this artifact, so do not notify or overwrite its terminal
+      // state. Whichever path wins this transition owns the notification and the
+      // `video_export` charge.
       const finalized = await this._aiSettings.completeMediaJobFromArtifact(
         current.organizationId,
         current.id,
-        ['landing'],
+        ['landing', 'pending', 'processing', 'failed'],
         stored.path,
       );
       if (finalized !== 1) return 'lost';

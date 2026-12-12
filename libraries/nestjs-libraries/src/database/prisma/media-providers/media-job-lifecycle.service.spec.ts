@@ -1735,6 +1735,32 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
+    it.each(['pending', 'processing', 'failed'])(
+      'still completes when the sweep moved a slow upload out of landing to %s',
+      async (sweptStatus) => {
+        const { service, job, jobs, mediaRepository, notificationService } = bufferCtx();
+        // A main upload that outlives the stale window: the sweep sees no artifact
+        // and moves the row out of `landing` before the live run reaches its terminal
+        // write. The live run must still land the finished artifact from that state.
+        mediaRepository.saveGeneratedMedia.mockImplementationOnce(async () => {
+          const current = jobs.get('job-1')!;
+          current.status = sweptStatus as AIMediaJob['status'];
+          jobs.set('job-1', current);
+          return { id: 'media-1', path: '/uploads/org-1/artifact.mp4' };
+        });
+
+        const result = await service.completeJobWithBuffer(
+          job,
+          Buffer.from('vid'),
+          'video/mp4',
+        );
+
+        expect(result).toBe('completed');
+        expect(jobs.get('job-1')!.status).toBe('completed');
+        expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('two concurrent completions produce exactly one file row and one notification', async () => {
       const { service, job, mediaRepository, notificationService } = bufferCtx();
 

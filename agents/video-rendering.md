@@ -411,9 +411,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    saving" message because its payload was consumed by GETDEL and cannot be re-rendered
    (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
    since the File may exist); other providers return to `processing` for the poll path.
-   The live completion finalizes through the same `landing → completed` compare-and-set,
-   so a run that loses it to the sweep skips its notification and its `video_export`
-   charge — exactly one path owns the completion and bills for it. Local renders stuck in
+   The live completion finalizes from `landing` or from any non-completed state the
+   sweep may have moved a slow upload to (`pending`, `processing`, `failed`), so a slow
+   run still lands its finished output; a run that loses to a sweep that already
+   completed the row skips its notification and its `video_export` charge — exactly one
+   path owns the completion and bills for it. Local renders stuck in
    `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload

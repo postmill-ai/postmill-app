@@ -384,7 +384,7 @@ export class VideoRenderService {
   }
 
   /**
-   * Returns true only when this invocation performed the `landing → completed`
+   * Returns true only when this invocation performed the terminal completion
    * transition. The caller (`processRenderJob`) charges the `video_export` credit
    * only in that case: if the stale-landing sweep recovered the artifact first,
    * this run returns false and must neither notify nor charge again.
