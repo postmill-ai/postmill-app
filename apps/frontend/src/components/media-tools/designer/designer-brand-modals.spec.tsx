@@ -220,10 +220,12 @@ describe('Designer app-root modals', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Templates', exact: true }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
+    // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
 
     expect(screen.getByRole('textbox', { name: 'Design name' }))
       .toHaveProperty('value', 'Catalog Template');
@@ -266,7 +268,8 @@ describe('Designer app-root modals', () => {
     });
 
     await act(async () => mocks.actionCtx?.onBrowseTemplates());
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
     expect(store.getState()).toMatchObject({
@@ -276,7 +279,8 @@ describe('Designer app-root modals', () => {
     expect(store.getState().doc.outputs[0].children)
       .toContainEqual(expect.objectContaining({ id: 'unsaved-text', text: 'Unsaved edit' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
+    // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
     expect(store.getState().doc).toBe(originalDoc);
     expect(store.getState().isDirty).toBe(true);
   });

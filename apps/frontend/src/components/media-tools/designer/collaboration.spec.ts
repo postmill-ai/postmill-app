@@ -229,7 +229,7 @@ describe('collaboration Yjs contract', () => {
     expect(clips[0].x).toBe(75);
     expect(clips[0].keyframes?.[0].props.x).toBe(75);
     expect(clips[1].opacity).toBe(0.25);
-    store.getState().pushHistory('Edit clip geometry');
+    store.getState().pushHistory('edit_clip_geometry');
     store.getState().endGesture();
     expect(store.getState().gestureDepth).toBe(0);
   });

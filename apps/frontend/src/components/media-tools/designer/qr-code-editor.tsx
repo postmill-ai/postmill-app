@@ -125,7 +125,7 @@ export const QrCodeEditor: FC<QrCodeEditorProps> = ({
           <img src={previewUrl} alt={t('designer_qr_preview', 'QR code preview')} className="h-32 w-32 object-contain" />
         </div>
       )}
-      <p className="text-[11px] text-textColor/50">
+      <p className="text-[11px] text-newTableText">
         {t('designer_qr_export_hint', 'The QR code is rendered as a high-resolution PNG and stays editable here.')}
       </p>
       {error && <div role="alert" className="text-[12px] text-dangerText">{error}</div>}

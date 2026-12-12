@@ -257,4 +257,13 @@ describe('CommonInspector tab ownership', () => {
       expect(screen.getByText(label).closest('[hidden]')).toBeNull();
     }
   });
+
+  it('spells out Backward and Forward in a compact two-column layer-order grid', () => {
+    renderWithTab('layout');
+    const backward = screen.getByRole('button', { name: 'Send backward' });
+    const forward = screen.getByRole('button', { name: 'Bring forward' });
+    expect(backward.textContent).toBe('↓ Backward');
+    expect(forward.textContent).toBe('↑ Forward');
+    expect(backward.parentElement?.className).toContain('grid-cols-2');
+  });
 });

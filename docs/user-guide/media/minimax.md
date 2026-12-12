@@ -31,4 +31,4 @@ Video jobs submit to MiniMax and appear in the **Render Queue**. When a job comp
 - Native parameters such as `prompt_optimizer` ride straight through to the provider request body.
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0

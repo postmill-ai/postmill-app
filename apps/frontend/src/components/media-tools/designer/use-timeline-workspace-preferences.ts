@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { getStorage } from '@postmill-ai/frontend/lib/safe-storage';
 import {
   readTimelineWorkspacePreference,
   writeTimelineWorkspacePreference,
@@ -21,7 +22,7 @@ export const useTimelineWorkspacePreferences = (store: Store, mobile: boolean) =
 
   useEffect(() => {
     skipWriteRef.current = true;
-    const preference = readTimelineWorkspacePreference(localStorage, orgId, mobile);
+    const preference = readTimelineWorkspacePreference(getStorage('local'), orgId, mobile);
     const state = store.getState();
     state.setTimelineDensity(preference.density);
     state.setTimelineHeight(preference.height);
@@ -36,7 +37,7 @@ export const useTimelineWorkspacePreferences = (store: Store, mobile: boolean) =
       skipWriteRef.current = false;
       return;
     }
-    writeTimelineWorkspacePreference(localStorage, orgId, {
+    writeTimelineWorkspacePreference(getStorage('local'), orgId, {
       density,
       height,
       collapsedTrackIds,

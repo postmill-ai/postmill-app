@@ -338,3 +338,75 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
     expect(urls[1]).toBe('https://api.pinterest.com/v5/user_account');
   });
 });
+
+describe('PinterestProvider — account display name', () => {
+  let provider: PinterestProvider;
+
+  beforeEach(() => {
+    provider = new PinterestProvider();
+  });
+
+  for (const flow of ['authenticate', 'refreshToken'] as const) {
+    describe(flow, () => {
+      it.each([
+        {
+          label: 'prefers the business name',
+          account: { business_name: '  Solstice Supply Co.  ', username: 'solsticesupply' },
+          expected: 'Solstice Supply Co.',
+        },
+        {
+          label: 'falls back to the username when the business name is absent',
+          account: { username: 'solsticesupply' },
+          expected: 'solsticesupply',
+        },
+        {
+          label: 'falls back to the username when the business name is blank',
+          account: { business_name: '   ', username: 'solsticesupply' },
+          expected: 'solsticesupply',
+        },
+        {
+          label: 'does not use a generated-looking username when a business name exists',
+          account: { business_name: 'Solstice Supply Co.', username: '123456789012345' },
+          expected: 'Solstice Supply Co.',
+        },
+      ])('$label', async ({ account, expected }) => {
+        const fetchMock = vi.spyOn(provider as any, 'fetch').mockImplementation(
+          async (url: string) => ({
+            json: async () =>
+              url === 'https://api.pinterest.com/v5/oauth/token'
+                ? {
+                    access_token: 'access',
+                    refresh_token: 'refresh',
+                    expires_in: 3600,
+                    scope: provider.scopes.join(','),
+                  }
+                : {
+                    id: 'pinterest-id',
+                    profile_image: 'https://example.com/pinterest.png',
+                    ...account,
+                  },
+          }),
+        );
+
+        const result =
+          flow === 'authenticate'
+            ? await provider.authenticate(
+                { code: 'code', codeVerifier: 'verifier', refresh: '' },
+                { client_id: 'id', client_secret: 'secret' } as any,
+              )
+            : await provider.refreshToken(
+                'old-refresh',
+                { client_id: 'id', client_secret: 'secret' } as any,
+              );
+
+        expect(result.name).toBe(expected);
+        expect(result.username).toBe(account.username);
+        expect(result.picture).toBe('https://example.com/pinterest.png');
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+          'https://api.pinterest.com/v5/oauth/token',
+          'https://api.pinterest.com/v5/user_account',
+        ]);
+      });
+    });
+  }
+});
