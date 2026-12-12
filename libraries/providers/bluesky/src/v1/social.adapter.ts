@@ -814,46 +814,23 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         await agent.like(commentId, commentCid);
         return { liked: true };
       } else {
-        // Page through the complete like listing — the caller's like may be on
-        // any page, and a page bound would report an unlike that never happened.
-        // Only report success after the like is deleted or fail when the listing
-        // cannot prove it is gone (KAN-1226).
-        const myDid = agent.session?.did;
-        let likesCursor: string | undefined;
-        const seenCursors = new Set<string>();
-        for (;;) {
-          const likes = await agent.app.bsky.feed.getLikes({
-            uri: commentId,
-            cursor: likesCursor,
-          });
+        // The authenticated thread view already carries this account's like
+        // record, so resolve it directly instead of paging a like listing that
+        // can be arbitrarily long (KAN-1226). Report the unlike only after
+        // deleteLike resolves, or when Bluesky reports the account has no like.
+        const thread = await agent.getPostThread({
+          uri: commentId,
+          depth: 0,
+          parentHeight: 0,
+        });
 
-          // @ts-ignore
-          const myLike = likes.data.likes?.find(
-            // @ts-ignore
-            (l: any) => l.actor?.did === myDid
-          );
-
-          if (myLike) {
-            // @ts-ignore
-            await agent.deleteLike(myLike.uri);
-            return { liked: false };
-          }
-
-          // @ts-ignore
-          const nextCursor = likes.data.cursor as string | undefined;
-          if (!nextCursor) break;
-          if (nextCursor === likesCursor || seenCursors.has(nextCursor)) {
-            throw new Error(
-              'Bluesky unlike failed: the like listing returned a repeated cursor'
-            );
-          }
-          seenCursors.add(nextCursor);
-          likesCursor = nextCursor;
+        // @ts-ignore
+        const myLike: string | undefined = thread.data.thread.post?.viewer?.like;
+        if (myLike) {
+          await agent.deleteLike(myLike);
         }
 
-        throw new Error(
-          'Bluesky unlike failed: the account like was not found in the complete like listing'
-        );
+        return { liked: false };
       }
     } catch (err) {
       this.logger.error(

@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
-  getLikesMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
   deleteLikeMock: vi.fn(),
 }));
 
@@ -64,8 +64,8 @@ vi.mock('@atproto/api', () => ({
         data: { displayName: 'User', handle: 'me.bsky.social', avatar: '' },
       };
     }
-    async getPostThread() {
-      return { data: { thread: { post: { likeCount: 0 } } } };
+    async getPostThread(args: any) {
+      return h.getPostThreadMock(args);
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -84,7 +84,6 @@ vi.mock('@atproto/api', () => ({
       bsky: {
         feed: {
           getAuthorFeed: h.getAuthorFeedMock,
-          getLikes: h.getLikesMock,
         },
       },
     };
@@ -150,7 +149,10 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
-  h.getLikesMock.mockReset();
+  h.getPostThreadMock.mockReset();
+  h.getPostThreadMock.mockResolvedValue({
+    data: { thread: { post: { likeCount: 0 } } },
+  });
   h.deleteLikeMock.mockReset();
 
   installPorts();
@@ -723,21 +725,13 @@ describe('BlueskyProvider.listPublishedPosts', () => {
   });
 });
 
-describe('BlueskyProvider.likeComment unlike pagination (KAN-1226)', () => {
+describe('BlueskyProvider.likeComment unlike viewer state (KAN-1226)', () => {
   const integration = { customInstanceDetails: 'encrypted' } as any;
 
-  it('pages past the fifth page and deletes the account like when it is found later', async () => {
-    for (let page = 1; page <= 5; page++) {
-      h.getLikesMock.mockResolvedValueOnce({
-        data: {
-          likes: [{ actor: { did: 'did:plc:someone-else' }, uri: `at://like/other-${page}` }],
-          cursor: `cursor-${page}`,
-        },
-      });
-    }
-    h.getLikesMock.mockResolvedValueOnce({
+  it('deletes the account like reported by the authenticated thread view', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
       data: {
-        likes: [{ actor: { did: 'did:plc:abc' }, uri: 'at://like/mine' }],
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
       },
     });
 
@@ -752,46 +746,40 @@ describe('BlueskyProvider.likeComment unlike pagination (KAN-1226)', () => {
     );
 
     expect(result).toEqual({ liked: false });
-    expect(h.getLikesMock).toHaveBeenCalledTimes(6);
-    expect(h.getLikesMock.mock.calls.map(([args]) => args.cursor)).toEqual([
-      undefined,
-      'cursor-1',
-      'cursor-2',
-      'cursor-3',
-      'cursor-4',
-      'cursor-5',
-    ]);
+    expect(h.getPostThreadMock).toHaveBeenCalledWith({
+      uri: 'at://comment/1',
+      depth: 0,
+      parentHeight: 0,
+    });
     expect(h.deleteLikeMock).toHaveBeenCalledWith('at://like/mine');
   });
 
-  it('fails instead of reporting a successful unlike when the like is absent from the complete listing', async () => {
-    h.getLikesMock.mockResolvedValueOnce({
-      data: {
-        likes: [{ actor: { did: 'did:plc:someone-else' }, uri: 'at://like/other' }],
-      },
+  it('reports an unlike when Bluesky confirms the account has no like', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: { thread: { post: { viewer: {} } } },
     });
 
     const provider = new BlueskyProvider();
-    await expect(
-      provider.likeComment(
-        'me.bsky.social',
-        'tok',
-        'at://post/1',
-        'at://comment/1',
-        false,
-        integration
-      )
-    ).rejects.toThrow('Bluesky unlike failed: the account like was not found');
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
     expect(h.deleteLikeMock).not.toHaveBeenCalled();
   });
 
-  it('fails when the like listing repeats a cursor instead of reporting success', async () => {
-    h.getLikesMock.mockResolvedValue({
+  it('rejects when deleteLike fails instead of reporting a successful unlike', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
       data: {
-        likes: [{ actor: { did: 'did:plc:someone-else' }, uri: 'at://like/other' }],
-        cursor: 'same-cursor',
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
       },
     });
+    h.deleteLikeMock.mockRejectedValueOnce(new Error('delete failed'));
 
     const provider = new BlueskyProvider();
     await expect(
@@ -803,9 +791,7 @@ describe('BlueskyProvider.likeComment unlike pagination (KAN-1226)', () => {
         false,
         integration
       )
-    ).rejects.toThrow('Bluesky unlike failed: the like listing returned a repeated cursor');
-    expect(h.getLikesMock).toHaveBeenCalledTimes(2);
-    expect(h.deleteLikeMock).not.toHaveBeenCalled();
+    ).rejects.toThrow('delete failed');
   });
 });
 
