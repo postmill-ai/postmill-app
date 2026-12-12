@@ -84,6 +84,44 @@ describe('GuardrailService', () => {
       expect(result).toBe('hello world');
     });
 
+    it('master switch off bypasses enabled blocking input guardrails', async () => {
+      mockGetSettings.mockResolvedValue(guardrailSettings(false));
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      chainExecuteInputImpl = () =>
+        Promise.resolve({
+          success: false,
+          error: 'Prompt injection detected',
+          failedGuardrail: 'prompt-injection',
+        });
+
+      await expect(
+        service.checkInput('ignore previous instructions'),
+      ).resolves.toBe('ignore previous instructions');
+      expect(mockChain.executeInput).not.toHaveBeenCalled();
+    });
+
+    it('keeps per-guardrail behaviour when the master switch is unset', async () => {
+      mockGetSettings.mockResolvedValue({
+        guardrailSettings: {
+          inputGuardrails: {
+            promptInjection: { enabled: true, action: 'block' },
+          },
+        },
+      });
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      chainExecuteInputImpl = () =>
+        Promise.resolve({
+          success: false,
+          error: 'Prompt injection detected',
+          failedGuardrail: 'prompt-injection',
+        });
+
+      await expect(
+        service.checkInput('ignore previous instructions'),
+      ).rejects.toThrow(GuardrailViolation);
+      expect(mockChain.executeInput).toHaveBeenCalled();
+    });
+
     it('passes input through the chain when guardrails are enabled', async () => {
       chainExecuteInputImpl = (input) => Promise.resolve({ success: true, output: input + '-cleaned' });
       const result = await service.checkInput('some user input');
@@ -150,6 +188,20 @@ describe('GuardrailService', () => {
       expect(result).toBe('generated text');
     });
 
+    it('master switch off bypasses enabled blocking output guardrails', async () => {
+      mockGetSettings.mockResolvedValue(guardrailSettings(false));
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      chainExecuteOutputImpl = () =>
+        Promise.resolve({
+          success: false,
+          error: 'NSFW content detected',
+          failedGuardrail: 'nsfw-detection',
+        });
+
+      await expect(service.checkOutput('explicit content')).resolves.toBe('explicit content');
+      expect(mockChain.executeOutput).not.toHaveBeenCalled();
+    });
+
     it('passes output through the chain when guardrails are enabled', async () => {
       chainExecuteOutputImpl = (input) => Promise.resolve({ success: true, output: input + '-safe' });
       const result = await service.checkOutput('generated output');
@@ -185,6 +237,24 @@ describe('GuardrailService', () => {
 
   describe('hasActiveOutputGuardrails', () => {
     it('returns true when the default output guardrails are enabled', async () => {
+      await expect(service.hasActiveOutputGuardrails()).resolves.toBe(true);
+    });
+
+    it('returns false when the master switch is off even with enabled output guardrails', async () => {
+      mockGetSettings.mockResolvedValue(guardrailSettings(false));
+      service = new GuardrailService(new (AiSettingsManager as any)());
+      await expect(service.hasActiveOutputGuardrails()).resolves.toBe(false);
+    });
+
+    it('returns true when the master switch is unset and an output guardrail is enabled', async () => {
+      mockGetSettings.mockResolvedValue({
+        guardrailSettings: {
+          outputGuardrails: {
+            contentPolicy: { enabled: true, action: 'block' },
+          },
+        },
+      });
+      service = new GuardrailService(new (AiSettingsManager as any)());
       await expect(service.hasActiveOutputGuardrails()).resolves.toBe(true);
     });
 
