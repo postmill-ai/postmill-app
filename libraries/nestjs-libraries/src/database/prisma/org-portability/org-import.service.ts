@@ -49,6 +49,7 @@ import {
   ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS,
   ORG_PORTABILITY_SECRET_FIELDS,
   orgPortabilityMaxArchiveBytes,
+  type OrgPortabilityManifest,
 } from './org-portability.types';
 import {
   lowerFirst,
@@ -88,6 +89,20 @@ const safeError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+
+/**
+ * File and font bytes an import will write into destination storage. Missing
+ * assets contribute nothing; duplicate content is counted per archive entry so
+ * duplicate File rows consume quota the same way they do in the storage meter.
+ */
+export const orgArchiveAssetBytes = (
+  manifest: Pick<OrgPortabilityManifest, 'assets'>,
+): number =>
+  Object.values(manifest.assets).reduce((total, asset) => {
+    if (asset.missing) return total;
+    const size = Number(asset.size);
+    return total + (Number.isSafeInteger(size) && size > 0 ? size : 0);
+  }, 0);
 
 const stripAssetUrlQuery = (value: string): string => {
   if (!/^https?:\/\//i.test(value)) return value;
@@ -182,10 +197,32 @@ export class OrgImportService {
     }
   }
 
-  private async _assertDestination(orgId: string): Promise<void> {
+  private async _assertDestination(orgId: string) {
     const destination = await this._repository.destination(orgId);
     if (!destination.organization || destination.organization.setupCompletedAt) {
       throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.nonEmptyDomains.length) {
+      throw new BadRequestException('Import requires an empty destination organization.');
+    }
+    return destination;
+  }
+
+  private async _assertDestinationAtCommit(
+    tx: OrgImportTransaction,
+    orgId: string,
+    importerId: string,
+    expectedUpdatedAt: Date,
+  ): Promise<void> {
+    const destination = await this._repository.lockDestination(tx, orgId);
+    if (!(await this._repository.lockImporterMembership(tx, orgId, importerId))) {
+      throw new BadRequestException('Only an organization owner or admin can import an organization.');
+    }
+    if (!destination.organization || destination.organization.setupCompletedAt) {
+      throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.organization.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new BadRequestException('The destination organization changed while the import was staging. Retry the import.');
     }
     if (destination.nonEmptyDomains.length) {
       throw new BadRequestException('Import requires an empty destination organization.');
@@ -347,6 +384,10 @@ export class OrgImportService {
       suppliedKey?.fill(0);
       storedKey?.fill(0);
     }
+    // Reject before the job is queued so the setup UI gets an immediate 402 and
+    // nothing is staged. `processImport` checks again before writing assets in
+    // case usage changed between this request and the background run.
+    await this._assertArchiveWithinQuota(orgId, readOrgArchiveManifest(job.spoolPath));
     const claimed = await this._repository.prepareCommit(jobId, job.progress || {});
     if (claimed.count !== 1) return this._publicJob(await this._repository.getJob(jobId));
     try {
@@ -389,7 +430,7 @@ export class OrgImportService {
       if ((await sha256File(job.spoolPath)) !== job.archiveSha256) {
         throw new BadRequestException('Archive checksum changed before background import.');
       }
-      await this._assertDestination(job.organizationId);
+      const destination = await this._assertDestination(job.organizationId);
       await this._cleanupStagedPaths(job.organizationId, (job.progress as any)?.stagedAssets || []);
       archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
       extraction = await extractOrgArchive(job.spoolPath, path.dirname(job.spoolPath));
@@ -402,6 +443,12 @@ export class OrgImportService {
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
+        await this._assertDestinationAtCommit(
+          tx,
+          job.organizationId,
+          job.ownerId,
+          destination.organization!.updatedAt,
+        );
         const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps);
@@ -521,6 +568,21 @@ export class OrgImportService {
     }
   }
 
+  /**
+   * Enforce the hosted storage cap before any asset bytes are written. The
+   * check runs through the quota lock so concurrent writes cannot race it.
+   * Self-host / unmetered deployments return immediately inside the storage
+   * service, so billing-off installations are unaffected.
+   */
+  private async _assertArchiveWithinQuota(
+    orgId: string,
+    manifest: OrgPortabilityManifest,
+  ): Promise<void> {
+    const incomingBytes = orgArchiveAssetBytes(manifest);
+    if (incomingBytes <= 0) return;
+    await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+  }
+
   private async _stageAssets(
     jobId: string,
     extraction: OrgArchiveExtraction,
@@ -528,6 +590,7 @@ export class OrgImportService {
     stagedPaths: string[],
     progress: Prisma.JsonValue,
   ): Promise<Record<string, AssetStage>> {
+    await this._assertArchiveWithinQuota(orgId, extraction.manifest);
     const adapter = await this._storage.getLocalAdapterForOrg(orgId, false);
     const stages: Record<string, AssetStage> = {};
     const byHash = new Map<string, AssetStage>();

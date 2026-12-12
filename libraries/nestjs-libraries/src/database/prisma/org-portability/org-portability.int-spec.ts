@@ -4,7 +4,10 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { createReadStream } from 'fs';
-import { PrismaService } from '../prisma.service';
+import { HttpException } from '@nestjs/common';
+import { PrismaRepository, PrismaService, PrismaTransaction } from '../prisma.service';
+import { FileRepository } from '../file/file.repository';
+import { StorageService } from '../storage/storage.service';
 import { createTestDatabase, getTestPrisma } from '../../../testing/test-db';
 import { EncryptionService } from '../../../encryption/encryption.service';
 import { OrgPortabilityRepository } from './org-portability.repository';
@@ -300,10 +303,38 @@ describe('organization portability across two deployments', () => {
       const destinationRepository = new OrgImportRepository(destination as unknown as PrismaService);
       const portabilityRepository = new OrgPortabilityRepository(destination as unknown as PrismaService);
       const destinationAdapter = localAdapter(destinationStorage);
+      let destinationAssetWrites = 0;
+      const countingDestinationAdapter = {
+        ...destinationAdapter,
+        writeFileStream: async (sourcePath: string, mime: string) => {
+          destinationAssetWrites++;
+          return destinationAdapter.writeFileStream(sourcePath, mime);
+        },
+      };
+      const quotaFileRepository = new FileRepository(
+        new PrismaRepository(destination as unknown as PrismaService),
+        new PrismaRepository(destination as unknown as PrismaService),
+        new PrismaTransaction(destination as unknown as PrismaService),
+      );
+      const quotaService = new StorageService(
+        { findMountedByOrg: async () => [] } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          getSubscriptionByOrganizationId: (organizationId: string) =>
+            destination.subscription.findFirst({ where: { organizationId, deletedAt: null } }),
+        } as any,
+        quotaFileRepository,
+      );
+      const destinationStorageService = {
+        withHostedStorageQuota: quotaService.withHostedStorageQuota.bind(quotaService),
+        getLocalAdapterForOrg: async () => countingDestinationAdapter,
+      };
       const importer = new OrgImportService(
         portabilityRepository,
         destinationRepository,
-        { getLocalAdapterForOrg: async () => destinationAdapter } as any,
+        destinationStorageService as any,
         encryption,
         designerDoc as any,
         organizations as any,
@@ -489,6 +520,191 @@ describe('organization portability across two deployments', () => {
       });
       await expect(importer.createUpload(nonEmptyOrg.id, destinationOwner.id))
         .rejects.toThrow('empty destination');
+
+      const raceOrg = await destination.organization.create({
+        data: {
+          name: 'Race Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: raceOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const originalStageAssets = (importer as any)._stageAssets;
+      const stageBrand = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.aIBrandProfile.create({
+          data: { organizationId: raceOrg.id, name: 'Intervening Brand' },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const raceUpload = await importer.createUpload(raceOrg.id, destinationOwner.id);
+      await importer.appendChunk(raceOrg.id, destinationOwner.id, raceUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(raceOrg.id, destinationOwner.id, raceUpload.id, passphrase);
+      await importer.processImport(raceUpload.id);
+      await importer.commitImport(raceOrg.id, destinationOwner.id, raceUpload.id, passphrase);
+      await importer.processImport(raceUpload.id);
+      stageBrand.mockRestore();
+
+      const raceJob = await destinationRepository.getJob(raceUpload.id);
+      expect(raceJob.status).toBe('failed');
+      expect(raceJob.error).toContain('empty destination');
+      expect(await destination.aIBrandProfile.count({ where: { organizationId: raceOrg.id } })).toBe(1);
+      expect(await destination.integration.count({ where: { organizationId: raceOrg.id } })).toBe(0);
+      expect(await destination.file.count({ where: { organizationId: raceOrg.id } })).toBe(0);
+      expect((await destination.organization.findUnique({ where: { id: raceOrg.id } })).setupCompletedAt).toBeNull();
+
+      const metadataOrg = await destination.organization.create({
+        data: {
+          name: 'Metadata Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: metadataOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const stageMetadata = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.organization.update({
+          where: { id: metadataOrg.id },
+          data: { name: 'Renamed During Staging' },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const metadataUpload = await importer.createUpload(metadataOrg.id, destinationOwner.id);
+      await importer.appendChunk(metadataOrg.id, destinationOwner.id, metadataUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(metadataOrg.id, destinationOwner.id, metadataUpload.id, passphrase);
+      await importer.processImport(metadataUpload.id);
+      await importer.commitImport(metadataOrg.id, destinationOwner.id, metadataUpload.id, passphrase);
+      await importer.processImport(metadataUpload.id);
+      stageMetadata.mockRestore();
+
+      const metadataJob = await destinationRepository.getJob(metadataUpload.id);
+      expect(metadataJob.status).toBe('failed');
+      expect(metadataJob.error).toContain('changed while the import was staging');
+      const metadataResult = await destination.organization.findUnique({ where: { id: metadataOrg.id } });
+      expect(metadataResult.name).toBe('Renamed During Staging');
+      expect(metadataResult.setupCompletedAt).toBeNull();
+      expect(await destination.integration.count({ where: { organizationId: metadataOrg.id } })).toBe(0);
+
+      const membershipOrg = await destination.organization.create({
+        data: {
+          name: 'Membership Destination',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: membershipOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const memberRole = await destination.appRole.findFirst({ where: { key: 'member', isSystem: true } });
+      const stageMembership = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        await destination.userOrganization.update({
+          where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+          data: { roleId: memberRole.id },
+        });
+        return originalStageAssets.apply(this, args);
+      });
+      const membershipUpload = await importer.createUpload(membershipOrg.id, destinationOwner.id);
+      await importer.appendChunk(membershipOrg.id, destinationOwner.id, membershipUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      await importer.commitImport(membershipOrg.id, destinationOwner.id, membershipUpload.id, passphrase);
+      await importer.processImport(membershipUpload.id);
+      stageMembership.mockRestore();
+
+      const membershipJob = await destinationRepository.getJob(membershipUpload.id);
+      expect(membershipJob.status).toBe('failed');
+      expect(membershipJob.error).toContain('Only an organization owner or admin');
+      const membership = await destination.userOrganization.findUnique({
+        where: { userId_organizationId: { userId: destinationOwner.id, organizationId: membershipOrg.id } },
+      });
+      expect(membership.roleId).toBe(memberRole.id);
+      expect((await destination.organization.findUnique({ where: { id: membershipOrg.id } })).setupCompletedAt).toBeNull();
+      expect(await destination.integration.count({ where: { organizationId: membershipOrg.id } })).toBe(0);
+
+      // Hosted storage quota: an import within the STARTER cap succeeds.
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const quotaOkOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota OK',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaOkOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const quotaOkUpload = await importer.createUpload(quotaOkOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, passphrase);
+      await importer.processImport(quotaOkUpload.id);
+      const writesBeforeOk = destinationAssetWrites;
+      await importer.commitImport(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, passphrase);
+      await importer.processImport(quotaOkUpload.id);
+      expect((await destinationRepository.getJob(quotaOkUpload.id)).status).toBe('completed');
+      expect(await destination.file.count({ where: { organizationId: quotaOkOrg.id } })).toBe(1);
+      expect(destinationAssetWrites).toBeGreaterThan(writesBeforeOk);
+
+      // Hosted storage quota: an over-cap import fails with 402 before staging.
+      const quotaOverOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota Over',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaOverOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      await destination.subscription.create({
+        data: {
+          organizationId: quotaOverOrg.id,
+          subscriptionTier: 'STARTER',
+          totalChannels: 1,
+          limitOverrides: { storage_gb: 0 },
+        },
+      });
+      const quotaOverUpload = await importer.createUpload(quotaOverOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, passphrase);
+      await importer.processImport(quotaOverUpload.id);
+      const writesBeforeOver = destinationAssetWrites;
+      let quotaError: unknown;
+      try {
+        await importer.commitImport(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, passphrase);
+      } catch (error) {
+        quotaError = error;
+      }
+      expect(quotaError).toBeInstanceOf(HttpException);
+      expect((quotaError as HttpException).getStatus()).toBe(402);
+      expect(destinationAssetWrites).toBe(writesBeforeOver);
+      const quotaOverJob = await destinationRepository.getJob(quotaOverUpload.id);
+      expect(quotaOverJob.status).toBe('ready');
+      expect(quotaOverJob.error).toBeNull();
+      expect(await destination.file.count({ where: { organizationId: quotaOverOrg.id } })).toBe(0);
+      if (previous.STRIPE_PUBLISHABLE_KEY === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+      else process.env.STRIPE_PUBLISHABLE_KEY = previous.STRIPE_PUBLISHABLE_KEY;
     } finally {
       process.env = previous;
       await source.$disconnect();
