@@ -636,10 +636,32 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       await syncService.syncComments('org-1', post);
 
+      expect(syncRepository.getActiveCommentIds).toHaveBeenCalledWith(
+        'post-1',
+        'org-1',
+        expect.any(Date),
+      );
       expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
         ['stored-comment'],
         'org-1',
+        expect.any(Date),
       );
+    });
+
+    it('captures the reconciliation snapshot before the provider fetch', async () => {
+      const fetchStartedAt: Date[] = [];
+      provider.fetchComments.mockImplementation(async () => {
+        fetchStartedAt.push(new Date());
+        return { comments: [] };
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      const activeSnapshot = syncRepository.getActiveCommentIds.mock.calls[0][2];
+      const deleteSnapshot = syncRepository.softDeleteCommentsByIds.mock.calls[0][2];
+      expect(activeSnapshot).toBeInstanceOf(Date);
+      expect(deleteSnapshot).toBe(activeSnapshot);
+      expect(activeSnapshot.getTime()).toBeLessThanOrEqual(fetchStartedAt[0].getTime());
     });
 
     it('skips providers without comment read support', async () => {

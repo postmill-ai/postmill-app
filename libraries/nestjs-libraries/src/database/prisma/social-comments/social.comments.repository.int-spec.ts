@@ -90,4 +90,96 @@ describe('SocialCommentsRepository cursor pagination (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('preserves a reply inserted after the reconciliation snapshot', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new SocialCommentsRepository(
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'inboxSavedReply'>(prisma as unknown as PrismaService),
+    );
+    const organizationId = randomUUID();
+    const integrationId = randomUUID();
+    const postId = randomUUID();
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Reconcile test org' } });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          organizationId,
+          internalId: integrationId,
+          name: 'Reconcile test channel',
+          providerIdentifier: 'x',
+          type: 'x',
+          token: 'not-a-real-token',
+        },
+      });
+      await prisma.post.create({
+        data: {
+          id: postId,
+          organizationId,
+          integrationId,
+          group: 'reconcile-test',
+          content: 'Original post',
+          publishDate: new Date('2026-12-01T12:00:00.000Z'),
+        },
+      });
+
+      const deletedCandidate = await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId,
+          integrationId,
+          platformCommentId: 'platform-old',
+          authorId: 'author-old',
+          authorName: 'Old Author',
+          content: 'Removed on the provider',
+          platformCreatedAt: new Date('2026-12-01T12:00:00.000Z'),
+        },
+      });
+
+      // syncComments snapshots before its provider fetch. A reply written while
+      // that fetch is in flight must be newer than the snapshot.
+      const snapshotAt = new Date();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const concurrentReply = await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId,
+          integrationId,
+          platformCommentId: 'platform-reply',
+          authorId: 'author-reply',
+          authorName: 'Reply Author',
+          content: 'Posted while the sync was fetching',
+          platformCreatedAt: new Date(),
+        },
+      });
+
+      const candidates = await repository.getActiveCommentIds(
+        postId,
+        organizationId,
+        snapshotAt,
+      );
+      expect(candidates.map((comment) => comment.platformCommentId)).toEqual([
+        'platform-old',
+      ]);
+
+      const result = await repository.softDeleteCommentsByIds(
+        [deletedCandidate.id, concurrentReply.id],
+        organizationId,
+        snapshotAt,
+      );
+      expect(result.count).toBe(1);
+
+      const rows = await prisma.socialComment.findMany({ where: { postId } });
+      expect(rows.find((row) => row.id === deletedCandidate.id)?.deletedAt).toBeInstanceOf(Date);
+      expect(rows.find((row) => row.id === concurrentReply.id)?.deletedAt).toBeNull();
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
 });
