@@ -372,6 +372,39 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
   });
 
+  it('keeps the File row when cleanup hits an unknown 404 such as a missing bucket', async () => {
+    const f = fixture({
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes), bytes: renderBytes.length, storageProviderId: 'bound-provider', storagePath: 'bound.mp4' }],
+    });
+    f.bound.removeFile.mockRejectedValue(
+      Object.assign(new Error('Bucket not found'), { code: 'NoSuchBucket', statusCode: 404 })
+    );
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
+    expect(f.submission.renders[0].status).toBe('completed');
+  });
+
+  it('drops the File row when the provider confirms the render object is already gone', async () => {
+    const f = fixture({
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes), bytes: renderBytes.length, storageProviderId: 'bound-provider', storagePath: 'bound.mp4' }],
+    });
+    f.bound.removeFile.mockRejectedValue(Object.assign(new Error('missing key'), { code: 'NoSuchKey' }));
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(f.submission.renders[0].status).toBe('deleted');
+  });
+
   it('refuses cancellation while upload is in flight', async () => {
     const f = fixture({ status: 'uploading' });
     await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('in flight');

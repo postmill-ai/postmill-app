@@ -65,7 +65,7 @@ const KNOWN_EXTENSIONS = new Set([...Object.values(MIME_EXTENSIONS).flat(), 'svg
  * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
  * failure (outage, auth, unknown) is NOT absence and must stay retryable.
  */
-function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+export function isStorageObjectAlreadyAbsent(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as {
     code?: unknown;
