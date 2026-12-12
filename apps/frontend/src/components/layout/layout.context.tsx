@@ -44,6 +44,18 @@ export const setCookie = setClientCookie;
 const RATE_LIMIT_TOAST_WINDOW_MS = 15000;
 let lastRateLimitToastAt = 0;
 
+// The public post preview (/p/<id>) and the provider bridge opt out of the
+// global response handlers below (logout, billing, trial, rate limit, auth
+// completion). Match the route, not the full URL: `/auth?returnUrl=<…/p/<id>>`
+// is the auth page and must still process the `reload` header, or signing in
+// from a preview leaves the page stuck on its loading state.
+function isResponseHandlingExempt(pathname: string): boolean {
+  return (
+    /^\/p\/[^/]+(?:\/|$)/.test(pathname) ||
+    pathname.startsWith('/provider/')
+  );
+}
+
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
   // useReturnUrl returns a fresh object per render, but its getAndClear member is a
@@ -56,8 +68,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
     async (url: string, options: RequestInit, response: Response) => {
       if (
         typeof window !== 'undefined' &&
-        (window.location.href.includes('/p/') ||
-          window.location.pathname.startsWith('/provider/'))
+        isResponseHandlingExempt(window.location.pathname)
       ) {
         return true;
       }
