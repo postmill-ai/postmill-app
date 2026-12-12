@@ -42,6 +42,7 @@ describe('CommsInboundService', () => {
     links = {
       getByExternalUser: vi.fn().mockResolvedValue(null),
       setExternalChannelId: vi.fn().mockResolvedValue({ count: 1 }),
+      isOrgMember: vi.fn().mockResolvedValue({ userId: 'user-1' }),
     };
     linkService = { claimCode: vi.fn().mockResolvedValue(null) };
     gate = {
@@ -235,6 +236,25 @@ describe('CommsInboundService', () => {
         }),
       );
     });
+
+    it('refuses an agent turn when the linked member is disabled or removed', async () => {
+      links.getByExternalUser.mockResolvedValue({
+        id: 'link-1',
+        userId: 'user-1',
+        agentChatEnabled: true,
+        externalChannelId: '777',
+      });
+      // isOrgMember filters disabled=true and missing memberships to null.
+      links.isOrgMember.mockResolvedValue(null);
+      const result = await service.process(EVENT);
+      expect(result.handled).toBe('membership_disabled');
+      expect(agentActivity.generateReply).not.toHaveBeenCalled();
+      expect(gate.getPending).not.toHaveBeenCalled();
+      expect(links.setExternalChannelId).not.toHaveBeenCalled();
+      expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ text: expect.stringContaining('disabled') }),
+      );
+    });
   });
 
   describe('chat-app confirmations (YES/NO gate)', () => {
@@ -292,6 +312,16 @@ describe('CommsInboundService', () => {
         });
       },
     );
+
+    it('refuses a pending write when the linked member is no longer active', async () => {
+      links.isOrgMember.mockResolvedValue(null);
+      gate.getPending.mockResolvedValue(pending);
+      const result = await service.process({ ...EVENT, text: 'yes' });
+      expect(result.handled).toBe('membership_disabled');
+      expect(gate.clearPending).not.toHaveBeenCalled();
+      expect(agentActivity.runConfirmedAction).not.toHaveBeenCalled();
+      expect(agentActivity.generateReply).not.toHaveBeenCalled();
+    });
 
     it('reports a failed confirmed action without leaking internals', async () => {
       gate.getPending.mockResolvedValue(pending);
