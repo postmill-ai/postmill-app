@@ -25,6 +25,7 @@ import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   Integration,
@@ -1332,6 +1333,21 @@ export class PostsService {
     creationMethod: CreationMethod,
     createdById?: string
   ): Promise<any[]> {
+    if (body.type === 'schedule' || body.type === 'now') {
+      const existingPostIds = billingEnabled()
+        ? body.posts
+            .map((post) => post.value?.[0]?.id)
+            .filter((id): id is string => !!id)
+        : [];
+      const existingPostCount = existingPostIds.length
+        ? await this._postRepository.countExistingPostsByIds(orgId, existingPostIds)
+        : 0;
+      await this._enforcePostsBudget(
+        orgId,
+        body.posts.length - existingPostCount,
+      );
+    }
+
     const postList = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
@@ -1989,6 +2005,18 @@ export class PostsService {
   }
 
   async promoteDrafts(orgId: string, campaignId: string, postIds: string[], promotedById?: string) {
+    const posts = [];
+    for (const id of postIds) {
+      posts.push(await this._postRepository.getPostById(id, orgId));
+    }
+    const eligibleCount = posts.filter(
+      (post) =>
+        post?.state === 'DRAFT' &&
+        post.campaignId === campaignId &&
+        post.approvalStatus === 'approved'
+    ).length;
+    await this._enforcePostsBudget(orgId, eligibleCount);
+
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
     for (const id of postIds) {
       const post = await this._postRepository.getPostById(id, orgId);
@@ -2554,10 +2582,9 @@ export class PostsService {
   }
 
   /**
-   * Enforce the remaining POSTS_PER_MONTH quota for a batch that creates
-   * `requestedCount` posts up front (e.g. bulk create), mirroring the
-   * PermissionsService POSTS_PER_MONTH computation — which only fires once per
-   * request, so a large batch would otherwise blow past the monthly cap.
+   * Enforce the remaining POSTS_PER_MONTH quota for a queue-producing batch,
+   * mirroring the PermissionsService POSTS_PER_MONTH computation — which only
+   * fires once per request, so a large batch would otherwise blow past the cap.
    * No-op when billing is disabled (no payment provider configured).
    */
   private async _enforcePostsBudget(orgId: string, requestedCount: number) {
@@ -2565,15 +2592,22 @@ export class PostsService {
       return;
     }
 
-    const subscription =
+    const stored =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
+    const subscription = stored?.gracePeriodEnd && dayjs(stored.gracePeriodEnd).isBefore(dayjs())
+      ? null
+      : stored;
     const tier = (subscription?.subscriptionTier ||
-      'FREE') as keyof typeof pricing;
-    const options = pricing[tier] || pricing.FREE;
+      'STARTER') as keyof typeof pricing;
+    const options = mergeEffectiveLimits(
+      pricing[tier] ?? pricing.STARTER,
+      subscription,
+    );
 
-    const anchor = subscription?.createdAt
-      ? dayjs(subscription.createdAt)
-      : dayjs().startOf('month');
+    const anchor = dayjs(
+      subscription?.createdAt ??
+        (await this._subscriptionService.getOrganizationCreatedAt(orgId))
+    );
     const totalMonthPast = Math.abs(anchor.diff(dayjs(), 'month'));
     const checkFrom = anchor.add(totalMonthPast, 'month');
     const used = await this._postRepository.countPostsFromDay(
