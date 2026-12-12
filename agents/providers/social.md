@@ -64,16 +64,19 @@ export type PostDetails<T = any> = {
 
 export type PostResponse = {
   id: string;         // == PostDetails.id
-  postId: string;     // platform-side post id
+  postId: string;     // platform-side post id (the primary/final object)
   releaseURL: string; // public URL of the published post
   status: string;     // e.g. 'completed'
   settings?: Record<string, any>; // provider-resolved settings persisted with the post
+  // Every other platform object created by this publish, when one local post
+  // fans out to more than one remote object (e.g. a multi-media story).
+  additionalReleases?: Array<{ postId: string; releaseURL?: string | null }>;
 };
 ```
 
 A provider that publishes one logical post to several destinations (Reddit subreddits, Lemmy communities, Farcaster channels) may join both `postId` and `releaseURL` with commas, as Reddit/Lemmy/Warpcast do. Consumers must split `releaseURL` with `splitReleaseUrls()` from `@postmill-ai/helpers/utils/release.urls` rather than opening the whole string as one link; `splitReleaseIds()` in the kernel covers the matching `releaseId`/`postId` case.
 
-`postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`).
+`postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`). When a provider publishes multiple remote objects for one local post, return each extra object in `additionalReleases`; Postmill persists the list and deletes every entry before soft-deleting the local group.
 
 **Classify media by filename, not by the whole URL string.** Use `hasExtension(m.path, 'mp4')` from `@postmill-ai/helpers/utils/has.extension`; it ignores the query string, so a cached CDN URL like `https://host/clip.mp4?x=1` is a video. Never `endsWith('.mp4')`/`indexOf('mp4')` on the path, and strip the query string before MIME lookups (`stripUrlQuery(m.path)`), otherwise `mime-types` returns `false` for the same URL. Post-media validation (`ValidUrlExtension`) cuts the path at the first `?` the same way, and neither cuts at `#` (validation rejects `clip.mp4#t=2`), so a post that passes validation is classified the same at publish time.
 
@@ -145,7 +148,7 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 
 Implement `deletePost(id, accessToken, details, integration, clientInformation?)` only when the platform API can delete published content. `details` contains the local `id`, `releaseId`, optional `parentReleaseId`, parsed `settings`, and `releaseURL`; use the parent and settings for reply-specific endpoints. Handle compound release IDs and return `{ status: 'deleted' }` or `{ status: 'already_deleted' }` after an authoritative not-found response. Other failures must throw without exposing tokens or raw provider payloads. `runSocialDelete()` maps normal 404 responses and `splitReleaseIds()` handles comma-separated releases. Set `deletePost: true` in the same provider's capability entry; conformance rejects a flag/method mismatch.
 
-Postmill's `PostDeletionService` resolves the integration's pinned provider version and calls every stored release before soft-deleting the local group. Partial failures remain local for retry, so adapter idempotency is required. Do not claim deletion for redaction, deletion requests, unsend-resistant campaigns, or unavailable APIs.
+Postmill's `PostDeletionService` resolves the integration's pinned provider version and calls every stored release before soft-deleting the local group. A multi-object publish must return `additionalReleases` so each platform object keeps its ID and link; deletion calls `deletePost()` once per stored release (primary `releaseId` plus `additionalReleases`). Partial failures remain local for retry, so adapter idempotency is required. Do not claim deletion for redaction, deletion requests, unsend-resistant campaigns, or unavailable APIs.
 
 ## 5. Settings DTO
 

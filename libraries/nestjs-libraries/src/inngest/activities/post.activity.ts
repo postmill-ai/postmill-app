@@ -8,6 +8,7 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import type { PostRelease } from '@postmill-ai/provider-kernel';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -268,8 +269,22 @@ export class PostActivity {
     }
   }
 
-  async updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
-    await this._postService.updatePost(id, postId, releaseURL, orgId, settings);
+  async updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
+    await this._postService.updatePost(
+      id,
+      postId,
+      releaseURL,
+      orgId,
+      settings,
+      additionalReleases
+    );
   }
 
   async getPost(orgId: string, postId: string) {

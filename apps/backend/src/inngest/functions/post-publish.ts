@@ -408,7 +408,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       } catch (err) {
@@ -427,7 +428,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       }

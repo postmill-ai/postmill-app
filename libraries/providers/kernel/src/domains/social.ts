@@ -69,12 +69,18 @@ export interface SocialPostDetails {
   firstComment?: string;
 }
 
+export type SocialPostRelease = {
+  postId: string;
+  releaseURL?: string | null;
+};
+
 export interface SocialPostResponse {
   id: string;
   postId: string;
   releaseURL: string;
   status: string;
   settings?: Record<string, any>;
+  additionalReleases?: SocialPostRelease[];
 }
 
 export interface SocialCommentAuthor {

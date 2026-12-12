@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ClientInformation,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
@@ -814,8 +815,7 @@ export class InstagramProvider
 
     if (isStory && medias.length > 1) {
       // Stories don't support carousels - publish each media as a separate story
-      let lastMediaId = '';
-      let lastPermalink = '';
+      const storyReleases: PostRelease[] = [];
       let published = false;
       for (const mediaCreationId of medias) {
         const publishStory = async () => {
@@ -836,23 +836,27 @@ export class InstagramProvider
           ? await this.fetchAfterWrite(publishStory)
           : await publishStory();
         published = true;
-        lastMediaId = mediaId;
 
         // The story is already published. A failed permalink read must not
         // fail the step and replay media_publish.
-        lastPermalink = await this.fetchPermalinkAfterPublish(
+        const permalink = await this.fetchPermalinkAfterPublish(
           `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
             userToken || accessToken
           }`
         );
+        storyReleases.push({ postId: mediaId, releaseURL: permalink ?? null });
       }
 
+      const finalRelease = storyReleases[storyReleases.length - 1];
       return [
         {
           id: firstPost.id,
-          postId: lastMediaId,
-          releaseURL: lastPermalink,
+          postId: finalRelease?.postId ?? '',
+          releaseURL: finalRelease?.releaseURL ?? '',
           status: 'success',
+          ...(storyReleases.length > 1
+            ? { additionalReleases: storyReleases.slice(0, -1) }
+            : {}),
         },
       ];
     } else if (medias.length === 1) {
