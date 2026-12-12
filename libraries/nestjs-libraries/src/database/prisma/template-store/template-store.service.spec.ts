@@ -287,6 +287,28 @@ describe('TemplateStoreService pairing', () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
+  it('refuses to send a request when the current pairing no longer matches the expected destination', async () => {
+    const { service } = makeService();
+    await expect(service.request(org.id, '/templates/terms', {}, {
+      storeOrigin: pairing.storeOrigin,
+      storeAccountId: 'different-account',
+    })).rejects.toMatchObject({ response: { error: 'destination_mismatch' } });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('sends a request when the current pairing still matches the expected destination', async () => {
+    const { service } = makeService();
+    mocks.fetch.mockResolvedValue(response({ terms: [] }));
+
+    const result = await service.request(org.id, '/templates/terms', {}, {
+      storeOrigin: pairing.storeOrigin,
+      storeAccountId: pairing.storeAccountId,
+    });
+
+    expect(result.status).toBe(200);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [429, null],
     [502, 'refresh_unknown'],
