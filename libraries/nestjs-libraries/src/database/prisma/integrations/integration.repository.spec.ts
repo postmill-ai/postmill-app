@@ -191,6 +191,21 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('updateIntegrationPicture', () => {
+    it('updates only the picture for the integration matching id and organizationId', async () => {
+      await repository.updateIntegrationPicture(
+        'org-1',
+        'int-1',
+        'https://app.example.com/uploads/org-1/pic.png'
+      );
+
+      expect(mockIntegration.update).toHaveBeenCalledWith({
+        where: { id: 'int-1', organizationId: 'org-1' },
+        data: { picture: 'https://app.example.com/uploads/org-1/pic.png' },
+      });
+    });
+  });
+
   describe('getPlugForOrg', () => {
     it('returns the plug scoped to the organization', async () => {
       await repository.getPlugForOrg('org-1', 'plug-1');

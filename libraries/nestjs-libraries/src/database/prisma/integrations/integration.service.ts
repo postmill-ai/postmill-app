@@ -212,10 +212,6 @@ export class IntegrationService {
     providerVersion = 'v1',
     rootInternalId?: string
   ) {
-    const uploadedPicture = picture
-      ? await (await this._storageService.getLocalAdapterForOrg(org, true)).uploadSimple(picture)
-      : undefined;
-
     // Detect a brand-new social channel connect (vs a re-auth / token refresh of
     // an existing row) so we only kick off the 90-day analytics backfill once.
     const existing =
@@ -223,12 +219,17 @@ export class IntegrationService {
         ? await this._integrationRepository.existsByInternalId(org, internalId)
         : null;
 
+    // Persist the rotated tokens BEFORE touching storage. A refresh re-sends the
+    // channel's existing picture URL on every token rotation; uploading that URL
+    // again left an orphaned copy in storage, and a failed picture fetch threw
+    // before the new tokens were saved (single-use refresh tokens then left the
+    // channel disconnected). The picture is a best-effort follow-up below.
     const result = await this._integrationRepository.createOrUpdateIntegration(
       additionalSettings,
       oneTimeToken,
       org,
       name,
-      uploadedPicture,
+      picture,
       type,
       internalId,
       provider,
@@ -244,6 +245,30 @@ export class IntegrationService {
       providerVersion,
       rootInternalId
     );
+
+    // Pictures already stored for this org are the normal refresh path — never
+    // re-download/re-upload them. Remote/data URLs are imported after the token
+    // write, and a failure here must not fail the connection/refresh.
+    if (result?.id && picture && !(await this._isStoredPicture(org, picture))) {
+      try {
+        const uploadedPicture = await (
+          await this._storageService.getLocalAdapterForOrg(org, true)
+        ).uploadSimple(picture);
+        if (uploadedPicture && uploadedPicture !== picture) {
+          await this._integrationRepository.updateIntegrationPicture(
+            org,
+            result.id,
+            uploadedPicture
+          );
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to store picture for integration ${result.id}: ${
+            (err as any)?.message
+          }`
+        );
+      }
+    }
 
     // Audit genuine channel connects (B4). Token-refresh / cookie-reauth callers
     // (refreshTokens, RefreshIntegrationService, the custom re-auth route) do not
@@ -301,7 +326,25 @@ export class IntegrationService {
     return result;
   }
 
-
+  // True when `picture` already points at one of this org's storage prefixes
+  // (local /uploads, platform S3, or a BYO provider public URL). Mirrors the
+  // page-selection guard so refreshes never re-import their own picture.
+  private async _isStoredPicture(org: string, picture: string) {
+    if (picture.startsWith('data:')) {
+      return false;
+    }
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    if (frontendUrl && picture.startsWith(`${frontendUrl}/uploads/`)) {
+      return true;
+    }
+    try {
+      const prefixes = await this._storageService.getOrgStoragePublicPrefixes(org);
+      return prefixes.some((prefix) => picture.startsWith(prefix));
+    } catch {
+      // A storage lookup failure must not block saving the channel/tokens.
+      return false;
+    }
+  }
 
   getIntegrationsList(org: string) {
     return this._integrationRepository.getIntegrationsList(org);
