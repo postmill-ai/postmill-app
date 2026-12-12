@@ -124,6 +124,22 @@ export class StorageService {
     );
   }
 
+  // Migration-target resolver: a LOCAL target is the logical platform base, not
+  // necessarily local disk. With STORAGE_PROVIDER=s3 it represents the
+  // tenant-scoped platform S3 backend, so resolve it the same way normal
+  // root/unmounted writes do (#KAN-1247). A LOCAL migration *source* keeps its
+  // own backend: on an S3 platform it is the LOCAL-provenance local-disk backend
+  // and is read through `#buildAdapter` (see `StorageRepository` source
+  // selection).
+  async #buildMigrationTargetAdapter(
+    config: StorageConfigRow
+  ): Promise<IStorageAdapter> {
+    if (config.type === StorageProviderType.LOCAL) {
+      return this.getBaseAdapterForOrg(config.organizationId);
+    }
+    return this.#buildAdapter(config);
+  }
+
   #storageTypeToKernelId(type: StorageProviderType): string {
     // Preserve underscores so the kernel providerId matches the manifest
     // (e.g. `cloudflare_r2`, `backblaze_b2`, `s3_compatible`).
@@ -610,7 +626,11 @@ export class StorageService {
     const target = await this.#getOrgScopedConfig(targetId, orgId);
 
     const sourceAdapter = this.#buildAdapter(source);
-    const targetAdapter = this.#buildAdapter(target);
+    const targetAdapter = await this.#buildMigrationTargetAdapter(target);
+    // Platform base (LOCAL target) has no config id, so its quota check must
+    // use the hosted cap rather than the LOCAL row's (unset) BYO quota.
+    const targetQuotaConfigId =
+      target.type === StorageProviderType.LOCAL ? null : target.id;
 
     // Where migrated files land in the folder tree (#52), and the provenance to
     // stamp on each moved File row (null = platform base). A LOCAL target is the
@@ -651,6 +671,18 @@ export class StorageService {
       lastId = media.id;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
+
+        // Enforce the destination's applicable quota (BYO config quota or the
+        // hosted cap for Postmill Storage) before writing. The rejection is
+        // per-file, so over-quota objects stay on the source while the rest of
+        // the batch can still migrate.
+        await this.assertWithinProviderQuota(
+          targetAdapter,
+          orgId,
+          buffer.length,
+          targetQuotaConfigId
+        );
+
         const newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).

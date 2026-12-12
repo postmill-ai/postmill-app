@@ -342,6 +342,144 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
   });
 });
 
+describe('StorageService — migration destination quota (KAN-1176)', () => {
+  const source = {
+    id: 'src',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 source',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'src-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+  const byoTarget = {
+    id: 'tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 target',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'tgt-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: BigInt(10),
+  };
+  const localTarget = {
+    id: 'local-tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.LOCAL,
+    version: 'v1',
+    name: 'Local target',
+    credentials: null,
+    region: null,
+    bucket: null,
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+
+  const originalStripe = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  const page = [
+    { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+  ];
+
+  function repoFor(target: any = byoTarget) {
+    return makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-folder' }),
+    });
+  }
+
+  afterEach(() => {
+    delete (adapterMock as any).type;
+    if (originalStripe === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = originalStripe;
+  });
+
+  it('rejects a file that would exceed the destination BYO provider quota before writing', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor();
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Storage quota exceeded');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+    expect(adapterMock.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('migrates a file that fits within the destination BYO provider quota', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor({ ...byoTarget, quotaBytes: BigInt(100) });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'mount-folder',
+      'tgt'
+    );
+  });
+
+  it('applies the hosted quota when the destination is Postmill Storage', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    (adapterMock as any).type = StorageProviderType.LOCAL;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      2 * 1024 * 1024 * 1024
+    );
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : localTarget)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'local-tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Hosted storage limit reached');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+  });
+});
+
 describe('StorageService — quota status (#61)', () => {
   it('returns quota status with warning when at 80%+', async () => {
     const repo = makeRepo({
@@ -1073,6 +1211,219 @@ describe('StorageService — operator-selected S3 base', () => {
     );
 
     expect(quota).toHaveBeenCalledWith('org-1', 100);
+  });
+
+  // #KAN-1247: a LOCAL row is the logical platform base for migration *targets*,
+  // but a LOCAL *source* on an S3 platform base owns the LOCAL-provenance
+  // local-disk backend and must be read through it.
+  const r2Config = {
+    ...localConfig,
+    id: 'r2-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    name: 'R2',
+    credentials: 'enc:{}',
+    bucket: 'r2-bucket',
+  };
+
+  it('reads and removes a LOCAL source migration through the LOCAL adapter', async () => {
+    const localAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn().mockResolvedValue('https://cdn.example/new.png'),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const legacyPath = 'https://app.postmill.ai/uploads/2026/01/01/a.png';
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: legacyPath,
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'local-1',
+        },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue(null),
+      createMountFolder: vi.fn().mockResolvedValue({ id: 'folder-1' }),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 'local' ? localAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+
+    const res = await service.migrate('local-1', 'r2-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'local',
+      expect.objectContaining({ orgId: 'org-1' })
+    );
+    expect(resolution.resolveStorage).not.toHaveBeenCalledWith(
+      's3',
+      expect.anything()
+    );
+    expect(localAdapter.readFile).toHaveBeenCalledWith(legacyPath);
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(legacyPath);
+    expect(r2Adapter.writeBuffer).toHaveBeenCalled();
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'https://cdn.example/new.png',
+      'folder-1',
+      'r2-1'
+    );
+  });
+
+  it('writes a LOCAL target migration through the tenant-scoped platform S3 base', async () => {
+    const platformAdapter = {
+      type: StorageProviderType.S3,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi
+        .fn()
+        .mockResolvedValue(
+          'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png'
+        ),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'https://cdn.example/old.png',
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'r2-1',
+        },
+      ]),
+      findMountFolder: vi.fn(),
+      createMountFolder: vi.fn(),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 's3' ? platformAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+
+    const res = await service.migrate('r2-1', 'local-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        orgId: 'org-1',
+        extras: expect.objectContaining({ tenantId: 'org-1' }),
+      })
+    );
+    expect(resolution.resolveStorage).not.toHaveBeenCalledWith(
+      'local',
+      expect.anything()
+    );
+    expect(platformAdapter.writeBuffer).toHaveBeenCalled();
+    // Verification reads the new object back through the same platform base.
+    expect(platformAdapter.readFile).toHaveBeenCalledWith(
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png'
+    );
+    // LOCAL targets stay at the platform root — no provider mount folder.
+    expect(repo.findMountFolder).not.toHaveBeenCalled();
+    expect(repo.createMountFolder).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png',
+      null,
+      null
+    );
+    expect(r2Adapter.removeFile).toHaveBeenCalledWith(
+      'https://cdn.example/old.png'
+    );
+  });
+
+  it('applies the hosted quota when a LOCAL target resolves to platform S3', async () => {
+    const platformAdapter = {
+      type: StorageProviderType.S3,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn().mockResolvedValue('new-path'),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'https://cdn.example/old.png',
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'r2-1',
+        },
+      ]),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 's3' ? platformAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+    const hostedQuota = vi
+      .spyOn(service, 'assertWithinQuota')
+      .mockResolvedValue(undefined);
+
+    const res = await service.migrate('r2-1', 'local-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(hostedQuota).toHaveBeenCalledTimes(1);
+    const quotaCall = hostedQuota.mock.calls[0] as unknown[];
+    expect(quotaCall.slice(0, 2)).toEqual(['org-1', 3]);
+    // The platform base has no destination config id to pass.
+    expect(quotaCall[2] ?? null).toBeNull();
   });
 });
 
