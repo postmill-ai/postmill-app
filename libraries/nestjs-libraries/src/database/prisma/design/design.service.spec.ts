@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
+import sharp from 'sharp';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DesignService } from './design.service';
@@ -2122,6 +2123,59 @@ describe('DesignService', () => {
         expect(el.id).toMatch(/^el-/);
         expect(created.name).toBe('Bundled Design');
       });
+
+      it.each(['image/tiff', 'image/png'])(
+        'converts a bundled TIFF whose manifest mime is %s',
+        async (manifestMime) => {
+          const tiff = await sharp({
+            create: {
+              width: 37,
+              height: 21,
+              channels: 4,
+              background: { r: 7, g: 8, b: 9, alpha: 1 },
+            },
+          })
+            .tiff()
+            .toBuffer();
+          const doc = docWithMedia();
+          const manifest = buildPostmillManifest(doc, 'Bundled TIFF', {
+            'old-file-1': {
+              path: 'assets/old-file-1.tif',
+              mime: manifestMime,
+              originalName: 'scan.tif',
+              size: tiff.length,
+            },
+          });
+          const bundle = zipSync({
+            'manifest.json': strToU8(JSON.stringify(manifest)),
+            'doc.json': strToU8(JSON.stringify(doc)),
+            'assets/old-file-1.tif': new Uint8Array(tiff),
+          });
+          const adapter = mockLocalAdapter();
+          fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+          repository.create.mockImplementation((payload: any) => payload);
+
+          await service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(bundle),
+            originalname: 'bundle.pdesign',
+          });
+
+          expect(adapter.writeBuffer).toHaveBeenCalledTimes(1);
+          const [stored, mime] = adapter.writeBuffer.mock.calls[0];
+          expect(mime).toBe('image/png');
+          expect((stored as Buffer).subarray(0, 8)).toEqual(
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          );
+          expect(fileService.saveFile).toHaveBeenCalledWith(
+            'org-1',
+            'scan.png',
+            'https://host.test/uploads/org-1/newpath.png',
+            'scan.png',
+            undefined,
+            (stored as Buffer).length
+          );
+        }
+      );
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {
         mockLocalAdapter();

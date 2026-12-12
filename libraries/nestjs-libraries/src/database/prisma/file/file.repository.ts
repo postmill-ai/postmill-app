@@ -23,6 +23,10 @@ const MIME_MAP: Record<string, string> = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.bmp': 'image/bmp',
+  // file-type reports TIFF as ext 'tif', so the upload pipe renames these to
+  // `*.tif`. Both spellings must map to image/tiff or the row is saved as a
+  // document.
+  '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
@@ -49,10 +53,10 @@ const MIME_MAP: Record<string, string> = {
   '.json': 'application/json',
 };
 
-const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tiff']);
+const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 
-function mimeFromName(name: string): string {
+export function mimeFromName(name: string): string {
   const ext = extname(name).toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
 }

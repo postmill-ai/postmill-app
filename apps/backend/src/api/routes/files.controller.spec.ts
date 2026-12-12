@@ -232,6 +232,18 @@ describe('FilesController', () => {
       expect(mockEnqueueGenerate).toHaveBeenCalledWith('org-1', 'file-1');
     });
 
+    it('meters provider quota with the converted file size supplied by the upload pipe', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'scan.png', mimetype: 'image/png', size: 4321 } as any,
+        {} as any
+      );
+
+      expect(mockAssertWithinProviderQuota).toHaveBeenCalledWith(adapter, 'org-1', 4321, null);
+    });
+
     it('does not enqueue for a non-video upload (uploadSimple)', async () => {
       const controller = makeController();
 

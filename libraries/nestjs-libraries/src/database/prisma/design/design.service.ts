@@ -26,7 +26,9 @@ import {
   FileRefRemap,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { FileService, nameMatchingMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
@@ -1070,10 +1072,27 @@ export class DesignService {
           `The .pdesign file is missing the bundled asset ${entry.path}`
         );
       }
+      let data = Buffer.from(bytes);
+      let mime = entry.mime;
+      let originalName = entry.originalName || oldId;
+      // The manifest's mime is declared by the file; writeBuffer re-sniffs the
+      // bytes, so detect TIFF from the payload too.
+      if ((await fromBuffer(data))?.mime === 'image/tiff') {
+        try {
+          const png = await convertTiffToPng(data);
+          data = png.data;
+          mime = 'image/png';
+          originalName = nameMatchingMime(originalName, mime);
+        } catch {
+          throw new BadRequestException(
+            `Bundled asset "${entry.originalName}" could not be stored: unsupported TIFF`
+          );
+        }
+      }
       let path: string;
       try {
         // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
-        path = await adapter.writeBuffer(Buffer.from(bytes), entry.mime);
+        path = await adapter.writeBuffer(data, mime);
       } catch (err) {
         throw new BadRequestException(
           `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
@@ -1081,11 +1100,11 @@ export class DesignService {
       }
       const saved = await this._fileService.saveFile(
         orgId,
-        entry.originalName || oldId,
+        originalName,
         path,
-        entry.originalName,
+        originalName,
         undefined,
-        entry.size
+        data.length
       );
       map.set(oldId, { id: saved.id, path });
     }

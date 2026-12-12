@@ -106,6 +106,9 @@ describe('FileService.importFromUrl — SVG licensed downloads', () => {
     expect(nameMatchingMime('a.svg', 'image/png')).toBe('a.png');
     expect(nameMatchingMime('a.jpeg', 'image/jpeg')).toBe('a.jpeg');
     expect(nameMatchingMime('a.png', 'image/png')).toBe('a.png');
+    expect(nameMatchingMime('scan.tiff', 'image/png')).toBe('scan.png');
+    expect(nameMatchingMime('scan.png', 'image/tiff')).toBe('scan.tif');
+    expect(nameMatchingMime('scan.png', 'image/bmp')).toBe('scan.bmp');
     expect(nameMatchingMime('Report v1.2', 'image/png')).toBe('Report v1.2');
     expect(nameMatchingMime('track', 'audio/mpeg')).toBe('track');
     expect(nameMatchingMime('clip.m4a', 'audio/mp4')).toBe('clip.m4a');
@@ -122,5 +125,102 @@ describe('FileService.importFromUrl — SVG licensed downloads', () => {
     expect(err).toBeInstanceOf(HttpException);
     expect((err as HttpException).getStatus()).toBe(415);
     expect(writeBuffer).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService.importFromUrl — TIFF imports', () => {
+  it('converts TIFF to PNG, meters the PNG bytes, and stores its dimensions', async () => {
+    const tiff = await sharp({
+      create: {
+        width: 37,
+        height: 21,
+        channels: 4,
+        background: { r: 1, g: 2, b: 3, alpha: 1 },
+      },
+    })
+      .tiff()
+      .toBuffer();
+    mockSafeFetch.mockResolvedValue(
+      new Response(tiff, { status: 200, headers: { 'content-type': 'image/tiff' } })
+    );
+    const { service, writeBuffer, saveGeneratedMedia, assertQuota } = makeService();
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/scan.tif',
+      name: 'scan.tif',
+    });
+
+    const [stored, mime] = writeBuffer.mock.calls[0];
+    expect(mime).toBe('image/png');
+    expect((stored as Buffer).subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    expect(assertQuota).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1',
+      (stored as Buffer).length,
+      null
+    );
+    expect(saveGeneratedMedia).toHaveBeenCalledWith('org-1', expect.objectContaining({
+      name: 'scan.png',
+      type: 'image',
+      fileSize: (stored as Buffer).length,
+      metadata: expect.objectContaining({
+        dimensions: { width: 37, height: 21 },
+      }),
+    }));
+  });
+
+  it('rejects an undecodable TIFF with the existing 415 response', async () => {
+    mockSafeFetch.mockResolvedValue(
+      new Response(Buffer.from('not a tiff'), {
+        status: 200,
+        headers: { 'content-type': 'image/tiff' },
+      })
+    );
+    const { service, writeBuffer } = makeService();
+
+    const err = await service
+      .importFromUrl('org-1', { url: 'https://example.com/broken.tif', name: 'broken.tif' })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(415);
+    expect(writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('detects TIFF bytes even when the source labels them image/png', async () => {
+    const tiff = await sharp({
+      create: {
+        width: 37,
+        height: 21,
+        channels: 4,
+        background: { r: 4, g: 5, b: 6, alpha: 1 },
+      },
+    })
+      .tiff()
+      .toBuffer();
+    mockSafeFetch.mockResolvedValue(
+      new Response(tiff, { status: 200, headers: { 'content-type': 'image/png' } })
+    );
+    const { service, writeBuffer, saveGeneratedMedia } = makeService();
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/mislabeled.png',
+      name: 'scan.tif',
+    });
+
+    const [stored, mime] = writeBuffer.mock.calls[0];
+    expect(mime).toBe('image/png');
+    expect((stored as Buffer).subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    expect(saveGeneratedMedia).toHaveBeenCalledWith('org-1', expect.objectContaining({
+      name: 'scan.png',
+      type: 'image',
+      metadata: expect.objectContaining({
+        dimensions: { width: 37, height: 21 },
+      }),
+    }));
   });
 });

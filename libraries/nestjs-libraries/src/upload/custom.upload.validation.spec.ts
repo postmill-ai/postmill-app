@@ -1,7 +1,36 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import sharp from 'sharp';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const makeTiff = (width = 37, height = 21) =>
+  sharp({
+    create: {
+      width,
+      height,
+      channels: 4,
+      background: { r: 10, g: 20, b: 30, alpha: 1 },
+    },
+  })
+    .tiff()
+    .toBuffer();
+
+const makeOverPixelLimitTiff = async () => {
+  const buffer = await makeTiff();
+  const ifd = buffer.readUInt32LE(4);
+  const entries = buffer.readUInt16LE(ifd);
+  for (let i = 0; i < entries; i++) {
+    const offset = ifd + 2 + i * 12;
+    const tag = buffer.readUInt16LE(offset);
+    if (tag === 256) buffer.writeUInt16LE(30_000, offset + 8);
+    if (tag === 257) buffer.writeUInt16LE(30_000, offset + 8);
+  }
+  return buffer;
+};
 
 vi.mock('file-type', () => ({
   fromBuffer: vi.fn(),
@@ -74,6 +103,69 @@ describe('CustomFileValidationPipe', () => {
     await expect(pipe.transform(value(51 * 1024 * 1024))).rejects.toThrow(
       `File size exceeds the maximum allowed size of ${50 * 1024 * 1024} bytes.`,
     );
+  });
+
+  it('converts a TIFF buffer to PNG before the upload is stored', async () => {
+    const tiff = await makeTiff();
+    vi.mocked(fromBuffer).mockResolvedValue({ ext: 'tif', mime: 'image/tiff' });
+
+    const result = await pipe.transform({
+      buffer: tiff,
+      mimetype: 'image/tiff',
+      fieldname: 'file',
+      originalname: 'scan.tif',
+      size: tiff.length,
+    });
+
+    expect(result.mimetype).toBe('image/png');
+    expect(result.originalname).toBe('scan.png');
+    expect(result.size).toBe(result.buffer.length);
+    expect(result.buffer.subarray(0, 8)).toEqual(PNG_SIGNATURE);
+    expect(await sharp(result.buffer).metadata()).toMatchObject({
+      format: 'png',
+      width: 37,
+      height: 21,
+    });
+  });
+
+  it('rewrites a disk-stored TIFF temp file to PNG', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'postmill-upload-tiff-'));
+    const path = join(dir, 'scan.tif');
+    try {
+      const tiff = await makeTiff();
+      await writeFile(path, tiff);
+      vi.mocked(fromFile).mockResolvedValue({ ext: 'tif', mime: 'image/tiff' });
+
+      const result = await pipe.transform({
+        path,
+        fieldname: 'file',
+        originalname: 'scan.tif',
+        size: tiff.length,
+      });
+
+      expect(result.mimetype).toBe('image/png');
+      expect(result.originalname).toBe('scan.png');
+      expect(result.size).toBe(result.buffer.length);
+      expect((await readFile(path)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a TIFF over the shared pixel limit with a 400', async () => {
+    const tiff = await makeOverPixelLimitTiff();
+    vi.mocked(fromBuffer).mockResolvedValue({ ext: 'tif', mime: 'image/tiff' });
+
+    const error = await pipe.transform({
+      buffer: tiff,
+      mimetype: 'image/tiff',
+      fieldname: 'file',
+      originalname: 'huge.tif',
+      size: tiff.length,
+    }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(error.getStatus()).toBe(400);
   });
 
   it('accepts a PDF export and preserves the detected extension', async () => {

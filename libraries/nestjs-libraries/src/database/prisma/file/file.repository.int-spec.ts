@@ -1,5 +1,10 @@
 import { inject } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { extname, join } from 'path';
+import sharp from 'sharp';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import {
   PrismaRepository,
   PrismaService,
@@ -205,6 +210,62 @@ describe('FileRepository source design provenance (integration)', () => {
       expect(await repository.getByIds(orgTwo, [saved.id])).toEqual([]);
     } finally {
       await prisma.organization.deleteMany({ where: { id: { in: [orgOne, orgTwo] } } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('FileRepository TIFF uploads (integration)', () => {
+  it('stores the converted PNG and lists it under type=image', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-tiff-org-${suffix}`;
+    const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-int-'));
+    const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'File TIFF org' } });
+      const tiffPath = join(dir, 'scan.tif');
+      const pngPath = join(dir, 'scan.png');
+      await sharp({
+        create: {
+          width: 37,
+          height: 21,
+          channels: 4,
+          background: { r: 1, g: 2, b: 3, alpha: 1 },
+        },
+      })
+        .tiff()
+        .toFile(tiffPath);
+      const png = await convertTiffToPng(await readFile(tiffPath));
+      await writeFile(pngPath, png.data);
+      process.env.UPLOAD_DIRECTORY = dir;
+
+      const saved = await repository.saveFile(org, 'scan.png', pngPath, 'scan.tif');
+      const listed = await repository.getFiles(org, 1, undefined, undefined, 'image');
+
+      expect(listed.results.map((file) => file.id)).toContain(saved.id);
+      const [row] = listed.results.filter((file) => file.id === saved.id);
+      expect(extname(row.path)).toBe('.png');
+      expect(row).toMatchObject({
+        type: 'image',
+        metadata: {
+          mimeType: 'image/png',
+          dimensions: { width: 37, height: 21 },
+        },
+      });
+    } finally {
+      if (previousUploadDirectory === undefined) {
+        delete process.env.UPLOAD_DIRECTORY;
+      } else {
+        process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+      }
+      await rm(dir, { recursive: true, force: true });
+      await prisma.organization.deleteMany({ where: { id: org } });
       await prisma.$disconnect();
     }
   });

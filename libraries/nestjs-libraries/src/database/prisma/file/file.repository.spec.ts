@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { extname, join } from 'path';
+import sharp from 'sharp';
 import { FileRepository } from './file.repository';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function makeModel() {
   return {
@@ -99,6 +106,55 @@ describe('FileRepository — metadata storage', () => {
     expect(args.data.type).toBe('video');
     expect(args.select.type).toBe(true);
   });
+
+  it.each(['scan.tif', 'scan.tiff'])(
+    'stores the PNG conversion of %s as an image with PNG MIME and dimensions',
+    async (originalName) => {
+      const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-'));
+      const tiffPath = join(dir, originalName);
+      const pngName = originalName.replace(/\.tiff?$/i, '.png');
+      const pngPath = join(dir, pngName);
+      const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+      try {
+        await sharp({
+          create: {
+            width: 37,
+            height: 21,
+            channels: 4,
+            background: { r: 10, g: 20, b: 30, alpha: 1 },
+          },
+        })
+          .tiff()
+          .toFile(tiffPath);
+        const png = await convertTiffToPng(await readFile(tiffPath));
+        await writeFile(pngPath, png.data);
+        vi.stubEnv('UPLOAD_DIRECTORY', dir);
+
+        const { repo, model } = makeRepo();
+        model.file.create.mockResolvedValue({ id: 'file-tiff' });
+
+        await repo.saveFile('org-1', pngName, pngPath, originalName);
+
+        const data = model.file.create.mock.calls[0][0].data;
+        expect(data.type).toBe('image');
+        expect(data.name).toBe(pngName);
+        expect(extname(data.path)).toBe('.png');
+        expect(data.metadata).toEqual(expect.objectContaining({
+          mimeType: 'image/png',
+          dimensions: { width: 37, height: 21 },
+        }));
+        expect((await readFile(pngPath)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
+      } finally {
+        vi.unstubAllEnvs();
+        if (previousUploadDirectory === undefined) {
+          delete process.env.UPLOAD_DIRECTORY;
+        } else {
+          process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('stamps referenced expansion compositions as internal design assets', async () => {
     const { repo, model } = makeRepo();
@@ -341,6 +397,7 @@ describe('FileRepository — type filter', () => {
       { type: 'other' },
     ]);
   });
+
 });
 
 describe('FileRepository — AI Designer intermediate visibility', () => {
