@@ -432,16 +432,17 @@ describe('upcoming payment reminders', () => {
 });
 
 describe('upcoming payment reminder sweep', () => {
-  it('looks up Stripe reminder state by customer instead of as a subscription', async () => {
-    const f = build();
-    f.capability.fetchSubscriptionState.mockResolvedValue(null);
+  it('passes only the customer reference to a swept provider\'s live-state lookup', async () => {
+    const capability = fakeCapability({ name: 'paypal' });
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    const f = build(capability, { paymentId: 'I-1', paymentProvider: 'paypal' });
     f.subscriptionService.findReminderCandidates.mockResolvedValue([
       {
-        ...reminderSubscription(),
+        ...reminderSubscription({ provider: 'paypal' }),
         organization: {
           id: 'org-1',
-          paymentId: 'cus_1',
-          paymentProvider: 'stripe',
+          paymentId: 'I-1',
+          paymentProvider: 'paypal',
           isTrailing: false,
         },
       },
@@ -449,7 +450,7 @@ describe('upcoming payment reminder sweep', () => {
 
     await f.service.sendUpcomingReminders(new Date('2030-01-12T00:00:00.000Z'));
 
-    expect(f.capability.fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: 'cus_1' });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: 'I-1' });
   });
 
   it('checks candidates beyond the 200-row page cap', async () => {
