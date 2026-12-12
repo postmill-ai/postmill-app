@@ -25,6 +25,13 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+/**
+ * The subset of Prisma delegates a post write needs. Both the default client
+ * (`this._post`, …) and an interactive transaction client satisfy it, so the
+ * same write path can run inside or outside a transaction.
+ */
+type PostWriteClient = Pick<Prisma.TransactionClient, 'post' | 'tagsPosts' | 'tags'>;
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -1146,7 +1153,8 @@ export class PostsRepository {
     return !!post;
   }
 
-  async createOrUpdatePost(
+  private async _createOrUpdatePost(
+    client: PostWriteClient,
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,
     date: string | undefined,
@@ -1158,6 +1166,10 @@ export class PostsRepository {
     brandId?: string,
     createdById?: string,
   ) {
+    const postModel = client.post;
+    const tagsPostsModel = client.tagsPosts;
+    const tagsModel = client.tags;
+
     const posts: Prisma.PostGetPayload<{
       select: {
         id: true;
@@ -1227,7 +1239,7 @@ export class PostsRepository {
       });
 
       posts.push(
-        await this._post.model.post.upsert({
+        await postModel.upsert({
           where: {
             // 0.1: org-scope the upsert key (extendedWhereUnique). A client-supplied
             // `value.id` belonging to another org fails this where and falls through to
@@ -1256,7 +1268,7 @@ export class PostsRepository {
       );
 
       if (posts.length === 1) {
-        await this._tagsPosts.model.tagsPosts.deleteMany({
+        await tagsPostsModel.deleteMany({
           where: {
             post: {
               id: posts[0].id,
@@ -1266,7 +1278,7 @@ export class PostsRepository {
         });
 
         if (tags.length) {
-          const tagsList = await this._tags.model.tags.findMany({
+          const tagsList = await tagsModel.findMany({
             where: {
               orgId: orgId,
               deletedAt: null,
@@ -1277,7 +1289,7 @@ export class PostsRepository {
           });
 
           if (tagsList.length) {
-            await this._post.model.post.update({
+            await postModel.update({
               where: {
                 id: posts[posts.length - 1].id,
                 organizationId: orgId,
@@ -1299,7 +1311,7 @@ export class PostsRepository {
 
     const previousPost = body.group
       ? (
-          await this._post.model.post.findFirst({
+          await postModel.findFirst({
             where: {
               group: body.group,
               // 0.2: org-scope the group cleanup so a guessed foreign group uuid
@@ -1316,7 +1328,7 @@ export class PostsRepository {
       : undefined;
 
     if (body.group) {
-      await this._post.model.post.updateMany({
+      await postModel.updateMany({
         where: {
           group: body.group,
           // 0.2: org-scope the group cleanup (see above).
@@ -1331,6 +1343,59 @@ export class PostsRepository {
     }
 
     return { previousPost, posts };
+  }
+
+  /**
+   * Persist every selected channel/thread/tag/old-group change for one create
+   * or update request in a single transaction. Either the whole request lands
+   * or none of it does, so callers can dispatch publishing workflows only
+   * after this resolves.
+   */
+  async createOrUpdatePosts(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        const client: PostWriteClient = {
+          post: tx.post,
+          tagsPosts: tx.tagsPosts,
+          tags: tx.tags,
+        };
+        const results: Awaited<
+          ReturnType<PostsRepository['_createOrUpdatePost']>
+        >[] = [];
+
+        for (const body of bodies) {
+          results.push(
+            await this._createOrUpdatePost(
+              client,
+              state,
+              orgId,
+              date,
+              body,
+              tags,
+              creationMethod,
+              inter,
+              campaignId,
+              brandId,
+              createdById
+            )
+          );
+        }
+
+        return results;
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
   }
 
   async getPostById(id: string, org: string) {

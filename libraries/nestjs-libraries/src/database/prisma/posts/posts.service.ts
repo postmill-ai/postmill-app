@@ -1435,90 +1435,116 @@ export class PostsService {
     createdById?: string,
     options?: CreatePostOptions
   ): Promise<any[]> {
-    const postList = [];
-    for (const post of body.posts) {
-      const channellessDraft = body.type === 'draft' && !post.integration?.id;
+    // Phase 1 — prepare every selected channel without touching the database.
+    // Provider resolution, UTM rewriting and short-linking can fail or take
+    // time; doing them all first means a failure here leaves no rows and no
+    // dispatched publishing work behind.
+    const prepared = await Promise.all(
+      body.posts.map(async (post) => {
+        const channellessDraft = body.type === 'draft' && !post.integration?.id;
 
-      // Every media item must resolve to a File row in this organization, or
-      // be an absolute http(s) URL. Persist the stored File path — never the
-      // client-supplied path — so a crafted `../` value can never reach a
-      // filesystem read at publish time.
-      if (post.value) {
-        post.value = await Promise.all(
-          post.value.map(async (value) => ({
-            ...value,
-            image: (
-              await Promise.all(
-                (value.image || []).map((item) =>
-                  this._resolveOwnedMedia(
-                    orgId,
-                    item,
-                    options?.onUnresolvedMedia
+        // Every media item must resolve to a File row in this organization, or
+        // be an absolute http(s) URL. Persist the stored File path — never the
+        // client-supplied path — so a crafted `../` value can never reach a
+        // filesystem read at publish time. This runs before provider
+        // resolution so an unowned file in any channel rejects before any
+        // channel is written.
+        if (post.value) {
+          post.value = await Promise.all(
+            post.value.map(async (value) => ({
+              ...value,
+              image: (
+                await Promise.all(
+                  (value.image || []).map((item) =>
+                    this._resolveOwnedMedia(
+                      orgId,
+                      item,
+                      options?.onUnresolvedMedia
+                    )
                   )
                 )
-              )
-            ).filter(Boolean),
-          }))
+              ).filter(Boolean),
+            }))
+          );
+        }
+
+        const providerIdentifier = (post.settings as any)?.__type;
+        const provider = channellessDraft
+          ? undefined
+          : body.type === 'draft'
+            ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+            : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
+        if (!channellessDraft && !provider) {
+          throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
+        }
+        const removeLinks = !!provider?.stripLinks?.();
+
+        let messages = (post.value || []).map((p) => p.content);
+        // Append campaign UTM params before short-linking so short links carry them.
+        messages = await this._appendUtmToMessages(
+          messages,
+          body.campaignId,
+          orgId,
+          providerIdentifier
         );
-      }
-      const providerIdentifier = (post.settings as any)?.__type;
-      const provider = channellessDraft
-        ? undefined
-        : body.type === 'draft'
-          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
-          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
-      if (!channellessDraft && !provider) {
-        throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
-      }
-      const removeLinks = !!provider?.stripLinks?.();
+        // No point shortlinking links on platforms that strip them out anyway
+        const updateContent =
+          channellessDraft || !body.shortLink || removeLinks
+            ? messages
+            : await this._shortLinkService.convertTextToShortLinks(
+                orgId,
+                messages
+              );
 
-      let messages = (post.value || []).map((p) => p.content);
-      // Append campaign UTM params before short-linking so short links carry them.
-      messages = await this._appendUtmToMessages(
-        messages,
-        body.campaignId,
-        orgId,
-        providerIdentifier
-      );
-      // No point shortlinking links on platforms that strip them out anyway
-      const updateContent =
-        channellessDraft || !body.shortLink || removeLinks
-          ? messages
-          : await this._shortLinkService.convertTextToShortLinks(
-              orgId,
-              messages
-            );
+        post.value = (post.value || []).map((p, i) => ({
+          ...p,
+          content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
+        }));
 
-      post.value = (post.value || []).map((p, i) => ({
-        ...p,
-        content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
-      }));
+        return { post, channellessDraft };
+      })
+    );
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
-        body.type,
-        orgId,
-        body.type === 'now' ? dayjs().format('YYYY-MM-DDTHH:mm:00') : body.date,
-        post,
-        body.tags,
-        creationMethod,
-        body.inter,
-        body.campaignId,
-        body.brandId,
-        createdById,
-      );
+    // Phase 2 — persist all channels, threads, tags and old-group changes in
+    // one transaction. A failure rolls the whole request back.
+    const results = await this._postRepository.createOrUpdatePosts(
+      body.type,
+      orgId,
+      body.type === 'now' ? dayjs().format('YYYY-MM-DDTHH:mm:00') : body.date,
+      prepared.map(({ post }) => post),
+      body.tags,
+      creationMethod,
+      body.inter,
+      body.campaignId,
+      body.brandId,
+      createdById,
+    );
 
+    // Phase 3 — only after commit, dispatch publishing work and side effects.
+    const postList = [];
+    for (let i = 0; i < results.length; i++) {
+      const { posts } = results[i];
+      const { post, channellessDraft } = prepared[i];
       if (!posts?.length) {
-        return [] as any[];
+        continue;
       }
 
       if (body.type !== 'update' && !channellessDraft) {
-        this.startWorkflow(
-          (post.settings as any)?.__type,
-          posts[0].id,
-          orgId,
-          posts[0].state,
-          posts[0].integration?.providerVersion ?? undefined
-        ).catch((err) => {});
+        try {
+          await this.startWorkflow(
+            (post.settings as any)?.__type,
+            posts[0].id,
+            orgId,
+            posts[0].state,
+            posts[0].integration?.providerVersion ?? undefined
+          );
+        } catch (err) {
+          Logger.error(
+            `Failed to start publishing workflow for post ${posts[0].id}: ${
+              (err as Error)?.message
+            }`
+          );
+        }
       }
 
       Sentry.metrics.count('post_created', 1);
@@ -2047,7 +2073,7 @@ export class PostsService {
   buildCreateDtoFromPost(post: any): any {
     // Read-only DTO snapshot suitable for creating a new draft clone.
     // Post.settings and Post.image are JSON strings in the DB — parse them
-    // before handing them back to createOrUpdatePost, which stringifies again.
+    // before handing them back to createOrUpdatePosts, which stringifies again.
     const settings = this._parsePostJson(post.settings, {});
     const image = this._parsePostJson(post.image, []);
     const values = [
