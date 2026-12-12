@@ -604,6 +604,27 @@ describe('AiSettingsService', () => {
       ]);
     });
 
+    it('buckets a switched-off Primary into __other__ (isActive kept, enabled false)', async () => {
+      const spendRows = [
+        { _sum: { costUsd: 3 }, scope: 'generator', provider: 'openai' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'anthropic' },
+      ];
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, enabled: false, budgetMonthlyCap: 10 },
+        { identifier: 'anthropic', isActive: false, enabled: true },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.byProvider.map((row: any) => row.provider)).toEqual(['anthropic', '__other__']);
+      expect(result.byProvider[1]).toMatchObject({ monthlySpendUsd: 3, monthlyCap: null });
+    });
+
     it('reconciles scope and provider rows to the monthly total at cent precision', async () => {
       mockRepo.getSpendSummary
         .mockResolvedValueOnce([])

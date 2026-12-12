@@ -363,16 +363,18 @@ export class AiSettingsService {
       ...providerMonthMap.keys(),
       ...providerDayMap.keys(),
     ]);
-    // An active provider is always shown. Non-active providers only get their own
-    // row when they are enabled and have a cap or spend — otherwise they are
-    // disabled/removed and belong in the `__other__` bucket.
+    // An active provider is shown unless it was switched off. Non-active
+    // providers only get their own row when they are enabled and have a cap or
+    // spend — otherwise they are disabled/removed and belong in the
+    // `__other__` bucket. A switched-off Primary keeps `isActive` so that
+    // re-enabling restores it, but it no longer serves calls.
     const usageConfigs = Array.from(configByIdentifier.values()).filter((config: any) => {
+      if (config.isActive) return config.enabled !== false;
       const hasCap =
         config.budgetMonthlyCap != null || config.budgetDailyCap != null;
       return (
-        config.isActive ||
-        (config.enabled === true &&
-          (hasCap || providersWithSpend.has(config.identifier)))
+        config.enabled === true &&
+        (hasCap || providersWithSpend.has(config.identifier))
       );
     });
 
