@@ -179,6 +179,90 @@ describe('SocialAbstract.fetch', () => {
     expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, privateUrl);
   });
 
+  it.each([
+    [303, 'POST'],
+    [302, 'POST'],
+    [301, 'POST'],
+    [303, 'PUT'],
+  ])(
+    'follows a VPN %i after %s as a body-less GET, like fetch',
+    async (status, method) => {
+      const vpnDispatcher = { vpn: true };
+      const targetUrl = 'https://api.example.com/next';
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { location: targetUrl },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch, vpnDispatcher);
+
+      await new TestProvider().fetch('https://api.example.com/start', {
+        method,
+        body: '{"status":"hi"}',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer t',
+        },
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+        method: 'GET',
+        body: undefined,
+      });
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+        Authorization: 'Bearer t',
+      });
+    }
+  );
+
+  it('keeps the method and body on a VPN 307', async () => {
+    const vpnDispatcher = { vpn: true };
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: 'https://api.example.com/next' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await new TestProvider().fetch('https://api.example.com/start', {
+      method: 'POST',
+      body: 'hello',
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      body: 'hello',
+    });
+  });
+
+  it('stops a VPN redirect chain after five hops', async () => {
+    const vpnDispatcher = { vpn: true };
+    let hop = 0;
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `https://api.example.com/hop-${++hop}` },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await expect(
+      new TestProvider().fetch('https://api.example.com/start')
+    ).rejects.toThrow('Too many redirects');
+    expect(undiciFetch).toHaveBeenCalledTimes(6);
+  });
+
   it('strips credential headers on a cross-origin redirect hop', async () => {
     const undiciFetch = vi
       .fn()
