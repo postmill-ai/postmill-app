@@ -3877,6 +3877,7 @@
   "designer_label_fade_in": "Fade de Entrada",
   "designer_label_fade_out": "Fade de Saída",
   "designer_label_speed": "Velocidade",
+  "designer_label_speed_ramp": "Rampa de velocidade",
   "designer_label_reverse": "Inverter",
   "designer_label_freeze_frame": "Congelar quadro (ms)",
   "designer_label_filters": "Filtros",

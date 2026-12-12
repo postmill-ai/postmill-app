@@ -3901,6 +3901,7 @@
   "designer_label_fade_in": "Infaden",
   "designer_label_fade_out": "Uitfaden",
   "designer_label_speed": "Snelheid",
+  "designer_label_speed_ramp": "Snelheidsramp",
   "designer_label_reverse": "Omkeren",
   "designer_label_freeze_frame": "Stilstaand beeld (ms)",
   "designer_label_filters": "Filters",

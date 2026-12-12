@@ -3911,6 +3911,7 @@
   "designer_label_fade_in": "Fade In",
   "designer_label_fade_out": "Fade Out",
   "designer_label_speed": "Speed",
+  "designer_label_speed_ramp": "Speed ramp",
   "designer_label_reverse": "Reverse",
   "designer_label_freeze_frame": "Freeze frame (ms)",
   "designer_label_filters": "Filters",

@@ -895,6 +895,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
           type="button"
           role="switch"
           aria-checked={vpnEnabled}
+          aria-label={t('vpn_connection', 'VPN connection')}
           onClick={() => setVpnEnabled((v) => !v)}
           className="flex items-center gap-[8px]"
         >

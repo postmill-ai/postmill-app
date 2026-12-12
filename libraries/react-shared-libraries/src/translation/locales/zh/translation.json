@@ -3874,6 +3874,7 @@
   "designer_label_fade_in": "淡入",
   "designer_label_fade_out": "淡出",
   "designer_label_speed": "速度",
+  "designer_label_speed_ramp": "曲线变速",
   "designer_label_reverse": "反转",
   "designer_label_freeze_frame": "定格画面（毫秒）",
   "designer_label_filters": "滤镜",

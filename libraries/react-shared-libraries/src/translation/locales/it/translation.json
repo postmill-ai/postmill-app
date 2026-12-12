@@ -3877,6 +3877,7 @@
   "designer_label_fade_in": "Dissolvenza in entrata",
   "designer_label_fade_out": "Dissolvenza in uscita",
   "designer_label_speed": "Velocità",
+  "designer_label_speed_ramp": "Rampa di velocità",
   "designer_label_reverse": "Inverti",
   "designer_label_freeze_frame": "Fermo immagine (ms)",
   "designer_label_filters": "Filtri",
