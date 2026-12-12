@@ -174,7 +174,8 @@ super-admin branch to the billing path.
 - **Plan changes never resume a cancelled subscription.** Both Stripe plan-change branches
   (immediate upgrade and deferred downgrade) omit `cancel_at_period_end`, so a scheduled
   cancellation survives the price/metadata update. Resuming is the explicit `/billing/resume`
-  action only; while `cancelAt` is set the subscription panel hides the plan selector and the
+  action only; while `cancelAt` is set the subscription panel hides the plan selector and
+  `/billing` hides every plan-change purchase button (and its proration estimate), so the
   customer resumes first.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal

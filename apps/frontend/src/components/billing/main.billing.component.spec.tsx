@@ -1,12 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockCapabilities } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
   mockToast: vi.fn(),
   mockEvents: vi.fn(),
+  mockCapabilities: {
+    periodEndCancel: true, promoCodes: false, planChange: true, portal: true, proration: false,
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -21,9 +24,7 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
-    } } },
+    data: { org: { checkoutMode: 'embedded', capabilities: mockCapabilities } },
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
@@ -94,5 +95,26 @@ describe('MainBillingComponent cancellation actions', () => {
 
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('MainBillingComponent plan changes with a scheduled cancellation', () => {
+  afterEach(() => {
+    mockCapabilities.proration = false;
+  });
+
+  it('offers plan purchases while the subscription is active', () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getAllByRole('button', { name: 'Purchase' }).length).toBeGreaterThan(0);
+  });
+
+  it('hides plan changes and points to Resume when cancelled', () => {
+    mockCapabilities.proration = true;
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
   });
 });
