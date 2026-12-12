@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { ChromiumFrameCaptureService } from './chromium-frame-capture.service';
 import type { FrameCaptureProgress } from './chromium-frame-capture.service';
 import { hasVolumeKeyframes } from '../designer-doc/keyframes';
@@ -559,7 +560,9 @@ export class FfmpegVideoEncoderService {
   ): Promise<string> {
     const res = await safeFetch(url);
     if (!res.ok) {
-      throw new Error(`Audio download failed (${res.status}): ${url}`);
+      throw new Error(
+        `Audio download failed (${res.status}) for audio-${index} from ${redactUrlForTelemetry(url)}`,
+      );
     }
     const buffer = Buffer.from(await res.arrayBuffer());
     const ext = this.guessAudioExt(url, res.headers.get('content-type') || '');

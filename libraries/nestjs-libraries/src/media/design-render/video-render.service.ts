@@ -7,6 +7,7 @@ import { PodmanRenderService } from './podman-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
 import {
@@ -628,13 +629,14 @@ export class VideoRenderService {
         await this.linkTemplatePreview(orgId, jobId, input.templateId);
       }
     } catch (err) {
-      this.logger.error(
-        `Video render failed: ${jobId}: ${(err as Error).message}`,
-      );
+      // Download errors carry the source URL, which may be a presigned CDN URL.
+      // Keep status/host context but never persist or log query/userinfo secrets.
+      const safeMessage = redactErrorForTelemetry(err, 1000);
+      this.logger.error(`Video render failed: ${jobId}: ${safeMessage}`);
       Sentry.captureException(err, { tags: { subsystem: 'video-render' } });
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error: safeMessage,
       });
     } finally {
       if (claimed) {
@@ -719,11 +721,12 @@ export class VideoRenderService {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
     } catch (err) {
-      this.logger.error(`Merge render failed: ${jobId}: ${(err as Error).message}`);
+      const safeMessage = redactErrorForTelemetry(err, 1000);
+      this.logger.error(`Merge render failed: ${jobId}: ${safeMessage}`);
       Sentry.captureException(err, { tags: { subsystem: 'video-render', op: 'merge' } });
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error: safeMessage,
       });
     } finally {
       this.cleanupWorkDir(workDir);
