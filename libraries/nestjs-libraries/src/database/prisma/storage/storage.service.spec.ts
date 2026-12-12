@@ -310,7 +310,79 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
 
     expect(res.migrated).toBe(0);
     expect(res.failed).toBe(1);
-    expect(adapterMock.removeFile).not.toHaveBeenCalled();
+    // The corrupt target copy is removed; the source is retained.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+  });
+
+  it('removes the untracked target when the DB repoint fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('database unavailable'));
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('database unavailable');
+    // The written target is cleaned up and the source is still tracked.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('counts a repointed item as migrated when source cleanup fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockRejectedValue(new Error('delete denied'));
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(res.errors).toEqual([]);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      null
+    );
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+  });
+
+  it('does not mask the original failure when target cleanup fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(5)); // target verify — corrupt
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockRejectedValue(new Error('delete denied'));
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Target verification failed');
     expect(repo.updateMediaLocation).not.toHaveBeenCalled();
   });
 

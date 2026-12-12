@@ -527,8 +527,9 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only (same trade-off as
+   * deleteFile — the row already points at the destination).
    */
   async #migrateFileBytes(
     org: string,
@@ -568,7 +569,24 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -579,6 +597,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {
