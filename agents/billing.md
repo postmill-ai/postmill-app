@@ -171,6 +171,11 @@ super-admin branch to the billing path.
   overrides, not to the bare plan: add-ons survive a downgrade.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
+- **Add-on mutations are serialized per organization + type** (`PaymentsService._withAddonLock`:
+  in-process FIFO + Redis, bounded wait → 409). Never call `upsertAddon`/`cancelAddon` outside
+  that lock: two concurrent first purchases would each create a recurring vendor subscription.
+  Stripe creates also carry an idempotency key. Duplicate add-on subscriptions left by the old
+  race are never cancelled automatically — an operator reconciles them and any refund.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

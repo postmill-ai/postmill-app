@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   Injectable,
   Logger,
@@ -48,9 +49,20 @@ import {
   isSubscriptionLive,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { isWebhookVerificationError } from './payments.errors';
+import {
+  acquireLockWithOwner,
+  releaseLock,
+} from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 
 /** A `Subscription.provider` value that no kernel module answers to (lifetime codes, admin grants). */
 export const MANUAL_PROVIDER = 'manual';
+
+// Add-on vendors create a recurring subscription per item. Serialize the whole
+// check-create/write-through sequence per org+type so two first purchases cannot
+// both observe "none" and each create a separate Stripe subscription.
+const ADDON_LOCK_TTL_SECONDS = 120;
+const ADDON_LOCK_RETRY_MS = 250;
+const ADDON_LOCK_RETRIES = 20;
 
 interface Binding {
   providerId: string;
@@ -89,6 +101,10 @@ type UpcomingPaymentEvent = Extract<NormalizedPaymentEvent, { type: 'subscriptio
 @Injectable()
 export class PaymentsService {
   private readonly _logger = new Logger(PaymentsService.name);
+  // In-process queue behind the Redis lock. Development (no REDIS_URL) grants
+  // every distributed lock, so this is what still serializes two requests in a
+  // single replica; production gets both layers.
+  private readonly _addonLocks = new Map<string, Promise<void>>();
   // Dunning grace window (C2): how long after a payment failure we keep channels live
   // before the terminal cancellation teardown.
   private readonly GRACE_PERIOD_DAYS = 7;
@@ -597,29 +613,95 @@ export class PaymentsService {
 
   // ---------------------------------------------------------------- add-ons
 
-  async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
-    const org = await this._org(organizationId);
-    // Lifetime orgs have no base vendor subscription for add-on items to ride on.
-    const subscription = await this._subscriptionService.getSubscription(organizationId);
-    if (subscription?.isLifetime) {
-      throw new BadRequestException('Add-ons are not available for lifetime organizations');
+  /**
+   * In-process FIFO for a lock key. Each caller links a fresh gate after the
+   * previous tail and waits for it, so only one action runs locally at a time.
+   */
+  private async _queueAddonLock(lockKey: string): Promise<() => void> {
+    const previous = this._addonLocks.get(lockKey) ?? Promise.resolve();
+    let releaseLocal!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseLocal = resolve;
+    });
+    const tail = previous.then(() => held);
+    this._addonLocks.set(lockKey, tail);
+    await previous;
+    return () => {
+      releaseLocal();
+      if (this._addonLocks.get(lockKey) === tail) {
+        this._addonLocks.delete(lockKey);
+      }
+    };
+  }
+
+  /**
+   * Serialize add-on mutations per organization + type across replicas. The
+   * locks are held through the vendor call and the local quantity write-through,
+   * so a duplicate request waits and then converges on the subscription the
+   * winner created instead of creating a second recurring charge.
+   */
+  private async _withAddonLock<T>(
+    organizationId: string,
+    type: AddonType,
+    action: () => Promise<T>
+  ): Promise<T> {
+    const lockKey = `billing:addon:${organizationId}:${type}`;
+    const releaseLocal = await this._queueAddonLock(lockKey);
+    try {
+      let owner = await acquireLockWithOwner(lockKey, ADDON_LOCK_TTL_SECONDS);
+      for (let attempt = 0; !owner && attempt < ADDON_LOCK_RETRIES; attempt++) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, ADDON_LOCK_RETRY_MS));
+        owner = await acquireLockWithOwner(lockKey, ADDON_LOCK_TTL_SECONDS);
+      }
+      if (!owner) {
+        // Never fall through to an unlocked vendor call: creating a second
+        // subscription is worse than making the client retry.
+        throw new ConflictException('An add-on update is already in progress for this organization');
+      }
+      try {
+        return await action();
+      } finally {
+        try {
+          await releaseLock(lockKey, owner);
+        } catch (err) {
+          // The lock expires on its own; a release failure must not mask the result.
+          this._logger.warn(
+            `Failed to release add-on lock ${lockKey}: ${(err as Error)?.message ?? err}`
+          );
+        }
+      }
+    } finally {
+      releaseLocal();
     }
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
-    // Write-through so the purchased capacity reflects immediately; the vendor
-    // webhook stays the reconciler. Idempotent.
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
-    return { ok: true };
+  }
+
+  async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
+    return this._withAddonLock(organizationId, type, async () => {
+      const org = await this._org(organizationId);
+      // Lifetime orgs have no base vendor subscription for add-on items to ride on.
+      const subscription = await this._subscriptionService.getSubscription(organizationId);
+      if (subscription?.isLifetime) {
+        throw new BadRequestException('Add-ons are not available for lifetime organizations');
+      }
+      const binding = await this._bind(org);
+      const customerRef = await this._ensureCustomer(org, binding);
+      await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
+      // Write-through so the purchased capacity reflects immediately; the vendor
+      // webhook stays the reconciler. Idempotent.
+      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+      return { ok: true };
+    });
   }
 
   async cancelAddon(organizationId: string, type: AddonType) {
-    const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'cancelAddon')(customerRef!, type);
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
-    return { ok: true };
+    return this._withAddonLock(organizationId, type, async () => {
+      const org = await this._org(organizationId);
+      const binding = await this._bind(org);
+      const customerRef = await this._ensureCustomer(org, binding);
+      await this._require(binding, 'cancelAddon')(customerRef!, type);
+      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+      return { ok: true };
+    });
   }
 
   async syncAddonQuantities(providerId: string, customerRef: string, capability?: PaymentsCapability) {
