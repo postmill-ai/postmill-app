@@ -40,6 +40,13 @@ interface IdentityKeys {
   privateKeyPem: string;
 }
 
+// The instance identity is a singleton row per DEPLOYMENT, not per process. Every
+// replica inserts with this fixed key, so concurrent first use collides on the
+// unique index (InstanceIdentity.singletonKey) instead of persisting divergent
+// keys; the loser then adopts the winner's row. The column default has the same
+// value — see migration 20261212091500_instance_identity_singleton.
+const FEDERATION_IDENTITY_SINGLETON_KEY = 'instance';
+
 @Injectable()
 export class FederationService {
   private _identityCache?: IdentityKeys;
@@ -96,6 +103,19 @@ export class FederationService {
     return fromEnv.length ? fromEnv : DEFAULT_TRUSTED_REDIRECT_URIS;
   }
 
+  private cacheIdentity(identity: {
+    kid: string;
+    publicJwk: unknown;
+    privateKeyEnc: string;
+  }): IdentityKeys {
+    this._identityCache = {
+      kid: identity.kid,
+      publicJwk: identity.publicJwk as IdentityKeys['publicJwk'],
+      privateKeyPem: this._encryptionService.decrypt(identity.privateKeyEnc),
+    };
+    return this._identityCache;
+  }
+
   private async getOrCreateIdentity(): Promise<IdentityKeys> {
     if (this._identityCache) {
       return this._identityCache;
@@ -103,12 +123,7 @@ export class FederationService {
 
     const existing = await this._federationRepository.getIdentity();
     if (existing) {
-      this._identityCache = {
-        kid: existing.kid,
-        publicJwk: existing.publicJwk as IdentityKeys['publicJwk'],
-        privateKeyPem: this._encryptionService.decrypt(existing.privateKeyEnc),
-      };
-      return this._identityCache;
+      return this.cacheIdentity(existing);
     }
 
     // First boot: generate the instance's RS256 identity with zero operator
@@ -129,25 +144,25 @@ export class FederationService {
       .slice(0, 16);
 
     try {
+      // The singleton key (not the random row id) is what makes concurrent first
+      // use safe: whichever replica loses the insert hits the unique index and
+      // adopts the winner below instead of caching its own key. Relying on the
+      // independently generated `kid` never worked — distinct keys never collide.
       await this._federationRepository.createIdentity({
         kid,
+        singletonKey: FEDERATION_IDENTITY_SINGLETON_KEY,
         publicJwk,
         privateKeyEnc: this._encryptionService.encrypt(privateKeyPem),
       });
     } catch (err) {
-      // The only legitimate failure is losing the unique race with a
-      // concurrent boot. Re-read once: if a row now exists, use it. Anything
-      // else (DB down, encryption key missing) must surface, not recurse.
+      // The only legitimate failure is losing the unique race with a concurrent
+      // boot. Re-read once: if a row now exists, use it. Anything else (DB down,
+      // encryption key missing) must surface, not recurse.
       const winner = await this._federationRepository.getIdentity();
       if (!winner) {
         throw err;
       }
-      this._identityCache = {
-        kid: winner.kid,
-        publicJwk: winner.publicJwk as IdentityKeys['publicJwk'],
-        privateKeyPem: this._encryptionService.decrypt(winner.privateKeyEnc),
-      };
-      return this._identityCache;
+      return this.cacheIdentity(winner);
     }
 
     this._identityCache = { kid, publicJwk, privateKeyPem };
