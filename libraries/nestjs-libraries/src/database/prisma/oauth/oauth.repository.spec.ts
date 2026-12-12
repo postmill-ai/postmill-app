@@ -34,6 +34,81 @@ describe('OAuthRepository.findByAccessToken', () => {
 });
 
 
+describe('OAuthRepository authorization lifecycle', () => {
+  const makeRepo = () => {
+    const update = vi.fn().mockResolvedValue({ id: 'auth-1' });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const upsert = vi.fn().mockResolvedValue({ id: 'auth-1' });
+    const oauthAuth = {
+      model: { oAuthAuthorization: { update, updateMany, upsert } },
+    } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return {
+      repo: new OAuthRepository(oauthApp, oauthAuth),
+      update,
+      updateMany,
+      upsert,
+    };
+  };
+
+  const authorizationData = {
+    oauthAppId: 'app-1',
+    userId: 'user-1',
+    organizationId: 'org-1',
+    authorizationCode: 'sha256:new-code',
+    codeExpiresAt: new Date(Date.now() + 60_000),
+  };
+
+  it('revoking an authorization destroys its access and refresh credentials', async () => {
+    const { repo, update } = makeRepo();
+    await repo.revokeAuthorization('user-1', 'auth-1');
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'auth-1', userId: 'user-1' },
+      data: {
+        revokedAt: expect.any(Date),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        refreshTokenExpiresAt: null,
+      },
+    });
+  });
+
+  it('re-authorization clears credentials left on a previously revoked row', async () => {
+    const { repo, upsert } = makeRepo();
+    await repo.createAuthorization(authorizationData);
+
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          revokedAt: null,
+          accessToken: null,
+          tokenExpiresAt: null,
+          refreshToken: null,
+          refreshTokenExpiresAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('revoking every authorization for an app destroys their credentials too', async () => {
+    const { repo, updateMany } = makeRepo();
+    await repo.revokeAllForApp('app-1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { oauthAppId: 'app-1', revokedAt: null },
+      data: {
+        revokedAt: expect.any(Date),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        refreshTokenExpiresAt: null,
+      },
+    });
+  });
+});
+
 describe('OAuthRepository org-scoped mutations (TI-12)', () => {
   const makeRepo = (overrides: any = {}) => {
     const findFirst = vi.fn().mockResolvedValue({ id: 'app-1', organizationId: 'org-1' });
