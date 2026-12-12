@@ -51,6 +51,7 @@ const DEFAULT_CHUNK_OVERLAP = 100;
 const MAX_CHUNKS = 2000;
 const BACKFILL_BATCH_SIZE = 20;
 const SEARCH_DEFAULT_LIMIT = 5;
+const SIDE_TABLE_RETRY_MS = 60_000;
 
 interface RagHit {
   text: string;
@@ -64,6 +65,8 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private _logger = new Logger(RagService.name);
   private _sideTableInitialized = false;
   private _sideTableDimension: number | null = null;
+  private _sideTableAvailable = false;
+  private _sideTableRetryAt = 0;
 
   constructor(
     private _aiSettings: AiSettingsService,
@@ -132,8 +135,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   async _ensureSideTable(): Promise<{ pgvectorAvailable: boolean; dimension: number }> {
     const dimension = await this._getEmbeddingDimension();
 
-    if (this._sideTableInitialized && this._sideTableDimension === dimension) {
-      return { pgvectorAvailable: true, dimension };
+    if (
+      this._sideTableInitialized &&
+      this._sideTableDimension === dimension &&
+      (this._sideTableAvailable || Date.now() < this._sideTableRetryAt)
+    ) {
+      return { pgvectorAvailable: this._sideTableAvailable, dimension };
     }
 
     try {
@@ -141,12 +148,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       this._sideTableInitialized = true;
       this._sideTableDimension = dimension;
+      this._sideTableAvailable = true;
 
       return { pgvectorAvailable: true, dimension };
     } catch (err) {
       this._logger.warn('pgvector side table unavailable, falling back to text search: ' + (err as Error).message);
       this._sideTableInitialized = true;
       this._sideTableDimension = dimension;
+      this._sideTableAvailable = false;
+      this._sideTableRetryAt = Date.now() + SIDE_TABLE_RETRY_MS;
       return { pgvectorAvailable: false, dimension };
     }
   }

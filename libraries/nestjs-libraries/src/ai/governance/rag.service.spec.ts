@@ -473,6 +473,54 @@ describe('RagService', () => {
       expect(result.pgvectorAvailable).toBe(false);
     });
 
+    it('keeps reporting unavailable after a failed probe', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('pgvector not installed'));
+      const service = createService();
+
+      const first = await (service as any)._ensureSideTable();
+      const second = await (service as any)._ensureSideTable();
+
+      expect(first.pgvectorAvailable).toBe(false);
+      expect(second.pgvectorAvailable).toBe(false);
+      expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-probes after the retry window and caches the recovered result', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable
+        .mockRejectedValueOnce(new Error('pgvector not installed'))
+        .mockResolvedValue(undefined);
+      const service = createService();
+
+      let now = 1_000_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+      try {
+        const first = await (service as any)._ensureSideTable();
+        expect(first.pgvectorAvailable).toBe(false);
+        expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(1);
+
+        // Inside the retry window the cached failure is still served — no probe.
+        now += 59_000;
+        const withinWindow = await (service as any)._ensureSideTable();
+        expect(withinWindow.pgvectorAvailable).toBe(false);
+        expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(1);
+
+        // Past the window the probe runs again and the recovered result is cached.
+        now += 2_000;
+        const recovered = await (service as any)._ensureSideTable();
+        expect(recovered.pgvectorAvailable).toBe(true);
+        expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(2);
+
+        const cached = await (service as any)._ensureSideTable();
+        expect(cached.pgvectorAvailable).toBe(true);
+        expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
     it('uses cached side table when dimension matches', async () => {
       enableRag();
       const service = createService();
