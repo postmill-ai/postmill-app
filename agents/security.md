@@ -241,9 +241,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   POSTMILL-APP-D) — never reintroduce one.
 - The budget check is two-layered: the org-wide
   ceiling (`Organization.aiBudget*`, reason `org_budget_exceeded`, applies even when the call
-  resolves no single provider) and the per-provider cap (`provider_budget_exceeded`); both map to
-  **429** with `{ error: 'BudgetExceeded', message: <reason> }` so the frontend's
-  `ai-error-display` recognises it. Admission is an **atomic in-flight lease**, not a read-only
+  resolves no single provider) and the per-provider cap (`provider_budget_exceeded`, keyed to the
+  provider actually selected — including a non-active category default or fallback, not just the
+  org's primary row); both map to **429** with `{ error: 'BudgetExceeded', message: <reason> }` so
+  the frontend's `ai-error-display` recognises it. Admission is an **atomic in-flight lease**, not a read-only
   comparison: `checkBudget` takes a transaction-scoped PostgreSQL advisory lock per organization,
   counts `AIBudgetReservation` rows alongside live `AISpendLog` spend, and inserts a conservative
   lease before the provider call, clamped to the remaining headroom across every applicable cap;

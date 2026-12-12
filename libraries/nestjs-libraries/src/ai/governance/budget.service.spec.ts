@@ -451,6 +451,65 @@ describe('BudgetService', () => {
       expect(result).toEqual({ allowed: false, reason: 'org_budget_exceeded' });
       expect(mockReservationCreate).not.toHaveBeenCalled();
     });
+
+    // Regression (KAN-1229): the cap lookup used to require isActive=true, so a
+    // provider selected as a category default or fallback while not being the
+    // org's primary found no caps row and bypassed its configured cap.
+    const nonActiveRow = (caps: {
+      budgetMonthlyCap?: number | null;
+      budgetDailyCap?: number | null;
+    }) =>
+      mockFindFirstProviderConfig.mockImplementation((args: any) =>
+        Promise.resolve(
+          args.where.isActive
+            ? null
+            : {
+                identifier: 'anthropic',
+                budgetMonthlyCap: caps.budgetMonthlyCap ?? null,
+                budgetDailyCap: caps.budgetDailyCap ?? null,
+                budgetAlertThresholdPct: null,
+              },
+        ),
+      );
+
+    it('enforces a non-active provider monthly cap (category default / fallback)', async () => {
+      nonActiveRow({ budgetMonthlyCap: 1 });
+      mockGroupBy
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ])
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ]);
+      service = freshService();
+
+      const result = await service.checkBudget('generator', 'org-1', 'anthropic');
+
+      expect(result).toEqual({
+        allowed: false,
+        reason: 'provider_budget_exceeded',
+        provider: 'anthropic',
+      });
+      const where = mockFindFirstProviderConfig.mock.calls[0][0].where;
+      expect(where.isActive).toBeUndefined();
+    });
+
+    it('enforces a non-active provider daily cap (category default / fallback)', async () => {
+      nonActiveRow({ budgetDailyCap: 1 });
+      mockGroupBy
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ])
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ]);
+      service = freshService();
+
+      const result = await service.checkBudget('generator', 'org-1', 'anthropic');
+
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('provider_budget_exceeded');
+    });
   });
 
   describe('recordSpend', () => {
