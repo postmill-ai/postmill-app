@@ -107,4 +107,52 @@ describe('TiktokProvider analytics daily attribution', () => {
       { total: '8', date: today.format('YYYY-MM-DD') },
     ]);
   });
+
+  it('emits zeroes for window days without videos', async () => {
+    const provider = new TiktokProvider();
+    const today = dayjs().startOf('day');
+    const video = {
+      id: 'v1',
+      create_time: String(today.add(12, 'hour').unix()),
+      like_count: 5,
+      comment_count: 6,
+      share_count: 7,
+      view_count: 8,
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      if (url.includes('/user/info/')) {
+        return {
+          json: async () => ({ data: { user: {} } }),
+        } as any;
+      }
+      if (url.includes('/video/list/')) {
+        return {
+          json: async () => ({
+            data: {
+              videos: [{ id: video.id, create_time: video.create_time }],
+              has_more: false,
+            },
+          }),
+        } as any;
+      }
+      if (url.includes('/video/query/')) {
+        JSON.parse(init.body);
+        return {
+          json: async () => ({ data: { videos: [video] } }),
+        } as any;
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.analytics('user-1', 'token', 2);
+    const views = result.find((metric) => metric.label === 'Views');
+
+    expect(views!.data).toEqual([
+      { total: '0', date: dayjs().subtract(2, 'day').format('YYYY-MM-DD') },
+      { total: '0', date: dayjs().subtract(1, 'day').format('YYYY-MM-DD') },
+      { total: '8', date: today.format('YYYY-MM-DD') },
+    ]);
+  });
 });
