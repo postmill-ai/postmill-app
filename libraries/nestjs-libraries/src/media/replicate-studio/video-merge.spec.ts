@@ -37,6 +37,7 @@ function clipPath(index: number) {
 function setExecFileMock(
   durationMap: Record<string, number> = {},
   ffmpegSuccess = true,
+  silentFiles: string[] = [],
 ) {
   mockExecFile.mockImplementation((...args: any[]) => {
     const callback = args[args.length - 1] as (
@@ -49,6 +50,12 @@ function setExecFileMock(
 
     if (cmd === 'ffprobe') {
       const filePath = cmdArgs.find((a) => a.endsWith('.mp4')) || '';
+      const selectIdx = cmdArgs.indexOf('-select_streams');
+      const isAudioProbe = selectIdx !== -1 && cmdArgs[selectIdx + 1] === 'a';
+      if (isAudioProbe) {
+        callback(null, silentFiles.includes(filePath) ? '' : '1', '');
+        return undefined as any;
+      }
       const duration = durationMap[filePath] ?? 10;
       callback(null, String(duration), '');
       return undefined as any;
@@ -162,6 +169,106 @@ describe('mergeClips', () => {
     const mapIdx = args.indexOf('-map');
     expect(args[mapIdx + 1]).toBe('v2');
     expect(args[mapIdx + 3]).toBe('a2');
+  });
+
+  it('substitutes generated silence when every clip is video-only', async () => {
+    setExecFileMock(
+      {
+        [clipPath(0)]: 5,
+        [clipPath(1)]: 4,
+      },
+      true,
+      [clipPath(0), clipPath(1)],
+    );
+    mockUrlResponse(Buffer.alloc(1024));
+
+    await mergeClips(
+      [{ url: 'https://example.com/a.mp4' }, { url: 'https://example.com/b.mp4' }],
+      [{ type: 'fade' }],
+      'org1',
+      mockStorageWithBuffer(Buffer.alloc(1024)),
+      async (fileId) => `/storage/${fileId}`,
+    );
+
+    const args = getFfmpegArgs();
+    const filterComplex = args[args.indexOf('-filter_complex') + 1];
+
+    expect(filterComplex).toContain(
+      'anullsrc=r=48000:cl=stereo,atrim=end=5,asetpts=PTS-STARTPTS[sil0];',
+    );
+    expect(filterComplex).toContain(
+      'anullsrc=r=48000:cl=stereo,atrim=end=4,asetpts=PTS-STARTPTS[sil1];',
+    );
+    expect(filterComplex).toContain('[sil0][sil1]acrossfade=d=0.5[a1];');
+    expect(filterComplex).not.toContain('[0:a]');
+    expect(filterComplex).not.toContain('[1:a]');
+
+    const mapIdx = args.indexOf('-map');
+    expect(args[mapIdx + 3]).toBe('a1');
+  });
+
+  it('mixes generated silence with audible clips', async () => {
+    setExecFileMock(
+      {
+        [clipPath(0)]: 5,
+        [clipPath(1)]: 4,
+      },
+      true,
+      [clipPath(0)],
+    );
+    mockUrlResponse(Buffer.alloc(1024));
+
+    await mergeClips(
+      [{ url: 'https://example.com/a.mp4' }, { url: 'https://example.com/b.mp4' }],
+      [{ type: 'fade' }],
+      'org1',
+      mockStorageWithBuffer(Buffer.alloc(1024)),
+      async (fileId) => `/storage/${fileId}`,
+    );
+
+    const args = getFfmpegArgs();
+    const filterComplex = args[args.indexOf('-filter_complex') + 1];
+
+    expect(filterComplex).toContain(
+      'anullsrc=r=48000:cl=stereo,atrim=end=5,asetpts=PTS-STARTPTS[sil0];',
+    );
+    expect(filterComplex).toContain('[sil0][1:a]acrossfade=d=0.5[a1];');
+    expect(filterComplex).not.toContain('[0:a]');
+  });
+
+  it('substitutes silence for an audio-less clip between audible clips', async () => {
+    setExecFileMock(
+      {
+        [clipPath(0)]: 5,
+        [clipPath(1)]: 4,
+        [clipPath(2)]: 6,
+      },
+      true,
+      [clipPath(1)],
+    );
+    mockUrlResponse(Buffer.alloc(1024));
+
+    await mergeClips(
+      [
+        { url: 'https://example.com/a.mp4' },
+        { url: 'https://example.com/b.mp4' },
+        { url: 'https://example.com/c.mp4' },
+      ],
+      [{ type: 'fade' }, { type: 'fade' }],
+      'org1',
+      mockStorageWithBuffer(Buffer.alloc(1024)),
+      async (fileId) => `/storage/${fileId}`,
+    );
+
+    const args = getFfmpegArgs();
+    const filterComplex = args[args.indexOf('-filter_complex') + 1];
+
+    expect(filterComplex).toContain(
+      'anullsrc=r=48000:cl=stereo,atrim=end=4,asetpts=PTS-STARTPTS[sil1];',
+    );
+    expect(filterComplex).toContain('[0:a][sil1]acrossfade=d=0.5[a1];');
+    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2];');
+    expect(filterComplex).not.toContain('[1:a]');
   });
 
   it('applies custom transition type and duration', async () => {
