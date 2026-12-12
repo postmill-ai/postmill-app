@@ -7,7 +7,7 @@ import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/pr
 import {
   parseOrg,
   parseUser,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 /**
@@ -107,7 +107,7 @@ export class CommentsInboxTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'commentsInbox', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
 

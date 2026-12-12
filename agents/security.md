@@ -278,10 +278,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Every MCP request must hold `mcp:read` (`DEFAULT_MCP_SCOPES`); that is the only required
   scope. `mcpsettings.allowedScopes` is an allow-list **ceiling**: `createMcpScopeStrategy`
   (`libraries/nestjs-libraries/src/chat/start.mcp.ts`) strips any token scope outside it
-  before the scopes reach `access.scopes`, which the per-tool gate (`requireWrite` in
-  `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always inside the ceiling; unset
-  `allowedScopes` = no ceiling. Never turn `allowedScopes` back into a required set — that
-  locks read-only `pos_` tokens and non-admin API keys out of MCP entirely.
+  before the scopes reach `access.scopes`, which the per-tool gate
+  (`requireToolPermission` in `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always
+  inside the ceiling; unset `allowedScopes` = no ceiling. Never turn `allowedScopes` back
+  into a required set — that locks read-only `pos_` tokens and non-admin API keys out of
+  MCP entirely.
+- Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
+  **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
+  effective role permissions once per turn; every registered tool enforces the exact
+  resource/action its REST counterpart requires via `TOOL_PERMISSIONS`
+  (`chat/tools/tool-permissions.ts`). A missing policy or unresolved permission set fails
+  closed. `posts:create` on `/copilot/agent` only admits the route — it is not a blanket
+  grant for delete/update/read tools.
 
 ## Sentry / logs — no secrets or PII
 

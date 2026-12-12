@@ -6,7 +6,7 @@ import { Injectable } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import {
   parseOrg,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -37,7 +37,7 @@ export class PostsDeleteTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireWrite(toolContext);
+        requireToolPermission(toolContext, 'deletePost', inputData);
         const org = parseOrg(toolContext);
         await this._postsService.deletePost(org.id, inputData.group);
         return {

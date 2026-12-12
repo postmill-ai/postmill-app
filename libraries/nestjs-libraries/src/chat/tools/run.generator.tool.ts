@@ -8,8 +8,7 @@ import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import {
   parseOrg,
-  requireRead,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -75,10 +74,7 @@ export class RunGeneratorTool implements AgentToolInterface {
       },
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
-        // Image generation drives real provider spend + org file writes — a
-        // headless/mcp:read run must not be able to spend media money.
-        if (inputData.isPicture) requireWrite(context as any);
+        requireToolPermission(context as any, 'runGenerator', inputData);
         const org = parseOrg(context as any);
 
         const groundedResearch = await this._groundResearch(org.id, inputData.research);

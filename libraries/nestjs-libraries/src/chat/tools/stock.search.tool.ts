@@ -4,7 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { StockMediaService } from '@postmill-ai/nestjs-libraries/media/stock/stock-media.service';
 import { z } from 'zod';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from './tool.helpers';
+import { parseOrg, requireToolPermission } from './tool.helpers';
 
 const MAX_STOCK_RESULTS = 12;
 
@@ -50,7 +50,7 @@ export class StockSearchTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'stockSearch', inputData);
         const org = parseOrg(context as any);
 
         const page = inputData.page ?? 1;

@@ -16,6 +16,7 @@ describe('CommsAgentActivity', () => {
   let organizationService: any;
   let aiModelProvider: any;
   let telemetry: any;
+  let roles: any;
   let generateMock: any;
   let saveMessagesMock: any;
   let gate: any;
@@ -47,6 +48,12 @@ describe('CommsAgentActivity', () => {
       getPending: vi.fn().mockResolvedValue(null),
       executeConfirmed: vi.fn().mockResolvedValue({ output: ['post-1'] }),
     };
+    roles = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+      }),
+    };
     activity = new CommsAgentActivity(
       budget,
       mastraService,
@@ -54,6 +61,7 @@ describe('CommsAgentActivity', () => {
       aiModelProvider,
       telemetry,
       gate,
+      roles,
     );
   });
 
@@ -69,7 +77,12 @@ describe('CommsAgentActivity', () => {
     expect(options.memory).toEqual({ resource: 'org-1', thread: 'comms:link-1:777' });
     const ctx = options.requestContext;
     expect(JSON.parse(ctx.get('user'))).toEqual({ id: 'user-1' });
-    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms' });
+    expect(JSON.parse(ctx.get('access'))).toEqual({
+      mode: 'comms',
+      role: 'editor',
+      permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+    });
+    expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
     expect(ctx.get('ui')).toBe('false');
     // The confirmation gate parks outward actions against these two keys.
     expect(ctx.get('thread')).toBe('comms:link-1:777');
@@ -77,6 +90,35 @@ describe('CommsAgentActivity', () => {
     expect(ctx.get('pendingConfirmation')).toBeUndefined();
     expect(result.threadId).toBe('comms:link-1:777');
     expect(result.pendingConfirmation).toBeUndefined();
+  });
+
+  it('resolves the linked user\'s current role on every turn', async () => {
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'viewer',
+      permissions: ['posts:read', 'analytics:read', 'comments:read', 'media:read'],
+    });
+    await activity.generateReply(PARAMS);
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toMatchObject({
+      mode: 'comms',
+      role: 'viewer',
+      permissions: ['posts:read', 'analytics:read', 'comments:read', 'media:read'],
+    });
+  });
+
+  it('fails closed with an empty permission set when the linked user is no longer a member', async () => {
+    roles.getEffectivePermissions.mockResolvedValue(null);
+    await activity.generateReply(PARAMS);
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', permissions: [] });
+  });
+
+  it('fails closed without failing the reply when the permission lookup errors', async () => {
+    roles.getEffectivePermissions.mockRejectedValue(new Error('db down'));
+    const result = await activity.generateReply(PARAMS);
+    expect(result.text).toBe('reply text');
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', permissions: [] });
   });
 
   it('tells the model about a confirmation that was already pending before the turn', async () => {
@@ -163,7 +205,12 @@ describe('CommsAgentActivity', () => {
       expect(outcome).toEqual({ ok: true, result: { output: ['post-1'] } });
       const [parked, ctx] = gate.executeConfirmed.mock.calls[0];
       expect(parked).toBe(pending);
-      expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', confirmed: 'abc123abc123' });
+      expect(JSON.parse(ctx.get('access'))).toEqual({
+        mode: 'comms',
+        confirmed: 'abc123abc123',
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+      });
       expect(ctx.get('thread')).toBe('comms:link-1:777');
       expect(JSON.parse(ctx.get('user'))).toEqual({ id: 'user-1' });
       expect(mastraService.mastra).toHaveBeenCalled(); // registry populated

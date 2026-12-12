@@ -5,7 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { getValidationSchemas } from '@postmill-ai/nestjs-libraries/chat/validation.schemas.helper';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class IntegrationValidationTool implements AgentToolInterface {
@@ -81,7 +81,7 @@ export class IntegrationValidationTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'integrationSchema', inputData);
         const integration =
           this._integrationManager.getSocialIntegrationUnchecked(
             inputData.platform
