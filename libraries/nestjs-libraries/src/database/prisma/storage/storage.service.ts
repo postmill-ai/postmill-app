@@ -632,6 +632,18 @@ export class StorageService {
       lastId = media.id;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
+
+        // Enforce the destination's applicable quota (BYO config quota or the
+        // hosted cap for Postmill Storage) before writing. The rejection is
+        // per-file, so over-quota objects stay on the source while the rest of
+        // the batch can still migrate.
+        await this.assertWithinProviderQuota(
+          targetAdapter,
+          orgId,
+          buffer.length,
+          target.id
+        );
+
         const newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).
