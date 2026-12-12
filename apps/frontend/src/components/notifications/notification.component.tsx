@@ -10,6 +10,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { useClickAway } from '@uidotdev/usehooks';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 
 dayjs.extend(relativeTime);
@@ -79,25 +80,25 @@ export const NotificationRow: FC<{
             </a>
           )}
         </div>
-        <div className="flex items-center gap-[4px] shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-[4px] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
           {isUnread && (
-            <button
-              type="button"
+            <Button
+              size="compact"
+              secondary
               onClick={() => onMarkRead(notification.id)}
-              className="text-[11px] text-btnPrimaryAccent hover:underline px-[6px] py-[2px]"
               title={t('mark_as_read', 'Mark as read')}
             >
               {t('read', 'Read')}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            size="compact"
+            danger
             onClick={() => onDelete(notification.id)}
-            className="text-[11px] text-red-600 dark:text-red-500 hover:underline px-[6px] py-[2px]"
             title={t('delete', 'Delete')}
           >
             {t('delete', 'Delete')}
-          </button>
+          </Button>
         </div>
       </div>
       <div
