@@ -59,4 +59,62 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('creates at most one user and organization for a provider identity under concurrency', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const providerId = `apple-subject-${suffix}`;
+    const emails = [`provider-a-${suffix}@example.com`, `provider-b-${suffix}@example.com`];
+    const orgNames = [`Provider A ${suffix}`, `Provider B ${suffix}`];
+
+    try {
+      const attempts = await Promise.allSettled(
+        emails.map((email, index) =>
+          repository.createOrgAndUser(
+            {
+              company: orgNames[index],
+              email,
+              password: '',
+              provider: 'APPLE' as const,
+              providerId,
+            },
+            false,
+            'ip',
+            'ua'
+          )
+        )
+      );
+
+      expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+      const rejected = attempts.find((attempt) => attempt.status === 'rejected');
+      expect((rejected as PromiseRejectedResult).reason).toMatchObject({ code: 'P2002' });
+      expect(
+        await prisma.user.count({ where: { providerName: 'APPLE', providerId } })
+      ).toBe(1);
+      expect(await prisma.organization.count({ where: { name: { in: orgNames } } })).toBe(1);
+    } finally {
+      const users = await prisma.user.findMany({
+        where: { email: { in: emails } },
+        select: { organizations: { select: { organizationId: true } } },
+      });
+      const organizationIds = users.flatMap((user) =>
+        user.organizations.map((membership) => membership.organizationId)
+      );
+      if (organizationIds.length) {
+        await prisma.organization
+          .deleteMany({ where: { id: { in: organizationIds } } })
+          .catch(() => undefined);
+      }
+      await prisma.user.deleteMany({ where: { email: { in: emails } } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
 });

@@ -759,6 +759,61 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-2');
     });
 
+    it('converges on the winner when a concurrent registration creates the same provider identity', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'apple-1' });
+      usersService.getUserByProvider
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'user-winner', email: 'winner@example.com' });
+      organizationService.createOrgAndUser.mockRejectedValue(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+      );
+
+      const result = await service.routeAuth(
+        Provider.APPLE,
+        makeRegisterBody({
+          providerToken: 'token-1',
+          email: 'loser@example.com',
+          company: 'Loser Co',
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-winner');
+      expect(result.addedOrg).toBe(false);
+      expect(usersService.getUserByProvider).toHaveBeenCalledTimes(2);
+      expect(usersService.getUserByProvider).toHaveBeenLastCalledWith(
+        'apple-1',
+        Provider.APPLE
+      );
+      expect(newsletterRegister).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(providerInstance.postRegistration).not.toHaveBeenCalled();
+      expect(usersService.updateUserAvatar).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a non-identity unique violation when no provider user exists', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 'apple-2',
+        email: 'taken@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockRejectedValue(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+      );
+
+      await expect(
+        service.routeAuth(
+          Provider.APPLE,
+          makeRegisterBody({ providerToken: 'token-1' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('Unique constraint failed');
+      expect(newsletterRegister).not.toHaveBeenCalled();
+      expect(providerInstance.postRegistration).not.toHaveBeenCalled();
+    });
+
     it('survives a postRegistration failure (registration still succeeds)', async () => {
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',

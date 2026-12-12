@@ -300,29 +300,65 @@ export class AuthService {
       preferredLanguage: body.preferredLanguage,
     };
     const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
-    let newUser: User;
-    let addedOrg: UserOrganization | false = false;
-    let registrationOrgId: string;
+    let created:
+      | {
+          user: User;
+          addedOrg: UserOrganization | false;
+          registrationOrgId: string;
+        }
+      | undefined;
 
-    if (invited) {
-      const created = await this._organizationService.createInvitedUser(
-        registration,
-        ip,
-        userAgent,
-        invited,
-      );
-      newUser = created.user;
-      addedOrg = created.membership;
-      registrationOrgId = invited.orgId;
-    } else {
-      const created = await this._organizationService.createOrgAndUser(
-        registration,
-        ip,
-        userAgent
-      );
-      newUser = created.users[0].user;
-      registrationOrgId = created.id;
+    try {
+      if (invited) {
+        const invitedUser = await this._organizationService.createInvitedUser(
+          registration,
+          ip,
+          userAgent,
+          invited,
+        );
+        created = {
+          user: invitedUser.user,
+          addedOrg: invitedUser.membership,
+          registrationOrgId: invited.orgId,
+        };
+      } else {
+        const organization = await this._organizationService.createOrgAndUser(
+          registration,
+          ip,
+          userAgent
+        );
+        created = {
+          user: organization.users[0].user,
+          addedOrg: false,
+          registrationOrgId: organization.id,
+        };
+      }
+    } catch (error) {
+      // Two registrations for the same provider subject can both miss the
+      // lookup above. The unique (providerName, providerId) index lets exactly
+      // one insert win; converge the loser on that account instead of creating
+      // a duplicate user/organization (KAN-1027).
+      if ((error as { code?: string })?.code === 'P2002') {
+        const existingUser = await this._userService.getUserByProvider(
+          providerUser.id,
+          provider
+        );
+        if (existingUser) {
+          return { user: existingUser, addedOrg: false as const };
+        }
+      }
+      throw error;
     }
+
+    if (!created) {
+      throw new Error('Registration failed');
+    }
+
+    const {
+      user: newUser,
+      addedOrg,
+      registrationOrgId,
+    } = created;
 
     this._track('register', email, body.datafast_visitor_id).catch(
       (err) => {}

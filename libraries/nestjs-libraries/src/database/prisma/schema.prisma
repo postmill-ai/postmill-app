@@ -175,6 +175,7 @@ model User {
   pausedOrganizations   Organization[]     @relation("organizationPausedBy")
 
   @@unique([email, providerName])
+  @@unique([providerName, providerId])
   @@index([lastReadNotifications])
   @@index([inviteId])
   @@index([lastOnline])
