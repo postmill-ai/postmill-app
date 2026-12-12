@@ -275,35 +275,44 @@ describe('CampaignReportService bounded analytics windows', () => {
     }
   });
 
-  it('bounds goal analytics and follower growth for an old campaign', async () => {
+  it('keeps the full campaign window for click, post and follower goals', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
     try {
-      const { service, analyticsService } = makeService({
+      const { service, campaigns, analyticsService } = makeService({
         startDate: new Date('1900-01-01T00:00:00.000Z'),
         endDate: null as any,
         integrationId: 'i1',
         goals: [
-          { metric: 'reach', target: 10 },
+          { metric: 'clicks', target: 10 },
+          { metric: 'posts', target: 10 },
           { metric: 'followers', target: 10 },
         ],
       });
 
       await service.toJson('c1', 'org1');
 
-      expect(analyticsService.getOverview).toHaveBeenCalledWith(
-        { id: 'org1' },
-        '2025-05-11',
-        '2026-06-15',
-        [],
-        false,
-        { campaignIds: ['c1'] },
+      // These goals are single aggregates, not per-day work: the window must
+      // stay the whole campaign. Only getOverview clamps internally.
+      const from = new Date('1900-01-01T00:00:00.000Z');
+      const to = new Date('2026-06-15T23:59:59.999Z');
+      expect(campaigns.getCampaignClickTotal).toHaveBeenCalledWith(
+        'c1',
+        'org1',
+        from,
+        to,
+      );
+      expect(campaigns.getPublishedPostCount).toHaveBeenCalledWith(
+        'c1',
+        'org1',
+        from,
+        to,
       );
       expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
         'org1',
         ['i1'],
-        new Date('2025-05-11T00:00:00.000Z'),
-        new Date('2026-06-15T23:59:59.999Z'),
+        from,
+        to,
       );
     } finally {
       vi.useRealTimers();
