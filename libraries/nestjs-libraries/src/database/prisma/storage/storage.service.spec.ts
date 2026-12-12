@@ -443,7 +443,8 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       'org-1',
       'm1',
       'new-path',
-      'mount-folder'
+      'mount-folder',
+      'tgt'
     );
   });
 
@@ -1210,6 +1211,215 @@ describe('StorageService — operator-selected S3 base', () => {
     );
 
     expect(quota).toHaveBeenCalledWith('org-1', 100);
+  });
+
+  // #KAN-1247: a LOCAL row is the logical platform base for migration *targets*,
+  // but a LOCAL *source* on an S3 platform base owns the LOCAL-provenance
+  // local-disk backend and must be read through it.
+  const r2Config = {
+    ...localConfig,
+    id: 'r2-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    name: 'R2',
+    credentials: 'enc:{}',
+    bucket: 'r2-bucket',
+  };
+
+  it('reads and removes a LOCAL source migration through the LOCAL adapter', async () => {
+    const localAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn().mockResolvedValue('https://cdn.example/new.png'),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const legacyPath = 'https://app.postmill.ai/uploads/2026/01/01/a.png';
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: legacyPath,
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'local-1',
+        },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue(null),
+      createMountFolder: vi.fn().mockResolvedValue({ id: 'folder-1' }),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 'local' ? localAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+
+    const res = await service.migrate('local-1', 'r2-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'local',
+      expect.objectContaining({ orgId: 'org-1' })
+    );
+    expect(resolution.resolveStorage).not.toHaveBeenCalledWith(
+      's3',
+      expect.anything()
+    );
+    expect(localAdapter.readFile).toHaveBeenCalledWith(legacyPath);
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(legacyPath);
+    expect(r2Adapter.writeBuffer).toHaveBeenCalled();
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'https://cdn.example/new.png',
+      'folder-1',
+      'r2-1'
+    );
+  });
+
+  it('writes a LOCAL target migration through the tenant-scoped platform S3 base', async () => {
+    const platformAdapter = {
+      type: StorageProviderType.S3,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi
+        .fn()
+        .mockResolvedValue(
+          'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png'
+        ),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'https://cdn.example/old.png',
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'r2-1',
+        },
+      ]),
+      findMountFolder: vi.fn(),
+      createMountFolder: vi.fn(),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 's3' ? platformAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+
+    const res = await service.migrate('r2-1', 'local-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        orgId: 'org-1',
+        extras: expect.objectContaining({ tenantId: 'org-1' }),
+      })
+    );
+    expect(resolution.resolveStorage).not.toHaveBeenCalledWith(
+      'local',
+      expect.anything()
+    );
+    expect(platformAdapter.writeBuffer).toHaveBeenCalled();
+    // Verification reads the new object back through the same platform base.
+    expect(platformAdapter.readFile).toHaveBeenCalledWith(
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png'
+    );
+    // LOCAL targets stay at the platform root — no provider mount folder.
+    expect(repo.findMountFolder).not.toHaveBeenCalled();
+    expect(repo.createMountFolder).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/02/new.png',
+      null,
+      null
+    );
+    expect(r2Adapter.removeFile).toHaveBeenCalledWith(
+      'https://cdn.example/old.png'
+    );
+  });
+
+  it('applies the hosted quota when a LOCAL target resolves to platform S3', async () => {
+    const platformAdapter = {
+      type: StorageProviderType.S3,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn().mockResolvedValue('new-path'),
+      removeFile: vi.fn(),
+      getUsageBytes: vi.fn(),
+    };
+    const r2Adapter = {
+      type: StorageProviderType.CLOUDFLARE_R2,
+      readFile: vi.fn().mockResolvedValue(Buffer.from('abc')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      getUsageBytes: vi.fn(),
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : r2Config)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'https://cdn.example/old.png',
+          type: 'image',
+          fileSize: 3,
+          storageProviderId: 'r2-1',
+        },
+      ]),
+    });
+    const resolution = makeResolution({
+      resolveStorage: vi.fn((id: string) =>
+        id === 's3' ? platformAdapter : r2Adapter
+      ),
+    });
+    const service = makeStorageService(
+      repo,
+      { create: vi.fn() } as unknown as AuditService,
+      resolution
+    );
+    const hostedQuota = vi
+      .spyOn(service, 'assertWithinQuota')
+      .mockResolvedValue(undefined);
+
+    const res = await service.migrate('r2-1', 'local-1', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0 });
+    expect(hostedQuota).toHaveBeenCalledWith('org-1', 3);
   });
 });
 
