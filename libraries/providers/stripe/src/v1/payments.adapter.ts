@@ -381,7 +381,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: 'all',
       ...(expandPrice ? { expand: ['data.items.data.price'] } : {}),
     });
-    return list.data.filter((f) => f.status === 'active' || f.status === 'trialing');
+    // One Stripe account/customer can carry another application's subscriptions.
+    // Only Postmill-tagged ones may be selected as this org's base or add-on
+    // subscription — the same ownership check the webhook path applies.
+    return list.data.filter(
+      (f) =>
+        f.metadata?.service === SERVICE_TAG &&
+        (f.status === 'active' || f.status === 'trialing'),
+    );
   }
 
   private async _getBaseSubscription(customer: string) {
@@ -643,7 +650,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   async cancelNow(customerRef: string): Promise<void> {
     const subscriptions = (
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled');
+    ).data.filter((f) => f.status !== 'canceled' && f.metadata?.service === SERVICE_TAG);
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
@@ -651,9 +658,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async finishTrial(customerRef: string): Promise<void> {
-    const trialing = (
-      await this.stripe.subscriptions.list({ customer: customerRef })
-    ).data.filter((f) => f.status === 'trialing');
+    const trialing = (await this._activeSubscriptions(customerRef)).filter(
+      (f) => f.status === 'trialing',
+    );
     await this.stripe.subscriptions.update(trialing[0].id, { trial_end: 'now' });
   }
 
@@ -671,7 +678,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         status: 'all',
         expand: ['data.discounts'],
       })
-    ).data.find((f) => f.status === 'active' || f.status === 'trialing');
+    ).data.find(
+      (f) =>
+        f.metadata?.service === SERVICE_TAG &&
+        (f.status === 'active' || f.status === 'trialing'),
+    );
     if (!current) {
       return false;
     }
@@ -692,7 +703,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         status: 'all',
         expand: ['data.discounts'],
       })
-    ).data.find((f) => f.status === 'active' || f.status === 'trialing');
+    ).data.find(
+      (f) =>
+        f.metadata?.service === SERVICE_TAG &&
+        (f.status === 'active' || f.status === 'trialing'),
+    );
     await this.stripe.subscriptions.update(current!.id, {
       discounts: [{ coupon: process.env.STRIPE_DISCOUNT_ID! }],
     });

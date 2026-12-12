@@ -81,6 +81,11 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes).
 
+The same ownership rule applies to customer-scoped reads: `_activeSubscriptions` (and the
+cancel/finish-trial/discount lookups) only consider `service=postmill` subscriptions, so another
+application's subscription on a shared Stripe customer is never selected as the org's base or
+add-on subscription, cancelled, re-priced, prorated, or used as its live state.
+
 ## Env keys
 
 Every provider's keys live in **two lockstep places**: the adapter's `requiredEnvKeys` (first =
