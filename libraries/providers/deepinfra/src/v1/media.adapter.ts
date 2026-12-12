@@ -9,6 +9,7 @@ import {
   MediaModelOption,
   MediaOperation,
   resolveApiKey,
+  resolveSourceUrl,
   validateModelId,
   SafeFetchPort,
   ProviderModule,
@@ -76,7 +77,11 @@ export class DeepInfraMediaAdapter extends BearerTokenMediaAdapter {
 
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model;
-    const data = await this._infer(model!, { prompt, ...this._clean(options?.input) }, options);
+    // The defaults path carries the request image as `sourceUrl`; DeepInfra's video
+    // models read the native `image_url` input. Without this the source is discarded.
+    const source = resolveSourceUrl(options, ['image_url']);
+    const input = source ? { ...options?.input, image_url: source } : options?.input;
+    const data = await this._infer(model!, { prompt, ...this._clean(input) }, options);
     const urls = this._extractUrls(data, ['video_url', 'video', 'output'], 'video/mp4');
     if (!urls.length) throw new Error('DeepInfra returned no video');
     return { jobId: `deepinfra-video-${model}`, artifactUrl: urls[0], metadata: { provider: this.identifier, model, prompt } };

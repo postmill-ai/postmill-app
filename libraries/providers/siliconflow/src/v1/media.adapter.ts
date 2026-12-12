@@ -10,6 +10,7 @@ import {
   MediaModelOption,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   isTransientStatus,
   readCappedArrayBuffer,
@@ -62,6 +63,10 @@ export class SiliconFlowMediaAdapter extends OpenAiCompatibleMediaAdapter {
     const model = options?.model;
     if (!model) throw new Error('SiliconFlow video generation requires a model');
     const input = this._clean(options?.input);
+    // A request image arrives as `sourceUrl` on the defaults path; the native i2v
+    // field is `image` and must be base64-inlined below.
+    const source = resolveSourceUrl(options, ['image']);
+    if (source) input.image = source;
     const body: Record<string, MediaInputValue> = { model, prompt };
     for (const [k, v] of Object.entries(input)) {
       if (k === 'image') continue;
