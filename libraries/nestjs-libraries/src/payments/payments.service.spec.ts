@@ -689,6 +689,53 @@ describe('dunning grace (F5)', () => {
     }
   });
 
+  it('a suspended PayPal subscription that is re-activated clears its grace marker', async () => {
+    const { service, capability, paymentEventRepository } = build(
+      fakeCapability({ name: 'paypal' }),
+      { paymentId: 'I-1', paymentProvider: 'paypal' }
+    );
+    // Suspension opens the window…
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'past_due', providerSubscriptionRef: 'I-1' })
+    );
+    await service.applyEvent('paypal', {
+      type: 'subscription.past_due',
+      customerRef: 'I-1',
+      providerSubscriptionRef: 'I-1',
+    });
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith(
+      'I-1',
+      'paypal',
+      expect.any(Date)
+    );
+
+    // …and RE-ACTIVATED arrives as `subscription.updated` for the bound ref.
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'active', providerSubscriptionRef: 'I-1' })
+    );
+    await service.applyEvent('paypal', {
+      type: 'subscription.updated',
+      customerRef: 'I-1',
+      state: state({ status: 'active', providerSubscriptionRef: 'I-1' }),
+    });
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenLastCalledWith('I-1', 'paypal', null);
+  });
+
+  it('an update for a different subscription id never touches the org’s grace marker', async () => {
+    const { service, paymentEventRepository } = build(
+      fakeCapability({ name: 'paypal' }),
+      { paymentId: 'I-1', paymentProvider: 'paypal' }
+    );
+    expect(
+      await service.applyEvent('paypal', {
+        type: 'subscription.updated',
+        customerRef: 'I-OTHER',
+        state: state({ status: 'active', providerSubscriptionRef: 'I-OTHER' }),
+      })
+    ).toEqual({ ok: false });
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+  });
+
   it('activated (a brand-new subscription) does not touch the marker', async () => {
     const { service, paymentEventRepository } = build();
     await service.applyEvent('stripe', activated());
