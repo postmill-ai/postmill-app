@@ -765,11 +765,11 @@ model NotificationDigestQueue {
   category            String
   createdAt           DateTime  @default(now())
   // Non-null while a digest batch owns this row. A retry reuses the same
-  // deliveryId (and therefore the same email event id) instead of enqueueing
-  // the consumed batch again.
+  // deliveryId (and therefore the same provider idempotency key) instead of
+  // sending the consumed batch again.
   deliveryId          String?
-  // Set once the email/send event for this delivery was accepted. Retries that
-  // only need to finish cleanup must not enqueue another event.
+  // Set once the provider accepted this delivery's digest email. Retries that
+  // only need to finish cleanup must not send it again.
   deliveryEnqueuedAt  DateTime?
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

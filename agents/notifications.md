@@ -112,11 +112,13 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
   `DigestActivity.sendOneDigest` claims the user/org's unclaimed rows as one durable
-  delivery (`NotificationDigestQueue.deliveryId`), enqueues `email/send` with the
-  stable event id `digest_delivery_{deliveryId}`, marks `deliveryEnqueuedAt`, then
-  deletes that batch. A retry reuses the claimed batch; once enqueueing succeeded it
-  only finishes cleanup, so a delete failure across a minute boundary cannot enqueue
-  the same digest again. Rows queued after the claim belong to the next delivery.
+  delivery (`NotificationDigestQueue.deliveryId`) and delivers synchronously through
+  `EmailService.sendEmailSync` with `digest_delivery_{deliveryId}` as the provider
+  idempotency key; it marks `deliveryEnqueuedAt` after the provider reports `sent`,
+  then deletes that batch. A provider error or a skipped send leaves the batch claimed
+  for the retry or the next sweep; a retry that only has to finish cleanup does not
+  send again. Rows queued after the claim belong to the next delivery. Digest mail
+  does not use the `email/send` path.
 
 ## Email delivery path
 

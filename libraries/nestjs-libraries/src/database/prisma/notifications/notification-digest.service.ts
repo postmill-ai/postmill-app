@@ -77,8 +77,9 @@ export class NotificationDigestService {
   /**
    * Claims the pending rows for one user/organization as a single digest
    * delivery. Rows that already belong to an in-progress delivery are returned
-   * as-is, so retries reuse the same stable delivery id (and email event id).
-   * Rows queued after the claim are left for the next delivery.
+   * as-is, so retries reuse the same stable delivery id (and provider
+   * idempotency key). Rows queued after the claim are left for the next
+   * delivery.
    */
   async claimPendingForUser(userId: string, organizationId: string) {
     const inProgress = await this._findInProgressBatch(userId, organizationId);
@@ -93,8 +94,9 @@ export class NotificationDigestService {
     });
 
     // A concurrent drain may have won the claim after our lookup. Read the
-    // batch that owns the rows now; the stable delivery id also deduplicates
-    // the resulting email event between the two senders.
+    // batch that owns the rows now; the stable delivery id is also the
+    // provider idempotency key, so it deduplicates the email between the two
+    // senders.
     return (await this._findInProgressBatch(userId, organizationId)) ?? [];
   }
 
