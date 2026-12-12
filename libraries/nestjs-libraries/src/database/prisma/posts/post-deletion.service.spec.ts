@@ -272,6 +272,40 @@ describe('PostDeletionService', () => {
     expect(postsService.deletePost).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'a native TimeoutError',
+      Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      }),
+    ],
+    [
+      'a transport error carrying a timeout code',
+      Object.assign(new Error('fetch failed'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    ],
+    [
+      'a timeout wrapped by SocialAbstract.fetchRaw',
+      new Error('Outbound request to x timed out after 30000ms'),
+    ],
+  ])(
+    'classifies %s as provider_unavailable without deleting locally',
+    async (_label, error) => {
+      provider.deletePost.mockRejectedValue(error);
+
+      const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+      expect(result).toMatchObject({ outcome: 'failed', localDeleted: false });
+      expect(result.channels[0].releases[0]).toMatchObject({
+        status: 'failed',
+        code: 'provider_unavailable',
+        message: 'The platform is temporarily unavailable; retry later',
+      });
+      expect(postsService.deletePost).not.toHaveBeenCalled();
+    }
+  );
+
   it('refreshes once after an auth failure and retries with the new token', async () => {
     provider.deletePost
       .mockRejectedValueOnce(new RefreshTokenError('x', '{}', '{}', 'expired'))
