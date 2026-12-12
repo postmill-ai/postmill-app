@@ -10,10 +10,14 @@ export const DEFAULT_COMMENT_RETENTION_DAYS = 90;
  * silently pruning everything (or nothing).
  */
 export function getCommentRetentionDays(): number {
-  return getRetentionDays(
+  const days = getRetentionDays(
     'SOCIAL_COMMENT_RETENTION_DAYS',
     DEFAULT_COMMENT_RETENTION_DAYS,
   );
+  // The parser floors fractional values, so a positive value below one day
+  // comes back as 0. A zero-day window would prune every comment and make sync
+  // skip every incoming one, so fall back to the documented default instead.
+  return days > 0 ? days : DEFAULT_COMMENT_RETENTION_DAYS;
 }
 
 /**

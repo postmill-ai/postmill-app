@@ -30,6 +30,15 @@ describe('comment retention', () => {
     },
   );
 
+  it('never puts the cutoff inside a sub-day window', () => {
+    const now = new Date('2026-12-12T12:00:00.000Z');
+    process.env.SOCIAL_COMMENT_RETENTION_DAYS = '0.5';
+
+    expect(getCommentRetentionCutoff(now).getTime()).toBeLessThanOrEqual(
+      now.getTime() - 12 * 60 * 60 * 1000,
+    );
+  });
+
   it('subtracts the window in hours from the supplied clock', () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
     process.env.SOCIAL_COMMENT_RETENTION_DAYS = '7';
