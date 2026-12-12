@@ -253,6 +253,29 @@ describe('runPostPublish handler', () => {
     expect(activity.sendWebhooks).not.toHaveBeenCalled();
   });
 
+  it('KAN-1219 — a result without a platform post id fails instead of persisting PUBLISHED', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: '',
+          releaseURL: 'https://primal.net/e/',
+          status: 'completed',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-1']);
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
   it('0.10 — a step-propagated RefreshTokenError (name only) reaches refresh-token', async () => {
     const refreshErr = Object.assign(new Error('x'), {
       name: 'RefreshTokenError',
