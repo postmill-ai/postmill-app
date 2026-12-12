@@ -593,6 +593,7 @@ export class AnalyticsService {
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
     return this.analyticsRepository.getMetricDetailTopPosts(
       orgId,
@@ -600,6 +601,7 @@ export class AnalyticsService {
       metric,
       from,
       to,
+      campaignIds,
     );
   }
 
