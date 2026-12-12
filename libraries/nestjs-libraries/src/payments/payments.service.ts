@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   Injectable,
   Logger,
@@ -603,6 +604,15 @@ export class PaymentsService {
     const subscription = await this._subscriptionService.getSubscription(organizationId);
     if (subscription?.isLifetime) {
       throw new BadRequestException('Add-ons are not available for lifetime organizations');
+    }
+    // A scheduled cancellation ends the base subscription (and its add-ons) at
+    // the period end. Buying or changing an add-on now would clear that
+    // scheduled cancellation and keep billing the customer past the date they
+    // asked to stop, so refuse it until the cancellation is undone.
+    if (subscription?.cancelAt) {
+      throw new ConflictException(
+        'Add-ons cannot be changed while the subscription is scheduled to cancel'
+      );
     }
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);

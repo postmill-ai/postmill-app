@@ -112,8 +112,8 @@ Frontend branches: `apps/frontend/src/components/billing/first.billing.component
 `useVariables().payments.checkoutMode` (embedded → Stripe.js form, hosted → "Continue with
 <Provider>" redirect, native → store copy); `main.billing.component.tsx` and
 `settings/subscription/subscription.panel.tsx` hide portal/proration/coupon/add-on/resume/plan-change
-affordances from `GET /billing/config` (`useBillingConfig`), and render "managed through the app
-store" + `manageUrl` for native orgs. `CheckPayment` forwards `?subscription_id=`/`?ref=` from the
+affordances from `GET /billing/config` (`useBillingConfig`), hide add-ons while `cancelAt` is set,
+and render "managed through the app store" + `manageUrl` for native orgs. `CheckPayment` forwards `?subscription_id=`/`?ref=` from the
 return URL to `/billing/check/:id?ref=`.
 
 ## HTTP surface

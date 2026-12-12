@@ -80,6 +80,7 @@ export default defineConfig({
       'src/components/settings/shared/kit/fields/**/*.spec.{ts,tsx}',
       'src/components/settings/vpn/**/*.spec.{ts,tsx}',
       'src/components/settings/storage/**/*.spec.{ts,tsx}',
+      'src/components/settings/subscription/**/*.spec.{ts,tsx}',
       'src/components/settings/*.spec.{ts,tsx}',
       'src/components/settings/channels/*.spec.{ts,tsx}',
       'src/components/launches/continue.integration.spec.{ts,tsx}',

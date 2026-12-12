@@ -992,6 +992,43 @@ describe('cancel + expiry', () => {
   });
 });
 
+describe('add-on changes', () => {
+  it('refuses to buy or change an add-on (409) while the subscription is scheduled to cancel', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      isLifetime: false,
+      cancelAt: new Date('2030-01-01'),
+    });
+
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 2)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(capability.upsertAddon).not.toHaveBeenCalled();
+    expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+
+  it('still allows add-on changes when no cancellation is scheduled', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      isLifetime: false,
+      cancelAt: null,
+    });
+
+    expect(await service.createOrUpdateAddon('org-1', 'storage', 2)).toEqual({ ok: true });
+    expect(capability.upsertAddon).toHaveBeenCalledWith('cus_1', expect.objectContaining({ type: 'storage' }), 2);
+  });
+
+  it('keeps rejecting add-ons for lifetime organizations', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ isLifetime: true, cancelAt: null });
+
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 2)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(capability.upsertAddon).not.toHaveBeenCalled();
+  });
+});
+
 describe('checkSubscription + native verify', () => {
   it('returns 2 from the DB, else pulls from the provider ref, else maps checkoutStatus', async () => {
     const { service, capability, subscriptionService, org } = build(fakeCapability({ name: 'paypal', pullSubscription: vi.fn() }), { paymentId: null, paymentProvider: null });

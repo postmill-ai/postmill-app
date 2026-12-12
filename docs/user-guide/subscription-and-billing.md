@@ -57,6 +57,8 @@ billed through Stripe (PayPal and the app stores have no add-on packs). Pack siz
 mirrored to the frontend via `NEXT_PUBLIC_*` variables. Add-ons survive a plan downgrade — if you
 move to a lower plan, excess channels and seats are only pruned down to what your new plan plus
 your active add-on packs allow. Add-ons are not available to organizations on lifetime plans.
+While a cancellation is scheduled, add-on controls are hidden: the add-ons end with the base
+subscription at the end of the billing period. Resume the subscription to change add-ons again.
 
 ### Managing your subscription
 
