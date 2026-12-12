@@ -83,4 +83,45 @@ describe('ssrfSafeDispatcher', () => {
     expect(args[1]).toBe('93.184.215.14');
     expect(args[2]).toBe(4);
   });
+
+  it('rejects a hexadecimal IPv4-mapped loopback literal', () => {
+    let err: Error | null = null;
+    connect.lookup('::ffff:7f00:1', {}, (e: Error) => {
+      err = e;
+    });
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
+
+  it('rejects a hexadecimal IPv4-mapped private DNS result', () => {
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+    ) => callback(null, [{ address: '::ffff:a00:5', family: 6 }])) as any);
+    let err: Error | null = null;
+
+    connect.lookup('example.com', { all: true }, (e: Error) => {
+      err = e;
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
+
+  it('rejects a NAT64 DNS result that embeds a private IPv4', () => {
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+    ) => callback(null, [{ address: '64:ff9b::a00:5', family: 6 }])) as any);
+    let err: Error | null = null;
+
+    connect.lookup('example.com', { all: true }, (e: Error) => {
+      err = e;
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
 });

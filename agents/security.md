@@ -53,6 +53,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   set `validateRedirects` so every manually followed hop is validated through the
   same channel dispatcher and strips credential headers when a hop leaves the
   original origin. `safeFetch` remains the requirement for other user URLs.
+- IPv6 literals are normalized before classification: IPv4-mapped (`::ffff:0:0/96`,
+  including the hexadecimal spelling WHATWG URL normalization produces),
+  IPv4-compatible (`::/96`), and the NAT64 well-known prefix (`64:ff9b::/96`)
+  addresses apply the embedded IPv4 private/loopback/link-local/reserved policy at
+  both `isSafePublicHttpsUrl` and the dispatcher's literal and DNS checks.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
