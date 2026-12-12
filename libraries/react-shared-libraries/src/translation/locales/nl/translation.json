@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "current_key": "Huidige sleutel",
+  "current_expiry": "Huidige vervaldatum",
+  "no_expiry": "Geen vervaldatum",
+  "replacement_expires_on": "De vervangende sleutel verloopt op {{date}}.",
+  "replacement_no_expiry": "De vervangende sleutel verloopt niet.",
+  "rotation_expiry_required": "Kies een vervaldatum voor de vervangende sleutel"
 }

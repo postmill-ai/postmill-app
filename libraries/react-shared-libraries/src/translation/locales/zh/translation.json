@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "current_key": "当前密钥",
+  "current_expiry": "当前到期时间",
+  "no_expiry": "无到期时间",
+  "replacement_expires_on": "替换密钥将于 {{date}} 到期。",
+  "replacement_no_expiry": "替换密钥不会到期。",
+  "rotation_expiry_required": "请为替换密钥选择到期日期"
 }

@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "선명하게",
   "designer_submenu_stylize": "스타일화",
   "designer_submenu_video": "비디오",
-"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다."
+"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다.",
+  "current_key": "현재 키",
+  "current_expiry": "현재 만료일",
+  "no_expiry": "만료 없음",
+  "replacement_expires_on": "교체 키는 {{date}}에 만료됩니다.",
+  "replacement_no_expiry": "교체 키는 만료되지 않습니다.",
+  "rotation_expiry_required": "교체 키의 만료일을 선택하세요"
 }

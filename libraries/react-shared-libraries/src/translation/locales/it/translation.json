@@ -8956,5 +8956,11 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "current_key": "Chiave attuale",
+  "current_expiry": "Scadenza attuale",
+  "no_expiry": "Nessuna scadenza",
+  "replacement_expires_on": "La chiave sostitutiva scadrà il {{date}}.",
+  "replacement_no_expiry": "La chiave sostitutiva non scadrà.",
+  "rotation_expiry_required": "Scegli una data di scadenza per la chiave sostitutiva"
 }

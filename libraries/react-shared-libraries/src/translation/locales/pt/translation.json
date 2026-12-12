@@ -8956,5 +8956,11 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
+"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
+  "current_key": "Chave atual",
+  "current_expiry": "Expiração atual",
+  "no_expiry": "Sem expiração",
+  "replacement_expires_on": "A chave substituta expirará em {{date}}.",
+  "replacement_no_expiry": "A chave substituta não expirará.",
+  "rotation_expiry_required": "Escolha uma data de expiração para a chave substituta"
 }

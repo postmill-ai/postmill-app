@@ -8950,5 +8950,11 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "current_key": "Aktueller Schlüssel",
+  "current_expiry": "Aktuelles Ablaufdatum",
+  "no_expiry": "Kein Ablaufdatum",
+  "replacement_expires_on": "Der Ersatzschlüssel läuft am {{date}} ab.",
+  "replacement_no_expiry": "Der Ersatzschlüssel läuft nicht ab.",
+  "rotation_expiry_required": "Wähle ein Ablaufdatum für den Ersatzschlüssel"
 }
