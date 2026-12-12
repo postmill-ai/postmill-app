@@ -38,13 +38,15 @@ export class OrganizationService {
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     return this._organizationRepository.createOrgAndUser(
       { ...body, name: body.name, lastName: body.lastName },
       this._notificationsService.hasEmailProvider(),
       ip,
-      userAgent
+      userAgent,
+      options
     );
   }
 

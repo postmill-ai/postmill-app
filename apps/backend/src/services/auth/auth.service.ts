@@ -65,11 +65,18 @@ export class AuthService {
     }
   }
 
+  // A non-GENERIC sign-up may only bootstrap the very first tenant while
+  // registration is disabled. The count here is an early answer; the repository
+  // re-checks it under a lock so concurrent attempts cannot both create a tenant.
+  private isBootstrapRegistration(provider: string) {
+    return (
+      process.env.DISABLE_REGISTRATION === 'true' &&
+      provider !== Provider.GENERIC
+    );
+  }
+
   async canRegister(provider: string) {
-    if (
-      process.env.DISABLE_REGISTRATION !== 'true' ||
-      provider === Provider.GENERIC
-    ) {
+    if (!this.isBootstrapRegistration(provider)) {
       return true;
     }
 
@@ -166,7 +173,8 @@ export class AuthService {
           const create = await this._organizationService.createOrgAndUser(
             body,
             ip,
-            userAgent
+            userAgent,
+            { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
           );
           user = create.users[0].user;
         }
@@ -318,7 +326,8 @@ export class AuthService {
       const created = await this._organizationService.createOrgAndUser(
         registration,
         ip,
-        userAgent
+        userAgent,
+        { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
       );
       newUser = created.users[0].user;
       registrationOrgId = created.id;

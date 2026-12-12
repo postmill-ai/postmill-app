@@ -452,7 +452,8 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
         expect.objectContaining({ preferredLanguage: 'de' }),
         '1.2.3.4',
-        'UA'
+        'UA',
+        { enforceBootstrapLimit: false }
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'new@example.com',
@@ -502,6 +503,26 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
       ).rejects.toThrow('Registration is disabled');
+    });
+
+    it('marks the empty-instance bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      usersService.getUserByEmail.mockResolvedValue(null);
+
+      await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'new@example.com' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
     });
 
     it('rejects plus-addressed emails when DISALLOW_PLUS is set', async () => {
@@ -705,7 +726,8 @@ describe('AuthService (backend)', () => {
           preferredLanguage: 'fr',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('gh@example.com');
       expect(providerInstance.postRegistration).toHaveBeenCalledWith(
@@ -717,6 +739,65 @@ describe('AuthService (backend)', () => {
         'https://avatars.example.com/gh-1.png'
       );
       expect(result.jwt).toBe('jwt:user-2');
+    });
+
+    it('marks an empty-instance provider bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: Provider.GITHUB, providerId: 'gh-1' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
+    });
+
+    it('keeps GENERIC SSO provisioning unrestricted when registration is disabled', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(3);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'oidc-1',
+        email: 'sso@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-5',
+        users: [{ user: { id: 'user-5', email: 'sso@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GENERIC,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.GENERIC,
+          providerId: 'oidc-1',
+        }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
     });
 
     it('registers an invited provider user without creating a personal org', async () => {
@@ -889,7 +970,8 @@ describe('AuthService (backend)', () => {
           password: '',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('prompted@example.com');
       expect(result.jwt).toBe('jwt:user-4');
