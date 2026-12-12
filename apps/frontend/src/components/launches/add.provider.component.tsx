@@ -3,6 +3,7 @@
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import React, { FC, useCallback, useMemo } from 'react';
+import { resolveWeb3Nonce } from '@postmill-ai/frontend/components/launches/helpers/web3-nonce';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { Input } from '@postmill-ai/react/form/input';
@@ -537,11 +538,23 @@ export const AddProviderComponent: FC<{
             return;
           }
           const { component: Web3Providers } = found;
-          let url: string;
+          let nonce: string;
           try {
             const response = await fetch(socialUrl());
-            const data = await response.json();
-            url = data.url;
+            const data = await response.json().catch(() => ({}));
+            const start = resolveWeb3Nonce(response, data);
+            if (!start.ok || !start.nonce) {
+              toaster.show(
+                start.message ||
+                  t(
+                    'failed_to_connect_to_provider',
+                    'Failed to connect to provider'
+                  ),
+                'warning'
+              );
+              return;
+            }
+            nonce = start.nonce;
           } catch {
             toaster.show(
               t('failed_to_connect_to_provider', 'Failed to connect to provider'),
@@ -568,7 +581,7 @@ export const AddProviderComponent: FC<{
                       onboarding ? '&onboarding=true' : ''
                     }`;
                   }}
-                  nonce={url}
+                  nonce={nonce}
                 />
               </div>
             ),
