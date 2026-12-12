@@ -101,7 +101,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      module. Blur rides the canvas/CSS filter pipeline in both renderers (merged
      into `ctx.filter` with the clip's own filters); in the Konva preview it
      applies to image/video/sticker clips (the FilteredClipImage offscreen
-     path) — text/shape/caption clips show the opacity ramp only.
+     path) — text/shape/caption clips show the opacity ramp only. Splitting a
+     clip partitions its transitions (`splitClipTransitions` in
+     `timeline-split.ts`): each half keeps only the edge still external to it,
+     and the new internal boundary pairs nothing — a plain cut. A preserved
+     duration clamps to the shortened half.
    - `RenderVideoDesignDto.scale` is any multiplier in 0.25–4 (the 720p/1080p/4K
      shorthands and platform presets resolve to one) and `normalizeLoudness`
      (default off) appends `loudnorm=I=-14:TP=-1.5` to the FINAL `amix` leg of

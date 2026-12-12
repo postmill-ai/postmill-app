@@ -45,7 +45,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipTransitions } from './timeline-split';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -2847,25 +2847,36 @@ export const createDesignerStore = (
               splitPoint - original.startMs,
               original.endMs - original.startMs
             );
+            // Transitions belong to the clip edges: each half keeps only the
+            // edge that is still external to it, so the new internal boundary
+            // stays a plain cut instead of pairing the inherited in/out edges.
+            const transitions = splitClipTransitions(original, splitPoint);
+            const {
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
+              ...inherited
+            } = original;
             const first: VideoClip = {
-              ...original,
+              ...inherited,
               id: genId(),
               endMs: splitPoint,
               motionPath: motionSplit.first,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
+              ...transitions.first,
             };
             // The second half must advance its source trim-in so it continues from
             // where the first half ended, otherwise it replays the source from 0
             // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
             // had no trimIn.
             const second: VideoClip = {
-              ...original,
+              ...inherited,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
               ...(curveSplit
                 ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
                 : { trimInMs: (original.trimInMs ?? 0) + (splitPoint - original.startMs) }),
+              ...transitions.second,
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
