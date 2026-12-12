@@ -322,6 +322,21 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
 
+## Self-service organization leave
+
+- `POST /settings/team/leave` (`LeaveOrganizationController`) is **self-scoped**, not
+  RBAC-gated: every authenticated member may remove their own membership, including roles
+  without `members:manage` or `settings:read`. It is therefore not in the org-resource RBAC
+  coverage set; gating it on any org permission would trap members whose role lacks it.
+- The last **enabled Owner** cannot leave: `OrganizationService.leaveOrganization` rejects with
+  403, and `OrganizationRepository.leaveOrganization` repeats the check under a transaction-scoped
+  per-organization advisory lock before deleting anything. `User.isSuperAdmin` does not bypass
+  this invariant.
+- The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
+  organization (other organizations' rows stay), so a re-invite cannot deliver notifications
+  queued before the leave. The controller then moves the `showorg` cookie to the caller's next
+  active organization, or clears it so the app lands on **No active workspace**.
+
 ## Brand Kits and Knowledge isolation
 
 - Brand reads require `brands:read`; brand, font, template, and Knowledge mutations require the

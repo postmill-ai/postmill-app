@@ -112,6 +112,11 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
   `DigestActivity.sendOneDigest` sends and clears the queue.
+- Queue rows are membership-scoped. Self-service leave
+  (`OrganizationRepository.leaveOrganization`) deletes the member's
+  `notificationDigestQueue` rows for that organization in the same transaction as
+  the membership, so re-joining cannot deliver items queued before the leave.
+  Rows for the user's other organizations are kept.
 
 ## Email delivery path
 

@@ -20,6 +20,7 @@ import { PermissionsService } from '@postmill-ai/backend/services/auth/permissio
 import { IntegrationsController } from '@postmill-ai/backend/api/routes/integrations.controller';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { SettingsController } from '@postmill-ai/backend/api/routes/settings.controller';
+import { LeaveOrganizationController } from '@postmill-ai/backend/api/routes/leave-organization.controller';
 import { SetupController } from '@postmill-ai/backend/api/routes/setup.controller';
 import { OrganizationsController } from '@postmill-ai/backend/api/routes/organizations.controller';
 import { PostsController } from '@postmill-ai/backend/api/routes/posts.controller';
@@ -122,6 +123,7 @@ export const authenticatedController = [
   UsersController,
   IntegrationsController,
   SettingsController,
+  LeaveOrganizationController,
   SetupController,
   OrganizationsController,
   SocialCommentsController,

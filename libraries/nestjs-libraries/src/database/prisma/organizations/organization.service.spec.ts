@@ -6,6 +6,7 @@ const mockRepo = {
   getOrgsByUserId: vi.fn(),
   getOwnerRoleId: vi.fn(),
   deleteTeamMember: vi.fn(),
+  leaveOrganization: vi.fn(),
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
 };
@@ -222,6 +223,75 @@ describe('OrganizationService', () => {
 
       expect(mockRolesService.countOwners).not.toHaveBeenCalled();
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
+    });
+  });
+
+  describe('leaveOrganization', () => {
+    beforeEach(() => {
+      mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+    });
+
+    it('lets a regular member leave and selects the next active org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: false }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      const result = await service.leaveOrganization(orgAs('role-member'), adminActor);
+
+      expect(mockRolesService.countOwners).not.toHaveBeenCalled();
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-admin');
+      expect(result).toEqual({ nextOrgId: 'org-2' });
+    });
+
+    it('returns no next org when the member has no other active organization', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: true }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).resolves.toEqual({ nextOrgId: null });
+    });
+
+    it('refuses the last enabled owner without touching the membership', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).rejects.toMatchObject({
+        message: 'Cannot leave as the last owner',
+        status: 403,
+      });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner leave when another enabled owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).resolves.toEqual({ nextOrgId: null });
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-owner');
+    });
+
+    it('404s when the caller is not a member of the selected org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
     });
   });
 
