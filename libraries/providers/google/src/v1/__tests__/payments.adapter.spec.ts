@@ -151,7 +151,9 @@ describe('verifyPurchase', () => {
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_ON_HOLD' }) });
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({ state: { status: 'past_due' } });
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED' }) });
-    expect(await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } })).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
+    expect(await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } })).toEqual([
+      { type: 'subscription.canceled', customerRef: 'tok_1', providerSubscriptionRef: 'tok_1' },
+    ]);
   });
 
   it('does not cancel an entitlement on an unspecified or unknown Play subscription state', async () => {
@@ -200,7 +202,9 @@ describe('receiveWebhook (Pub/Sub push)', () => {
     expect((await adapter.receiveWebhook(rtdn(subNotification(5), 'm5'))).events).toEqual([{ type: 'subscription.past_due', customerRef: 'tok_1', providerSubscriptionRef: 'tok_1' }]);
 
     api.get.mockRejectedValue(new Error('gone'));
-    expect((await adapter.receiveWebhook(rtdn(subNotification(13), 'm13'))).events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
+    expect((await adapter.receiveWebhook(rtdn(subNotification(13), 'm13'))).events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'tok_1', providerSubscriptionRef: 'tok_1' },
+    ]);
   });
 
   it('acknowledges + ledgers a non-activation RTDN whose token Play rejects, but still surfaces a Play outage as retryable', async () => {
@@ -248,7 +252,9 @@ describe('receiveWebhook (Pub/Sub push)', () => {
   it('EXPIRED for a rotated-out token carries no hint, so it cannot re-bind the org to the dead token', async () => {
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED' }) });
     const r = await adapter.receiveWebhook(rtdn(subNotification(13, 'tok_old'), 'm13b'));
-    expect(r.events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_old' }]);
+    expect(r.events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'tok_old', providerSubscriptionRef: 'tok_old' },
+    ]);
     expect(api.get).not.toHaveBeenCalled();
   });
 
@@ -262,7 +268,9 @@ describe('receiveWebhook (Pub/Sub push)', () => {
   it('records test notifications, skips foreign packages, cancels voided purchases, ignores unknown types', async () => {
     expect(await adapter.receiveWebhook(rtdn({ packageName: 'ai.postmill.app', testNotification: { version: '1.0' } }, 't'))).toEqual({ eventId: 't', eventType: 'rtdn.test', events: [] });
     expect(await adapter.receiveWebhook(rtdn({ packageName: 'other.app', subscriptionNotification: { notificationType: 4, purchaseToken: 'x' } }, 'f'))).toEqual({ eventId: 'f', eventType: 'rtdn.foreign-package', events: [], skipRecord: true });
-    expect((await adapter.receiveWebhook(rtdn({ packageName: 'ai.postmill.app', voidedPurchaseNotification: { purchaseToken: 'tok_v' } }, 'v'))).events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_v' }]);
+    expect((await adapter.receiveWebhook(rtdn({ packageName: 'ai.postmill.app', voidedPurchaseNotification: { purchaseToken: 'tok_v' } }, 'v'))).events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'tok_v', providerSubscriptionRef: 'tok_v' },
+    ]);
     expect((await adapter.receiveWebhook(rtdn(subNotification(99), 'u'))).events).toEqual([]);
     await expect(adapter.receiveWebhook({ rawBody: Buffer.from('{}'), headers: { authorization: 'Bearer oidc' }, query: {} })).rejects.toBeInstanceOf(PaymentsWebhookVerificationError);
   });

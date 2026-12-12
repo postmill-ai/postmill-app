@@ -69,10 +69,10 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 
 | Event | Carries | Orchestrator does |
 |---|---|---|
-| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
+| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); an `updated` whose ref/identifier differs from the live row is ignored as stale (logged, recorded); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)` persists the ref; `pendingTier` ≠ tier ⇒ `setPendingTier` |
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?` | `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing` |
-| `subscription.canceled` | — | `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
-| `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
+| `subscription.canceled` | `providerSubscriptionRef?`, `identifier?` (legacy-row fallback) | stale ref/identifier ⇒ ignored (logged, no teardown); otherwise `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
+| `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `providerSubscriptionRef?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; stale ref ⇒ ignored before any side effect; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
 | `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities` |
 | `subscription.renewal_upcoming` | `kind` (`trial_end`/`renewal`), exact or normalized-fallback `amountCents`/`currency`, `chargeDate`, tier/period, optional provider subscription ref | Sends a transactional owner-only email through `NotificationService`; trial reminders at 3 days and yearly renewals at 7 days, no ordinary monthly reminders. Billing-off, cancelled, deleted, manual/lifetime, and duplicate per-charge claims no-op. |
 
@@ -96,6 +96,8 @@ have no kernel access. Never read a vendor key anywhere else.
 | `paypal` | `PAYPAL_CLIENT_ID` | `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, optional `PAYPAL_ENV`, `PAYPAL_BRAND_NAME` | hosted |
 | `apple` | `APPLE_IAP_BUNDLE_ID` | `APPLE_IAP_ISSUER_ID`, `APPLE_IAP_KEY_ID`, `APPLE_IAP_PRIVATE_KEY`, `APPLE_IAP_APP_APPLE_ID`, optional `APPLE_IAP_SANDBOX_ORG_IDS`, `APPLE_IAP_ENV`, `APPLE_IAP_ALLOW_SANDBOX`, `PAYMENTS_APPLE_PRODUCT_PREFIX`, `APPLE_IAP_ROOT_CA_BASE64` | native |
 | `google` | `GOOGLE_PLAY_PACKAGE_NAME` | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`, optional `GOOGLE_PLAY_RTDN_SERVICE_ACCOUNT_EMAIL` (webhook fails closed without it), `GOOGLE_PLAY_RTDN_AUDIENCE`, `PAYMENTS_GOOGLE_PRODUCT_PREFIX` | native |
+
+`Subscription.providerSubscriptionRef` stores the vendor subscription the live row represents (Stripe `sub_…`, PayPal `I-…`, Apple `originalTransactionId`, Google `purchaseToken`). Cancel/update/sale events carry it, and `PaymentsService` ignores one whose ref (or, for legacy rows without a stored ref, whose `identifier`) differs from the live row as a delayed event for a replaced subscription. PayPal/Apple/Google rows were backfilled from `Organization.paymentId`; Stripe's customer ref is shared across subscriptions, so its legacy rows learn the ref on their next event and fall back to `identifier` until then.
 
 Org binding rules (`PaymentsService._resolveEventOrg`): by `(customerRef, provider)` first. A vendor `orgIdHint` binds an org **only on `subscription.activated`** and never re-points an org bound to a *different* provider (the locked rule — logged at `warn` with the operator escape hatch). A same-provider re-bind is refused only while the org has a **live** row on that provider — `isSubscriptionLive` in `database/prisma/subscriptions/subscription.liveness.ts`: exists, not deleted, dunning grace not lapsed, `cancelAt` not more than a day in the past — unless the event carries `previousCustomerRef` equal to the org's current ref (Google `linkedPurchaseToken`). A lapsed org (torn down, lapsed grace, or a missed teardown webhook past `cancelAt`) re-binds freely, and the re-bind clears the row's stale `gracePeriodEnd`/`pendingTier` (the upsert never touches them). Cancel/past-due/payment events must be emitted by ref alone. Support signature of a grace-lapsed re-bind: if the *old* store subscription later recovers at the vendor, the vendor keeps billing the dead ref while Postmill tracks the new one — its events resolve by ref to nothing and no-op; the customer should cancel the old subscription in the store.
 
@@ -142,6 +144,10 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Vendor events are unordered snapshots: cancel/update/sale events must match the live row's
+  `providerSubscriptionRef` (or legacy `identifier`) before mutating it. A delayed event for a
+  replaced subscription is logged and ignored — never allowed to delete, overwrite, or downgrade
+  the org's current subscription.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the

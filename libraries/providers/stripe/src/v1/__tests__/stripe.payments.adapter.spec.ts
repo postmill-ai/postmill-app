@@ -129,6 +129,8 @@ describe('receiveWebhook', () => {
     expect((await adapter.receiveWebhook(webhookInput(subEvent('customer.subscription.deleted')))).events[0]).toEqual({
       type: 'subscription.canceled',
       customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
     });
     expect((await adapter.receiveWebhook(webhookInput(subEvent('customer.subscription.updated', 'active', { addon: 'storage' })))).events[0]).toEqual({
       type: 'addons.changed',

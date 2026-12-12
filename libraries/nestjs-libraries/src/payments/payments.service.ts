@@ -741,6 +741,27 @@ export class PaymentsService {
         if (state.status === 'incomplete') {
           return { ok: false };
         }
+        const dbSub =
+          event.type === 'subscription.updated' || state.cancelAt
+            ? await this._subscriptionService.getSubscription(org.id)
+            : null;
+        // Vendor events are unordered snapshots. An update for an old
+        // subscription that lands after the org resubscribed must not overwrite
+        // the live row (that would also resurrect its stale pending downgrade).
+        if (
+          event.type === 'subscription.updated' &&
+          this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
+        ) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            state.providerSubscriptionRef,
+            state.identifier
+          );
+          return { ok: false };
+        }
         if (event.requiresCardCheck && org.allowTrial && cap.capabilities.cardCheck && cap.verifyPaymentMethod) {
           let valid = false;
           try {
@@ -769,9 +790,7 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previousCancelAt = state.cancelAt
-          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
-          : null;
+        const previousCancelAt = state.cancelAt ? dbSub?.cancelAt : null;
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -787,6 +806,7 @@ export class PaymentsService {
           {
             trialEndsAt: state.trialEndsAt ?? null,
             currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
+            providerSubscriptionRef: state.providerSubscriptionRef,
           }
         );
         if (state.pendingTier && state.pendingTier !== state.tier) {
@@ -801,6 +821,22 @@ export class PaymentsService {
       case 'payment.failed':
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'subscription.canceled': {
+        const dbSub = org
+          ? await this._subscriptionService.getSubscription(org.id)
+          : null;
+        // A delayed teardown for subscription A must not delete the org's live
+        // subscription B (and prune it to STARTER limits).
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef, event.identifier)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef,
+            event.identifier
+          );
+          return { ok: false };
+        }
         await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
         if (org) {
           await this._auditSubscriptionChanged(org.id, 'deleted');
@@ -812,10 +848,22 @@ export class PaymentsService {
         if (event.isAddon) {
           return { ok: true };
         }
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed sale for a replaced subscription must not clear the live
+        // row's grace marker, commit its pending tier or record a purchase.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
         if (event.subscriptionStatus === 'active' || event.subscriptionStatus === 'trialing') {
           await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
         }
-        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
         // Conversion tracking wants the real charge; an adapter that cannot
         // normalize the amount (Google RTDN) skips it rather than attributing the
         // list price to a prorated or discounted payment.
@@ -1064,6 +1112,43 @@ export class PaymentsService {
       afterId = candidates[candidates.length - 1].id;
     }
     return { checked, synced, reminded, failed };
+  }
+
+  /**
+   * True when an event names a different subscription than the org's live row.
+   * The stored vendor ref is authoritative; a row created before it was stored
+   * falls back to the app purchase id both the adapter and the row carry.
+   */
+  private _isStaleSubscriptionEvent(
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null } | null,
+    providerSubscriptionRef?: string,
+    identifier?: string
+  ): boolean {
+    if (!subscription) {
+      return false;
+    }
+    if (providerSubscriptionRef && subscription.providerSubscriptionRef) {
+      return providerSubscriptionRef !== subscription.providerSubscriptionRef;
+    }
+    if (identifier && subscription.identifier) {
+      return identifier !== subscription.identifier;
+    }
+    return false;
+  }
+
+  private _warnStaleSubscriptionEvent(
+    providerId: string,
+    eventType: string,
+    customerRef: string,
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null },
+    providerSubscriptionRef?: string,
+    identifier?: string
+  ) {
+    const liveRef = subscription.providerSubscriptionRef ?? subscription.identifier ?? 'unknown';
+    const eventRef = providerSubscriptionRef ?? identifier ?? 'unknown';
+    this._logger.warn(
+      `Ignoring stale ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} does not match the live row's ${liveRef} — a delayed event for a replaced subscription`
+    );
   }
 
   /**

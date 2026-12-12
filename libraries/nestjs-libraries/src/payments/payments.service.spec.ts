@@ -249,7 +249,7 @@ describe('applyEvent — subscription transitions', () => {
   it('creates the subscription row with the plan channel count and audits the status', async () => {
     const { service, subscriptionService, audit } = build();
     await service.applyEvent('stripe', activated());
-    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe', { trialEndsAt: null, currentPeriodEnd: null });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe', { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_1' });
     expect(audit.record).toHaveBeenCalledWith({ orgId: 'org-1', action: 'billing.subscription.changed', resource: 'subscription', metadata: { status: 'active' } });
   });
 
@@ -351,6 +351,129 @@ describe('applyEvent — subscription transitions', () => {
     const { service, subscriptionService } = build();
     expect(await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_nobody' })).toEqual({ ok: true });
     expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+});
+
+describe('applyEvent — stale subscription refs (KAN-1376)', () => {
+  it('keeps the live subscription when a delayed deleted for the old one arrives', async () => {
+    const { service, subscriptionService, audit } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('keeps the live subscription when a delayed update for the old one arrives', async () => {
+    const { service, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      { type: 'subscription.updated' },
+      { providerSubscriptionRef: 'sub_A', identifier: 'A', tier: 'AGENCY' }
+    );
+    expect(await service.applyEvent('stripe', stale)).toEqual({ ok: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('still applies an update that matches the live subscription ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
+      cancelAt: null,
+    });
+
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }));
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
+  it('falls back to the app purchase id for legacy rows without a stored ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: null,
+      identifier: 'B',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+
+    await service.applyEvent('stripe', {
+      type: 'subscription.canceled',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+    });
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    warn.mockRestore();
+  });
+
+  it('ignores a delayed sale for the old subscription instead of committing the live row’s pending tier', async () => {
+    const { service, subscriptionService, capability, trackService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      subscriptionTier: 'TEAM',
+      pendingTier: 'PRO',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const paid = {
+      type: 'payment.succeeded' as const,
+      customerRef: 'cus_1',
+      amountCents: 2900,
+      currency: 'usd',
+      isAddon: false,
+      providerSubscriptionRef: 'sub_A',
+      subscriptionStatus: 'active' as const,
+      userIdHint: 'user-1',
+      trackingRef: 'track-1',
+    };
+    expect(await service.applyEvent('stripe', paid)).toEqual({ ok: false });
+    expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    expect(capability.commitPendingTier).not.toHaveBeenCalled();
+    expect(trackService.track).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
   });
 });
 

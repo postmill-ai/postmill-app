@@ -283,6 +283,10 @@ model Subscription {
   organizationId    String           @unique
   subscriptionTier  SubscriptionTier
   identifier        String?
+  // Vendor subscription ref (Stripe sub_…, PayPal I-…, Apple originalTransactionId,
+  // Google purchaseToken). Null on rows created before this was stored; the next
+  // event backfills it. Used to ignore delayed events for a replaced subscription.
+  providerSubscriptionRef String?
   cancelAt          DateTime?
   trialEndsAt       DateTime?
   currentPeriodEnd  DateTime?

@@ -569,6 +569,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return { customerRef: sub.id };
   }
 
+  /** A cancel carries the ref it tears down, so a late event for an old subscription is ignored. */
+  private _cancelRefs(sub: PaypalSubscription): {
+    customerRef: string;
+    providerSubscriptionRef: string;
+    identifier?: string;
+  } {
+    const identifier = sub.custom_id?.split('|')[1];
+    return {
+      customerRef: sub.id,
+      providerSubscriptionRef: sub.id,
+      ...(identifier ? { identifier } : {}),
+    };
+  }
+
   private async _toState(sub: PaypalSubscription): Promise<NormalizedSubscriptionState | null> {
     const plan = await this._planTier(sub.plan_id);
     if (!plan) {
@@ -646,12 +660,12 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         );
         const until = sub.billing_info?.next_billing_time ? new Date(sub.billing_info.next_billing_time) : null;
         if (!until || until.getTime() <= Date.now()) {
-          return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
         }
         // Access runs to the paid-through date; the expiry cron ends it.
         const state = await this._toState(sub);
         if (!state) {
-          return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
         }
         return [
           {
@@ -663,7 +677,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       }
       case 'BILLING.SUBSCRIPTION.EXPIRED': {
         const sub = resource as PaypalSubscription;
-        return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+        return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
       }
       case 'BILLING.SUBSCRIPTION.PAYMENT.FAILED': {
         const sub = resource as PaypalSubscription;

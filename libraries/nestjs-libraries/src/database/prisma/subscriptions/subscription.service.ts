@@ -221,7 +221,11 @@ export class SubscriptionService {
     code?: string,
     org?: string,
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     if (!code) {
       try {
