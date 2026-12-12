@@ -410,4 +410,35 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
+
+  it('gives the dropdown trigger a visible keyboard focus ring', () => {
+    render(<PicksSocialsComponent />);
+    const trigger = screen.getByRole('button', { name: /select channels/i });
+
+    trigger.focus();
+
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.className).toContain('focus-visible:outline-hidden');
+    expect(trigger.className).toContain('focus-visible:ring-2');
+    expect(trigger.className).toContain(
+      'focus-visible:ring-designerAccent/60',
+    );
+  });
+
+  it('gives every dropdown option a visible keyboard focus ring', () => {
+    render(<PicksSocialsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(8);
+    for (const option of options) {
+      option.focus();
+      expect(document.activeElement).toBe(option);
+      expect(option.className).toContain('focus-visible:outline-hidden');
+      expect(option.className).toContain('focus-visible:ring-2');
+      expect(option.className).toContain(
+        'focus-visible:ring-designerAccent/60',
+      );
+    }
+  });
 });
