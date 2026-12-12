@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from 'vitest';
+import { UsersController } from './users.controller';
+
+const createController = () => {
+  const auth = {
+    revokeAllSessions: vi.fn().mockResolvedValue({ count: 0 }),
+    revokeSession: vi.fn().mockResolvedValue(undefined),
+    getUserSessions: vi.fn().mockResolvedValue([]),
+    getSessionByTokenHash: vi.fn().mockResolvedValue(null),
+  };
+  const controller = new UsersController(
+    {} as any,
+    {} as any,
+    auth as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any
+  );
+  return { controller, auth };
+};
+
+const mockResponse = () => {
+  const response = {
+    header: vi.fn(),
+    cookie: vi.fn(),
+    status: vi.fn(),
+    send: vi.fn(),
+  };
+  response.header.mockReturnValue(response);
+  response.cookie.mockReturnValue(response);
+  response.status.mockReturnValue(response);
+  response.send.mockReturnValue(response);
+  return response as any;
+};
+
+const mockRequest = (cookies: Record<string, string> = {}) =>
+  ({ cookies }) as any;
+
+describe('UsersController impersonation session isolation', () => {
+  it('logs out only the administrator current session, never the impersonated user', async () => {
+    const { controller, auth } = createController();
+    const actor = { id: 'admin-1', isSuperAdmin: true } as any;
+    const impersonated = { id: 'customer-1' } as any;
+    auth.getSessionByTokenHash.mockResolvedValue({
+      id: 'admin-session-1',
+      userId: 'admin-1',
+    });
+
+    await controller.logout(
+      actor,
+      impersonated,
+      mockRequest({ refresh_token: 'admin-refresh-token' }),
+      mockResponse()
+    );
+
+    expect(auth.getSessionByTokenHash).toHaveBeenCalledTimes(1);
+    expect(auth.revokeSession).toHaveBeenCalledWith(
+      'admin-1',
+      'admin-session-1'
+    );
+    expect(auth.revokeAllSessions).not.toHaveBeenCalledWith('customer-1');
+    expect(auth.revokeSession).not.toHaveBeenCalledWith(
+      'customer-1',
+      expect.anything()
+    );
+  });
+
+  it('falls back to the administrator sessions when the current token cannot be matched', async () => {
+    const { controller, auth } = createController();
+    const actor = { id: 'admin-1', isSuperAdmin: true } as any;
+    const impersonated = { id: 'customer-1' } as any;
+
+    await controller.logout(
+      actor,
+      impersonated,
+      mockRequest({ refresh_token: 'unmatched-token' }),
+      mockResponse()
+    );
+
+    expect(auth.revokeAllSessions).toHaveBeenCalledWith('admin-1');
+    expect(auth.revokeAllSessions).not.toHaveBeenCalledWith('customer-1');
+  });
+
+  it('keeps all-session logout for a non-impersonated account', async () => {
+    const { controller, auth } = createController();
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+
+    await controller.logout(
+      user,
+      user,
+      mockRequest({ refresh_token: 'user-token' }),
+      mockResponse()
+    );
+
+    expect(auth.revokeAllSessions).toHaveBeenCalledWith('user-1');
+    expect(auth.getSessionByTokenHash).not.toHaveBeenCalled();
+  });
+
+  it('clears impersonation and auth cookies on logout', async () => {
+    const { controller, auth } = createController();
+    const actor = { id: 'admin-1', isSuperAdmin: true } as any;
+    const impersonated = { id: 'customer-1' } as any;
+    const response = mockResponse();
+
+    await controller.logout(
+      actor,
+      impersonated,
+      mockRequest(),
+      response
+    );
+
+    expect(response.cookie).toHaveBeenCalledWith(
+      'impersonate',
+      '',
+      expect.objectContaining({ maxAge: -1 })
+    );
+    expect(response.cookie).toHaveBeenCalledWith(
+      'auth',
+      '',
+      expect.objectContaining({ maxAge: -1 })
+    );
+    expect(response.header).toHaveBeenCalledWith('logout', 'true');
+  });
+
+  it('scopes session listing and revocation to the acting administrator', async () => {
+    const { controller, auth } = createController();
+    const actor = { id: 'admin-1', isSuperAdmin: true } as any;
+
+    await controller.getSessions(actor);
+    await controller.revokeSession(actor, 'admin-session-2');
+    await controller.revokeAllSessions(
+      actor,
+      mockRequest({ refresh_token: 'admin-refresh-token' })
+    );
+
+    expect(auth.getUserSessions).toHaveBeenCalledWith('admin-1');
+    expect(auth.revokeSession).toHaveBeenCalledWith(
+      'admin-1',
+      'admin-session-2'
+    );
+    expect(auth.revokeAllSessions).toHaveBeenCalledWith(
+      'admin-1',
+      expect.any(String)
+    );
+  });
+});

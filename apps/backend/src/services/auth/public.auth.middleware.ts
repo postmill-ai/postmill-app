@@ -156,6 +156,8 @@ export class PublicAuthMiddleware implements NestMiddleware {
     // @ts-ignore
     req.user = result.context.user;
     // @ts-ignore
+    req.actorUser = result.context.actor;
+    // @ts-ignore
     req.org = result.context.org;
     // @ts-ignore
     req.authSource = 'cookie' satisfies PublicAuthSource;

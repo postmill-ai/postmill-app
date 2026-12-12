@@ -124,6 +124,7 @@ describe('AuthContextResolver', () => {
     expect(result.ok).toBe(true);
     const ctx = (result as AuthContextResult & { ok: true }).context;
     expect(ctx.user.id).toBe('user-1');
+    expect(ctx.actor.id).toBe('user-1');
     expect(ctx.org.id).toBe('org-1');
     expect(ctx.isSuperAdmin).toBe(false);
     expect(ctx.roleKey).toBe('admin');
@@ -223,6 +224,9 @@ describe('AuthContextResolver', () => {
     expect(ctx.user.id).toBe('impersonated-1');
     expect(ctx.user.isSuperAdmin).toBe(true);
     expect(ctx.user.password).toBeUndefined();
+    expect(ctx.actor.id).toBe('admin-1');
+    expect(ctx.actor.isSuperAdmin).toBe(true);
+    expect(ctx.actor.password).toBeUndefined();
     expect(ctx.org.id).toBe('org-impersonated');
     expect(ctx.isSuperAdmin).toBe(true);
     expect(ctx.roleKey).toBe('admin');
