@@ -26,6 +26,8 @@ export interface TextReveal {
    * non-positive) = the whole clip duration.
    */
   durationMs?: number;
+  /** Elapsed reveal time before this clip starts, used by split continuations. */
+  offsetMs?: number;
 }
 
 /**
@@ -40,7 +42,7 @@ export const textRevealProgress = (
   const span =
     reveal.durationMs && reveal.durationMs > 0 ? reveal.durationMs : clipDurationMs;
   if (!(span > 0)) return 1;
-  const p = relativeMs / span;
+  const p = (relativeMs + (reveal.offsetMs ?? 0)) / span;
   return p < 0 ? 0 : p > 1 ? 1 : p;
 };
 

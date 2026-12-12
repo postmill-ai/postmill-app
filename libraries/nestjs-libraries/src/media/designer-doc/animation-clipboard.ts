@@ -214,12 +214,15 @@ const remappedReveal = (
     addSkip(skipped, 'text-reveal');
     return undefined;
   }
+  // A continuation's elapsed offset is anchored to its own split; a pasted
+  // reveal must start from empty on the target rather than resume partway.
+  const { offsetMs: _offsetMs, ...reveal } = snapshot.textReveal;
   return {
-    ...snapshot.textReveal,
-    ...(snapshot.textReveal.durationMs !== undefined
+    ...reveal,
+    ...(reveal.durationMs !== undefined
       ? {
-          durationMs: snapshot.textReveal.durationMs > 0
-            ? remapTime(snapshot.textReveal.durationMs, snapshot.durationMs, targetDurationMs)
+          durationMs: reveal.durationMs > 0
+            ? remapTime(reveal.durationMs, snapshot.durationMs, targetDurationMs)
             : 0,
         }
       : {}),

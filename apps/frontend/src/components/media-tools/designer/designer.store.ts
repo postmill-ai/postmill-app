@@ -2848,16 +2848,18 @@ export const createDesignerStore = (
               cutOffsetMs,
               original.endMs - original.startMs
             );
-            // Fades and keyframes are clip-relative edges/windows, not timeline
-            // state: dividing them keeps the cut free of a fade dip and stops
-            // the second half replaying the entrance animation. Destructure the
-            // originals out so the spread cannot copy them back onto each half.
+            // Clip-relative animation and timed text must be divided at the cut.
+            // Destructure the originals out so the spread cannot copy them back
+            // onto each half.
             const {
               fadeInMs: _fadeInMs,
               fadeOutMs: _fadeOutMs,
               keyframes: _keyframes,
               transitionIn: _transitionIn,
               transitionOut: _transitionOut,
+              textReveal: _textReveal,
+              words: _words,
+              wordsOffsetMs: _wordsOffsetMs,
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);
