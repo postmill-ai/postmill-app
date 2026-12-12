@@ -26,6 +26,7 @@ import {
   duplicatePageAt,
   movePage,
   currentPageAfterReorder,
+  currentPageAfterHistory,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -2342,7 +2343,7 @@ export const createDesignerStore = (
       },
 
       jumpToHistory: (index) => {
-        const { history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
+        const { doc, history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
         get().clearElementPreview();
         const nextDoc = history[index];
@@ -2353,7 +2354,11 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         // The restored `src` is now the truth for every raster layer — the
         // live paint buffers have to catch up or the canvas keeps showing the
@@ -2362,7 +2367,7 @@ export const createDesignerStore = (
       },
 
       undo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const { doc, historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
         if (historyIndex <= 0) return;
         get().clearElementPreview();
         const newIndex = historyIndex - 1;
@@ -2374,13 +2379,17 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
 
       redo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const { doc, historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
         if (historyIndex >= history.length - 1) return;
         get().clearElementPreview();
         const newIndex = historyIndex + 1;
@@ -2392,7 +2401,11 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },

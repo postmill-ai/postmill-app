@@ -2686,6 +2686,56 @@ describe('multi-page outputs (doc v8)', () => {
     expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('Base');
   });
 
+  it('keeps the edited page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1); // editing B
+
+    store.getState().reorderPage(1, 2); // B moves to the end
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('keeps the edited page selected through undo and redo when a neighbour crosses it', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(2); // editing C
+
+    store.getState().reorderPage(1, 2); // B moves past C
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+  });
+
+  it('keeps the edited base page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(0); // editing the base page
+
+    store.getState().reorderPage(0, 2); // base moves to the end
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(0);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+  });
+
   it('renamePage only touches extras; page 1 keeps the output name', () => {
     const store = createDesignerStore();
     store.getState().addPage();
