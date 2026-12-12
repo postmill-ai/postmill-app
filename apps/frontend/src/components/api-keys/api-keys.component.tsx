@@ -7,6 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 
 interface ApiKey {
@@ -79,15 +80,32 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
       return;
     }
     try {
-      const result = await (await fetch('/user/api-keys', {
+      const response = await fetch('/user/api-keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newKeyName.trim(),
           expiresAt: newKeyExpiry || undefined,
         }),
-      })).json();
-
+      });
+      if (!response.ok) {
+        // The throttler's 429 body is "ThrottlerException: Too Many Requests";
+        // show the translated rate-limit text instead.
+        toaster.show(
+          response.status === 429
+            ? t(
+                'rate_limited',
+                'Too many requests. Please slow down and try again in a moment.'
+              )
+            : await readErrorMessage(
+                response,
+                t('failed_to_create_api_key', 'Failed to create API key')
+              ),
+          'warning'
+        );
+        return;
+      }
+      const result = await response.json();
       if (result.plaintext) {
         setCreatedKey(result);
         onKeyCreated?.(result);
