@@ -290,8 +290,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: this._toStatus(sub.status),
       identifier: md.uniqueId,
       providerSubscriptionRef: sub.id,
-      // Historical semantics: anything but `active` is treated as trialing.
-      isTrialing: sub.status !== 'active',
+      // Only a Stripe `trialing` subscription is a trial. A trial that ended in
+      // past_due/canceled is dunning (or dead), and must not keep the org's
+      // trial marker set — see PaymentsService clearing it on past_due.
+      isTrialing: sub.status === 'trialing',
       cancelAt: sub.cancel_at ? new Date(sub.cancel_at * 1000) : null,
       pendingTier: (md.pendingTier as PaymentsTier) || null,
       trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : null,

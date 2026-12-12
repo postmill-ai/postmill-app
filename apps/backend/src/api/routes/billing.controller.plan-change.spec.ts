@@ -100,4 +100,12 @@ describe('BillingController — plan changes and cancellations', () => {
       expect(cancellationService.cancel).not.toHaveBeenCalled();
     });
   });
+
+  describe('GET /is-trial-finished', () => {
+    it('reports finished once the trial marker is cleared (e.g. by dunning)', async () => {
+      const { controller } = buildController();
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({ finished: true });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: true })).toEqual({ finished: false });
+    });
+  });
 });

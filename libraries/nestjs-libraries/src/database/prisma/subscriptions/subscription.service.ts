@@ -322,6 +322,16 @@ export class SubscriptionService {
     return this._subscriptionRepository.markScheduleChecked(organizationId, checkedAt);
   }
 
+  /**
+   * Clear the organization's trial marker. A trial that could not charge ends
+   * in dunning, not in a still-running trial: `GET /billing/is-trial-finished`
+   * must report finished for the whole grace window, while the subscription's
+   * `gracePeriodEnd` (written separately) carries the dunning state.
+   */
+  endTrial(organizationId: string) {
+    return this._subscriptionRepository.clearTrial(organizationId);
+  }
+
   findExpiredCancellations(before: Date, limit?: number) {
     return this._subscriptionRepository.findExpiredCancellations(before, limit);
   }

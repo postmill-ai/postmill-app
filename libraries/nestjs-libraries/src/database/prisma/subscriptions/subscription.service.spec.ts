@@ -26,6 +26,7 @@ describe('SubscriptionService', () => {
       setCustomerId: vi.fn(),
       setPendingTier: vi.fn().mockResolvedValue({ count: 1 }),
       clearPendingTier: vi.fn().mockResolvedValue({ count: 1 }),
+      clearTrial: vi.fn().mockResolvedValue({ count: 1 }),
       applyTier: vi.fn().mockResolvedValue({ count: 1 }),
       recordCredit: vi.fn().mockResolvedValue({}),
       updateAddonQuantities: vi.fn().mockResolvedValue({ count: 1 }),
@@ -196,6 +197,14 @@ describe('SubscriptionService', () => {
       await service.clearPendingTier(orgId);
 
       expect(subscriptionRepository.clearPendingTier).toHaveBeenCalledWith(orgId);
+    });
+
+    it('endTrial clears the trial marker through the repository', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.endTrial(orgId);
+
+      expect(subscriptionRepository.clearTrial).toHaveBeenCalledWith(orgId);
     });
   });
 
