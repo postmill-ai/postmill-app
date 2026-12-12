@@ -10,7 +10,8 @@ vi.mock('@ai-sdk/azure', () => ({
   })),
 }));
 
-import { AzureAdapter } from '../ai.adapter';
+import { createAzure } from '@ai-sdk/azure';
+import { AzureAdapter, azureAiModule } from '../ai.adapter';
 
 describe('AzureAdapter', () => {
   let adapter: AzureAdapter;
@@ -105,6 +106,78 @@ describe('AzureAdapter', () => {
       const result = await adapter.validateCredentials({ apiKey: 'test-key' });
       expect(result.ok).toBe(false);
       expect(result.error).toBe('Azure resource name is required');
+    });
+
+    it('rejects a malformed resourceName before fetching', async () => {
+      const safeFetch = vi.fn();
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'evil.example.com/',
+      });
+      expect(result).toEqual({ ok: false, error: 'Azure resource name is invalid' });
+      expect(safeFetch).not.toHaveBeenCalled();
+    });
+
+    it('validates via the free model-catalog read, not paid inference', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'my-resource',
+      });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/models?api-version=2024-10-21',
+        { headers: { 'api-key': 'test-key' } },
+      );
+      // 5.15: no SDK model is built, so no doGenerate ping can run.
+      expect(createAzure).not.toHaveBeenCalled();
+    });
+
+    it('passes an explicit apiVersion through to the catalog read', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'my-resource',
+        apiVersion: '2024-10-01-preview',
+      });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://my-resource.openai.azure.com/openai/models?api-version=2024-10-01-preview',
+        expect.any(Object),
+      );
+    });
+
+    it('maps 401/403 to a generic invalid-key message', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'bad-key',
+        resourceName: 'my-resource',
+      });
+      expect(result).toEqual({ ok: false, error: 'Invalid API key' });
+    });
+
+    it('returns cannot-validate without an injected safe fetch', async () => {
+      const result = await adapter.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'my-resource',
+      });
+      expect(result).toEqual({ ok: false, error: 'cannot validate' });
+    });
+  });
+
+  describe('module wiring', () => {
+    it('injects the safe fetch used by testConnection via create()', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      const capability = azureAiModule.create({ fetch: safeFetch } as any);
+      const result = await capability.validateCredentials({
+        apiKey: 'test-key',
+        resourceName: 'my-resource',
+      });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalled();
     });
   });
 

@@ -9,6 +9,7 @@ import {
   type AiCapabilities as AICapabilities,
   type AiModelOptions as AIModelOptions,
   type ProviderModule,
+  type SafeFetchPort,
 } from '@postmill-ai/provider-kernel';
 
 const AZURE_CAPABILITIES: AICapabilities = {
@@ -51,6 +52,13 @@ export class AzureAdapter implements AIProviderAdapter {
     description: 'Azure OpenAI Service — OpenAI models via Microsoft Azure',
   };
 
+  // 0.4/5.15: SSRF-safe fetch, injected by the provider module's create/validate.
+  private _safeFetch?: SafeFetchPort;
+
+  setSafeFetch(fetch: SafeFetchPort): void {
+    this._safeFetch = fetch;
+  }
+
   private _buildProvider(creds: Record<string, string>) {
     return createAzure({
       apiKey: creds.apiKey,
@@ -66,14 +74,26 @@ export class AzureAdapter implements AIProviderAdapter {
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
     if (!creds.resourceName) return { ok: false, error: 'Azure resource name is required' };
+    // The resource name becomes the request HOST — pin it to a DNS label so a
+    // hostile value can't steer the fetch at an arbitrary URL.
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(creds.resourceName)) {
+      return { ok: false, error: 'Azure resource name is invalid' };
+    }
+    // 5.15: verify the key with the unmetered deployment-catalog read instead of
+    // a `doGenerate` ping. Tokens are billed only on inference, so a valid key
+    // restricted from any one hardcoded model still validates successfully.
+    if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
+    const apiVersion = creds.apiVersion || '2024-10-21';
     try {
-      const provider = this._buildProvider(creds);
-      const model = provider.languageModel('gpt-4o-mini');
-      await (model as any).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text' as const, text: 'ping' }] }],
-        maxOutputTokens: 1,
-      });
-      return { ok: true };
+      const response = await this._safeFetch(
+        `https://${creds.resourceName}.openai.azure.com/openai/models?api-version=${encodeURIComponent(apiVersion)}`,
+        { headers: { 'api-key': creds.apiKey } },
+      );
+      if (response.ok) return { ok: true };
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: 'Invalid API key' };
+      }
+      return { ok: false, error: `Unexpected response: ${response.status}` };
     } catch (err: any) {
       return { ok: false, error: err.message || 'Unknown error' };
     }
@@ -109,6 +129,12 @@ export const azureAiModule: ProviderModule<any, any> = {
     credentialFields: (adapter as any).credentialFields || [],
     capabilities: (adapter as any).capabilities,
   },
-  create: () => adapter as any,
-  validateCredentials: async (ctx) => adapter.validateCredentials(ctx.credentials),
+  create: (ctx) => {
+    adapter.setSafeFetch(ctx.fetch);
+    return adapter as any;
+  },
+  validateCredentials: async (ctx) => {
+    adapter.setSafeFetch(ctx.fetch);
+    return adapter.validateCredentials(ctx.credentials);
+  },
 };

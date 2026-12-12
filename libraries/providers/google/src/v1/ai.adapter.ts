@@ -105,14 +105,19 @@ export class GoogleAdapter implements AIProviderAdapter {
 
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
+    // 5.15: verify the key with the free model-catalog read instead of a
+    // `doGenerate` ping. This does not consume paid tokens and succeeds for
+    // keys whose model access is restricted.
+    if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
     try {
-      const provider = this._buildProvider(creds);
-      const model = provider.languageModel('gemini-2.5-flash');
-      await (model as any).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text' as const, text: 'ping' }] }],
-        maxOutputTokens: 1,
+      const response = await this._safeFetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': creds.apiKey },
       });
-      return { ok: true };
+      if (response.ok) return { ok: true };
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        return { ok: false, error: 'Invalid API key' };
+      }
+      return { ok: false, error: `Unexpected response: ${response.status}` };
     } catch (err: any) {
       return { ok: false, error: err.message || 'Unknown error' };
     }
