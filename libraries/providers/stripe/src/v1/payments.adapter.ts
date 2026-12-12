@@ -654,6 +654,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const trialing = (
       await this.stripe.subscriptions.list({ customer: customerRef })
     ).data.filter((f) => f.status === 'trialing');
+    if (!trialing.length) {
+      // The trial already ended at Stripe but the webhook that clears
+      // `Organization.isTrailing` has not landed yet — there is nothing left to
+      // finish, so treat a repeat request as a no-op instead of indexing an
+      // empty array.
+      return;
+    }
     await this.stripe.subscriptions.update(trialing[0].id, { trial_end: 'now' });
   }
 

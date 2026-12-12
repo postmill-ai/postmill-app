@@ -489,6 +489,26 @@ describe('discounts, add-ons, charges', () => {
 });
 
 describe('orchestrator hooks', () => {
+  it('finishTrial ends a trialing subscription and no-ops when there is none', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [{ id: 'sub_trial', status: 'trialing', metadata: { service: 'postmill' } }],
+    });
+    await adapter.finishTrial('cus_1');
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_trial', {
+      trial_end: 'now',
+    });
+
+    mockStripe.subscriptions.update.mockClear();
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_active', status: 'active', metadata: { service: 'postmill' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { service: 'postmill' } },
+      ],
+    });
+    await expect(adapter.finishTrial('cus_1')).resolves.toBeUndefined();
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
   it('verifyPaymentMethod authorises $1 and voids it; detaches + cancels on failure', async () => {
     mockStripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_old', created: 1 }, { id: 'pm_new', created: 2 }] });
     mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_1', status: 'requires_capture' });

@@ -142,6 +142,9 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- `finishTrial` is idempotent: when the customer has no trialing subscription (the trial ended at
+  the vendor before the webhook cleared the org's trial flag), the adapter no-ops instead of
+  indexing an empty list. A repeated `/billing/finish-trial` must never 500.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
