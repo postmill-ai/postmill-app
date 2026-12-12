@@ -58,6 +58,9 @@ the media-row insert that follows it must run as one critical section: `withHost
 re-reads usage inside a Postgres advisory lock (`FileRepository.withOrgQuotaLock`) and the write
 inserts through the lock's transaction client. Never add a bare
 `assertWithinQuota`-then-insert pair — concurrent uploads will overshoot the cap.
+Organization import also checks the archive's File + font bytes through
+`withHostedStorageQuota` before staging; the commit request returns 402 and the
+background run rechecks before writing when over the effective cap.
 
 Per-section enforcement inside `check()`:
 
