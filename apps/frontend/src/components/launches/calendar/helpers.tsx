@@ -550,8 +550,8 @@ export const usePostActions = (onMutate?: () => void) => {
   );
 
   const openPostDetail = useCallback(
-    (post: any) => (e: React.MouseEvent) => {
-      e.stopPropagation();
+    (post: any) => (e?: React.MouseEvent) => {
+      e?.stopPropagation();
       const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
