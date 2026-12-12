@@ -138,6 +138,39 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     expect(posts[0].lastComments).toBe(7);
   });
 
+  it('backfills Mastodon lastLikes from the favorites snapshot', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'favorites', value: 10 },
+      { postId: 'post-1', metric: 'replies', value: 2 },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(analyticsRepository.getLatestPostSnapshots).toHaveBeenCalledWith(
+      'org-1',
+      ['post-1'],
+      expect.arrayContaining(['favorites', 'reactions', 'replies'])
+    );
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+  });
+
+  it('backfills reactions and replies snapshots as likes and comments', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'reactions', value: 9 },
+      { postId: 'post-1', metric: 'replies', value: 4 },
+    ]);
+
+    const posts = [publishedPost({ integration: { providerIdentifier: 'misskey' } })];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(9);
+    expect(posts[0].lastComments).toBe(4);
+  });
+
   it('only takes the latest snapshot per metric (first seen = latest by desc date)', async () => {
     analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
       { postId: 'post-1', metric: 'views', value: 150 },
@@ -253,6 +286,38 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     checkSpy.mockRestore();
   });
 
+  it('maps Mastodon Favourites to lastLikes in the live fallback', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([
+      { label: 'Favourites', data: [{ total: '10', date: '2026-06-09' }] },
+      { label: 'Replies', data: [{ total: '2', date: '2026-06-09' }] },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+    checkSpy.mockRestore();
+  });
+
+  it('maps reactions to lastLikes in the live fallback', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([
+      { label: 'Reactions', data: [{ total: '12', date: '2026-06-09' }] },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'facebook' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(12);
+    checkSpy.mockRestore();
+  });
+
   it('picks the latest data point per metric in the live fallback', async () => {
     analyticsRepository.getLatestPostSnapshots.mockResolvedValue([]);
     const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([
@@ -297,6 +362,24 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     const posts = [publishedPost()];
     await service.enrichPostsWithLatestStats('org-1', posts);
 
+    expect(checkSpy).not.toHaveBeenCalled();
+    checkSpy.mockRestore();
+  });
+
+  it('does not call live fallback when Mastodon snapshots resolved favourites and replies', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'favorites', value: 10 },
+      { postId: 'post-1', metric: 'replies', value: 2 },
+    ]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
     expect(checkSpy).not.toHaveBeenCalled();
     checkSpy.mockRestore();
   });

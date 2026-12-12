@@ -37,13 +37,17 @@ vi.mock(
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics',
-  () => ({
-    normalizeMetric: vi.fn(),
-    METRIC_REGISTRY: {
-      impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
-      followers: { label: 'Followers', format: 'count', kind: 'stock' },
-    },
-  })
+  async (importOriginal) => {
+    const actual = await importOriginal<any>();
+    return {
+      ...actual,
+      normalizeMetric: vi.fn(),
+      METRIC_REGISTRY: {
+        impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
+        followers: { label: 'Followers', format: 'count', kind: 'stock' },
+      },
+    };
+  }
 );
 
 vi.mock(
@@ -989,6 +993,64 @@ describe('AnalyticsActivity', () => {
           date: date1,
         },
       ]);
+    });
+
+    it('updates Post.lastLikes from a favorites snapshot', async () => {
+      const posts = [
+        buildPost({
+          integration: {
+            ...buildPost().integration,
+            providerIdentifier: 'mastodon',
+          },
+        }),
+      ];
+      const provider = stubProvider({ identifier: 'mastodon' });
+      provider.postAnalytics.mockResolvedValue([
+        buildAnalyticsEntry('Favourites', [
+          { date: dayjs().subtract(1, 'day').toISOString(), total: 10 },
+        ]),
+      ]);
+
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue(posts);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('favorites');
+      analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+        { metric: 'favorites', value: 10 },
+        { metric: 'replies', value: 2 },
+      ]);
+
+      await activity.collectPostSnapshots(orgId, daysBack);
+
+      expect(analyticsRepository.getLatestPostSnapshots).toHaveBeenCalledWith(
+        orgId,
+        ['post-1'],
+        expect.arrayContaining(['favorites', 'reactions', 'replies'])
+      );
+      expect(analyticsRepository.updatePostCounters).toHaveBeenCalledWith(
+        orgId,
+        'post-1',
+        { lastLikes: 10, lastComments: 2 }
+      );
+    });
+
+    it('keeps a reported zero favorite count', async () => {
+      const posts = [buildPost({ id: 'post-zero' })];
+      const provider = stubProvider();
+      provider.postAnalytics.mockResolvedValue([]);
+
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue(posts);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+        { metric: 'favorites', value: 0 },
+      ]);
+
+      await activity.collectPostSnapshots(orgId, daysBack);
+
+      expect(analyticsRepository.updatePostCounters).toHaveBeenCalledWith(
+        orgId,
+        'post-zero',
+        { lastLikes: 0 }
+      );
     });
 
     it('skips entries where normalizeMetric returns undefined for posts', async () => {
