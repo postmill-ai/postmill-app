@@ -191,13 +191,14 @@ describe('PostmarkAdapter', () => {
 
   // --- parseWebhook ---
 
-  it('maps Delivery RecordType to delivered', () => {
+  it('maps Delivery RecordType to delivered and uses DeliveredAt', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
         RecordType: 'Delivery',
         MessageID: 'msg-abc',
         Recipient: 'user@example.com',
-        ReceivedAt: '2024-01-15T10:30:00Z',
+        DeliveredAt: '2024-01-15T10:30:00Z',
+        ReceivedAt: '2024-01-15T10:31:00Z',
       }),
     );
 
@@ -210,6 +211,20 @@ describe('PostmarkAdapter', () => {
         occurredAt: new Date('2024-01-15T10:30:00Z'),
       },
     ]);
+  });
+
+  it('falls back to ReceivedAt when a Delivery payload has no DeliveredAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'Delivery',
+        MessageID: 'msg-abc',
+        Recipient: 'user@example.com',
+        ReceivedAt: '2024-01-15T10:31:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events[0].occurredAt).toEqual(new Date('2024-01-15T10:31:00Z'));
   });
 
   it('maps Bounce RecordType to bounced', () => {
@@ -270,7 +285,7 @@ describe('PostmarkAdapter', () => {
   it('uses OccurredAt when ReceivedAt is missing', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
-        RecordType: 'Delivery',
+        RecordType: 'Open',
         MessageID: 'msg-1',
         Recipient: 'user@example.com',
         OccurredAt: '2024-01-15T13:00:00Z',

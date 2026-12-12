@@ -65,11 +65,16 @@ export class PostmarkAdapter implements EmailCapability {
     const status = statusMap[type];
     if (!status) return [];
 
+    // Delivery payloads report the time the message was delivered in
+    // `DeliveredAt`; the other record types use `ReceivedAt`/`OccurredAt`.
+    const occurredAt =
+      payload.DeliveredAt || payload.ReceivedAt || payload.OccurredAt || Date.now();
+
     return [{
       providerMessageId: payload.MessageID,
       recipient: payload.Recipient,
       status,
-      occurredAt: new Date(payload.ReceivedAt || payload.OccurredAt || Date.now()),
+      occurredAt: new Date(occurredAt),
     }];
   }
 }
