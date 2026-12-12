@@ -797,7 +797,23 @@ export class PaymentsService {
         }
         return result;
       }
-      case 'subscription.past_due':
+      case 'subscription.past_due': {
+        const result = await this._enterGracePeriod(
+          providerId,
+          cap,
+          event.customerRef,
+          event.providerSubscriptionRef
+        );
+        // A trial that ends unpaid is over, even though the subscription is not
+        // cancelled: clear the org's trial marker so the finish-trial gate
+        // (`GET /billing/is-trial-finished`) stops polling for the whole dunning
+        // window. Only when dunning actually engaged — a delayed past_due
+        // processed after recovery must not end a genuinely running trial.
+        if (org && result.grace) {
+          await this._subscriptionService.endTrial(org.id);
+        }
+        return result;
+      }
       case 'payment.failed':
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'subscription.canceled': {

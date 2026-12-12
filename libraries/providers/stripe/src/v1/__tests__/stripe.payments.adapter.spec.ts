@@ -515,4 +515,22 @@ describe('orchestrator hooks', () => {
     mockStripe.subscriptions.retrieve.mockResolvedValue({ id: 'sub_1', status: 'past_due', cancel_at: null, metadata: { billing: 'PRO', period: 'MONTHLY', uniqueId: 'u' } });
     expect((await adapter.fetchSubscriptionState({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' }))?.status).toBe('past_due');
   });
+
+  it('only marks a trialing subscription as trialing — a trial that ended past_due is not', async () => {
+    const live = async (status: string, trialEnd: number | null = null) => {
+      mockStripe.subscriptions.retrieve.mockResolvedValue({
+        id: 'sub_1',
+        status,
+        trial_end: trialEnd,
+        cancel_at: null,
+        metadata: { billing: 'PRO', period: 'MONTHLY', uniqueId: 'u' },
+      });
+      return (await adapter.fetchSubscriptionState({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' }))?.isTrialing;
+    };
+
+    expect(await live('trialing', 1_800_000_000)).toBe(true);
+    expect(await live('active', 1_700_000_000)).toBe(false);
+    // The trial window is over and the first charge failed: dunning, not a trial.
+    expect(await live('past_due', 1_700_000_000)).toBe(false);
+  });
 });

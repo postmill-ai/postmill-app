@@ -9,6 +9,7 @@ describe('BillingController — plan changes and cancellations', () => {
   function buildController(overrides: Record<string, unknown> = {}) {
     const subscriptionService = {
       getSubscriptionByOrganizationId: vi.fn(),
+      getSubscription: vi.fn().mockResolvedValue({ gracePeriodEnd: null }),
       ...((overrides.subscriptionService as any) || {}),
     };
     const paymentsService = {
@@ -98,6 +99,42 @@ describe('BillingController — plan changes and cancellations', () => {
 
       expect(cancellationService.submitFeedback).toHaveBeenCalledWith(org.id, user.id, body);
       expect(cancellationService.cancel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /is-trial-finished', () => {
+    it('reports finished once the trial marker is cleared (e.g. by dunning)', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: false,
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: true })).toEqual({
+        finished: false,
+      });
+      expect(subscriptionService.getSubscription).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.getSubscription).toHaveBeenCalledWith(org.id);
+    });
+
+    it('reports a failed payment while the dunning window is open', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: true,
+      });
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: false,
+      });
     });
   });
 });

@@ -59,6 +59,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     checkSubscription: vi.fn().mockResolvedValue(false),
     setPendingTier: vi.fn().mockResolvedValue(undefined),
     clearPendingTier: vi.fn().mockResolvedValue(undefined),
+    endTrial: vi.fn().mockResolvedValue(undefined),
     modifySubscriptionByOrg: vi.fn().mockResolvedValue(undefined),
     updateAddonQuantities: vi.fn().mockResolvedValue(undefined),
     setCancelAt: vi.fn().mockResolvedValue(undefined),
@@ -746,9 +747,34 @@ describe('dunning grace (F5)', () => {
   });
 
   it('providers without a live-state hook enter grace on the vendor’s word', async () => {
-    const { service, paymentEventRepository } = build(fakeCapability({ name: 'paypal', fetchSubscriptionState: undefined }), { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const { service, paymentEventRepository, subscriptionService, org } = build(fakeCapability({ name: 'paypal', fetchSubscriptionState: undefined }), { paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: true });
     expect(await service.applyEvent('paypal', { type: 'subscription.past_due', customerRef: 'I-1' })).toEqual({ ok: true, grace: true });
     expect(paymentEventRepository.setGracePeriod).toHaveBeenCalled();
+    expect(subscriptionService.endTrial).toHaveBeenCalledWith(org.id);
+  });
+
+  it('a trial that ends past_due clears the trial marker while dunning continues', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, org } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due', isTrialing: false }));
+    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true, grace: true });
+    // The org is no longer trialing (so `GET /billing/is-trial-finished` reports finished)
+    // while the subscription is still in the dunning window.
+    expect(subscriptionService.endTrial).toHaveBeenCalledWith(org.id);
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenCalled();
+  });
+
+  it('does not clear the trial marker for a delayed past_due snapshot after recovery', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'active' }));
+    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true });
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
+  });
+
+  it('keeps the trial marker when a past_due cannot be verified as real dunning', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
+    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true });
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
   });
 });
 

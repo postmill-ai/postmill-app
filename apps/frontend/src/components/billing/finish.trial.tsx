@@ -10,6 +10,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 export const FinishTrial: FC<{ close: () => void }> = (props) => {
   const [finished, setFinished] = useState(false);
+  const [paymentFailed, setPaymentFailed] = useState(false);
   const fetch = useFetch();
   const t = useT();
 
@@ -17,13 +18,16 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
     let mounted = true;
 
     const checkFinished = async () => {
-      const { finished } = await (await fetch('/billing/is-trial-finished')).json();
+      const { finished, paymentFailed } = await (
+        await fetch('/billing/is-trial-finished')
+      ).json();
       if (!mounted) return;
       if (!finished) {
         await timer(2000);
         return checkFinished();
       }
 
+      setPaymentFailed(!!paymentFailed);
       setFinished(true);
     };
 
@@ -79,10 +83,15 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
                 {finished && (
                   <div className="flex flex-col">
                     <div>
-                      {t(
-                        'billing_trial_finished_charged',
-                        'You trial has been successfully finished and you have been charged.'
-                      )}
+                      {paymentFailed
+                        ? t(
+                            'billing_could_not_charge_credit_card',
+                            'We could not charge your credit card, please update your payment method'
+                          )
+                        : t(
+                            'billing_trial_finished_charged',
+                            'You trial has been successfully finished and you have been charged.'
+                          )}
                     </div>
                     <div className="flex gap-[10px] mt-[20px]">
                       <Button className="flex-1" onClick={() => window.close()}>{t('billing_close_window', 'Close window')}</Button>

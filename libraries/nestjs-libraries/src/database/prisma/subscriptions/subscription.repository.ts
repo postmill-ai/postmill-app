@@ -299,6 +299,15 @@ export class SubscriptionRepository {
     });
   }
 
+  // `Organization.isTrailing` is the historical trial marker; the dunning state
+  // lives on the row's `gracePeriodEnd`. Only the trial marker is cleared here.
+  clearTrial(organizationId: string) {
+    return this._organization.model.organization.updateMany({
+      where: { id: organizationId, isTrailing: true },
+      data: { isTrailing: false },
+    });
+  }
+
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
   // webhook that is supposed to tear them down. This query never mutates: the caller
   // stamps the sampled rows. The capped sample orders never-checked rows first, then
