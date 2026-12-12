@@ -391,18 +391,28 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
   header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,
   `proxy-authorization`, `set-cookie` and `client_secret`; the `referer` header URL is
-  query-scrubbed too; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
-  credential names) redacts secrets in `request.url`, `query_string` (string, object and
-  tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
+  scrubbed too; `VALUE_PREFIXES` separately redacts credential-prefixed values;
+  `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the credential names)
+  redacts secrets in `query_string` (string, object and tuple forms);
   `CREDENTIAL_PATH_PATTERNS` redacts credentials carried in the path itself (MCP
   `/mcp/:id`, `/sse/:id`, `/message/:id`, media-job webhook, org-export download, comms
   webhook, public share/report links and Meta data-deletion codes) from `request.url`,
   `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
   `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
-  URLs and messages, plus any Postmill token prefix in a path;
+  URLs and messages, plus any Postmill token prefix in a path; every embedded URL in
+  exception values, `event.message`, `logentry`, request URLs, header values, `extra`
+  strings, breadcrumb data/messages, span data and trace-context data is reduced to
+  scheme + host, and Sentry's split outgoing-fetch `http.query`/`http.fragment`/
+  `url.query`/`url.fragment` fields are dropped, so signed query credentials, userinfo,
+  path and fragment tokens never reach Sentry (KAN-1200);
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.
+- Render download failures keep the HTTP status and asset host/index but never the
+  source URL's userinfo, path, query or fragment in logs, Sentry events, or the stored
+  `MediaJob.error` (`media/design-render/render-assets.ts`,
+  `ffmpeg-video-encoder.service.ts`, `video-render.service.ts`; shared helper:
+  `utils/url-redaction.ts`).
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
