@@ -8457,5 +8457,11 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Các lượt xóa thành công trên nền tảng không thể hoàn tác. Bài đăng vẫn ở lại Postmill để bạn có thể thử lại các kênh bị lỗi.",
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
-  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác."
+  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
+  "current_key": "Khóa hiện tại",
+  "current_expiry": "Ngày hết hạn hiện tại",
+  "no_expiry": "Không có ngày hết hạn",
+  "replacement_expires_on": "Khóa thay thế sẽ hết hạn vào {{date}}.",
+  "replacement_no_expiry": "Khóa thay thế sẽ không hết hạn.",
+  "rotation_expiry_required": "Chọn ngày hết hạn cho khóa thay thế"
 }

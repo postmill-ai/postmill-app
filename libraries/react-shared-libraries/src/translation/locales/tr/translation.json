@@ -8457,5 +8457,11 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Platformlarda başarılı olan silme işlemleri geri alınamaz. Gönderi Postmill'de kalır; böylece başarısız kanalları yeniden deneyebilirsiniz.",
   "remote_delete_confirmation_one": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
-  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz."
+  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
+  "current_key": "Mevcut anahtar",
+  "current_expiry": "Mevcut son kullanma tarihi",
+  "no_expiry": "Son kullanma tarihi yok",
+  "replacement_expires_on": "Yeni anahtarın süresi {{date}} tarihinde dolacak.",
+  "replacement_no_expiry": "Yeni anahtarın süresi dolmayacak.",
+  "rotation_expiry_required": "Yeni anahtar için son kullanma tarihi seçin"
 }

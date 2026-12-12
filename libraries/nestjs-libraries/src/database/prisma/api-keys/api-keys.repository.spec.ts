@@ -10,7 +10,10 @@ describe('ApiKeysRepository', () => {
       create: ReturnType<typeof vi.fn>;
     };
   };
-  let prisma: { $transaction: ReturnType<typeof vi.fn> };
+  let prisma: {
+    $transaction: ReturnType<typeof vi.fn>;
+    apiKey: { findFirst: ReturnType<typeof vi.fn> };
+  };
 
   beforeEach(() => {
     tx = {
@@ -21,8 +24,20 @@ describe('ApiKeysRepository', () => {
     };
     prisma = {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      apiKey: { findFirst: vi.fn().mockResolvedValue({ expiresAt: null }) },
     };
     repository = new ApiKeysRepository(prisma as unknown as PrismaService);
+  });
+
+  describe('findOwnedExpiry', () => {
+    it('scopes the read to the owner and org, selecting only the expiry', async () => {
+      await repository.findOwnedExpiry('old-key-id', 'user-1', 'org-1');
+
+      expect(prisma.apiKey.findFirst).toHaveBeenCalledWith({
+        where: { id: 'old-key-id', userId: 'user-1', organizationId: 'org-1' },
+        select: { expiresAt: true },
+      });
+    });
   });
 
   describe('rotate', () => {

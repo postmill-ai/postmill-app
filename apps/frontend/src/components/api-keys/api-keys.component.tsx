@@ -4,7 +4,12 @@ import { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR, { useSWRConfig } from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
+import { Button } from '@postmill-ai/react/form/button';
+import { Input } from '@postmill-ai/react/form/input';
+import {
+  useDecisionModal,
+  useModals,
+} from '@postmill-ai/frontend/components/layout/new-modal';
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
@@ -59,10 +64,175 @@ const CopyButton = ({ text, label }: { text: string; label: string }) => {
   );
 };
 
+const toDateTimeLocal = (value: string | null) =>
+  value ? dayjs(value).format('YYYY-MM-DDTHH:mm') : '';
+
+const RotateKeyForm: FC<{
+  apiKey: ApiKey;
+  close: () => void;
+  onRotated: (key: CreatedKey) => void;
+}> = ({ apiKey, close, onRotated }) => {
+  const fetch = useFetch();
+  const toaster = useToaster();
+  const t = useT();
+  const [name, setName] = useState(apiKey.name);
+  // An expired key must not prefill its dead expiry: the replacement would be
+  // rejected by the API. Start empty so the operator is asked for a new one.
+  const initialExpiry =
+    apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() > Date.now()
+      ? toDateTimeLocal(apiKey.expiresAt)
+      : '';
+  const [expiry, setExpiry] = useState(initialExpiry);
+  const [submitting, setSubmitting] = useState(false);
+
+  const dateFormat = t('api_key_date_format', 'MMM D, YYYY');
+  const currentExpiry = apiKey.expiresAt
+    ? dayjs(apiKey.expiresAt).format(dateFormat)
+    : t('no_expiry', 'No expiry');
+  const replacementExpiry = expiry ? dayjs(expiry).format(dateFormat) : null;
+  const expiryMissing = !!apiKey.expiresAt && !expiry;
+
+  // Preserve the exact stored instant when the operator leaves the field alone;
+  // only a deliberate change is converted from the browser's local time to ISO.
+  const expiresAtForRequest =
+    expiry === initialExpiry
+      ? apiKey.expiresAt ?? undefined
+      : expiry
+        ? dayjs(expiry).toISOString()
+        : undefined;
+
+  const submit = async () => {
+    if (submitting) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      toaster.show(t('key_name_required', 'Key name is required'), 'warning');
+      return;
+    }
+    if (expiryMissing) {
+      toaster.show(
+        t(
+          'rotation_expiry_required',
+          'Choose an expiry date for the replacement key'
+        ),
+        'warning'
+      );
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const response = await fetch(`/user/api-keys/${apiKey.id}/rotate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          expiresAt: expiresAtForRequest,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.plaintext) {
+        toaster.show(
+          t('failed_to_rotate_api_key', 'Failed to rotate API key'),
+          'warning'
+        );
+        return;
+      }
+      onRotated(result);
+      close();
+    } catch {
+      toaster.show(
+        t('failed_to_rotate_api_key', 'Failed to rotate API key'),
+        'warning'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      className="flex flex-col gap-[16px]"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <div className="bg-newBgColorInner border border-newBorder rounded-[8px] p-[12px] text-[13px]">
+        <div className="text-newTableText">
+          {t('current_key', 'Current key')}
+        </div>
+        <div className="font-[600] text-textColor">{apiKey.name}</div>
+        <div className="text-newTableText mt-[4px]">
+          {t('current_expiry', 'Current expiry')}: {currentExpiry}
+        </div>
+      </div>
+
+      <div className="text-[13px] text-newTableText">
+        {t(
+          'rotate_api_key_description',
+          'This will revoke the current key and create a new one with the same name.'
+        )}
+      </div>
+
+      <Input
+        name="rotateKeyName"
+        label={`${t('key_name', 'Key Name')} *`}
+        disableForm
+        removeError
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        maxLength={100}
+      />
+
+      <div className="flex flex-col gap-[6px]">
+        <Input
+          name="rotateKeyExpiry"
+          type="datetime-local"
+          label={t('expiry', 'Expiry')}
+          disableForm
+          removeError
+          value={expiry}
+          onChange={(event) => setExpiry(event.target.value)}
+        />
+        <div
+          className={`text-[12px] ${
+            expiryMissing ? 'text-dangerText' : 'text-newTableText'
+          }`}
+        >
+          {expiryMissing
+            ? t(
+                'rotation_expiry_required',
+                'Choose an expiry date for the replacement key.'
+              )
+            : replacementExpiry
+              ? t(
+                  'replacement_expires_on',
+                  'The replacement key will expire on {{date}}.',
+                  { date: replacementExpiry }
+                )
+              : t(
+                  'replacement_no_expiry',
+                  'The replacement key will not expire.'
+                )}
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-[8px]">
+        <Button secondary onClick={close} disabled={submitting}>
+          {t('cancel', 'Cancel')}
+        </Button>
+        <Button type="submit" danger loading={submitting}>
+          {t('rotate', 'Rotate')}
+        </Button>
+      </div>
+    </form>
+  );
+};
+
 export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = ({ onKeyCreated }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const decision = useDecisionModal();
+  const modals = useModals();
   const { mutate } = useSWRConfig();
   const t = useT();
   const { data: keys, isLoading } = useApiKeys();
@@ -70,8 +240,6 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyExpiry, setNewKeyExpiry] = useState('');
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
-  const [rotatingId, setRotatingId] = useState<string | null>(null);
-  const [rotateName, setRotateName] = useState('');
 
   const createKey = useCallback(async () => {
     if (!newKeyName.trim()) {
@@ -124,34 +292,27 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
     }
   }, [decision, fetch, mutate, toaster, t]);
 
-  const rotateKey = useCallback(async (id: string) => {
-    const approved = await decision.open({
+  const openRotateKey = useCallback((apiKey: ApiKey) => {
+    modals.openModal({
       title: t('rotate_api_key', 'Rotate API Key?'),
-      description: t('rotate_api_key_description', 'This will revoke the current key and create a new one with the same name.'),
-      approveLabel: t('rotate', 'Rotate'),
-      cancelLabel: t('cancel', 'Cancel'),
-      approveDanger: true,
+      size: 480,
+      children: (close) => (
+        <RotateKeyForm
+          apiKey={apiKey}
+          close={close}
+          onRotated={(result) => {
+            setCreatedKey(result);
+            onKeyCreated?.(result);
+            toaster.show(
+              t('api_key_rotated_toast', 'API key rotated!'),
+              'success'
+            );
+            mutate('api-keys');
+          }}
+        />
+      ),
     });
-    if (!approved) return;
-    try {
-      const result = await (await fetch(`/user/api-keys/${id}/rotate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: rotateName }),
-      })).json();
-
-      if (result.plaintext) {
-        setCreatedKey(result);
-        onKeyCreated?.(result);
-        toaster.show(t('api_key_rotated_toast', 'API key rotated!'), 'success');
-      }
-      setRotatingId(null);
-      setRotateName('');
-      mutate('api-keys');
-    } catch {
-      toaster.show(t('failed_to_rotate_api_key', 'Failed to rotate API key'), 'warning');
-    }
-  }, [decision, fetch, mutate, toaster, rotateName, onKeyCreated, t]);
+  }, [modals, onKeyCreated, toaster, mutate, t]);
 
   if (isLoading) return null;
 
@@ -297,49 +458,22 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
                   </td>
                   <td className="px-[16px] py-[12px] text-right">
                     <div className="flex gap-[6px] justify-end">
-                      {rotatingId === key.id ? (
-                        <div className="flex gap-[6px] items-center">
-                          <input
-                            className="bg-newBgColorInner border border-newBorder rounded-[4px] px-[8px] h-[28px] text-[12px] text-textColor outline-hidden w-[100px]"
-                            value={rotateName}
-                            onChange={(e) => setRotateName(e.target.value)}
-                            placeholder={key.name}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => rotateKey(key.id)}
-                            className="cursor-pointer px-[8px] h-[28px] bg-[#2B5CD3] text-white rounded-[4px] text-[11px] font-[600]"
-                          >
-                            {t('confirm', 'Confirm')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => { setRotatingId(null); setRotateName(''); }}
-                            className="cursor-pointer px-[8px] h-[28px] bg-btnSimple rounded-[4px] text-[11px] font-[600]"
-                          >
-                            {t('cancel', 'Cancel')}
-                          </button>
-                        </div>
-                      ) : (
+                      {!key.revokedAt && (
                         <>
-                          {!key.revokedAt && (
-                            <button
-                              type="button"
-                              onClick={() => { setRotatingId(key.id); setRotateName(key.name); }}
-                              className="cursor-pointer px-[10px] h-[28px] bg-btnSimple hover:bg-boxHover transition-colors rounded-[4px] text-[11px] font-[600]"
-                            >
-                              {t('rotate', 'Rotate')}
-                            </button>
-                          )}
-                          {!key.revokedAt && (
-                            <button
-                              type="button"
-                              onClick={() => revokeKey(key.id, key.name)}
-                              className="cursor-pointer px-[10px] h-[28px] bg-red-600 hover:bg-red-700 text-white transition-colors rounded-[4px] text-[11px] font-[600]"
-                            >
-                              {t('revoke', 'Revoke')}
-                            </button>
-                          )}
+                          <Button
+                            size="compact"
+                            secondary
+                            onClick={() => openRotateKey(key)}
+                          >
+                            {t('rotate', 'Rotate')}
+                          </Button>
+                          <Button
+                            size="compact"
+                            danger
+                            onClick={() => revokeKey(key.id, key.name)}
+                          >
+                            {t('revoke', 'Revoke')}
+                          </Button>
                         </>
                       )}
                     </div>
