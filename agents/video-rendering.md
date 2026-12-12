@@ -63,7 +63,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      `validateVideoComposition` bounds
      (dims ≤ `MAX_DIMENSION`, fps ≤ 240, `MAX_TRACKS`, `MAX_CLIPS_PER_TRACK` from
      `media/designer-doc/designer-doc.limits.ts`) — a resource-DoS guard on input that
-     drives Puppeteer/FFmpeg. The bounds apply to the EFFECTIVE render: the optional
+     drives Puppeteer/FFmpeg. Clip speeds and speed-curve point speeds are also checked
+     before rendering: a clip speed is either `0` (the Freeze Frame hold sentinel) or
+     `MIN_SPEED`..`MAX_SPEED` (`0.1`–`10`), and speed-curve points use the same
+     `0.1`–`10` range. The FFmpeg mixer's `atempoChain` re-guards the tempo and bounds
+     the filter chain, so a malformed composition can never grow the audio filtergraph
+     without limit. The bounds apply to the EFFECTIVE render: the optional
      `scale` (0.25–4 resolution multiplier) and `fps` (24|30|60 override) DTO fields
      are folded into the composition copy before validation, and ride the payload +
      `DesignRenderJobSpec.options.scale` through to the encoder. The stored document is

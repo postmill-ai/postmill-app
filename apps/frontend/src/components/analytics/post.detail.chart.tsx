@@ -12,7 +12,7 @@ interface PostDetailChartProps {
 
 export const PostDetailChart: FC<PostDetailChartProps> = ({ series }) => {
   const t = useT();
-  const entries = Object.entries(series).filter(
+  const entries = Object.entries(series || {}).filter(
     ([, points]) => points.length > 0
   );
 

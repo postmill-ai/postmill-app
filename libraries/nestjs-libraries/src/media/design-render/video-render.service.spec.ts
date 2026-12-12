@@ -157,6 +157,7 @@ describe('VideoRenderService', () => {
     const result = await service.enqueueRender(orgId, {
       composition,
       bitrateKbps: 4000,
+      sourceDesignName: 'Summer Launch',
     });
 
     expect(result.id).toBe('job-1');
@@ -174,6 +175,12 @@ describe('VideoRenderService', () => {
       'EX',
       24 * 60 * 60,
     );
+    const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
+      (call) => call[0] === 'video-render:payload:job-1',
+    );
+    expect(JSON.parse(payloadCall![1] as string)).toMatchObject({
+      sourceDesignName: 'Summer Launch',
+    });
   });
 
   it('validates an org-owned image poster and stores it with the selected frame', async () => {
@@ -263,13 +270,14 @@ describe('VideoRenderService', () => {
     encoder.cleanup(tmpDir);
   });
 
-  it('processes a pending job and completes it with the rendered artifact', async () => {
+  it('processes a pending job and names the rendered artifact after the design and output', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({
         organizationId: orgId,
         composition,
         bitrateKbps: 4000,
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
     );
 
@@ -329,10 +337,15 @@ describe('VideoRenderService', () => {
         durationSeconds: 3,
         fps: 30,
         provider: 'chromium-ffmpeg',
+        source: 'designer',
+        sourceDesignName: 'Instagram Post · Nov 18',
       }),
       expect.any(Buffer),
       undefined,
-      { poster: { customPath: undefined, timestamp: 0 } },
+      {
+        baseName: 'Instagram Post Nov 18 - Reel',
+        poster: { customPath: undefined, timestamp: 0 },
+      },
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
       orgId,
@@ -520,6 +533,55 @@ describe('VideoRenderService', () => {
         composition: { ...videoOutput(3000), fps: 100000 },
       }),
     ).rejects.toThrow(/fps .* out of range/);
+  });
+
+  it.each([
+    ['negative', -1],
+    ['below the minimum', 0.05],
+    ['above the maximum', 10.1],
+    ['Infinite', Number.POSITIVE_INFINITY],
+    ['NaN', Number.NaN],
+  ])('rejects a %s clip speed before creating a job', async (_label, speed) => {
+    const composition = videoOutput(3000);
+    (composition.tracks[0].clips[0] as any).speed = speed;
+
+    await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+      /speed .* is invalid/,
+    );
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-numeric clip speed before creating a job', async () => {
+    const composition = videoOutput(3000);
+    (composition.tracks[0].clips[0] as any).speed = '-1';
+
+    await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+      /speed .* is invalid/,
+    );
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid speed-curve point speed before creating a job', async () => {
+    const composition = videoOutput(3000);
+    (composition.tracks[0].clips[0] as any).speedCurve = [
+      { atMs: 0, speed: 1 },
+      { atMs: 1000, speed: -1 },
+    ];
+
+    await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+      /speed curve point speed .* is invalid/,
+    );
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+  });
+
+  it('accepts a Freeze Frame hold clip with speed 0', async () => {
+    const composition = videoOutput(3000);
+    (composition.tracks[0].clips[0] as any).speed = 0;
+
+    const result = await service.enqueueRender(orgId, { composition });
+    expect(result.id).toBe('job-1');
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
   });
 
   it('returns early without failing the job when the claim SET NX is already held', async () => {

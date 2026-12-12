@@ -73,6 +73,48 @@ function getEffectiveEnd(clip: VideoClip): number {
   return clip.endMs + (clip.freezeAtMs || 0);
 }
 
+const ATEMPO_MIN = 0.5;
+const ATEMPO_MAX = 2;
+/**
+ * Hard cap on the number of filters in one atempo chain. The supported tempo
+ * range (0.1–10) needs at most four, so this only trips for invalid input that
+ * slipped past composition validation — where an unbounded loop would otherwise
+ * grow the filter array until the process runs out of memory.
+ */
+const MAX_ATEMPO_FILTERS = 8;
+
+/**
+ * Convert one playback tempo into a bounded atempo filter chain (atempo only
+ * accepts 0.5–2 per instance). Reject non-finite/non-positive tempos instead of
+ * looping forever: a negative or Infinite `remaining` never reaches the range.
+ * Exported for unit testing.
+ */
+export function atempoChain(tempo: number): number[] {
+  if (!Number.isFinite(tempo) || tempo <= 0) {
+    throw new Error(`Invalid audio tempo ${String(tempo)}`);
+  }
+  if (tempo >= ATEMPO_MIN && tempo <= ATEMPO_MAX) return [tempo];
+
+  const chain: number[] = [];
+  let remaining = tempo;
+  while (remaining > ATEMPO_MAX) {
+    if (chain.length >= MAX_ATEMPO_FILTERS) {
+      throw new Error(`Audio tempo ${tempo} needs too many atempo filters`);
+    }
+    chain.push(ATEMPO_MAX);
+    remaining /= ATEMPO_MAX;
+  }
+  while (remaining < ATEMPO_MIN) {
+    if (chain.length >= MAX_ATEMPO_FILTERS) {
+      throw new Error(`Audio tempo ${tempo} needs too many atempo filters`);
+    }
+    chain.push(ATEMPO_MIN);
+    remaining /= ATEMPO_MIN;
+  }
+  chain.push(remaining);
+  return chain;
+}
+
 /**
  * File extension for a render format. ffmpeg infers the muxer from the output
  * extension, so the internal format id 'webp-animated' must become '.webp' —
@@ -429,23 +471,9 @@ export class FfmpegVideoEncoderService {
 
       if (clip.reverse) filterParts.push('areverse');
       if (tempo && tempo !== 1) {
-        // atempo range is 0.5-2.0; chain if needed.
-        if (tempo >= 0.5 && tempo <= 2) {
-          filterParts.push(`atempo=${tempo}`);
-        } else {
-          const chain: number[] = [];
-          let remaining = tempo;
-          while (remaining > 2) {
-            chain.push(2);
-            remaining /= 2;
-          }
-          while (remaining < 0.5) {
-            chain.push(0.5);
-            remaining /= 0.5;
-          }
-          chain.push(remaining);
-          filterParts.push(...chain.map((v) => `atempo=${v}`));
-        }
+        // atempo range is 0.5-2.0; chain if needed. Invalid tempos throw
+        // rather than looping forever (see atempoChain).
+        filterParts.push(...atempoChain(tempo).map((v) => `atempo=${v}`));
       }
 
       // Volume: constant when the clip carries no volume keyframes, otherwise

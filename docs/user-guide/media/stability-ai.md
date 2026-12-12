@@ -32,4 +32,4 @@ Stable Image completes **synchronously**, so the generated image appears in the 
 - [Settings](../settings)
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0

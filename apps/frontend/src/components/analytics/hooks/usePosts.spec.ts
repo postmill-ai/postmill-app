@@ -30,6 +30,7 @@ describe('usePosts', () => {
     dir: 'desc' as const,
     page: 2,
     limit: 10,
+    tz: 'America/Los_Angeles',
   };
 
   function stubSwr(overrides: {
@@ -73,6 +74,7 @@ describe('usePosts', () => {
     expect(key).toContain('dir=desc');
     expect(key).toContain('page=2');
     expect(key).toContain('limit=10');
+    expect(key).toContain('tz=America%2FLos_Angeles');
   });
 
   it('appends campaigns to the key when present, and omits it when absent (1.6)', () => {

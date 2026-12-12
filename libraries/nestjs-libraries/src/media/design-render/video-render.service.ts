@@ -24,6 +24,11 @@ import {
   MAX_CLIPS_PER_TRACK,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { capCompositionDuration } from '@postmill-ai/nestjs-libraries/media/designer-doc/composition-cap';
+import { sanitizeDownloadName } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
+import {
+  MAX_SPEED,
+  MIN_SPEED,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { preloadRenderMedia } from './render-assets';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
@@ -117,11 +122,35 @@ function renderEventId(jobId: string): string {
 }
 
 /**
+ * A clip speed is either the freeze hold sentinel (0 — the Freeze Frame feature
+ * writes it) or a normal playback rate in the document schema's 0.1–10 range.
+ * Anything else (negative, non-finite, or coerced from a non-number) must never
+ * reach the FFmpeg atempo chain: negative/Infinite tempos cannot converge.
+ */
+function isValidClipSpeed(speed: unknown): boolean {
+  return (
+    typeof speed === 'number' &&
+    Number.isFinite(speed) &&
+    (speed === 0 || (speed >= MIN_SPEED && speed <= MAX_SPEED))
+  );
+}
+
+function isValidSpeedCurvePointSpeed(speed: unknown): boolean {
+  return (
+    typeof speed === 'number' &&
+    Number.isFinite(speed) &&
+    speed >= MIN_SPEED &&
+    speed <= MAX_SPEED
+  );
+}
+
+/**
  * Bound-check an attacker-controlled video composition before it drives Puppeteer/FFmpeg.
  * Rejects out-of-range dims/fps/track/clip counts (a `100000x100000` viewport or `fps:100000`
- * exhausts memory / produces millions of screenshots — a resource DoS). Mirrors the bounds in
- * designer-doc.schema.ts (StrictVideoOutputSchema) without full strict-parsing so legitimate
- * extra fields on the composition are not rejected.
+ * exhausts memory / produces millions of screenshots — a resource DoS) and invalid clip
+ * speeds (a negative/Infinite tempo makes the audio atempo chain grow without bound).
+ * Mirrors the bounds in designer-doc.schema.ts (StrictVideoOutputSchema) without full
+ * strict-parsing so legitimate extra fields on the composition are not rejected.
  */
 function validateVideoComposition(composition: any): void {
   const width = composition?.width;
@@ -154,6 +183,26 @@ function validateVideoComposition(composition: any): void {
       throw new BadRequestException(
         `Composition track has ${clips.length} clips (max ${MAX_CLIPS_PER_TRACK})`,
       );
+    }
+    for (const clip of clips) {
+      if (clip?.speed !== undefined && !isValidClipSpeed(clip.speed)) {
+        throw new BadRequestException(
+          `Clip ${clip?.id ?? '<unknown>'} speed ${String(clip.speed)} is invalid ` +
+            `(expected 0 for a freeze hold or ${MIN_SPEED}..${MAX_SPEED})`,
+        );
+      }
+      const curve = Array.isArray(clip?.speedCurve) ? clip.speedCurve : [];
+      for (const point of curve) {
+        if (
+          point?.speed !== undefined &&
+          !isValidSpeedCurvePointSpeed(point.speed)
+        ) {
+          throw new BadRequestException(
+            `Clip ${clip?.id ?? '<unknown>'} speed curve point speed ${String(point.speed)} is invalid ` +
+              `(expected ${MIN_SPEED}..${MAX_SPEED})`,
+          );
+        }
+      }
     }
   }
 }
@@ -208,6 +257,7 @@ export class VideoRenderService {
       posterUrl?: string;
       posterTimeMs?: number;
       folderId?: string;
+      sourceDesignName?: string;
       templateStoreSubmissionId?: string;
     },
   ) {
@@ -259,6 +309,7 @@ export class VideoRenderService {
       posterUrl: body.posterUrl,
       posterTimeMs: body.posterTimeMs,
       folderId: body.folderId,
+      sourceDesignName: body.sourceDesignName,
       templateStoreSubmissionId: body.templateStoreSubmissionId,
       enqueuedAt: new Date().toISOString(),
     };
@@ -573,6 +624,9 @@ export class VideoRenderService {
         durationSeconds: durationMs / 1000,
         fps,
         provider: 'chromium-ffmpeg',
+        ...(!isInternal && input.sourceDesignName
+          ? { source: 'designer', sourceDesignName: input.sourceDesignName }
+          : {}),
       };
 
       if (!isInternal && input.posterUrl) {
@@ -600,6 +654,13 @@ export class VideoRenderService {
             thumbnailBuffer,
             input.folderId ?? undefined,
             {
+              ...(input.sourceDesignName
+                ? {
+                    baseName: sanitizeDownloadName(
+                      `${input.sourceDesignName} - ${renderComposition.name || `output-${(input.outputIndex ?? 0) + 1}`}`,
+                    ),
+                  }
+                : {}),
               poster: {
                 customPath: input.posterUrl,
                 timestamp: input.posterTimeMs ?? 0,
