@@ -113,7 +113,13 @@ class FarcasterAuthCapability implements AuthCapability {
 
     const client = await this.getClient();
     const status = await client.lookupSigner({ signerUuid: providerToken });
-    if (status.status !== 'approved') {
+    // An approved signer without an fid would otherwise mint the shared
+    // `farcaster_undefined` identity (Neynar types fid as optional).
+    if (
+      status.status !== 'approved' ||
+      status.fid === undefined ||
+      status.fid === null
+    ) {
       return false;
     }
 

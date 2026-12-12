@@ -49,6 +49,14 @@ describe('wrapcastAuthModule (Farcaster)', () => {
       );
     });
 
+    it('fails closed for an approved signer response with no fid (KAN-1522)', async () => {
+      lookupSigner.mockResolvedValue({ status: 'approved' });
+
+      await expect(makeCapability().getUser('signer-uuid')).resolves.toBe(
+        false
+      );
+    });
+
     it('returns the Farcaster identity for an approved signer', async () => {
       lookupSigner.mockResolvedValue({
         status: 'approved',
