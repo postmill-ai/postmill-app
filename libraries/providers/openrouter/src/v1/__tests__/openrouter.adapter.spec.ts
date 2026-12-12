@@ -15,7 +15,23 @@ vi.mock('@langchain/openai', () => ({
 }));
 
 import { ChatOpenAI } from '@langchain/openai';
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { OpenRouterAdapter } from '../ai.adapter';
+
+// Emulates the real safeFetch: resolves the request host at call time and
+// rejects a loopback/private address with the same `Blocked URL` error the SSRF
+// guard throws. `rebind.example` models a tenant host whose DNS now points at
+// 127.0.0.1 after the Base URL passed the save-time check (KAN-1480).
+function ssrfSafeFetch(resolve: Record<string, string> = {}) {
+  return vi.fn(async (input: string | URL) => {
+    const url = new URL(String(input));
+    const address = resolve[url.hostname] ?? url.hostname;
+    if (address === '127.0.0.1' || address === '::1' || address.startsWith('10.')) {
+      throw new Error('Blocked URL');
+    }
+    return new Response('{}', { status: 200 });
+  });
+}
 
 describe('OpenRouterAdapter', () => {
   let adapter: OpenRouterAdapter;
@@ -103,11 +119,65 @@ describe('OpenRouterAdapter', () => {
     });
 
     it('works with custom baseURL in provider cache', () => {
+      adapter.setSafeFetch(ssrfSafeFetch() as any);
       const model = adapter.createLanguageModel(
         { apiKey: 'sk-or-test', baseURL: 'https://custom.openrouter.ai/api/v1' },
         'anthropic/claude-sonnet-4-20250514',
       );
       expect(model).toBeDefined();
+    });
+
+    // KAN-1480: a tenant Base URL must not fall back to the SDK's global fetch.
+    it('routes a custom base URL through the injected safe fetch', async () => {
+      const safeFetch = ssrfSafeFetch({ 'rebind.example': '127.0.0.1' });
+      adapter.setSafeFetch(safeFetch as any);
+
+      adapter.createLanguageModel(
+        { apiKey: 'sk-or-test', baseURL: 'https://rebind.example/v1' },
+        'openai/gpt-4o',
+      );
+      const options = vi.mocked(createOpenRouter).mock.calls.at(-1)![0] as any;
+
+      expect(options.fetch).toBeTypeOf('function');
+      await expect(
+        options.fetch('https://rebind.example/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer sk-or-test' },
+        }),
+      ).rejects.toThrow('Blocked URL');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://rebind.example/v1/chat/completions',
+        expect.objectContaining({ method: 'POST', timeoutMs: 300_000 }),
+      );
+    });
+
+    it('keeps the SDK default fetch for the canonical OpenRouter endpoint', () => {
+      const safeFetch = ssrfSafeFetch();
+      adapter.setSafeFetch(safeFetch as any);
+
+      adapter.createLanguageModel({ apiKey: 'sk-or-test' }, 'openai/gpt-4o');
+      const options = vi.mocked(createOpenRouter).mock.calls.at(-1)![0] as any;
+      expect(options.baseURL).toBeUndefined();
+      expect(options.fetch).toBeUndefined();
+
+      // A trailing slash is the same canonical endpoint.
+      adapter.createLanguageModel(
+        { apiKey: 'sk-or-test', baseURL: 'https://openrouter.ai/api/v1/' },
+        'openai/gpt-4o',
+      );
+      const slashed = vi.mocked(createOpenRouter).mock.calls.at(-1)![0] as any;
+      expect(slashed.fetch).toBeUndefined();
+      expect(safeFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses a custom base URL when no safe fetch is injected', () => {
+      const bare = new OpenRouterAdapter();
+      expect(() =>
+        bare.createLanguageModel(
+          { apiKey: 'sk-or-test', baseURL: 'https://custom.openrouter.ai/api/v1' },
+          'openai/gpt-4o',
+        ),
+      ).toThrow('requires the SSRF-safe fetch');
     });
   });
 
@@ -133,6 +203,7 @@ describe('OpenRouterAdapter', () => {
     });
 
     it('uses custom baseURL when provided', () => {
+      adapter.setSafeFetch(ssrfSafeFetch() as any);
       const model = adapter.createLangchainModel(
         { apiKey: 'sk-or-test', baseURL: 'https://custom.openrouter.ai/api/v1' },
         'openai/gpt-4o-mini',
@@ -140,9 +211,50 @@ describe('OpenRouterAdapter', () => {
       expect(model).toBeDefined();
       expect(ChatOpenAI).toHaveBeenCalledWith(
         expect.objectContaining({
-          configuration: { baseURL: 'https://custom.openrouter.ai/api/v1' },
+          configuration: expect.objectContaining({
+            baseURL: 'https://custom.openrouter.ai/api/v1',
+          }),
         }),
       );
+    });
+
+    // KAN-1480: LangChain mode forwards tenant credentials too — it must not use
+    // the global fetch when a custom Base URL is configured.
+    it('routes a custom base URL through the injected safe fetch', async () => {
+      const safeFetch = ssrfSafeFetch({ 'rebind.example': '127.0.0.1' });
+      adapter.setSafeFetch(safeFetch as any);
+
+      adapter.createLangchainModel(
+        { apiKey: 'sk-or-test', baseURL: 'https://rebind.example/v1' },
+        'openai/gpt-4o',
+      );
+      const fields = vi.mocked(ChatOpenAI).mock.calls.at(-1)![0] as any;
+
+      expect(fields.configuration.fetch).toBeTypeOf('function');
+      await expect(
+        fields.configuration.fetch('https://rebind.example/v1/chat/completions', { method: 'POST' }),
+      ).rejects.toThrow('Blocked URL');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://rebind.example/v1/chat/completions',
+        expect.objectContaining({ method: 'POST', timeoutMs: 300_000 }),
+      );
+    });
+
+    it('keeps the SDK default fetch for the canonical OpenRouter endpoint', () => {
+      adapter.createLangchainModel({ apiKey: 'sk-or-test' }, 'openai/gpt-4o');
+      const fields = vi.mocked(ChatOpenAI).mock.calls.at(-1)![0] as any;
+      expect(fields.configuration.baseURL).toBe('https://openrouter.ai/api/v1');
+      expect(fields.configuration.fetch).toBeUndefined();
+    });
+
+    it('refuses a custom base URL when no safe fetch is injected', () => {
+      const bare = new OpenRouterAdapter();
+      expect(() =>
+        bare.createLangchainModel(
+          { apiKey: 'sk-or-test', baseURL: 'https://custom.openrouter.ai/api/v1' },
+          'openai/gpt-4o',
+        ),
+      ).toThrow('requires the SSRF-safe fetch');
     });
   });
 
