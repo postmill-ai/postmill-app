@@ -576,10 +576,10 @@ export const CalendarWeekProvider: FC<{
     );
   }, [posts, dateOverrides]);
 
-  const filteredPosts = useMemo(() => {
+  const filterPostSet = useCallback((postSet: CalendarPost[]) => {
     // State filter (All/Scheduled/Draft/Published) applies to BOTH the calendar
     // and the list, so it lives here on the shared post set.
-    let base = internalData;
+    let base = postSet;
     if (listState !== 'all') {
       const wanted =
         listState === 'scheduled'
@@ -709,7 +709,6 @@ export const CalendarWeekProvider: FC<{
 
     return filtered;
   }, [
-    internalData,
     engagementFilter,
     listState,
     channelFilter,
@@ -725,47 +724,18 @@ export const CalendarWeekProvider: FC<{
     unreadOnly,
   ]);
 
-  const filteredUndatedPosts = useMemo(() => {
-    let base = undatedPosts.filter(
-      (post: CalendarPost) => !dateOverrides[post.id]
-    );
-    if (listState !== 'all' && listState !== 'draft') return [];
-    if (channelFilter.length) {
-      const set = new Set(channelFilter);
-      base = base.filter((post) => set.has(post.integration?.id || ''));
-    }
-    if (campaignFilter.length) {
-      base = base.filter((post) => matchesCampaignFilter(post, campaignFilter));
-    }
-    if (tagFilter.length) {
-      const set = new Set(tagFilter);
-      base = base.filter((post) =>
-        (post.tags || []).some((tag) => set.has(tag?.tag?.id))
-      );
-    }
-    if (platformFilter.length) {
-      const set = new Set(platformFilter);
-      base = base.filter((post) =>
-        set.has(post.integration?.providerIdentifier || '')
-      );
-    }
-    if (contentSearch.trim()) {
-      const query = contentSearch.trim().toLowerCase();
-      base = base.filter((post) =>
-        (post.content || '').replace(/<[^>]*>/g, ' ').toLowerCase().includes(query)
-      );
-    }
-    return base;
-  }, [
-    undatedPosts,
-    dateOverrides,
-    listState,
-    channelFilter,
-    campaignFilter,
-    tagFilter,
-    platformFilter,
-    contentSearch,
-  ]);
+  const filteredPosts = useMemo(
+    () => filterPostSet(internalData),
+    [filterPostSet, internalData]
+  );
+
+  const filteredUndatedPosts = useMemo(
+    () =>
+      filterPostSet(
+        undatedPosts.filter((post: CalendarPost) => !dateOverrides[post.id])
+      ),
+    [dateOverrides, filterPostSet, undatedPosts]
+  );
 
   const changeDate = useCallback((id: string, date: dayjs.Dayjs) => {
     setDateOverrides((prev) => ({
