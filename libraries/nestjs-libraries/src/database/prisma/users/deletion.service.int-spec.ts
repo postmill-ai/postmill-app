@@ -6,9 +6,15 @@ import { DeletionService } from './deletion.service';
 describe('DeletionService.deleteUser (integration)', () => {
   it('deletes a member whose DesignVersion/FederationGrant rows sit in a shared org', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
-    const service = new DeletionService(prisma as unknown as PrismaService, {
-      create: async () => ({}),
-    } as any);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+      } as any,
+      {
+        eraseOrganizationObjects: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
     let orgId: string | undefined;
     try {
       const owner = await prisma.user.create({

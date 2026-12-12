@@ -1444,6 +1444,37 @@ model TemplateStoreSubmission {
   @@index([status, updatedAt])
 }
 
+// Durable cleanup record for a storage object whose removal failed during an
+// organization/account erasure (KAN-1168). Deliberately has NO foreign key to
+// Organization: the org row (and its StorageProviderConfig rows) are deleted as
+// soon as erasure succeeds, while this row must survive until the object is
+// actually gone. `credentials` is the same AES-GCM ciphertext stored on the
+// provider config, so the retention sweep can rebuild the adapter after erasure.
+// `baseStorage` rows use the deployment's platform/base adapter for
+// `organizationId` instead of the snapshot fields.
+model StorageCleanupTask {
+  id              String              @id @default(cuid())
+  organizationId  String
+  dedupeKey       String              @unique
+  path            String
+  baseStorage     Boolean             @default(false)
+  providerType    StorageProviderType
+  providerVersion String              @default("v1")
+  credentials     String?
+  region          String?
+  bucket          String?
+  endpoint        String?
+  publicUrl       String?
+  attempts        Int                 @default(0)
+  lastError       String?
+  nextAttemptAt   DateTime            @default(now())
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([organizationId])
+  @@index([nextAttemptAt])
+}
+
 model TemplateStoreRegistration {
   id                    String   @id @default(uuid())
   storeOrigin           String   @unique

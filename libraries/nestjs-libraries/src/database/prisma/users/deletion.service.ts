@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 
 /**
  * DeletionService (ENHANCEMENTS_2 I1) — GDPR erasure of an organization or a user
@@ -33,7 +34,8 @@ export class DeletionService {
 
   constructor(
     private readonly _prisma: PrismaService,
-    private readonly _audit: AuditService
+    private readonly _audit: AuditService,
+    private readonly _storageCleanup: StorageCleanupService
   ) {}
 
   /**
@@ -44,6 +46,12 @@ export class DeletionService {
     orgId: string,
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
+    // Remove the bytes first: the transaction below deletes every row that
+    // identifies them (File, TemplateStoreSubmission, storage configs). Failures
+    // are written to a durable StorageCleanupTask so they are retried after the
+    // org is gone instead of being silently orphaned.
+    const storage = await this._storageCleanup.eraseOrganizationObjects(orgId);
+
     await this._prisma.$transaction(async (tx) => {
       await this._teardownOrg(tx, orgId);
       await tx.organization.delete({ where: { id: orgId } });
@@ -66,7 +74,10 @@ export class DeletionService {
       );
     }
 
-    this._logger.log(`Deleted organization ${orgId} and all owned children`);
+    this._logger.log(
+      `Deleted organization ${orgId} and all owned children ` +
+        `(storage objects removed: ${storage.removed}, queued: ${storage.pending})`
+    );
     return { id: orgId };
   }
 

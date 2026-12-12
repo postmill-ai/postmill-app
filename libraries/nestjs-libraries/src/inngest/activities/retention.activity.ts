@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 
 /**
  * RetentionActivity (ENHANCEMENTS_2 I3 + I4c) — bounded, logged, non-fatal retention
@@ -19,7 +20,10 @@ import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/pris
 export class RetentionActivity {
   private readonly _logger = new Logger(RetentionActivity.name);
 
-  constructor(private readonly _retentionRepository: RetentionRepository) {}
+  constructor(
+    private readonly _retentionRepository: RetentionRepository,
+    private readonly _storageCleanup: StorageCleanupService
+  ) {}
 
   async runRetention(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
@@ -97,6 +101,17 @@ export class RetentionActivity {
         before(this._days('IP_RETENTION_DAYS', 90))
       )
     );
+
+    // Retry storage objects that outlived the organization that owned them
+    // (KAN-1168). A missing object is success; transient failures back off and
+    // stay queued for the next daily sweep.
+    await this._safe('storageCleanup', counts, async () => {
+      const result = await this._storageCleanup.processPending();
+      this._logger.log(
+        `Storage cleanup removed ${result.removed} object(s), ${result.remaining} still pending`
+      );
+      return result.removed;
+    });
 
     this._logger.log(`Retention sweep complete: ${JSON.stringify(counts)}`);
     return counts;
