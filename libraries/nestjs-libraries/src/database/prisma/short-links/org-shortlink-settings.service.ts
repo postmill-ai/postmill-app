@@ -244,6 +244,31 @@ export class OrgShortLinkSettingsService {
     };
   }
 
+  /**
+   * Every stored short-link configuration for an org, with decrypted
+   * credentials. Analytics collection uses this instead of the single active
+   * provider: a link must be queried through the provider/version it was
+   * recorded with, even after the org switches its active provider.
+   */
+  async getCollectionConfigs(orgId: string): Promise<
+    {
+      identifier: string;
+      version: string;
+      credentials: Record<string, string>;
+      customDomain?: string;
+      isActive: boolean;
+    }[]
+  > {
+    const configs = await this._repository.getByOrg(orgId);
+    return configs.map((config) => ({
+      identifier: config.identifier,
+      version: config.version ?? 'v1',
+      credentials: this._decryptCredentials(config.credentials),
+      customDomain: config.customDomain || undefined,
+      isActive: config.isActive,
+    }));
+  }
+
   async upsert(
     orgId: string,
     identifier: string,

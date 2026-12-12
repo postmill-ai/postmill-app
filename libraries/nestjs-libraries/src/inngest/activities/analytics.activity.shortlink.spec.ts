@@ -34,7 +34,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service'
   EmailLogService: vi.fn(),
 }));
 
-const mockGetActiveProvider = vi.fn();
+const mockGetCollectionConfigs = vi.fn();
 const mockGetLinksForOrg = vi.fn();
 const mockUpsertSnapshotsBatch = vi.fn();
 const mockPruneSnapshots = vi.fn();
@@ -43,7 +43,7 @@ vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service',
   () => ({
     OrgShortLinkSettingsService: class {
-      getActiveProvider = mockGetActiveProvider;
+      getCollectionConfigs = mockGetCollectionConfigs;
       getLinksForOrg = mockGetLinksForOrg;
       upsertSnapshotsBatch = mockUpsertSnapshotsBatch;
       pruneSnapshots = mockPruneSnapshots;
@@ -60,12 +60,6 @@ vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', (
 }));
 
 import { AnalyticsActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/analytics.activity';
-
-type Mocked<T> = T & {
-  [K in keyof T]: T[K] extends (...args: any[]) => any
-    ? ReturnType<typeof vi.fn>
-    : T[K];
-};
 
 function stubAdapter(overrides: Record<string, any> = {}) {
   return {
@@ -92,10 +86,33 @@ function stubAdapter(overrides: Record<string, any> = {}) {
   };
 }
 
+function storedConfig(
+  identifier: string,
+  overrides: Record<string, any> = {},
+) {
+  return {
+    identifier,
+    version: 'v1',
+    credentials: {},
+    customDomain: undefined,
+    isActive: false,
+    ...overrides,
+  };
+}
+
+function storedLink(
+  id: string,
+  shortUrl: string,
+  provider = 'bitly',
+  providerVersion: string | null = 'v1',
+) {
+  return { id, shortUrl, provider, providerVersion };
+}
+
 describe('AnalyticsActivity — short-link snapshots', () => {
   let activity: AnalyticsActivity;
   let shortLinkSettingsService: {
-    getActiveProvider: ReturnType<typeof vi.fn>;
+    getCollectionConfigs: ReturnType<typeof vi.fn>;
     getLinksForOrg: ReturnType<typeof vi.fn>;
     upsertSnapshotsBatch: ReturnType<typeof vi.fn>;
     pruneSnapshots: ReturnType<typeof vi.fn>;
@@ -105,9 +122,10 @@ describe('AnalyticsActivity — short-link snapshots', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
 
     shortLinkSettingsService = {
-      getActiveProvider: mockGetActiveProvider,
+      getCollectionConfigs: mockGetCollectionConfigs,
       getLinksForOrg: mockGetLinksForOrg,
       upsertSnapshotsBatch: mockUpsertSnapshotsBatch,
       pruneSnapshots: mockPruneSnapshots,
@@ -136,8 +154,8 @@ describe('AnalyticsActivity — short-link snapshots', () => {
   describe('collectShortLinkSnapshots', () => {
     const orgId = 'org-1';
 
-    it('no-ops when there is no active provider', async () => {
-      mockGetActiveProvider.mockResolvedValue(null);
+    it('no-ops when the org has no stored short-link configuration', async () => {
+      mockGetCollectionConfigs.mockResolvedValue([]);
 
       await activity.collectShortLinkSnapshots(orgId);
 
@@ -145,80 +163,263 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       expect(mockGetLinksForOrg).not.toHaveBeenCalled();
     });
 
-    it('no-ops when the active provider has no matching adapter in the registry', async () => {
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'unknown-provider',
-      });
-      mockResolveShortLink.mockReturnValue(undefined);
-
-      await activity.collectShortLinkSnapshots(orgId);
-
-      expect(mockGetLinksForOrg).not.toHaveBeenCalled();
-    });
-
-    it('no-ops when the adapter does not support statistics', async () => {
-      const adapter = stubAdapter({
-        capabilities: { create: true, statistics: false },
-      });
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
-
-      await activity.collectShortLinkSnapshots(orgId);
-
-      expect(mockGetLinksForOrg).not.toHaveBeenCalled();
-    });
-
-    it('no-ops when the adapter has no linkStatistics method', async () => {
-      const adapter = stubAdapter({
-        capabilities: { create: true, statistics: true },
-        linkStatistics: undefined,
-      });
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
-
-      await activity.collectShortLinkSnapshots(orgId);
-
-      expect(mockGetLinksForOrg).not.toHaveBeenCalled();
-    });
-
-    it('no-ops when org has no short links', async () => {
-      const adapter = stubAdapter();
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: { apiKey: 'key' },
-        customDomain: 'short.myco.com',
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
+    it('no-ops when the org has no short links', async () => {
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue([]);
 
       await activity.collectShortLinkSnapshots(orgId);
 
-      expect(mockGetLinksForOrg).toHaveBeenCalledWith(orgId);
+      expect(mockResolveShortLink).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
+    });
+
+    it('collects a historical link through its recorded provider, not the active one', async () => {
+      const bitly = stubAdapter({ identifier: 'bitly' });
+      const rebrandly = stubAdapter({ identifier: 'rebrandly' });
+      const today = dayjs().startOf('day').toDate();
+
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', {
+          credentials: { apiKey: 'bitly-key' },
+          isActive: false,
+        }),
+        storedConfig('rebrandly', {
+          credentials: { apiKey: 'rebrandly-key' },
+          isActive: true,
+        }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
+      mockResolveShortLink.mockImplementation((identifier: string) =>
+        identifier === 'bitly' ? bitly : rebrandly,
+      );
+      bitly.linkStatistics.mockResolvedValue([
+        { short: 'https://bit.ly/abc', original: 'https://example.com/a', clicks: '12' },
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(mockResolveShortLink).toHaveBeenCalledWith('bitly', {
+        version: 'v1',
+        credentials: { apiKey: 'bitly-key' },
+        orgId,
+      });
+      expect(bitly.linkStatistics).toHaveBeenCalledWith(
+        { orgId, credentials: { apiKey: 'bitly-key' }, customDomain: undefined },
+        ['https://bit.ly/abc'],
+      );
+      expect(rebrandly.linkStatistics).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).toHaveBeenCalledWith([
+        { shortLinkId: 'link-1', organizationId: orgId, date: today, clicks: 12 },
+      ]);
+    });
+
+    it("keeps each provider's links on its own adapter and credentials", async () => {
+      const bitly = stubAdapter({ identifier: 'bitly' });
+      const rebrandly = stubAdapter({ identifier: 'rebrandly' });
+
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', {
+          credentials: { apiKey: 'bitly-key' },
+          customDomain: 'bit.ly.my',
+        }),
+        storedConfig('rebrandly', {
+          credentials: { apiKey: 'rebrandly-key' },
+          customDomain: 'rebrand.ly.my',
+        }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly'),
+        storedLink('link-2', 'https://rebrand.ly/def', 'rebrandly'),
+      ]);
+      mockResolveShortLink.mockImplementation((identifier: string) =>
+        identifier === 'bitly' ? bitly : rebrandly,
+      );
+      bitly.linkStatistics.mockResolvedValue([
+        { short: 'https://bit.ly/abc', original: '', clicks: '3' },
+      ]);
+      rebrandly.linkStatistics.mockResolvedValue([
+        { short: 'https://rebrand.ly/def', original: '', clicks: '7' },
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(bitly.linkStatistics).toHaveBeenCalledWith(
+        { orgId, credentials: { apiKey: 'bitly-key' }, customDomain: 'bit.ly.my' },
+        ['https://bit.ly/abc'],
+      );
+      expect(rebrandly.linkStatistics).toHaveBeenCalledWith(
+        {
+          orgId,
+          credentials: { apiKey: 'rebrandly-key' },
+          customDomain: 'rebrand.ly.my',
+        },
+        ['https://rebrand.ly/def'],
+      );
+      expect(mockUpsertSnapshotsBatch).toHaveBeenCalledTimes(2);
+      expect(mockUpsertSnapshotsBatch.mock.calls.flatMap((call) => call[0])).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ shortLinkId: 'link-1', clicks: 3 }),
+          expect.objectContaining({ shortLinkId: 'link-2', clicks: 7 }),
+        ]),
+      );
+    });
+
+    it('skips links whose recorded provider has no stored configuration', async () => {
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('rebrandly', { isActive: true }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly'),
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(mockResolveShortLink).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
+    });
+
+    it('skips links whose recorded version has no matching configuration', async () => {
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', { version: 'v2', isActive: true }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly', 'v1'),
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(mockResolveShortLink).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
+    });
+
+    it('uses the active config when duplicate provider+version rows exist', async () => {
+      const adapter = stubAdapter();
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', {
+          credentials: { apiKey: 'stale-key' },
+          isActive: false,
+        }),
+        storedConfig('bitly', {
+          credentials: { apiKey: 'active-key' },
+          isActive: true,
+        }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
+      mockResolveShortLink.mockReturnValue(adapter);
+      adapter.linkStatistics.mockResolvedValue([
+        { short: 'https://bit.ly/abc', original: '', clicks: '4' },
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(mockResolveShortLink).toHaveBeenCalledWith(
+        'bitly',
+        expect.objectContaining({ credentials: { apiKey: 'active-key' } }),
+      );
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        { orgId, credentials: { apiKey: 'active-key' }, customDomain: undefined },
+        ['https://bit.ly/abc'],
+      );
+    });
+
+    it('never falls back to another provider when the recorded provider cannot be resolved', async () => {
+      const rebrandly = stubAdapter({ identifier: 'rebrandly' });
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly'),
+        storedConfig('rebrandly', { isActive: true }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly'),
+      ]);
+      mockResolveShortLink.mockImplementation((identifier: string) => {
+        if (identifier === 'bitly') throw new Error('Provider retired');
+        return rebrandly;
+      });
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(rebrandly.linkStatistics).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(
+        expect.stringContaining('short-link provider bitly@v1 unavailable'),
+      );
+    });
+
+    it('skips providers without statistics support and still collects the rest', async () => {
+      const noStats = stubAdapter({
+        identifier: 'bitly',
+        capabilities: { create: true, statistics: false },
+      });
+      const rebrandly = stubAdapter({ identifier: 'rebrandly' });
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly'),
+        storedConfig('rebrandly'),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly'),
+        storedLink('link-2', 'https://rebrand.ly/def', 'rebrandly'),
+      ]);
+      mockResolveShortLink.mockImplementation((identifier: string) =>
+        identifier === 'bitly' ? noStats : rebrandly,
+      );
+      rebrandly.linkStatistics.mockResolvedValue([
+        { short: 'https://rebrand.ly/def', original: '', clicks: '9' },
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(noStats.linkStatistics).not.toHaveBeenCalled();
+      expect(rebrandly.linkStatistics).toHaveBeenCalledTimes(1);
+      expect(mockUpsertSnapshotsBatch).toHaveBeenCalledWith([
+        {
+          shortLinkId: 'link-2',
+          organizationId: orgId,
+          date: expect.any(Date),
+          clicks: 9,
+        },
+      ]);
+    });
+
+    it('skips a provider whose stored configuration is missing required credentials', async () => {
+      const adapter = stubAdapter({
+        identifier: 'bitly',
+        credentialFields: [
+          { key: 'apiKey', label: 'API key', type: 'password', required: true },
+        ],
+      });
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', { credentials: {} }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly'),
+      ]);
+      mockResolveShortLink.mockReturnValue(adapter);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
       expect(adapter.linkStatistics).not.toHaveBeenCalled();
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
     });
 
     it('fetches link stats and upserts snapshots', async () => {
       const adapter = stubAdapter();
       const today = dayjs().startOf('day').toDate();
 
-      const links = [
-        { id: 'link-1', shortUrl: 'https://bit.ly/abc' },
-        { id: 'link-2', shortUrl: 'https://bit.ly/def' },
-      ];
-
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: { apiKey: 'secret' },
-        customDomain: 'short.myco.com',
-      });
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', {
+          credentials: { apiKey: 'secret' },
+          customDomain: 'short.myco.com',
+        }),
+      ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+        storedLink('link-2', 'https://bit.ly/def'),
+      ]);
       mockResolveShortLink.mockReturnValue(adapter);
-      mockGetLinksForOrg.mockResolvedValue(links);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/abc', original: 'https://example.com/a', clicks: '150' },
         { short: 'https://bit.ly/def', original: 'https://example.com/b', clicks: '75' },
@@ -245,17 +446,13 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('batches links in groups of 20', async () => {
       const adapter = stubAdapter();
-      const links = Array.from({ length: 25 }, (_, i) => ({
-        id: `link-${i}`,
-        shortUrl: `https://bit.ly/${i}`,
-      }));
+      const links = Array.from({ length: 25 }, (_, i) =>
+        storedLink(`link-${i}`, `https://bit.ly/${i}`),
+      );
 
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue(links);
+      mockResolveShortLink.mockReturnValue(adapter);
 
       const stats = links.map((l) => ({
         short: l.shortUrl,
@@ -278,14 +475,12 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('skips stats entries whose shortUrl does not match any batch link', async () => {
       const adapter = stubAdapter();
-      const links = [{ id: 'link-1', shortUrl: 'https://bit.ly/abc' }];
 
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
       mockResolveShortLink.mockReturnValue(adapter);
-      mockGetLinksForOrg.mockResolvedValue(links);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/unknown', original: '', clicks: '99' },
       ]);
@@ -299,15 +494,13 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('parses clicks as integer and defaults to 0 for NaN', async () => {
       const adapter = stubAdapter();
-      const links = [{ id: 'link-1', shortUrl: 'https://bit.ly/abc' }];
       const today = dayjs().startOf('day').toDate();
 
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
       mockResolveShortLink.mockReturnValue(adapter);
-      mockGetLinksForOrg.mockResolvedValue(links);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/abc', original: '', clicks: 'not-a-number' },
       ]);
@@ -322,14 +515,13 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('never crashes when linkStatistics throws', async () => {
       const adapter = stubAdapter();
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: { apiKey: 'bad-key' },
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
-      mockGetLinksForOrg.mockResolvedValue([
-        { id: 'link-1', shortUrl: 'https://bit.ly/abc' },
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', { credentials: { apiKey: 'bad-key' } }),
       ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
+      mockResolveShortLink.mockReturnValue(adapter);
       adapter.linkStatistics.mockRejectedValue(new Error('API rate limit'));
 
       await expect(
@@ -341,12 +533,16 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       );
     });
 
-    it('propagates errors from getLinksForOrg (outside the inner try/catch)', async () => {
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
-      mockResolveShortLink.mockReturnValue(stubAdapter());
+    it('propagates errors from getCollectionConfigs (outside the batch try/catch)', async () => {
+      mockGetCollectionConfigs.mockRejectedValue(new Error('DB connection lost'));
+
+      await expect(
+        activity.collectShortLinkSnapshots(orgId),
+      ).rejects.toThrow('DB connection lost');
+    });
+
+    it('propagates errors from getLinksForOrg (outside the batch try/catch)', async () => {
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockRejectedValue(new Error('DB connection lost'));
 
       await expect(
@@ -357,22 +553,18 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     it('handles a batch failure and continues to next batch', async () => {
       const adapter = stubAdapter();
       // batchSize is 20, so 21 links = 2 batches (20 + 1)
-      const links = Array.from({ length: 21 }, (_, i) => ({
-        id: `link-${i}`,
-        shortUrl: `https://bit.ly/${i}`,
-      }));
+      const links = Array.from({ length: 21 }, (_, i) =>
+        storedLink(`link-${i}`, `https://bit.ly/${i}`),
+      );
 
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: {},
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue(links);
+      mockResolveShortLink.mockReturnValue(adapter);
       adapter.linkStatistics
         .mockRejectedValueOnce(new Error('first batch failed'))
-        .mockResolvedValueOnce(
-          [{ short: 'https://bit.ly/20', original: '', clicks: '5' }],
-        );
+        .mockResolvedValueOnce([
+          { short: 'https://bit.ly/20', original: '', clicks: '5' },
+        ]);
       mockUpsertSnapshotsBatch.mockResolvedValue(undefined);
 
       await activity.collectShortLinkSnapshots(orgId);
@@ -381,21 +573,25 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       // first batch threw before any write; only the second batch's write runs
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledTimes(1);
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledWith([
-        { shortLinkId: 'link-20', organizationId: orgId, date: expect.any(Date), clicks: 5 },
+        {
+          shortLinkId: 'link-20',
+          organizationId: orgId,
+          date: expect.any(Date),
+          clicks: 5,
+        },
       ]);
       expect(Logger.prototype.warn).toHaveBeenCalledTimes(1);
     });
 
-    it('uses empty credentials object when active provider has no credentials', async () => {
+    it('uses empty credentials object when the stored config has no credentials', async () => {
       const adapter = stubAdapter();
-      mockGetActiveProvider.mockResolvedValue({
-        identifier: 'bitly',
-        credentials: null,
-      });
-      mockResolveShortLink.mockReturnValue(adapter);
-      mockGetLinksForOrg.mockResolvedValue([
-        { id: 'link-1', shortUrl: 'https://bit.ly/abc' },
+      mockGetCollectionConfigs.mockResolvedValue([
+        storedConfig('bitly', { credentials: {} }),
       ]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc'),
+      ]);
+      mockResolveShortLink.mockReturnValue(adapter);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/abc', original: '', clicks: '3' },
       ]);
@@ -406,6 +602,26 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         { orgId, credentials: {}, customDomain: undefined },
         ['https://bit.ly/abc'],
       );
+    });
+
+    it('treats a missing recorded provider version as v1', async () => {
+      const adapter = stubAdapter();
+      mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
+      mockGetLinksForOrg.mockResolvedValue([
+        storedLink('link-1', 'https://bit.ly/abc', 'bitly', null),
+      ]);
+      mockResolveShortLink.mockReturnValue(adapter);
+      adapter.linkStatistics.mockResolvedValue([
+        { short: 'https://bit.ly/abc', original: '', clicks: '6' },
+      ]);
+
+      await activity.collectShortLinkSnapshots(orgId);
+
+      expect(mockResolveShortLink).toHaveBeenCalledWith(
+        'bitly',
+        expect.objectContaining({ version: 'v1' }),
+      );
+      expect(adapter.linkStatistics).toHaveBeenCalledTimes(1);
     });
   });
 
