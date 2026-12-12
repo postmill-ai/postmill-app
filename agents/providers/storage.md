@@ -29,7 +29,7 @@ export interface StorageCapability extends StorageUploadProvider {
 
 `StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input without the image/video-only `uploadFile` path.
 
-Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully.
+Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully. Artifact cleanup that hard-deletes `File` rows (Template Store render/archive cleanup) uses the same predicate — a missing bucket, route 404, outage, or unknown error is not absence, so the row stays and cleanup is retried.
 
 ## Fast path: `makeS3StorageModule`
 
