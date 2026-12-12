@@ -459,8 +459,12 @@ export class OrgImportService {
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps, importer as User);
         const invites = await this._mapMembers(extraction!, maps);
+        const collapsedRows: Record<string, number> = {};
+        const skippedRows: Record<string, number> = {};
         for (const model of orgPortabilityImportOrder()) {
-          await this._importModel(tx, model, extraction!, maps, secrets);
+          const report = await this._importModel(tx, model, extraction!, maps, secrets);
+          if (report.collapsed) collapsedRows[model] = report.collapsed;
+          if (report.skipped) skippedRows[model] = report.skipped;
         }
         await this._importRelations(tx, extraction!, maps);
         await this._repository.updateOrganization(tx, job.organizationId, { setupCompletedAt: new Date() });
@@ -469,6 +473,8 @@ export class OrgImportService {
           source: extraction!.manifest.source,
           createdAt: extraction!.manifest.createdAt,
           missingAssets: extraction!.manifest.counts.missingAssets || 0,
+          collapsedRows,
+          skippedRows,
           completedAt: new Date().toISOString(),
         });
         if (completed.count !== 1) {
@@ -477,6 +483,8 @@ export class OrgImportService {
         return {
           invites,
           videoFileIds: maps.videoFileIds,
+          collapsedRows,
+          skippedRows,
         };
       });
       committed = true;
@@ -487,7 +495,11 @@ export class OrgImportService {
         action: 'org.import.completed',
         resource: 'OrgPortabilityJob',
         resourceId: jobId,
-        metadata: { counts: (job.progress as any)?.counts || {} },
+        metadata: {
+          counts: (job.progress as any)?.counts || {},
+          collapsedRows: result.collapsedRows,
+          skippedRows: result.skippedRows,
+        },
       }).catch((error) => this._logger.warn(`Import audit failed for ${jobId}: ${safeError(error)}`));
       // Completion polling lives in the setup step, which the user may have left
       // while the background job was still running. Leave a durable in-app notice
@@ -991,9 +1003,9 @@ export class OrgImportService {
     return [...rows].sort((a, b) => depth(a) - depth(b));
   }
 
-  // Every archive member collapses onto the importing owner, so rows that were
-  // distinct on a user-keyed unique constraint in the source can collide on the
-  // same destination key. A source archive already satisfies its own unique
+  // Every archive member collapses onto the destination organization owner, so rows
+  // that were distinct on a user-keyed unique constraint in the source can collide on
+  // the same destination key. A source archive already satisfies its own unique
   // constraints, which makes any collision after remapping a duplicate: keep the
   // first row for each complete (no-null) unique key and drop the rest. Postgres
   // treats NULLs as distinct in unique indexes, so keys containing NULL cannot
@@ -1031,8 +1043,9 @@ export class OrgImportService {
     extraction: OrgArchiveExtraction,
     maps: ImportMaps,
     secrets: Map<string, string>,
-  ): Promise<void> {
+  ): Promise<{ collapsed: number; skipped: number }> {
     const mappedRows: Record<string, unknown>[] = [];
+    let skipped = 0;
     for (const source of this._dependencyRows(model, await readOrgDomainRows(extraction, model))) {
       if (model === 'File' && !maps.files.has(source.id)) continue;
       // A usage event is historical detail; its File may be missing bytes, trash, or a Template
@@ -1041,11 +1054,15 @@ export class OrgImportService {
       if (model === 'FileUsageEvent' && !maps.files.has(source.fileId)) continue;
       if (model === 'StorageProviderConfig' && source.type === 'LOCAL' && maps.defaultLocalProviderId) continue;
       // Chat links bind one member to their external chat identity. Every source
-      // member collapses onto the importing owner, and no archive carries an
-      // identity mapping that could safely re-bind those rows, so importing any
-      // of them would attach someone else's chat account to the owner. Skip them
-      // entirely; imported members (including the owner) re-link from Settings.
-      if (model === 'CommsUserLink') continue;
+      // member collapses onto the destination organization owner, and no archive
+      // carries an identity mapping that could safely re-bind those rows, so
+      // importing any of them would attach someone else's chat account to the
+      // owner. Skip them entirely; imported members (including the owner) re-link
+      // from Settings.
+      if (model === 'CommsUserLink') {
+        skipped++;
+        continue;
+      }
       const row = this._mapRow(model, source, maps, secrets);
       if (model === 'File') {
         const stage = maps.files.get(source.id)!;
@@ -1068,6 +1085,7 @@ export class OrgImportService {
     for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, lowerFirst(model), rows.slice(offset, offset + INSERT_BATCH_SIZE));
     }
+    return { collapsed: mappedRows.length - rows.length, skipped };
   }
 
   private async _mapMembers(

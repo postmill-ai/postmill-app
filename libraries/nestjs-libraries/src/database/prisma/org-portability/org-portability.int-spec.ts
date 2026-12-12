@@ -573,6 +573,18 @@ describe('organization portability across two deployments', () => {
         channels: { email: false, push: false, inApp: true },
         metadata: { orgImportJobId: upload.id, outcome: 'completed' },
       }));
+      expect(importedJob.progress.collapsedRows).toEqual({
+        CampaignNoteReaction: 1,
+        DesignerRecentOpen: 1,
+      });
+      expect(importedJob.progress.skippedRows).toEqual({ CommsUserLink: 2 });
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'org.import.completed',
+        metadata: expect.objectContaining({
+          collapsedRows: { CampaignNoteReaction: 1, DesignerRecentOpen: 1 },
+          skippedRows: { CommsUserLink: 2 },
+        }),
+      }));
 
       await importer.processImport(upload.id);
       expect(await destination.integration.count({ where: { organizationId: destinationOrg.id } })).toBe(1);
