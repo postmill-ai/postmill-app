@@ -106,7 +106,8 @@ that verifies decides which channel providers the request applies to.
   expired token). Nothing is deleted; scheduled posts stay until reconnected.
 - **Data deletion**: the user's scheduled posts are soft-deleted, imported
   snapshots are hard-deleted (they are Meta-derived content, not restorable
-  drafts), synced comments, analytics and plugs for those channels are
+  drafts; channels the user already deleted in Postmill are included), synced
+  comments, analytics and plugs for those channels are
   hard-deleted, the channel rows are soft-deleted with tokens/profile scrubbed,
   and Meta receives a `confirmation_code` plus a status URL
   (`…/integrations/social/meta/data-deletion?code=<code>`, kept 180 days).
