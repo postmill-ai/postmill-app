@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, isLocalRenderJob } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -53,11 +53,7 @@ export class MediaJobsActivity {
   /** Grace on top of a render's own wall-clock budget before a stuck `processing` job is declared dead. */
   private static readonly STUCK_PROCESSING_GRACE_MS = 60_000;
 
-  /** True for the two local-compute render kinds (design timeline render + clip merge). */
-  private isLocalRender(job: { provider: string; model?: string | null }): boolean {
-    return job.provider === 'chromium-ffmpeg' || job.model === 'local/ffmpeg-merge';
-  }
-
+  /** True once a still-pending local render has waited past STALE_RENDER_MS. */
   private isStaleRender(job: { updatedAt?: Date | string | null; createdAt?: Date | string | null }): boolean {
     const ts = job.updatedAt ?? job.createdAt;
     if (!ts) return true;
@@ -202,7 +198,7 @@ export class MediaJobsActivity {
           } else if (this.isStaleRender(job)) {
             exportJobs.push(job);
           }
-        } else if (this.isLocalRender(job)) {
+        } else if (isLocalRenderJob(job)) {
           if (job.status === 'processing') {
             stuckJobs.push(job);
           } else if (this.isStaleRender(job)) {
