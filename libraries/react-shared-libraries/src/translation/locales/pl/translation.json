@@ -8074,7 +8074,7 @@
   "not_configured": "Nieskonfigurowane",
   "not_configured_add_another": "Nieskonfigurowane — dodaj zasobnik",
   "not_run_yet": "Jeszcze nie uruchomiono",
-  "notifications_page_description": "Wszystkie powiadomienia w tym obszarze roboczym — przeczytaj, odrzuć lub zarządzaj preferencjami dostarczania.",
+  "notifications_page_description": "Twoje powiadomienia w tym obszarze roboczym — przeczytaj, odrzuć lub zarządzaj preferencjami dostarczania.",
   "number_of_variants": "Liczba wariantów",
   "oauth_app_note_line1": "Utwórz aplikację OAuth, aby inni użytkownicy Postmill mogli autoryzować Twój produkt do publikowania w ich imieniu.",
   "oauth_app_note_line2": "Po zakończeniu przez użytkownika przepływu OAuth2 otrzymasz token z prefiksem pos_, który działa wszędzie tam, gdzie klucz API — w API, MCP i CLI.",

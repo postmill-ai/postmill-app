@@ -7925,7 +7925,7 @@
   "not_configured": "Non configuré",
   "not_configured_add_another": "Non configuré — ajouter un compartiment",
   "not_run_yet": "Pas encore exécutée",
-  "notifications_page_description": "Toutes les notifications de cet espace de travail — lisez-les, ignorez-les ou gérez les préférences de livraison.",
+  "notifications_page_description": "Vos notifications pour cet espace de travail — lisez-les, ignorez-les ou gérez les préférences de livraison.",
   "number_of_variants": "Nombre de variantes",
   "oauth_app_note_line1": "Créez une application OAuth pour permettre aux autres utilisateurs de Postmill d'autoriser votre produit à publier en leur nom.",
   "oauth_app_note_line2": "Une fois le flux OAuth2 terminé par un utilisateur, vous recevez un jeton préfixé par pos_ qui fonctionne partout où une clé API fonctionne — API, MCP et CLI.",

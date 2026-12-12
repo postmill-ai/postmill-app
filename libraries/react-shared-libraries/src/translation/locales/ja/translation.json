@@ -7920,7 +7920,7 @@
   "not_configured": "未設定",
   "not_configured_add_another": "未設定 — バケットを追加",
   "not_run_yet": "未実行",
-  "notifications_page_description": "このワークスペースのすべての通知 — 閲覧、非表示、配信設定の管理ができます。",
+  "notifications_page_description": "このワークスペースのあなたの通知 — 閲覧、非表示、配信設定の管理ができます。",
   "number_of_variants": "バリエーション数",
   "oauth_app_note_line1": "OAuthアプリを作成すると、他のPostmillユーザーがあなたのプロダクトを認可して、代わりに投稿できるようになります。",
   "oauth_app_note_line2": "ユーザーがOAuth2フローを完了すると、pos_プレフィックスのトークンが発行されます。これはAPIキーと同じく、API、MCP、CLIのすべてで使用できます。",

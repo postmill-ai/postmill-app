@@ -748,7 +748,6 @@ model NotificationRead {
 
   @@unique([notificationId, userId])
   @@index([userId, readAt])
-  @@index([userId, deletedAt])
 }
 
 model NotificationPreference {

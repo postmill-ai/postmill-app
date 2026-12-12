@@ -7920,7 +7920,7 @@
   "not_configured": "Chưa cấu hình",
   "not_configured_add_another": "Chưa cấu hình — thêm nhóm lưu trữ",
   "not_run_yet": "Chưa chạy",
-  "notifications_page_description": "Mọi thông báo cho không gian làm việc này — đọc, bỏ qua hoặc quản lý tùy chọn gửi.",
+  "notifications_page_description": "Thông báo của bạn cho không gian làm việc này — đọc, bỏ qua hoặc quản lý tùy chọn gửi.",
   "number_of_variants": "Số biến thể",
   "oauth_app_note_line1": "Tạo ứng dụng OAuth để người dùng Postmill khác cấp quyền cho sản phẩm của bạn đăng thay họ.",
   "oauth_app_note_line2": "Sau khi người dùng hoàn tất quy trình OAuth2, bạn nhận được mã thông báo có tiền tố pos_ hoạt động ở mọi nơi khóa API hoạt động — API, MCP và CLI.",

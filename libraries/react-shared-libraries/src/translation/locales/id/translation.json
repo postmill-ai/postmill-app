@@ -7920,7 +7920,7 @@
   "not_configured": "Belum dikonfigurasi",
   "not_configured_add_another": "Belum dikonfigurasi — tambahkan bucket",
   "not_run_yet": "Belum dijalankan",
-  "notifications_page_description": "Setiap notifikasi untuk workspace ini — baca, tutup, atau kelola preferensi pengiriman.",
+  "notifications_page_description": "Notifikasi Anda untuk workspace ini — baca, tutup, atau kelola preferensi pengiriman.",
   "number_of_variants": "Jumlah varian",
   "oauth_app_note_line1": "Buat Aplikasi OAuth agar pengguna Postmill lain dapat memberi otorisasi pada produk Anda untuk memposting atas nama mereka.",
   "oauth_app_note_line2": "Setelah pengguna menyelesaikan alur OAuth2, Anda menerima token berprefiks pos_ yang berfungsi di mana pun Kunci API berfungsi — API, MCP, dan CLI.",
