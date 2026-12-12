@@ -191,6 +191,32 @@ test('a backslash-escaped quote in an E string does not hide a later DROP', () =
   assert.doesNotMatch(result.stderr, /\(line 1\)/);
 });
 
+test('still blocks a DROP in a single-quoted DO or function body', () => {
+  const sql =
+    `DO 'BEGIN DROP TABLE "A"; END';\n` +
+    `DO LANGUAGE plpgsql E'BEGIN EXECUTE \\'DROP TABLE "B"\\'; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS 'BEGIN ALTER TABLE "C" DROP COLUMN "c"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "D" ALTER COLUMN "d" SET DEFAULT 'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\(line 4\)/);
+});
+
+test('still blocks a DROP in a U& Unicode string code body', () => {
+  const sql =
+    `DO U&'BEGIN DROP TABLE "A"; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS U&'BEGIN ALTER TABLE "B" DROP COLUMN "b"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "C" ALTER COLUMN "c" SET DEFAULT U&'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 3\)/);
+});
+
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
   const result = runGuard('ALTER TABLE "User" ADD COLUMN "required" TEXT NOT NULL;', {
     ALLOW_DESTRUCTIVE_SCHEMA: 'true',
