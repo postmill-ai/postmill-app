@@ -293,9 +293,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   by unsetting both and redeploying. The Epure origin is separately allowlisted in frontend CSP.
 - Capture is disabled at source where possible; the scrubber is the backstop:
   `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`) wires
-  the helpers in `sentry-scrubber.ts` into `beforeSend` / `beforeSendTransaction`,
-  `beforeSendLog` and `beforeBreadcrumb`, and sets `openAIIntegration({ recordInputs:
-  false, recordOutputs: false })`. Enforcement points in `sentry-scrubber.ts`: the
+  the shared helpers in `libraries/helpers/src/sentry/scrubber.ts` (re-exported by
+  `libraries/nestjs-libraries/src/sentry/sentry-scrubber.ts`) into `beforeSend` /
+  `beforeSendTransaction`, `beforeSendLog` and `beforeBreadcrumb`, and sets
+  `openAIIntegration({ recordInputs: false, recordOutputs: false })`. The Next.js
+  server, edge and client init (`libraries/react-shared-libraries/src/sentry/initialize.sentry.next.basic.ts`)
+  applies the same helper. Enforcement points in the shared helper: the
   `SENSITIVE_FIELDS` set redacts header, cookie, body, extra and breadcrumb-data keys,
   matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
   header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,

@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest';
+import {
+  scrubBreadcrumb,
+  scrubEvent,
+  scrubRequestBody,
+  scrubUrl,
+} from './scrubber';
+
+const credential = 'pm_live_1234567890';
+const refreshToken = 'refresh-token-value';
+const authToken = 'auth-jwt-value';
+
+describe('shared Sentry scrubber', () => {
+  it.each(['authorization', 'Authorization', 'AUTHORIZATION'])(
+    'redacts the authorization header regardless of casing (%s)',
+    (header) => {
+      const event = scrubEvent({
+        request: { headers: { [header]: credential } },
+      });
+
+      expect(event.request.headers[header]).toBe('[REDACTED]');
+      expect(JSON.stringify(event)).not.toContain(credential);
+    }
+  );
+
+  it('redacts cookies, auth and refresh_token from request data', () => {
+    const event = scrubEvent({
+      request: {
+        headers: {
+          cookie: `auth=${authToken}; refresh_token=${refreshToken}`,
+          'set-cookie': `auth=${authToken}`,
+          'content-type': 'application/json',
+        },
+        cookies: { auth: authToken, refresh_token: refreshToken },
+        data: JSON.stringify({
+          auth: authToken,
+          refresh_token: refreshToken,
+          keep: 'visible',
+        }),
+      },
+      extra: {
+        refresh_token: refreshToken,
+        nested: { Authorization: credential, keep: 'visible' },
+      },
+    });
+
+    expect(event.request.headers.cookie).toBe('[REDACTED]');
+    expect(event.request.headers['set-cookie']).toBe('[REDACTED]');
+    expect(event.request.headers['content-type']).toBe('application/json');
+    expect(event.request.cookies).toBe('[REDACTED]');
+    expect(event.request.data).not.toContain(authToken);
+    expect(event.request.data).not.toContain(refreshToken);
+    expect(event.request.data).toContain('visible');
+    expect(event.extra.refresh_token).toBe('[REDACTED]');
+    expect(event.extra.nested.Authorization).toBe('[REDACTED]');
+    expect(event.extra.nested.keep).toBe('visible');
+    expect(JSON.stringify(event)).not.toContain(authToken);
+    expect(JSON.stringify(event)).not.toContain(refreshToken);
+    expect(JSON.stringify(event)).not.toContain(credential);
+  });
+
+  it('redacts sensitive query parameters in URLs and preserves the rest', () => {
+    const url =
+      'https://app.example.test/callback?code=oauth-code&state=oauth-state&signature=signed&access_token=token&keep=1#section';
+
+    expect(scrubUrl(url)).toBe(
+      'https://app.example.test/callback?code=[REDACTED]&state=[REDACTED]&signature=[REDACTED]&access_token=[REDACTED]&keep=1#section'
+    );
+  });
+
+  it('redacts sensitive query parameters in request url and query_string', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/api/posts?token=secret-token&keep=1',
+        query_string: 'refresh_token=secret-refresh&page=2',
+      },
+    });
+    const objectEvent = scrubEvent({
+      request: {
+        query_string: { api_key: 'secret-key', page: '3' },
+      },
+    });
+
+    expect(event.request.url).toBe(
+      'https://app.example.test/api/posts?token=[REDACTED]&keep=1'
+    );
+    expect(event.request.query_string).toBe(
+      'refresh_token=[REDACTED]&page=2'
+    );
+    expect(objectEvent.request.query_string).toEqual({
+      api_key: '[REDACTED]',
+      page: '3',
+    });
+  });
+
+  it('scrubs nested request bodies and extras', () => {
+    expect(
+      scrubRequestBody({
+        user: { password: 'p', profile: { email: 'e@example.test' } },
+        list: [{ accessToken: 'a' }, { keep: 'visible' }],
+      })
+    ).toEqual({
+      user: { password: '[REDACTED]', profile: { email: 'e@example.test' } },
+      list: [{ accessToken: '[REDACTED]' }, { keep: 'visible' }],
+    });
+  });
+
+  it('redacts user email and username', () => {
+    const event = scrubEvent({
+      user: { id: '42', email: 'person@example.test', username: 'person' },
+    });
+
+    expect(event.user).toEqual({
+      id: '42',
+      email: '[REDACTED]',
+      username: '[REDACTED]',
+    });
+  });
+
+  it('scrubs breadcrumb URL data and caps long messages', () => {
+    const breadcrumb = scrubBreadcrumb({
+      category: 'fetch',
+      data: {
+        url: 'https://app.example.test/api?token=secret&keep=1',
+        from: '/a?code=secret-code',
+        method: 'GET',
+      },
+      message: 'x'.repeat(600),
+    });
+
+    expect(breadcrumb.data.url).toBe(
+      'https://app.example.test/api?token=[REDACTED]&keep=1'
+    );
+    expect(breadcrumb.data.from).toBe('/a?code=[REDACTED]');
+    expect(breadcrumb.data.method).toBe('GET');
+    expect(breadcrumb.message).toHaveLength(500);
+  });
+
+  it('drops Inngest request bodies', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/api/inngest',
+        headers: { 'x-inngest-signature': 'signature' },
+        data: JSON.stringify({ secret: 'inngest-body' }),
+      },
+    });
+
+    expect(event.request.data).toBeUndefined();
+  });
+});
