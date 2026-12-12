@@ -176,8 +176,8 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
           {testResult && (
             <div className={clsx('mt-[12px] p-[12px] rounded-[4px] text-[13px]', testResult.success ? 'bg-green-500/10 text-green-700 dark:text-green-400' : 'bg-red-500/10 text-dangerText')}>
               {testResult.success
-                ? t('webhook_test_success', 'Webhook responded with status {status}', { status: String(testResult.status) })
-                : t('webhook_test_failed', 'Webhook test failed: {error}', { error: testResult.error || 'Unknown error' })}
+                ? t('webhook_test_success', 'Webhook responded with status {{status}}', { status: String(testResult.status), interpolation: { escapeValue: false } })
+                : t('webhook_test_failed', 'Webhook test failed: {{error}}', { error: testResult.error || 'Unknown error', interpolation: { escapeValue: false } })}
             </div>
           )}
         </div>
@@ -232,9 +232,9 @@ export const Webhooks: FC = () => {
       const res = await fetch(`/webhooks/test-ping/${webhook.id}`, { method: 'POST' });
       const result = await res.json();
       if (result.success) {
-        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {status}', { status: String(result.status) }), 'success');
+        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {{status}}', { status: String(result.status), interpolation: { escapeValue: false } }), 'success');
       } else {
-        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {error}', { error: result.error || 'Unknown' }), 'warning');
+        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {{error}}', { error: result.error || 'Unknown', interpolation: { escapeValue: false } }), 'warning');
       }
     } catch {
       toaster.show(t('webhook_ping_error', 'Failed to test webhook'), 'warning');
@@ -279,7 +279,7 @@ export const Webhooks: FC = () => {
 
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
-            <div className="text-textColor/50 text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
+            <div className="text-newTableText text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
             <p className="text-[12px] text-newTableText max-w-[400px] text-center">
               {t('webhooks_empty_hint', 'Webhooks send updates to your apps whenever posts publish, comments arrive, or other events occur.')}
             </p>
@@ -331,7 +331,7 @@ export const Webhooks: FC = () => {
 
             {totalPages > 1 && (
               <div className="flex items-center justify-between mt-[16px] pt-[12px] border-t border-newTableBorder">
-                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {page} of {total}', { page: String(page + 1), total: String(totalPages) })}</div>
+                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {{page}} of {{total}}', { page: String(page + 1), total: String(totalPages) })}</div>
                 <div className="flex gap-[8px]">
                   <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('previous', 'Previous')}</button>
                   <button onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))} disabled={page >= totalPages - 1} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('next', 'Next')}</button>
