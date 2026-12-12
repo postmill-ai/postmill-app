@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -106,6 +106,7 @@ const Toggle: React.FC<{
 
 export const NotificationPreferencesPanel: React.FC = () => {
   const t = useT();
+  const ids = useId();
   const fetch = useFetch();
   const toaster = useToaster();
   const { data, isLoading, error, mutate } = useNotificationPreferences();
@@ -311,10 +312,16 @@ export const NotificationPreferencesPanel: React.FC = () => {
         </div>
 
         <div className="border-t border-newTableBorder pt-[24px]">
-          <h4 className="text-[16px] font-semibold mb-[4px]">
+          <h4
+            id={`${ids}-digest-heading`}
+            className="text-[16px] font-semibold mb-[4px]"
+          >
             {t('digest_settings', 'Digest')}
           </h4>
-          <p className="text-[13px] text-newTableText mb-[12px]">
+          <p
+            id={`${ids}-digest-description`}
+            className="text-[13px] text-newTableText mb-[12px]"
+          >
             {t(
               'digest_settings_description',
               'Choose how often to receive summary emails for supported notification categories.'
@@ -326,7 +333,9 @@ export const NotificationPreferencesPanel: React.FC = () => {
               updateDigest(e.target.value as NotificationPreferences['digestFrequency'])
             }
             disabled={saving}
-            className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
+            aria-labelledby={`${ids}-digest-heading`}
+            aria-describedby={`${ids}-digest-description`}
+            className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary focus-visible:ring-offset-2 focus-visible:ring-offset-newBgColorInner"
           >
             <option value="instant">{t('instant', 'Instant')}</option>
             <option value="daily">{t('daily', 'Daily')}</option>
