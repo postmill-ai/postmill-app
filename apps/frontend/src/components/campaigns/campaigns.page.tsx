@@ -93,12 +93,17 @@ export const CampaignsPage: FC = () => {
     return list;
   }, [campaigns, filters]);
 
-  const filtered = useMemo(
-    () => results.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE),
-    [results, page]
-  );
-
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
+  const lastPage = Math.max(0, totalPages - 1);
+  // Archiving or deleting can shrink the list while the current page still
+  // points past the end. Derive a safe page so the grid never renders an empty
+  // slice and the pagination controls stay within range.
+  const safePage = Math.min(page, lastPage);
+
+  const filtered = useMemo(
+    () => results.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE),
+    [results, safePage]
+  );
 
   const openCreateModal = useCallback((campaign?: Campaign) => {
     if ((campaign && !canUpdate) || (!campaign && !canCreate)) return;
@@ -257,19 +262,19 @@ export const CampaignsPage: FC = () => {
       {totalPages > 1 && (
         <div className="flex items-center justify-between mt-[16px]">
           <div className="text-[12px] text-newTableText">
-            {t('page_of', 'Page {{page}} of {{total}}', { page: String(page + 1), total: String(totalPages) })}
+            {t('page_of', 'Page {{page}} of {{total}}', { page: String(safePage + 1), total: String(totalPages) })}
           </div>
           <div className="flex gap-[8px]">
             <button
-              onClick={() => setPage(p => Math.max(0, p - 1))}
-              disabled={page === 0}
+              onClick={() => setPage(Math.max(0, safePage - 1))}
+              disabled={safePage === 0}
               className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40"
             >
               {t('previous', 'Previous')}
             </button>
             <button
-              onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-              disabled={page >= totalPages - 1}
+              onClick={() => setPage(Math.min(totalPages - 1, safePage + 1))}
+              disabled={safePage >= totalPages - 1}
               className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40"
             >
               {t('next', 'Next')}

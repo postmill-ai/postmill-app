@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mockOpenModal = vi.fn();
 const mockReplace = vi.fn();
@@ -10,7 +10,12 @@ let campaigns: any[] = [];
 let permissions: Record<string, boolean> = {};
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars
+        ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
+        : fallback,
 }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/campaigns',
@@ -52,6 +57,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => 
   },
 }));
 
+import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { CampaignsPage } from './campaigns.page';
 
 const campaign = {
@@ -136,5 +142,80 @@ describe('CampaignsPage new query', () => {
     view.rerender(<CampaignsPage />);
 
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(2));
+  });
+});
+
+const makeCampaign = (index: number) => ({
+  ...campaign,
+  id: `campaign-${index}`,
+  name: `Campaign ${index}`,
+  createdAt: new Date(Date.UTC(2024, 0, 1, 0, 0, index)).toISOString(),
+});
+
+const makeCampaigns = (count: number, start = 1) =>
+  Array.from({ length: count }, (_, i) => makeCampaign(start + i));
+
+const renderedNames = () =>
+  mockCampaignCard.mock.calls.map(([props]) => props.campaign.name);
+
+const lastCardProps = () =>
+  mockCampaignCard.mock.calls[mockCampaignCard.mock.calls.length - 1][0];
+
+describe('CampaignsPage pagination', () => {
+  it('keeps the last nonempty page visible after archiving the only campaign on the current page', async () => {
+    campaigns = makeCampaigns(26);
+    const view = render(<CampaignsPage />);
+
+    // Newest first: page 1 holds Campaign 26..2 and page 2 holds Campaign 1.
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
+
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+    expect(renderedNames()).toEqual(['Campaign 1']);
+
+    await act(async () => {
+      await lastCardProps().onArchive();
+    });
+
+    // Revalidation after a successful archive returns the remaining 25 campaigns.
+    campaigns = makeCampaigns(25, 2);
+    mockCampaignCard.mockClear();
+    view.rerender(<CampaignsPage />);
+
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
+    expect(screen.queryByText('Page 2 of 2')).toBeNull();
+  });
+
+  it('falls back to the new last page after deleting the only campaign on the last page', async () => {
+    vi.mocked(deleteDialog).mockResolvedValue(true);
+    campaigns = makeCampaigns(51);
+    const view = render(<CampaignsPage />);
+
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    expect(screen.getByText('Page 3 of 3')).toBeTruthy();
+    expect(renderedNames()).toEqual(['Campaign 1']);
+
+    await act(async () => {
+      await lastCardProps().onDelete();
+    });
+
+    // Revalidation after a successful delete returns the remaining 50 campaigns.
+    campaigns = makeCampaigns(50, 2);
+    mockCampaignCard.mockClear();
+    view.rerender(<CampaignsPage />);
+
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
   });
 });
