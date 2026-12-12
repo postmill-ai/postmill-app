@@ -138,7 +138,18 @@ function makeService() {
   };
 
   const videoThumbnailService = { enqueueGenerate: vi.fn() };
-  const redis = { client: { set: vi.fn().mockResolvedValue('OK') } };
+  const retryCounts = new Map<string, number>();
+  const redis = {
+    client: {
+      set: vi.fn().mockResolvedValue('OK'),
+      incr: vi.fn().mockImplementation(async (key: string) => {
+        const attempts = (retryCounts.get(key) ?? 0) + 1;
+        retryCounts.set(key, attempts);
+        return attempts;
+      }),
+      expire: vi.fn().mockResolvedValue(1),
+    },
+  };
 
   const service = new MediaJobLifecycleService(
     aiSettings as never,
@@ -725,6 +736,46 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
     });
 
+    it('fails the job after the retry budget is spent on a persistent storage error', async () => {
+      const { service, jobs, pollJob, storageAdapter, redis, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'text/html', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      storageAdapter.writeBuffer.mockRejectedValue(
+        new Error('Unsupported stored artifact type: text/html'),
+      );
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(await service.processJob('job-1')).toBe('pending');
+        expect(jobs.get('job-1')!.status).toBe('processing');
+        expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+      }
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
+      expect(jobs.get('job-1')!.error).toContain('Unsupported stored artifact type');
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledTimes(6);
+      expect(redis.client.expire).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays retryable when the retry counter itself is unavailable', async () => {
+      const { service, jobs, pollJob, redis } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({ ok: false, status: 503, headers: new Headers() });
+      redis.client.incr.mockRejectedValueOnce(new Error('redis unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
     it('fails the job when the artifact exceeds the size limit (terminal)', async () => {
       const { service, jobs, pollJob } = makeService();
       jobs.set('job-1', makeJob());
@@ -816,11 +867,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a slideshow retryable when storing the MP4 fails transiently', async () => {
+      const { service, jobs, storageAdapter, notificationService } = slideshowCtx();
+      storageAdapter.writeBuffer.mockRejectedValueOnce(new Error('storage unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+    });
+
     it('fails conversion errors with redacted details and creates no files or siblings', async () => {
-      const { service, jobs, aiSettings, mediaRepository } = slideshowCtx();
+      const { service, jobs, aiSettings, mediaRepository, redis } = slideshowCtx();
       mockTransformReelFarmSlideshow.mockRejectedValueOnce(
         new Error('download failed: https://slides.reel.farm/a.jpg?token=fixture-secret'),
       );
+      // Retry budget already spent: the real conversion error must surface.
+      redis.client.incr.mockResolvedValueOnce(6);
 
       expect(await service.processJob('job-1')).toBe('failed');
 

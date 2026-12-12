@@ -47,6 +47,12 @@ const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 // unbounded set of sibling downloads + File rows.
 const MAX_EXTRA_ARTIFACTS = 8;
 
+// A completed render whose artifact cannot be retrieved/stored is retried, but a
+// failure that never clears (a provider CDN serving an unsupported type, a storage
+// config deleted mid-render) must not be re-driven forever by the one-minute sweep.
+// Bound those retries; the 24h job timeout is only the outer safety net.
+const MAX_ARTIFACT_RETRIES = 5;
+
 // Artifact retrieval can fail for reasons that will not resolve by retrying
 // (the provider URL expired, points at nothing, or is too large). Everything
 // else — network errors, 5xx/408/429 responses, storage and database outages —
@@ -343,8 +349,12 @@ export class MediaJobLifecycleService {
     }
     if (poll.status === 'completed' && poll.slideshow) {
       if (!(await this._claimForCompletion(job.id, job.organizationId))) return 'skipped';
-      const ok = await this._completeSlideshowJob(job, poll.slideshow.slides, poll.metadata);
-      return ok ? 'completed' : 'failed';
+      // Same retry contract as the URL path: a transient slide download/storage
+      // failure must keep the pending:// provider reference pollable.
+      const ok = await this._completeSlideshowJob(job, poll.slideshow.slides, poll.metadata, {
+        retryable: true,
+      });
+      return ok ? 'completed' : this._resultAfterFailedCompletion(job);
     }
     if (poll.status === 'completed' && poll.artifactUrl) {
       // §3.1: atomically claim the terminal transition before doing any work. Two
@@ -366,11 +376,7 @@ export class MediaJobLifecycleService {
       if (ok) return 'completed';
       // completeJob defers transient failures back to `processing` with the provider
       // reference intact; only a terminal failure clears it and writes `failed`.
-      const latest = await this._latestJobOrNull(job);
-      if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
-        return 'pending';
-      }
-      return latest.status === 'completed' ? 'completed' : 'failed';
+      return this._resultAfterFailedCompletion(job);
     }
 
     // §3.1: guard the pending→processing write so a slow poller can't regress a job
@@ -580,19 +586,37 @@ export class MediaJobLifecycleService {
   // Terminal artifact failures (expired/gone URL, invalid payload, oversize) are
   // written to `failed` as before. A transient failure on a caller that has a
   // retry path (the async poll sweep) instead returns the job to a pollable state
-  // without touching its provider reference; the 24h timeout remains the bound.
+  // without touching its provider reference, up to MAX_ARTIFACT_RETRIES. Once the
+  // budget is spent the real error is preserved and the job fails normally.
   private async _handleCompletionFailure(
     job: AIMediaJob,
     err: unknown,
     options?: { notify?: boolean; retryable?: boolean },
   ): Promise<boolean> {
     const message = `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`;
-    if (options?.retryable && !(err instanceof TerminalArtifactError)) {
+    if (
+      options?.retryable &&
+      !(err instanceof TerminalArtifactError) &&
+      (await this._consumeArtifactRetry(job))
+    ) {
       await this._deferJobForRetry(job, message);
       return false;
     }
     await this.failJob(job, message, { notify: options?.notify });
     return false;
+  }
+
+  // Count one retry for this job. A Redis outage must not discard a paid render:
+  // stay retryable and let the 24h job timeout bound it.
+  private async _consumeArtifactRetry(job: AIMediaJob): Promise<boolean> {
+    try {
+      const key = `media:artifact-retry:${job.id}`;
+      const attempts = await this._redis.client.incr(key);
+      if (attempts === 1) await this._redis.client.expire(key, JOB_TIMEOUT_MS / 1000);
+      return attempts <= MAX_ARTIFACT_RETRIES;
+    } catch {
+      return true;
+    }
   }
 
   private async _deferJobForRetry(job: AIMediaJob, message: string): Promise<void> {
@@ -629,10 +653,24 @@ export class MediaJobLifecycleService {
     }
   }
 
+  // Map the post-failure row state to processJob's result: a deferred job stays
+  // pending, a terminal failure is failed, and another worker may already have
+  // completed it in the meantime.
+  private async _resultAfterFailedCompletion(
+    job: AIMediaJob,
+  ): Promise<'pending' | 'completed' | 'failed'> {
+    const latest = await this._latestJobOrNull(job);
+    if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
+      return 'pending';
+    }
+    return latest.status === 'completed' ? 'completed' : 'failed';
+  }
+
   private async _completeSlideshowJob(
     job: AIMediaJob,
     slides: string[],
     metadata?: MediaArtifactMetadata,
+    options?: { retryable?: boolean },
   ): Promise<boolean> {
     try {
       const transformed = await transformReelFarmSlideshow(
@@ -651,11 +689,7 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
-      await this.failJob(
-        job,
-        `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`,
-      );
-      return false;
+      return this._handleCompletionFailure(job, err, options);
     }
   }
 
