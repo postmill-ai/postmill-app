@@ -5223,6 +5223,8 @@
   "designer_duplicate_page": "Duplicate page",
   "designer_delete_page": "Delete page",
   "designer_rename_page": "Rename page",
+  "designer_move_page_earlier": "Move earlier",
+  "designer_move_page_later": "Move later",
   "designer_page_double_click_rename": "Double-click to rename",
   "designer_action_save_version_save_version": "Save Version…",
   "designer_action_win_versions_versions": "Versions",

@@ -295,7 +295,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   model, not a separate carousel doc type. **View → Pages / Carousel** opens the side-by-side strip;
   adding or duplicating page content also reopens it after a saved hide override by clearing that
   override, not by saving an always-on preference. Every page has
-  right-click and always-visible three-dot actions. Carousel can insert after any slide and delete
+  right-click and always-visible three-dot actions, including pointer-free Move earlier / Move later
+  commands that call the same store reorder as a drag (one Undo, edge-disabled, frozen-aware).
+  Carousel can insert after any slide and delete
   slide 1 by promoting the next slide (`allowFirst`), while ordinary Pages keeps the base-slot
   deletion restriction. Selection/reorder/duplicate/delete/insert each commit one Undo. Page
   duplication fresh-mints element/origin ids and consistently remaps `parentId`/`groupId`. Shared
