@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -29,6 +30,7 @@ describe('ReplicateRunnerService', () => {
   let mockOrgMediaProviderSettings: any;
   let mockFileService: any;
   let mockVideoRender: any;
+  let mockBudget: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -81,6 +83,12 @@ describe('ReplicateRunnerService', () => {
       enqueueMerge: vi.fn().mockResolvedValue({ jobId: 'merge-job-1' }),
     };
 
+    mockBudget = {
+      checkBudget: vi.fn().mockResolvedValue({ allowed: true, reservationId: 'res-1' }),
+      recordSpend: vi.fn().mockResolvedValue(undefined),
+      releaseReservation: vi.fn().mockResolvedValue(undefined),
+    };
+
     runner = new ReplicateRunnerService(
       mockCatalog as ReplicateCatalogService,
       mockAiSettings,
@@ -89,6 +97,7 @@ describe('ReplicateRunnerService', () => {
       mockOrgMediaProviderSettings,
       mockFileService,
       mockVideoRender,
+      mockBudget,
     );
   });
 
@@ -129,6 +138,80 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
+    it('records spend once the sync run succeeds', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+
+      await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.025 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith({
+        id: undefined,
+        scope: 'media',
+        organizationId: 'org1',
+        userId: 'user-1',
+        provider: 'replicate',
+        model: 'black-forest-labs/flux-dev',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.025,
+        reservationId: 'res-1',
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('refuses a sync run before calling the provider when the budget is exhausted', async () => {
+      mockBudget.checkBudget.mockResolvedValue({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      const err = await runner
+        .runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        })
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(BudgetExceeded);
+      expect(err.message).toBe('org_budget_exceeded');
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('does not record spend when the provider rejects a sync run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-1', status: 'failed', error: 'NSFW' }),
+      );
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('NSFW');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
     it('does not consume platform credits for image generation (BYOK)', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -153,6 +236,14 @@ describe('ReplicateRunnerService', () => {
       expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ creditType: 'ai_images' }),
       );
+      // The pending job can fail later, so its charge id must be job-keyed for
+      // the KAN-1549 reversal to find it.
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1' }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
     });
 
     it('resolves fileId inputs to public https URLs', async () => {
@@ -232,6 +323,91 @@ describe('ReplicateRunnerService', () => {
   });
 
   describe('runAsync', () => {
+    it('records spend and the job cost only after the provider accepts the run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+
+      await runner.runAsync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      const jobParams = mockLifecycle.createPendingJob.mock.calls[0][0];
+      expect(jobParams.costUsd).toBeUndefined();
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          organizationId: 'org1',
+          userId: 'user-1',
+          provider: 'replicate',
+          model: 'black-forest-labs/flux-dev',
+          scope: 'media',
+          costUsd: 0.025,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('refuses an async run before creating a job when the budget is exhausted', async () => {
+      mockBudget.checkBudget.mockResolvedValue({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toBeInstanceOf(BudgetExceeded);
+
+      expect(mockLifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('leaves a rejected submission uncharged so a later reversal cannot credit it', async () => {
+      mockSafeFetch.mockRejectedValue(new Error('Insufficient credit'));
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('Insufficient credit');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('does not charge a prediction the provider reports as failed on submission', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-failed', status: 'failed', error: 'NSFW rejected' }),
+      );
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('NSFW rejected');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.failJob).toHaveBeenCalled();
+    });
+
     it('calls the community predictions URL with a version', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({ id: 'pred-2', status: 'starting' }),

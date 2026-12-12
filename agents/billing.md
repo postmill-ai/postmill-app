@@ -182,6 +182,17 @@ super-admin branch to the billing path.
   same daily and monthly cap windows instead of freeing headroom on a later day. A
   storage failure *after* the provider completed keeps the charge — the provider did
   the work.
+- **Replicate Studio generations are budget-gated and charged like the other media paths.**
+  `ReplicateRunnerService` admits every sync/async run through
+  `BudgetService.checkBudget('media', org, 'replicate')` before touching the provider, so an
+  exhausted org or Replicate cap refuses the run (429 `org_budget_exceeded` /
+  `provider_budget_exceeded`). It records the estimated spend only once the provider accepts
+  (async) or returns a result (sync), writing the charge under `media-charge-<jobId>` for
+  jobs that can later fail and be reversed. Models outside the price table fall back to the
+  media facade's conservative per-operation estimate, so an unpriced community model still
+  reserves and records spend. `AIMediaJob.costUsd` is written only after that spend row
+  exists, so a rejected submission stays uncharged and the reversal path leaves the ledger
+  untouched.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
