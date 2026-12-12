@@ -31,27 +31,35 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
 
   const copy = useCallback(async () => {
     setLoading(true);
-    const res = await fetch(`/campaigns/${campaignId}/copy`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: copyName.trim() || undefined,
-        shiftDates,
-        resetSchedule,
-      }),
-    });
-    setLoading(false);
+    try {
+      const res = await fetch(`/campaigns/${campaignId}/copy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: copyName.trim() || undefined,
+          shiftDates,
+          resetSchedule,
+        }),
+      });
 
-    if (!res.ok) {
+      if (!res.ok) {
+        toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
+        return;
+      }
+
+      const data = await res.json();
+      toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+      onDone();
+      modals.closeAll();
+      router.push(`/campaigns/${data.id}`);
+    } catch {
+      // Network failures (offline, DNS, connection reset) reject the fetch and
+      // otherwise leave the modal in a permanent pending state. Treat them like
+      // any other failed response and let the user retry in place.
       toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
-      return;
+    } finally {
+      setLoading(false);
     }
-
-    const data = await res.json();
-    toast.show(t('campaign_copied', 'Campaign copied'), 'success');
-    onDone();
-    modals.closeAll();
-    router.push(`/campaigns/${data.id}`);
   }, [campaignId, copyName, fetch, modals, onDone, resetSchedule, router, shiftDates, t, toast]);
 
   return (
