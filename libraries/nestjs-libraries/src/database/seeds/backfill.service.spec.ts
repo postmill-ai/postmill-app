@@ -50,6 +50,7 @@ type Tx = {
   };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
+  post: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
   analyticsSnapshot: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
@@ -112,6 +113,10 @@ const makeTx = (): Tx => ({
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+  post: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
   analyticsSnapshot: {
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -2241,6 +2246,104 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
     expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
       where: { id: 'sl-2', name: null },
       data: { name: 'slug' },
+    });
+  });
+});
+
+describe('BackfillService — Mastodon favourites into post lastLikes', () => {
+  let tx: Tx;
+  let ledger: {
+    wasApplied: ReturnType<typeof vi.fn>;
+    markApplied: ReturnType<typeof vi.fn>;
+  };
+
+  beforeEach(() => {
+    tx = makeTx();
+    ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+  });
+
+  const makeServiceWithLedger = () => {
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+    return new BackfillService(
+      prisma as never,
+      ledger as never,
+    );
+  };
+
+  it('fills a post older than the sweep window from its favourites snapshot and keeps an existing counter', async () => {
+    tx.post.findMany.mockResolvedValue([
+      { id: 'post-old', lastLikes: null, publishDate: new Date('2026-01-01') },
+      { id: 'post-existing', lastLikes: 5, publishDate: new Date('2026-01-01') },
+    ]);
+    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
+      { postId: 'post-old', metric: 'favorites', value: 10, date: new Date('2026-01-02') },
+      { postId: 'post-old', metric: 'replies', value: 2, date: new Date('2026-01-02') },
+      { postId: 'post-existing', metric: 'favorites', value: 99, date: new Date('2026-01-02') },
+    ]);
+
+    await makeServiceWithLedger().backfill();
+
+    expect(tx.post.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          lastLikes: null,
+          integration: {
+            providerIdentifier: {
+              in: expect.arrayContaining(['mastodon']),
+            },
+          },
+        }),
+      }),
+    );
+    expect(tx.postAnalyticsSnapshot.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          postId: { in: ['post-old', 'post-existing'] },
+          metric: { in: expect.arrayContaining(['favorites', 'replies']) },
+        }),
+      }),
+    );
+    expect(tx.post.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.post.updateMany).toHaveBeenCalledWith({
+      where: { id: 'post-old', lastLikes: null },
+      data: { lastLikes: 10 },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:Mastodon favourites into post lastLikes',
+    );
+  });
+
+  it('is a no-op after the ledger marks the step applied', async () => {
+    ledger.wasApplied.mockResolvedValue(true);
+
+    await makeServiceWithLedger().backfill();
+
+    expect(tx.post.findMany).not.toHaveBeenCalled();
+    expect(tx.post.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('prefers reactions over favorites and does not touch posts without a like snapshot', async () => {
+    tx.post.findMany.mockResolvedValue([
+      { id: 'post-reactions', lastLikes: null, publishDate: new Date('2026-01-01') },
+      { id: 'post-empty', lastLikes: null, publishDate: new Date('2026-01-01') },
+    ]);
+    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
+      { postId: 'post-reactions', metric: 'reactions', value: 12, date: new Date('2026-01-02') },
+      { postId: 'post-reactions', metric: 'favorites', value: 3, date: new Date('2026-01-02') },
+      { postId: 'post-empty', metric: 'replies', value: 4, date: new Date('2026-01-02') },
+    ]);
+
+    await makeServiceWithLedger().backfill();
+
+    expect(tx.post.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.post.updateMany).toHaveBeenCalledWith({
+      where: { id: 'post-reactions', lastLikes: null },
+      data: { lastLikes: 12 },
     });
   });
 });
