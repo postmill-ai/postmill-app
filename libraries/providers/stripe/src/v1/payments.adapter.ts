@@ -803,9 +803,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- orchestrator hooks
 
   /**
-   * Authorise $1 on the latest payment method and void it. On failure the
-   * method is detached and the subscription cancelled at Stripe, so a trial
-   * cannot start on a card that will never charge.
+   * Authorise $1 on the latest payment method and void it. A definitive card
+   * rejection detaches the method and cancels the subscription at Stripe, so a
+   * trial cannot start on a card that will never charge. Transient
+   * vendor/network failures are rethrown instead: the payment webhook must stay
+   * unrecorded so the vendor can retry the activation.
    */
   async verifyPaymentMethod(input: {
     customerRef: string;
@@ -822,13 +824,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const detachAndCancel = async () => {
       try {
         await this.stripe.paymentMethods.detach(paymentMethods.data[0].id);
-        await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
       } catch {
-        /* nothing more to do */
+        /* best effort: cancelling the trial is what must succeed */
       }
+      // Not swallowed: if the vendor subscription survives, the webhook must
+      // stay retryable rather than acknowledging an activation we dropped.
+      await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
     };
+    let paymentIntent: Stripe.PaymentIntent;
     try {
-      const paymentIntent = await this.stripe.paymentIntents.create({
+      paymentIntent = await this.stripe.paymentIntents.create({
         amount: 100,
         currency: 'usd',
         payment_method: latestMethod.id,
@@ -837,16 +842,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         capture_method: 'manual',
         confirm: true,
       });
-      if (paymentIntent.status !== 'requires_capture') {
+    } catch (err) {
+      // Only an issuer decline is definitive. Anything else (connection, rate
+      // limit, API outage) must leave the trial and card intact for a retry.
+      if (this._isDefinitiveCardRejection(err)) {
         await detachAndCancel();
         return false;
       }
-      await this.stripe.paymentIntents.cancel(paymentIntent.id);
-      return true;
-    } catch {
+      throw err;
+    }
+    if (paymentIntent.status !== 'requires_capture') {
       await detachAndCancel();
       return false;
     }
+    // The card authorised; a failure to void the $1 hold is transient too. Never
+    // detach the card or cancel the trial because the void call failed.
+    await this.stripe.paymentIntents.cancel(paymentIntent.id);
+    return true;
+  }
+
+  /** Stripe signals an issuer decline with the `StripeCardError` type. */
+  private _isDefinitiveCardRejection(err: unknown): boolean {
+    return (err as { type?: string })?.type === 'StripeCardError';
   }
 
   async fetchSubscriptionState(input: {

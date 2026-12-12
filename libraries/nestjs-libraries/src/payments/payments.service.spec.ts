@@ -272,6 +272,32 @@ describe('applyEvent — subscription transitions', () => {
     expect(noTrial.subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
   });
 
+  it('propagates a transient card-check failure so the activation can be retried', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { allowTrial: true });
+    capability.verifyPaymentMethod.mockRejectedValueOnce(new Error('network down'));
+    await expect(service.applyEvent('stripe', activated())).rejects.toThrow('network down');
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    await expect(service.applyEvent('stripe', activated())).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
+  it('does not record a webhook whose card check failed transiently', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build(fakeCapability(), { allowTrial: true });
+    capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_card', eventType: 'customer.subscription.created', events: [activated()] });
+    capability.verifyPaymentMethod.mockRejectedValueOnce(new Error('network down'));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+
+    // Stripe's redelivery runs the check again and activates the trial.
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_card', 'customer.subscription.created', 'stripe');
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
   it('a native downgrade sets pendingTier from the state', async () => {
     const { service, subscriptionService } = build();
     await service.applyEvent('stripe', activated({}, { pendingTier: 'PRO' }));

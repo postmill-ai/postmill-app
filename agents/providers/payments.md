@@ -61,6 +61,12 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `planChange` | `changePlan`, optionally `commitPendingTier` | `/billing/change-plan` → 400 |
 | `periodEndCancel` | (semantics of `setCancelAtPeriodEnd`) | the adapter cancels at the vendor **now** and returns the period end as `cancelAt`; the orchestrator keeps the row and the `payments-expire-canceled` cron tears it down after `cancelAt` (+1 day slack) |
 
+`verifyPaymentMethod` returns `false` **only** for a definitive card rejection; the adapter must
+already have detached the card and cancelled the vendor subscription. Transient vendor/network
+failures must **throw**: `applyEvent` lets the error escape, `handleWebhook` answers 500 without
+recording the event, and the vendor's redelivery retries the activation. Never acknowledge a
+transient failure as an invalid card — that permanently drops a legitimate trial.
+
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
 entering grace — without it the vendor's word is final), `pullSubscription(providerRef)` (poll
 fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTier`.
