@@ -189,6 +189,26 @@ describe('EmailService', () => {
     expect(mockMarkFailed).not.toHaveBeenCalled();
   });
 
+  it('renders a registrant-controlled subject as literal text in the HTML heading', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-abc' });
+
+    await service.sendEmailSync(
+      'a@b.com',
+      'New Postmill signup: "<img src=https://attacker.example/p>"@example.com',
+      '<p>Hi</p>',
+    );
+
+    const sent = mockAdapter.send.mock.calls[0][0];
+    expect(sent.subject).toBe(
+      'New Postmill signup: "<img src=https://attacker.example/p>"@example.com',
+    );
+    expect(sent.html).not.toContain('<img');
+    expect(sent.html).toContain(
+      '&quot;&lt;img src=https://attacker.example/p&gt;&quot;@example.com',
+    );
+  });
+
   it('marks log as sent with "no-id" when result has no providerMessageId', async () => {
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
     mockAdapter.send.mockResolvedValue({});

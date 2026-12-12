@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { EmailAdapterRegistry } from '@postmill-ai/nestjs-libraries/emails/email-adapter.registry';
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import {
   inngest,
   isInngestEnabled,
@@ -102,7 +103,7 @@ export class EmailService {
                 margin-bottom: 1.5rem;
                 text-align: left;
                 color: #1f2937;
-            ">${subject}</h1>
+            ">${escapeHtml(subject)}</h1>
             
             <div style="
                 margin-bottom: 2rem;

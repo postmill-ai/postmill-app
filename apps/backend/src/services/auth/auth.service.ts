@@ -12,6 +12,7 @@ import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import crypto from 'crypto';
 
 @Injectable()
@@ -112,9 +113,9 @@ export class AuthService {
         to,
         `New Postmill signup: ${opts.email}`,
         `<ul>
-           <li><strong>Email:</strong> ${opts.email}</li>
-           <li><strong>Provider:</strong> ${opts.provider}</li>
-           ${opts.company ? `<li><strong>Org:</strong> ${opts.company}</li>` : ''}
+           <li><strong>Email:</strong> ${escapeHtml(opts.email)}</li>
+           <li><strong>Provider:</strong> ${escapeHtml(opts.provider)}</li>
+           ${opts.company ? `<li><strong>Org:</strong> ${escapeHtml(opts.company)}</li>` : ''}
            <li><strong>Status:</strong> ${opts.context}</li>
            <li><strong>Time:</strong> ${new Date().toISOString()}</li>
          </ul>`

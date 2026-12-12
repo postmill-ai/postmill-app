@@ -822,6 +822,41 @@ describe('AuthService (backend)', () => {
       );
     });
 
+    it('escapes registrant-controlled company markup in the admin signup email', async () => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: 'token-1',
+          company:
+            '<img src="https://attacker.example/pixel"> & <a href="https://phish.example">click</a>',
+        }),
+        'ip',
+        'ua'
+      );
+
+      const adminEmail = notificationService.sendEmail.mock.calls.find(
+        ([to]) => to === 'admin@example.com'
+      );
+      expect(adminEmail).toBeDefined();
+      const html = adminEmail![2] as string;
+      expect(html).toContain(
+        '&lt;img src=&quot;https://attacker.example/pixel&quot;&gt; &amp; &lt;a href=&quot;https://phish.example&quot;&gt;click&lt;/a&gt;'
+      );
+      expect(html).not.toContain('<img');
+      expect(html).not.toContain('<a href="https://phish.example">');
+    });
+
     it('sends neither email when the provider user already exists', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
