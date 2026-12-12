@@ -157,10 +157,19 @@ describe('effectiveChannelLimit', () => {
     ).toBe(pricing.STARTER.channel);
   });
 
-  it('keeps the paid cap after cancelAt until the expiry sweep runs', () => {
+  it('falls back to STARTER once cancelAt is more than a day past', () => {
     expect(
       effectiveChannelLimit(
         subscription({ cancelAt: new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000) }),
+        now
+      )
+    ).toBe(pricing.STARTER.channel);
+  });
+
+  it('keeps the paid cap within a day after cancelAt', () => {
+    expect(
+      effectiveChannelLimit(
+        subscription({ cancelAt: new Date(now.getTime() - 60 * 60 * 1000) }),
         now
       )
     ).toBe(pricing.PRO.channel);

@@ -59,6 +59,7 @@ export class IntegrationRepository {
         extraCompetitors: true,
         limitOverrides: true,
         gracePeriodEnd: true,
+        cancelAt: true,
         deletedAt: true,
       },
     });
@@ -383,7 +384,8 @@ export class IntegrationRepository {
       // repository, so a concurrent connect for the last free slot could both
       // pass. Take the same per-org channel lock as `enableChannel`, then verify
       // that this write did not push the org past its effective cap. Re-auth of
-      // an already-counted channel leaves the count unchanged and stays allowed.
+      // an already-counted channel is excluded below, matching the gate's
+      // refresh exemption.
       const enforceCap = billingEnabled();
       if (enforceCap) {
         await acquireQuotaLock(tx, org, 'channels');
@@ -391,6 +393,21 @@ export class IntegrationRepository {
       const occupiedBefore = enforceCap
         ? await this._channelSlotsInUse(tx, org)
         : 0;
+      // Read the target row before the write. A reconnect of a live row —
+      // including one flagged `refreshNeeded` — is not a new channel and must
+      // keep working at the cap, exactly as the CHANNEL gate exempts refreshes.
+      // Only a fresh insert or a soft-deleted revival adds a slot.
+      const prior = enforceCap
+        ? await tx.integration.findUnique({
+            where: {
+              organizationId_internalId: {
+                organizationId: org,
+                internalId,
+              },
+            },
+            select: { deletedAt: true },
+          })
+        : null;
 
       const upsert = await tx.integration.upsert({
         where: {
@@ -460,7 +477,7 @@ export class IntegrationRepository {
       // Check right after the target row's upsert: the shared one-time-token
       // propagation below can clear `refreshNeeded` on sibling rows during a
       // background refresh, which is not a connect creating a new channel.
-      if (enforceCap) {
+      if (enforceCap && (!prior || prior.deletedAt)) {
         await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
       }
 

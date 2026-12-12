@@ -484,6 +484,33 @@ describe('IntegrationRepository', () => {
       expect(mockSubscription.findFirst).not.toHaveBeenCalled();
     });
 
+    it('lets a refreshNeeded channel reconnect while the org is at its cap', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ deletedAt: null });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await connect('expired-channel');
+
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('refuses a connect that revives a soft-deleted channel past the cap', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        deletedAt: new Date(),
+      });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(connect('revived-channel')).rejects.toBeInstanceOf(
+        QuotaExceededException
+      );
+    });
+
     it('refuses a page save that revives a deleted channel past the cap', async () => {
       mockSubscription.findFirst.mockResolvedValue(subscription(2));
       mockIntegration.count

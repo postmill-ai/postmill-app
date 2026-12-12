@@ -114,11 +114,10 @@ export interface ChannelSubscriptionColumns
 
 /**
  * The effective channel cap an org can connect right now: the base plan for its
- * live tier plus channel add-ons and manual overrides. Mirrors the entitlement
- * gate (`PermissionsService.getPackageOptions`): a lapsed dunning grace window
- * falls back to STARTER. Unlike `isSubscriptionLive`, a `cancelAt` in the past is
- * not treated as lapsed here — the expiry sweep owns that transition and the
- * gate still counts the row until then.
+ * live tier plus channel add-ons and manual overrides. A lapsed dunning grace
+ * window, a soft-deleted row, or a `cancelAt` past its slack all fall back to
+ * STARTER — the same rule as `effectiveTeamSeatLimit`, so the admission check
+ * agrees with the entitlement gate once it applies `isSubscriptionLive`.
  *
  * Billing-disabled (self-hosted) deployments are uncapped.
  */
@@ -130,13 +129,7 @@ export function effectiveChannelLimit(
     return Number.POSITIVE_INFINITY;
   }
 
-  const graceLapsed =
-    !!subscription?.gracePeriodEnd &&
-    subscription.gracePeriodEnd.getTime() < now.getTime();
-  const live =
-    subscription && !subscription.deletedAt && !graceLapsed
-      ? subscription
-      : null;
+  const live = isSubscriptionLive(subscription, now) ? subscription : null;
   const base = pricing[live?.subscriptionTier ?? 'STARTER'] ?? pricing.STARTER;
   return mergeEffectiveLimits(base, live).channel;
 }

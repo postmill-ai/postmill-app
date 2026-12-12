@@ -88,8 +88,10 @@ slot:
 - Connecting a channel — the OAuth callback upsert (`createOrUpdateIntegration`) and the
   page-selection save (`updateIntegration`, which can revive a deleted row) — takes the same
   **channels** lock. It counts live, non-`refreshNeeded` rows before and after the write and rolls
-  back with 402 if the write increases the count past the effective cap. Re-authenticating a channel
-  that was already counted leaves the count unchanged and is allowed (KAN-1396).
+  back with 402 if the write increases the count past the effective cap. Reconnecting a live row —
+  including one flagged `refreshNeeded` — is not a new channel and is not admission-checked; only a
+  fresh insert or a soft-deleted revival is (KAN-1396). The effective cap follows
+  `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
   before inserting the pending `AIMediaJob`. That pending row is the reservation.
