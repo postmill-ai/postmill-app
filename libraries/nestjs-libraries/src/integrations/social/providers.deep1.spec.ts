@@ -930,7 +930,7 @@ describe('youtube deep', () => {
 
   it('analytics returns metrics', async () => {
     const r = await provider.analytics('ch-123', 'tok', 30);
-    expect(r).toHaveLength(6);
+    expect(r).toHaveLength(7);
     expect(r[0].label).toBe('Estimated Minutes Watched');
   });
 
