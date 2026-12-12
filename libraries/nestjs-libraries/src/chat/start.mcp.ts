@@ -951,7 +951,17 @@ export const startMcp = async (app: INestApplication) => {
         const mediaServer = new MediaMCPServer(mediaServerConfig);
 
         // Wire up security middleware
-        if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
+        if (typeof (mediaServer as any).startHTTP !== 'function') {
+          // The pinned @reaatech/media-pipeline-mcp-server (0.3.0/0.3.1 — latest)
+          // exposes start()/stop(), not startHTTP(); startHTTP belongs to the
+          // Mastra MCPServer that serves /mcp. Registering a handler here would
+          // throw `mediaServer.startHTTP is not a function` on every request
+          // (generic 500), so keep the route unmounted rather than shipping a
+          // surface that can never respond. See KAN-1417.
+          logger.warn(
+            '[startMcp] Pinned media MCP server has no startHTTP() — /media-mcp not mounted (tracked in KAN-1417)',
+          );
+        } else if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
           // Postmill authenticates the opaque API key / OAuth token above; the
           // pinned RBAC middleware is used for authorization only (it cannot
           // verify an opaque token as a JWT). Options match the pinned
