@@ -47,4 +47,45 @@ describe('initializeSentry callbacks', () => {
     expect(scrubbed!.request!.headers!.authorization).toBe('[REDACTED]');
     expect(JSON.stringify(scrubbed)).not.toContain('pm_live_lowercase_secret');
   });
+
+  it('redacts tokens in log messages and attributes before delivery', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const log = {
+      level: 'error' as const,
+      message:
+        'OAuth callback failed Authorization: Bearer pm_live_log_secret at https://app.example.test/callback?code=oauth-code&state=oauth-state',
+      attributes: {
+        'x-api-key': 'pm_live_attribute_secret',
+        'http.url':
+          'https://app.example.test/callback?code=attribute-code&keep=visible',
+      },
+    };
+
+    const scrubbed = options.beforeSendLog!(log);
+
+    expect(scrubbed!.message).not.toContain('pm_live_log_secret');
+    expect(scrubbed!.message).not.toContain('oauth-code');
+    expect(scrubbed!.message).not.toContain('oauth-state');
+    expect(scrubbed!.message).toContain('[REDACTED]');
+    expect(scrubbed!.attributes!['x-api-key']).toBe('[REDACTED]');
+    expect(scrubbed!.attributes!['http.url']).not.toContain('attribute-code');
+    expect(scrubbed!.attributes!['http.url']).toContain('keep=visible');
+  });
+
+  it('redacts query secrets from breadcrumb URLs before delivery', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeBreadcrumb!(
+      {
+        category: 'fetch',
+        data: {
+          url: 'https://app.example.test/auth/callback?code=oauth-code&state=oauth-state',
+        },
+      },
+      {}
+    );
+
+    expect(scrubbed!.data!.url).not.toContain('oauth-code');
+    expect(scrubbed!.data!.url).not.toContain('oauth-state');
+    expect(scrubbed!.data!.url).toContain('[REDACTED]');
+  });
 });

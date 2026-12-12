@@ -3,15 +3,110 @@
 // event.request.headers. Match on a lowercased copy so every casing is covered.
 const SENSITIVE_FIELDS = new Set([
   'Authorization', 'auth', 'cookie', 'showorg', 'impersonate',
-  'apiKey', 'api_key',
-  'password', 'secret', 'accessToken', 'access_token',
-  'refreshToken', 'refresh_token', 'token', 'id_token', 'code_verifier',
+  'apiKey', 'api_key', 'x-api-key', 'x-csrf-token',
+  'proxy-authorization', 'set-cookie',
+  'password', 'secret', 'client_secret',
+  'accessToken', 'access_token',
+  'refreshToken', 'refresh_token',
+  'token', 'id_token', 'code_verifier',
 ].map((field) => field.toLowerCase()));
+
+// OAuth callback parameters are single-use secrets, but their names (`code`,
+// `state`, `signature`) are too generic to redact in request bodies.
+const SENSITIVE_QUERY_PARAMS = new Set([
+  'code', 'state', 'signature',
+  'api_key', 'apikey', 'x-api-key', 'x-csrf-token',
+  'proxy-authorization', 'client_secret',
+  'password', 'secret', 'auth', 'authorization', 'cookie', 'set-cookie',
+  'access_token', 'refresh_token', 'id_token', 'token',
+]);
+
+const SENSITIVE_LOG_ATTRIBUTES = new Set([
+  'user.email', 'user.name', 'user.username',
+]);
 
 const REDACTED = '[REDACTED]';
 
 const isSensitiveField = (field: string): boolean =>
   SENSITIVE_FIELDS.has(field.toLowerCase());
+
+const isSensitiveQueryParam = (param: string): boolean => {
+  const normalized = param.toLowerCase();
+  return SENSITIVE_QUERY_PARAMS.has(normalized) || SENSITIVE_FIELDS.has(normalized);
+};
+
+const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, ' '));
+  } catch {
+    return value;
+  }
+};
+
+// Values of known credential fields embedded in free-form text (log messages,
+// breadcrumbs, request bodies): `token=…`, `Authorization: Bearer …`, etc.
+const INLINE_SECRET =
+  /((?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-csrf-token|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|code[_-]?verifier|token|password|secret)\s*[:=]\s*)(?:(?:bearer|basic)\s+)?("[^"]*"|'[^']*'|[^\s,;&}]+)/gi;
+
+// Postmill-issued token prefixes. API keys (`pm_`), OAuth tokens (`pos_`,
+// `posf_`) and federation tokens (`pca_`, `pcs_`) can appear bare in a log line.
+const SECRET_TOKEN = /\b(?:pm_|posf_|pos_|pca_|pcs_)[A-Za-z0-9._~+/=-]{8,}\b/g;
+
+const ABSOLUTE_URL = /\bhttps?:\/\/[^\s"'<>]+/gi;
+
+function scrubQueryString(queryString: string): string {
+  const prefix = queryString.startsWith('?') ? '?' : '';
+  const query = prefix ? queryString.slice(1) : queryString;
+  const scrubbed = query.replace(/(^|&)([^=&]+)=([^&]*)/g, (match, separator, rawKey) => {
+    return isSensitiveQueryParam(safeDecode(rawKey))
+      ? `${separator}${rawKey}=${REDACTED}`
+      : match;
+  });
+  return prefix + scrubbed;
+}
+
+function scrubQueryParams(value: unknown): unknown {
+  if (typeof value === 'string') return scrubQueryString(value);
+  if (Array.isArray(value)) {
+    return value.map((entry) => {
+      if (!Array.isArray(entry) || entry.length < 2) return entry;
+      const [key, val] = entry;
+      return typeof key === 'string' && isSensitiveQueryParam(key)
+        ? [key, REDACTED]
+        : [key, val];
+    });
+  }
+  if (value && typeof value === 'object') {
+    const scrubbed: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      scrubbed[key] = isSensitiveQueryParam(key) ? REDACTED : val;
+    }
+    return scrubbed;
+  }
+  return value;
+}
+
+function scrubUrl(url: string): string {
+  if (typeof url !== 'string') return url;
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex === -1) return url;
+
+  return (
+    beforeHash.slice(0, queryIndex + 1) +
+    scrubQueryString(beforeHash.slice(queryIndex + 1)) +
+    hash
+  );
+}
+
+function scrubText(value: string): string {
+  return value
+    .replace(SECRET_TOKEN, REDACTED)
+    .replace(INLINE_SECRET, `$1${REDACTED}`)
+    .replace(ABSOLUTE_URL, (url) => scrubUrl(url));
+}
 
 function scrubHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
   if (!headers) return headers;
@@ -29,20 +124,29 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
 function scrubRequestData(data: any): any {
   if (!data || typeof data !== 'object') return data;
   const scrubbed = { ...data };
+  if (typeof scrubbed.url === 'string') scrubbed.url = scrubUrl(scrubbed.url);
+  if (scrubbed.query_string !== undefined) {
+    scrubbed.query_string = scrubQueryParams(scrubbed.query_string);
+  }
   if (scrubbed.headers) scrubbed.headers = scrubHeaders(scrubbed.headers);
   if (scrubbed.cookies) scrubbed.cookies = REDACTED;
-  if (scrubbed.data && typeof scrubbed.data === 'string') {
-    try {
-      const parsed = JSON.parse(scrubbed.data);
-      scrubbed.data = JSON.stringify(scrubRequestBody(parsed));
-    } catch {
-      scrubbed.data = REDACTED;
+  if (scrubbed.data) {
+    if (typeof scrubbed.data === 'string') {
+      try {
+        const parsed = JSON.parse(scrubbed.data);
+        scrubbed.data = JSON.stringify(scrubRequestBody(parsed));
+      } catch {
+        scrubbed.data = REDACTED;
+      }
+    } else {
+      scrubbed.data = scrubRequestBody(scrubbed.data);
     }
   }
   return scrubbed;
 }
 
 function scrubRequestBody(body: any): any {
+  if (typeof body === 'string') return scrubText(body);
   if (!body || typeof body !== 'object') return body;
   if (Array.isArray(body)) return body.map(scrubRequestBody);
   const scrubbed: Record<string, any> = {};
@@ -50,7 +154,64 @@ function scrubRequestBody(body: any): any {
     if (isSensitiveField(key)) {
       scrubbed[key] = REDACTED;
     } else {
-      scrubbed[key] = typeof val === 'object' && val !== null ? scrubRequestBody(val) : val;
+      scrubbed[key] = scrubRequestBody(val);
+    }
+  }
+  return scrubbed;
+}
+
+function scrubLogAttributes(attributes: Record<string, unknown>): Record<string, unknown> {
+  const scrubbed: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(attributes)) {
+    if (isSensitiveField(key) || SENSITIVE_LOG_ATTRIBUTES.has(key.toLowerCase())) {
+      scrubbed[key] = redactAttribute(val);
+    } else {
+      scrubbed[key] = scrubAttributeValue(val);
+    }
+  }
+  return scrubbed;
+}
+
+function redactAttribute(value: unknown): unknown {
+  if (value && typeof value === 'object' && 'value' in (value as Record<string, unknown>)) {
+    return { ...(value as Record<string, unknown>), value: REDACTED };
+  }
+  return REDACTED;
+}
+
+function scrubAttributeValue(value: unknown): unknown {
+  if (typeof value === 'string') return scrubText(value);
+  if (Array.isArray(value)) return value.map(scrubAttributeValue);
+  if (value && typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    if ('value' in object && ('type' in object || 'unit' in object)) {
+      return { ...object, value: scrubAttributeValue(object.value) };
+    }
+    return scrubRequestBody(object);
+  }
+  return value;
+}
+
+function scrubLogMessage(message: any): any {
+  if (typeof message !== 'string' && (message === null || typeof message !== 'object')) {
+    return message;
+  }
+
+  const isParameterized = typeof message === 'object';
+  const scrubbedText = scrubText(String(message));
+  if (!isParameterized) return scrubbedText;
+
+  const scrubbed = Object(scrubbedText) as any;
+  for (const key of Object.keys(message)) {
+    if (/^\d+$/.test(key)) continue;
+    if (key === '__sentry_template_string__' && typeof message[key] === 'string') {
+      scrubbed[key] = scrubText(message[key]);
+    } else if (key === '__sentry_template_values__' && Array.isArray(message[key])) {
+      scrubbed[key] = message[key].map((value: unknown) =>
+        typeof value === 'string' ? scrubText(value) : value
+      );
+    } else {
+      scrubbed[key] = message[key];
     }
   }
   return scrubbed;
@@ -91,13 +252,37 @@ export function scrubEvent(event: any): any {
     event.user = user;
   }
   if (event.extra) {
-    const extra = { ...event.extra };
-    for (const key of Object.keys(extra)) {
-      extra[key] = scrubRequestBody(extra[key]);
-    }
-    event.extra = extra;
+    event.extra = scrubRequestBody(event.extra);
   }
   return event;
+}
+
+export function scrubLog(log: any): any {
+  if (!log || typeof log !== 'object') return log;
+  const scrubbed = { ...log };
+  scrubbed.message = scrubLogMessage(log.message);
+  if (log.attributes && typeof log.attributes === 'object') {
+    scrubbed.attributes = scrubLogAttributes(log.attributes);
+  }
+  return scrubbed;
+}
+
+export function scrubBreadcrumb(breadcrumb: any): any {
+  if (!breadcrumb || typeof breadcrumb !== 'object') return breadcrumb;
+  const scrubbed = { ...breadcrumb };
+  if (scrubbed.data && typeof scrubbed.data === 'object') {
+    scrubbed.data = scrubRequestBody(scrubbed.data);
+    for (const key of ['url', 'from', 'to']) {
+      if (typeof scrubbed.data[key] === 'string') {
+        scrubbed.data[key] = scrubUrl(scrubbed.data[key]);
+      }
+    }
+  }
+  if (typeof scrubbed.message === 'string') {
+    const message = scrubText(scrubbed.message);
+    scrubbed.message = message.length > 500 ? message.slice(0, 500) : message;
+  }
+  return scrubbed;
 }
 
 export { scrubRequestBody };
