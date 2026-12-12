@@ -127,10 +127,11 @@ organization data, set `E2E_SKIP_AUTH_SETUP=1` to bypass the real login setup an
 to the local frontend (default `http://localhost:4201`). The skip flag is only for these mocked
 routes; never use it to bypass authentication for unmocked or live-provider tests.
 
-For Designer specs 96 and 97, optional `E2E_FRONTEND_ORIGIN` proxies only document/static requests from
-`E2E_BASE` to a loopback HTTP worktree server while the saved auth origin and mocked API behavior
-stay unchanged. It must be `http://localhost`, `127.0.0.1`, or `::1`; API/provider calls are never
-proxied by this setting. `E2E_BACKEND_ORIGIN` remains the separate opt-in loopback API proxy.
+For Designer specs 96 and 97 and Brand Studio spec 98, optional `E2E_FRONTEND_ORIGIN` proxies only
+document/static requests from `E2E_BASE` to a loopback HTTP worktree server while the saved auth
+origin and mocked API behavior stay unchanged. It must be `http://localhost`, `127.0.0.1`, or `::1`;
+API/provider calls are never proxied by this setting. `E2E_BACKEND_ORIGIN` remains the separate
+opt-in loopback API proxy.
 Spec 96's animated-sticker cases use only `fixtures/motion.mp4` and a mocked stock response: they check
 both Insert picker and Elements drag insertion, video-track routing, source-capped geometry, real playback/seek, save/reopen, and zero generation calls. Its Elements cases also cover provider search/filter requests, static click insertion, aspect-correct drag geometry, duplicate-import prevention, and image-mode guards that reject video/audio and insert animated-sticker thumbnails without replacing existing content.
 The essentials case also covers real trim-edge pointer hit-testing, visible Split/transition controls,
