@@ -454,7 +454,7 @@ describe('LayoutComponent header', () => {
     expect(menuItems.length).toBe(5);
   });
 
-  it('R5: hides the Settings menu item for members lacking settings:read', () => {
+  it('R5: keeps the Settings menu item for members without org permissions', () => {
     mockPermissions.hasPermission = () => false;
     mockPermissions.isOwner = false;
     mockPermissions.isAdmin = false;
@@ -473,9 +473,9 @@ describe('LayoutComponent header', () => {
     const settingsLink = menuItems.find(
       (l) => l.getAttribute('href') === '/settings'
     );
-    expect(settingsLink).toBeUndefined();
-    // Profile, Language, Documentation, Logout (Settings hidden).
-    expect(menuItems.length).toBe(4);
+    // Approved Apps is self-scoped, so Settings stays reachable for every member.
+    expect(settingsLink).toBeDefined();
+    expect(menuItems.length).toBe(5);
   });
 
   it('R5: keeps Settings visible while permissions load (no flash)', () => {

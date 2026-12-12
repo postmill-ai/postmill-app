@@ -8,6 +8,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { visibleSettingsNav } from '@postmill-ai/frontend/components/settings/settings-nav.config';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { LanguageMenuRow } from '@postmill-ai/frontend/components/layout/language.component';
 import { StreakComponent } from '@postmill-ai/frontend/components/layout/streak.component';
@@ -26,7 +27,7 @@ export const UserAvatarMenu = () => {
   const t = useT();
   const permissions = usePermissions();
   const fetch = useFetch();
-  const { isSecured } = useVariables();
+  const { isSecured, isGeneral, billingEnabled } = useVariables();
   const { canReplay, replayTour } = useGuidedTour();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -48,10 +49,15 @@ export const UserAvatarMenu = () => {
       window.location.href = '/auth/logout';
     }
   }, [fetch, isSecured, t]);
-  // R5: hide the Settings entry for members whose role lacks settings:read.
+  // Hide Settings only when the role cannot open any settings section — an
+  // Editor may only have Channels (channels:manage), not settings:read.
   // Shown optimistically while permissions load; backend 403s backstop.
   const showSettings =
-    !permissions.isResolved || permissions.hasPermission('settings', 'read');
+    !permissions.isResolved ||
+    visibleSettingsNav(
+      { user, permissions, isGeneral, billingEnabled, showLogout: true },
+      t
+    ).length > 0;
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {

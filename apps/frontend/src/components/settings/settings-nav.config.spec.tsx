@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   SETTINGS_NAV,
   SETTINGS_SECTION_ORDER,
+  settingsNavPermission,
   visibleSettingsNav,
   type SettingsGateCtx,
 } from '@postmill-ai/frontend/components/settings/settings-nav.config';
@@ -95,7 +96,7 @@ describe('settings nav config', () => {
     // roles + teams both fold into the Team page.
     expect(LEGACY_TAB_TO_PATH.roles).toBe('/settings/team');
     expect(LEGACY_TAB_TO_PATH.teams).toBe('/settings/team');
-    expect(SETTINGS_DEFAULT_PATH).toBe('/settings/channels');
+    expect(SETTINGS_DEFAULT_PATH).toBe('/settings');
   });
 
   it('ungated items are always visible', () => {
@@ -196,11 +197,133 @@ describe('visibleSettingsNav', () => {
       permissions: { hasPermission: () => true },
     });
 
-  it('drops gated items the context denies', () => {
+  it('shows only the self-scoped Approved Apps section to a role with no org permission', () => {
     const denied = visibleSettingsNav(ctx({ user: { tier: {} } }), t).map((i) => i.key);
-    expect(denied).not.toContain('webhooks');
-    expect(denied).not.toContain('developers');
-    expect(denied).toContain('channels');
+    expect(denied).toEqual(['approved-apps']);
+  });
+
+  it('shows Channels to an Editor that has channels:manage but not settings:read', () => {
+    // The KAN-1560 regression: the settings shell required settings:read, so a
+    // role that legitimately manages channels could not open Settings → Channels.
+    const editor = ctx({
+      user: { tier: {} },
+      permissions: {
+        isResolved: true,
+        hasPermission: (resource, action) =>
+          resource === 'channels' && action === 'manage',
+      },
+    });
+
+    expect(visibleSettingsNav(editor, t).map((i) => i.key)).toEqual([
+      'channels',
+      'approved-apps',
+    ]);
+  });
+
+  it('keeps every read-only section visible to a Viewer with full tier', () => {
+    // A Viewer holds every :read grant. These sections load read-gated GETs, so
+    // they must stay visible (docs/user-guide/team-and-roles.md: read-only roles
+    // still see all content but not the controls that change it).
+    const viewer = ctx({
+      user: {
+        tier: {
+          team_members: 5,
+          campaigns: true,
+          api: true,
+          webhooks: true,
+        },
+      },
+      permissions: {
+        isResolved: true,
+        role: 'viewer',
+        hasPermission: (_resource, action) => action === 'read',
+      },
+    });
+    const keys = visibleSettingsNav(viewer, t).map((i) => i.key);
+
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'team',
+        'template-store',
+        'comms',
+        'ai',
+        'shortlinks',
+        'content',
+        'vpn',
+        'campaigns',
+        'webhooks',
+        'autopost',
+        'developers',
+        'approved-apps',
+        'subscription',
+      ])
+    );
+    expect(keys).not.toContain('channels');
+    expect(keys).not.toContain('storage');
+    expect(keys).not.toContain('broadcast');
+    expect(keys).not.toContain('data');
+  });
+
+  it('does not show AI to a role that can manage AI config but cannot read settings', () => {
+    // The AI tab loads /settings/ai/config, /providers, /defaults and /budget,
+    // all gated on settings:read — ai-config:manage alone would 403 every page.
+    const aiManager = ctx({
+      user: { tier: {} },
+      permissions: {
+        isResolved: true,
+        hasPermission: (resource, action) =>
+          resource === 'ai-config' && action === 'manage',
+      },
+    });
+
+    expect(visibleSettingsNav(aiManager, t).map((i) => i.key)).not.toContain('ai');
+  });
+
+  it('keeps the rail optimistic while permissions are unresolved', () => {
+    const unresolved = ctx({
+      user: { tier: { team_members: 5, campaigns: true, api: true, webhooks: true } },
+      permissions: { isResolved: false, hasPermission: () => false },
+    });
+
+    const keys = visibleSettingsNav(unresolved, t).map((i) => i.key);
+    expect(keys).toContain('channels');
+    expect(keys).toContain('ai');
+    expect(keys).not.toContain('data');
+  });
+
+  it("matches each tab's permission to the API it loads", () => {
+    // `null` = a self-scoped section whose backend routes need no org grant.
+    const expected: Record<string, string | null> = {
+      subscription: 'billing:read',
+      team: 'members:read',
+      data: 'organization:manage',
+      broadcast: 'notifications:manage',
+      channels: 'channels:manage',
+      'template-store': 'media:read',
+      comms: 'settings:read',
+      ai: 'settings:read',
+      shortlinks: 'shortlink-config:read',
+      content: 'media-config:read',
+      vpn: 'settings:read',
+      storage: 'storage-config:manage',
+      campaigns: 'posts:read',
+      webhooks: 'webhooks:read',
+      autopost: 'autopost:read',
+      developers: null,
+      'approved-apps': null,
+    };
+
+    expect(Object.keys(expected).sort()).toEqual(
+      SETTINGS_NAV.map((nav) => nav.key).sort()
+    );
+    for (const nav of SETTINGS_NAV) {
+      const permission = settingsNavPermission(nav);
+      const actual =
+        permission === null
+          ? null
+          : `${permission.resource}:${permission.action}`;
+      expect(actual, `permission for '${nav.key}'`).toBe(expected[nav.key]);
+    }
   });
 
   it('keeps gated items the context allows', () => {
