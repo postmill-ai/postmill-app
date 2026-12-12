@@ -994,6 +994,80 @@ describe('cancel + expiry', () => {
 });
 
 describe('operator plan grants', () => {
+  it('records one audit row with the operator and the before/after plan', async () => {
+    const { service, capability, subscriptionService, audit } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      userId: 'user-1',
+      action: 'billing.subscription.granted',
+      resource: 'subscription',
+      resourceId: 'org-1',
+      resourceName: 'TEAM',
+      metadata: {
+        tier: 'TEAM',
+        previousTier: 'PRO',
+        previousProvider: 'stripe',
+        cancelledVendorSubscription: {
+          provider: 'stripe',
+          customerRef: 'cus_1',
+        },
+      },
+    });
+  });
+
+  it('records a null previous plan and cancelled vendor for an unbound org', async () => {
+    const { service, subscriptionService, audit } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'AGENCY');
+
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        metadata: {
+          tier: 'AGENCY',
+          previousTier: null,
+          previousProvider: null,
+          cancelledVendorSubscription: null,
+        },
+      })
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'AGENCY'
+    );
+  });
+
+  it('does not fail a completed grant when the audit write fails', async () => {
+    const { service, subscriptionService, audit } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+    audit.record.mockRejectedValue(new Error('audit down'));
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).resolves.toBeUndefined();
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+  });
+
   it.each(['active', 'trialing', 'past_due', 'incomplete'])(
     'cancels a %s vendor subscription before rebinding the org to the manual plan',
     async (status) => {
@@ -1050,7 +1124,7 @@ describe('operator plan grants', () => {
   });
 
   it('refuses the grant when the provider cannot cancel the live subscription', async () => {
-    const { service, capability, subscriptionService } = build(
+    const { service, capability, subscriptionService, audit } = build(
       fakeCapability({ cancelNow: undefined })
     );
     capability.fetchSubscriptionState.mockResolvedValue(state());
@@ -1059,6 +1133,7 @@ describe('operator plan grants', () => {
       service.grantSubscription('org-1', 'user-1', 'TEAM')
     ).rejects.toThrow(/Postmill cannot cancel/);
     expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('tells the operator the customer must cancel a store subscription and waits for expiry', async () => {
