@@ -51,21 +51,29 @@ const redirect = (url: URL, cookies: string[] = []): Response => {
   return response;
 };
 
-const errorMessageFromBody = (text: string): string | undefined => {
-  const trimmed = text.trim();
-  if (!trimmed) return undefined;
+// The native forms only ever post from this app. A cross-site page must not be
+// able to submit them: the relayed Set-Cookie would sign the visitor into an
+// account the other site chose (login CSRF). Browsers send Sec-Fetch-Site (or
+// at least Origin) on form POSTs; a request carrying neither is let through so
+// older browsers keep working.
+export const isSameOriginSubmission = (request: Request): boolean => {
+  const site = request.headers.get('sec-fetch-site');
+  if (site) {
+    return site === 'same-origin';
+  }
+  const origin = request.headers.get('origin');
+  if (!origin) {
+    return true;
+  }
+  const allowed = new Set([new URL(request.url).origin]);
   try {
-    const parsed = JSON.parse(trimmed);
-    const message = Array.isArray(parsed?.message)
-      ? parsed.message.join(', ')
-      : parsed?.message;
-    if (typeof message === 'string' && message.trim()) {
-      return message.trim();
+    if (process.env.FRONTEND_URL) {
+      allowed.add(new URL(process.env.FRONTEND_URL).origin);
     }
   } catch {
-    /* plain-text error body */
+    /* malformed FRONTEND_URL: fall back to the request origin */
   }
-  return trimmed;
+  return allowed.has(origin);
 };
 
 const setCookies = (headers: Headers): string[] => {
@@ -88,6 +96,8 @@ export const methodNotAllowed = (): Response =>
 export interface NativeAuthOptions {
   backendPath: string;
   errorPath: string;
+  /** Error code shown by the form when the API rejects the submission (4xx). */
+  rejectionCode: 'credentials' | 'registration';
   buildBody: (form: FormData, request: Request) => Record<string, unknown>;
 }
 
@@ -95,15 +105,19 @@ export async function proxyAuthForm(
   request: Request,
   options: NativeAuthOptions
 ): Promise<Response> {
+  if (!isSameOriginSubmission(request)) {
+    return Response.json(
+      { error: 'Cross-site form submission refused' },
+      { status: 403 }
+    );
+  }
+
   const form = await request.formData();
   const errorUrl = new URL(options.errorPath, request.url);
   const base = authBackendBase();
 
   if (!base) {
-    errorUrl.searchParams.set(
-      'error',
-      'Sign-in is temporarily unavailable. Please try again.'
-    );
+    errorUrl.searchParams.set('error', 'unavailable');
     return redirect(errorUrl);
   }
 
@@ -122,24 +136,36 @@ export async function proxyAuthForm(
         ...(request.headers.get('x-forwarded-for')
           ? { 'x-forwarded-for': request.headers.get('x-forwarded-for')! }
           : {}),
+        // The auth API refuses invite-cookie logins without a same-origin
+        // Origin/Referer; the browser's own values were checked above.
+        ...(request.headers.get('origin')
+          ? { origin: request.headers.get('origin')! }
+          : {}),
+        ...(request.headers.get('referer')
+          ? { referer: request.headers.get('referer')! }
+          : {}),
       },
       body: JSON.stringify(options.buildBody(form, request)),
       cache: 'no-store',
     });
   } catch {
-    errorUrl.searchParams.set(
-      'error',
-      'Sign-in is temporarily unavailable. Please try again.'
-    );
+    errorUrl.searchParams.set('error', 'unavailable');
     return redirect(errorUrl);
   }
 
   if (!upstream.ok) {
     const cookies = setCookies(upstream.headers);
-    const message =
-      errorMessageFromBody(await upstream.text().catch(() => '')) ||
-      'Unable to complete the request. Please try again.';
-    errorUrl.searchParams.set('error', message.slice(0, 300));
+    // Drain the API body so the connection is released; the form only shows a
+    // fixed, localized code, never free text from the response or the URL.
+    await upstream.text().catch(() => '');
+    errorUrl.searchParams.set(
+      'error',
+      upstream.status === 429
+        ? 'throttled'
+        : upstream.status >= 500
+          ? 'unavailable'
+          : options.rejectionCode
+    );
     return redirect(errorUrl, cookies);
   }
 

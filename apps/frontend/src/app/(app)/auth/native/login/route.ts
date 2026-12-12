@@ -15,6 +15,7 @@ export async function POST(request: Request) {
   return proxyAuthForm(request, {
     backendPath: '/auth/login',
     errorPath: '/auth/login',
+    rejectionCode: 'credentials',
     buildBody: (form, req) => {
       const datafast = readCookie(req.headers.get('cookie'), 'datafast_visitor_id');
       return {

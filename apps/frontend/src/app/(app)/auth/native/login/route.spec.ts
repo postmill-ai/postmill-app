@@ -8,14 +8,19 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   process.env.BACKEND_INTERNAL_URL = 'http://127.0.0.1:4300/';
+  delete process.env.FRONTEND_URL;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
   process.env = { ...savedEnv };
 });
 
-const nativeLoginPost = (values: Record<string, string>, headers: Record<string, string> = {}) =>
-  new Request('https://app.example.com/auth/native/login', {
+const nativeLoginPost = (
+  values: Record<string, string>,
+  headers: Record<string, string> = {},
+  url = 'https://app.example.com/auth/native/login',
+) =>
+  new Request(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/x-www-form-urlencoded',
@@ -23,6 +28,9 @@ const nativeLoginPost = (values: Record<string, string>, headers: Record<string,
     },
     body: new URLSearchParams(values).toString(),
   });
+
+const loginSuccess = () =>
+  new Response(JSON.stringify({ login: true }), { status: 200 });
 
 const withCookies = (...cookies: string[]) => {
   const headers = new Headers();
@@ -37,16 +45,16 @@ describe('native login route handler', () => {
         status: 200,
         headers: withCookies(
           'auth=jwt; Path=/; HttpOnly',
-          'refresh_token=refresh; Path=/; HttpOnly'
+          'refresh_token=refresh; Path=/; HttpOnly',
         ),
-      })
+      }),
     );
 
     const res = await POST(
       nativeLoginPost(
         { email: 'person@example.test', password: 'secret' },
-        { cookie: 'org=invite-token' }
-      )
+        { cookie: 'org=invite-token' },
+      ),
     );
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -64,7 +72,7 @@ describe('native login route handler', () => {
           'content-type': 'application/json',
           cookie: 'org=invite-token',
         }),
-      })
+      }),
     );
     expect(res.status).toBe(303);
     expect(new URL(res.headers.get('location')!).pathname).toBe('/');
@@ -72,33 +80,147 @@ describe('native login route handler', () => {
       expect.arrayContaining([
         'auth=jwt; Path=/; HttpOnly',
         'refresh_token=refresh; Path=/; HttpOnly',
-      ])
+      ]),
     );
   });
 
-  it('redirects a rejected login back to the form with the API error', async () => {
-    fetchMock.mockResolvedValue(new Response('Invalid credentials', { status: 400 }));
+  it('forwards the browser origin and referer for the invite-cookie guard', async () => {
+    fetchMock.mockResolvedValue(loginSuccess());
 
     const res = await POST(
-      nativeLoginPost({ email: 'person@example.test', password: 'wrong' })
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        {
+          cookie: 'org=invite-token',
+          origin: 'https://app.example.com',
+          referer: 'https://app.example.com/auth/login',
+        },
+      ),
+    );
+
+    expect(res.status).toBe(303);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:4300/auth/login',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          cookie: 'org=invite-token',
+          origin: 'https://app.example.com',
+          referer: 'https://app.example.com/auth/login',
+        }),
+      }),
+    );
+  });
+
+  it('redirects a rejected login back to the form with a fixed error code', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('Invalid credentials', { status: 400 }),
+    );
+
+    const res = await POST(
+      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
     );
 
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe('/auth/login');
-    expect(location.searchParams.get('error')).toBe('Invalid credentials');
+    expect(location.searchParams.get('error')).toBe('credentials');
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
-  it('redirects back with a usable error when the auth API is unreachable', async () => {
+  it('redirects a throttled login with the throttled code', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('ThrottlerException: Too Many Requests', { status: 429 }),
+    );
+
+    const res = await POST(
+      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
+    );
+
+    const location = new URL(res.headers.get('location')!);
+    expect(location.searchParams.get('error')).toBe('throttled');
+  });
+
+  it('redirects a failed API response with the unavailable code', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('Internal Server Error', { status: 500 }),
+    );
+
+    const res = await POST(
+      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
+    );
+
+    const location = new URL(res.headers.get('location')!);
+    expect(location.searchParams.get('error')).toBe('unavailable');
+  });
+
+  it('redirects back with the unavailable code when the auth API is unreachable', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    const res = await POST(nativeLoginPost({ email: 'x@example.test', password: 'x' }));
+    const res = await POST(
+      nativeLoginPost({ email: 'x@example.test', password: 'x' }),
+    );
 
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe('/auth/login');
-    expect(location.searchParams.get('error')).toContain('temporarily unavailable');
+    expect(location.searchParams.get('error')).toBe('unavailable');
+  });
+
+  it('refuses a cross-site submission without calling the API', async () => {
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { 'sec-fetch-site': 'cross-site' },
+      ),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('refuses a foreign origin when Sec-Fetch-Site is absent', async () => {
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { origin: 'https://evil.example' },
+      ),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts an origin that matches FRONTEND_URL behind a proxy', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    fetchMock.mockResolvedValue(loginSuccess());
+
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { origin: 'https://app.example.com' },
+        'http://127.0.0.1:4200/auth/native/login',
+      ),
+    );
+
+    expect(res.status).toBe(303);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/');
+  });
+
+  it('accepts a same-origin submission', async () => {
+    fetchMock.mockResolvedValue(loginSuccess());
+
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { 'sec-fetch-site': 'same-origin' },
+      ),
+    );
+
+    expect(res.status).toBe(303);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/');
   });
 
   it('GET is 405', async () => {

@@ -17,6 +17,7 @@ export async function POST(request: Request) {
   return proxyAuthForm(request, {
     backendPath: '/auth/register',
     errorPath: '/auth',
+    rejectionCode: 'registration',
     buildBody: (form, req) => {
       const cookies = req.headers.get('cookie');
       const preferredLanguage = normalizeSupportedLanguage(
