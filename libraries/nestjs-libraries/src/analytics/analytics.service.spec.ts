@@ -767,14 +767,14 @@ describe('AnalyticsService', () => {
     });
   });
 
-  // ── UTC snapshot window (KAN-1593) ──
+  // ── UTC snapshot windows ──
   // AnalyticsSnapshot.date / PostAnalyticsSnapshot.date are @db.Date (UTC
   // calendar days), so the overview must query a UTC day window. Vitest worker
   // threads ignore `process.env.TZ`, so simulate the host zone by giving Date
   // local-time behaviour for the zone under test (the same idea as the Date
   // getter spies in the AI budget spec): the native constructor and
   // get/setHours then produce zoned midnights regardless of the CI host zone.
-  describe('getOverview (UTC snapshot window)', () => {
+  describe('UTC snapshot windows', () => {
     const stubHostZone = (timeZone: string) => {
       const RealDate = Date;
       const formatter = new Intl.DateTimeFormat('en-US', {
@@ -999,6 +999,84 @@ describe('AnalyticsService', () => {
       expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
       expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
       expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+    });
+
+    it('reads the post-detail snapshot window as UTC days', async () => {
+      const now = new Date();
+      const todayUtc = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      );
+      stubHostZone('America/Los_Angeles');
+      (analyticsRepository.findPost as any).mockResolvedValue({
+        id: 'post1',
+        content: 'Hello world',
+        publishDate: d(2024, 1, 2),
+        integrationId: 'i1',
+        organizationId: 'org1',
+        deletedAt: null,
+        integration: {
+          id: 'i1',
+          name: 'Test Channel',
+          providerIdentifier: 'instagram',
+          picture: null,
+        },
+      });
+      (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue(
+        []
+      );
+      (postsService.checkPostAnalytics as any).mockResolvedValue([]);
+
+      await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+      const call = (analyticsRepository.getPostDetailSnapshots as any).mock
+        .calls[0];
+      expect(call[2].toISOString()).toBe(
+        new Date(todayUtc - 30 * 86_400_000).toISOString()
+      );
+      expect(call[3].toISOString()).toBe(
+        new Date(todayUtc + 86_400_000 - 1).toISOString()
+      );
+    });
+
+    it('reads the data-health coverage window as UTC days', async () => {
+      const now = new Date();
+      const todayUtc = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      );
+      stubHostZone('Asia/Tokyo');
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([
+        {
+          id: 'i1',
+          name: 'IG',
+          providerIdentifier: 'instagram',
+          providerVersion: 'v1',
+          picture: null,
+          refreshNeeded: false,
+          disabled: false,
+        },
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (analyticsRepository.getLastSnapshotDates as any).mockResolvedValue([]);
+      (analyticsRepository.getLastSyncedDates as any).mockResolvedValue([]);
+
+      await service.getDataHealth(mockOrg as any);
+
+      const coverage = (analyticsRepository.checkCoverage as any).mock.calls[0];
+      expect(coverage[2].toISOString()).toBe(
+        new Date(todayUtc - 6 * 86_400_000).toISOString()
+      );
+      expect(coverage[3].toISOString()).toBe(
+        new Date(todayUtc + 86_400_000 - 1).toISOString()
+      );
+      const synced = (analyticsRepository.getLastSyncedDates as any).mock
+        .calls[0];
+      expect(synced[2].toISOString()).toBe(
+        new Date(todayUtc - 6 * 86_400_000).toISOString()
+      );
     });
   });
 
