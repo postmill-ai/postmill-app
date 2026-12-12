@@ -15,7 +15,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - No active AI provider for an org ⇒ AI is **OFF** for that org on all four surfaces:
   `AiScope = 'utility' | 'generator' | 'agent' | 'mcp'`
   (`libraries/providers/kernel/src/domains/ai.ts:58`; per-surface model defaults in
-  `SURFACE_DEFAULTS`, `ai-model.provider.ts:48-53`).
+  `SURFACE_DEFAULTS`, `ai-model.provider.ts:48-53`). **Active means `isActive` AND `enabled`** —
+  switching a provider Off retains `isActive` for re-enable but must immediately remove it from
+  primary, category-default, and fallback execution (`OrgAiSettingsRepository.getActive`,
+  `AIModelProvider._fallbackProviderConfig`).
 - AI keys live in `AIOrgProviderConfig`, encrypted at rest (see Encryption below);
   decrypted per-request via `OrgAiSettingsService` → `EncryptionService`.
 

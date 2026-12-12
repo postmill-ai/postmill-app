@@ -50,8 +50,15 @@ describe('OrgAiSettingsRepository', () => {
     });
   });
 
-  it('getActive filters on isActive', () => {
+  it('getActive requires both isActive and enabled', () => {
     repository.getActive('org1');
+    expect(providerConfig.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org1', isActive: true, enabled: true },
+    });
+  });
+
+  it('getStoredPrimary reads the stored primary regardless of enabled', () => {
+    repository.getStoredPrimary('org1');
     expect(providerConfig.findFirst).toHaveBeenCalledWith({
       where: { organizationId: 'org1', isActive: true },
     });

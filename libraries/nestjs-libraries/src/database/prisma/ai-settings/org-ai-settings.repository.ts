@@ -31,7 +31,22 @@ export class OrgAiSettingsRepository {
     });
   }
 
+  // `isActive` is a stored "Primary" flag, not runtime enablement: disabling a
+  // provider (PUT `{ enabled: false }`) leaves the flag in place so re-enabling
+  // restores it. Runtime resolution must therefore require BOTH — otherwise a
+  // switched-off provider keeps supplying decrypted credentials to primary,
+  // default, and fallback execution.
   getActive(orgId: string) {
+    return this._aiOrgProviderConfig.model.aIOrgProviderConfig.findFirst({
+      where: { organizationId: orgId, isActive: true, enabled: true },
+    });
+  }
+
+  // Stored "Primary" row, whether or not it is currently enabled. Only
+  // `setActive` uses this: budget carry-over (D3) must read the previous primary
+  // even after the org switched it Off, otherwise making another provider
+  // Primary silently drops the org's provider spend cap.
+  getStoredPrimary(orgId: string) {
     return this._aiOrgProviderConfig.model.aIOrgProviderConfig.findFirst({
       where: { organizationId: orgId, isActive: true },
     });

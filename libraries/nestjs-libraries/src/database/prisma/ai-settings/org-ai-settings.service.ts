@@ -75,7 +75,10 @@ export class OrgAiSettingsService {
         capabilities: adapter.capabilities,
         credentialFields: adapter.credentialFields,
         enabled: dbConfig?.enabled || false,
-        isActive: dbConfig?.isActive || false,
+        // A switched-off provider is not the effective Primary, even though the
+        // stored `isActive` flag is retained for re-enable. Keeps the settings
+        // badge and availability reads consistent with runtime resolution.
+        isActive: !!dbConfig?.isActive && dbConfig?.enabled !== false,
         isConfigured,
         defaultModel: dbConfig?.defaultModel || '',
         reasoningModel: dbConfig?.reasoningModel || '',
@@ -95,6 +98,10 @@ export class OrgAiSettingsService {
   async getActiveProvider(orgId: string) {
     const config = await this._repository.getActive(orgId);
     if (!config) return null;
+    // Defense in depth for callers/mocks that bypass the repository filter: a
+    // disabled row must never expose decrypted credentials as the org's active
+    // provider. The stored `isActive` flag alone is not enough.
+    if (config.enabled === false) return null;
 
     const adapter = this._resolveAdapter(config.identifier, config.version ?? 'v1');
     if (!adapter) return null;
@@ -252,8 +259,10 @@ export class OrgAiSettingsService {
 
     // D3: provider-scoped budgets copy from the previously active row when the new
     // row's budget columns are null. This keeps a version activation from silently
-    // dropping an org's configured cap.
-    const previousActive = await this._repository.getActive(orgId);
+    // dropping an org's configured cap. Read the stored "Primary" flag, not the
+    // runtime-active row: switching the old primary Off retains `isActive` so its
+    // budget must still carry over when the org makes another provider Primary.
+    const previousActive = await this._repository.getStoredPrimary(orgId);
     const shouldCopyBudget =
       previousActive &&
       (previousActive.identifier !== identifier || previousActive.version !== resolvedVersion);
