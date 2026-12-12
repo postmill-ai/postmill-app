@@ -90,6 +90,35 @@ vendor docs rather than a real API key, mark it at the top of the spec with a
 - Never disable `react-hooks/rules-of-hooks` to make a test pass; each SWR call must be its
   own hook.
 
+### Timezone-dependent specs
+
+**Don't rely on `process.env.TZ` in `apps/backend` or `libraries/nestjs-libraries`
+specs.** Those packages run Vitest with `pool: 'threads'`, and assigning `TZ` in a worker
+thread does not move its time zone, so the test passes in every zone and guards nothing.
+Packages on Vitest's default `forks` pool, `apps/frontend` among them, can switch
+`process.env.TZ` inside a test; restore it in `afterEach`. Simulate the host zone instead
+with `createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
+
+```ts
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
+
+beforeEach(() => {
+  vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+```
+
+The stub keeps real instants and UTC methods, but makes the multi-argument `Date`
+constructor, zone-less string parsing (including `Date.parse`) and local getters/setters
+behave as if the host ran in that zone. `toString()`, `toLocaleString()` without a
+`timeZone`, and `Intl`'s default zone still report the real zone. Only use it where
+host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
+numerically. A conversion should fail when the production code is made deliberately
+TZ-naive and run under `TZ=UTC`.
+
 ## E2E (`e2e/`)
 
 Playwright (`@playwright/test 1.58.2`, separate `e2e/package.json` outside the pnpm
