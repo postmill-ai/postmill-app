@@ -42,6 +42,45 @@ const YES_PATTERN = /^(yes|y|yep|yeah|confirm|approve|ok|okay|go|do it)\b/i;
 const NO_PATTERN = /^(no|n|nope|cancel|stop|abort)\b/i;
 const CONFIRM_PROMPT = 'Reply YES to confirm or NO to cancel.';
 
+/**
+ * Conservative per-message ceiling for chat apps. Discord's 2,000-character
+ * limit is the smallest supported one; leave room for the approval prefix and
+ * prompt. Longer replies (notably an approval that must show the full post)
+ * are delivered as sequential messages instead of being truncated.
+ */
+export const COMMS_MESSAGE_MAX_CHARS = 1800;
+
+export function splitCommsMessage(
+  text: string,
+  maxChars = COMMS_MESSAGE_MAX_CHARS,
+): string[] {
+  if (!text) return [text];
+  if (text.length <= maxChars) return [text];
+
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return [text];
+
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = Math.min(start + maxChars, chars.length);
+    if (end < chars.length) {
+      // Prefer a line break so a post or a list stays readable, but never
+      // shrink a chunk below half the limit chasing one.
+      const minEnd = start + Math.floor(maxChars / 2);
+      for (let i = end; i > minEnd; i--) {
+        if (chars[i - 1] === '\n') {
+          end = i;
+          break;
+        }
+      }
+    }
+    chunks.push(chars.slice(start, end).join(''));
+    start = end;
+  }
+  return chunks;
+}
+
 const LINK_HINT_REPLY =
   "That doesn't look like a valid connect code. Send exactly `link ABCD2345` (the 8-character code from Settings → Comms → your provider → Add link) as a plain message — no @mention or extra words. Codes expire 15 minutes after they are issued.";
 
@@ -193,7 +232,14 @@ export class CommsInboundService {
       replyText = replyText.replace(/\s*(please\s+)?reply\s+yes\s+to\s+confirm[^.!\n]*[.!]?/gi, '').trim();
       replyText = `${replyText}\n\nAction: ${reply.pendingConfirmation.summary}\n${CONFIRM_PROMPT}`;
     }
-    await this._reply(event, replyText);
+    const delivered = await this._reply(event, replyText);
+    if (reply.pendingConfirmation && !delivered) {
+      // A partly delivered approval must not stay parked: the user may never
+      // have seen the chunk carrying the YES prompt, so a later "ok" would
+      // publish text they were never shown. Drop it and tell the user.
+      await this._gate.clearPending(threadId);
+      return { handled: 'agent_reply_undelivered' };
+    }
     return { handled: 'agent_reply' };
   }
 
@@ -283,21 +329,31 @@ export class CommsInboundService {
     return { handled: 'claimed' };
   }
 
-  private async _reply(event: CommsInboundEvent, text: string): Promise<void> {
+  private async _reply(
+    event: CommsInboundEvent,
+    text: string,
+  ): Promise<boolean> {
     try {
       const adapter = await this._configService.resolveAdapter(
         event.organizationId,
         event.identifier,
       );
-      await adapter.sendDirectMessage({
-        externalUserId: event.externalUserId,
-        externalChannelId: event.externalChannelId,
-        text,
-      });
+      // Approving a long post must show all of it. Send the full text in
+      // provider-safe chunks instead of letting the adapter reject the
+      // message (or truncating what the user is asked to approve).
+      for (const chunk of splitCommsMessage(text)) {
+        await adapter.sendDirectMessage({
+          externalUserId: event.externalUserId,
+          externalChannelId: event.externalChannelId,
+          text: chunk,
+        });
+      }
+      return true;
     } catch (err) {
       this._logger.warn(
         `Comms reply failed (org=${event.organizationId}, provider=${event.identifier}): ${(err as Error).message}`,
       );
+      return false;
     }
   }
 }

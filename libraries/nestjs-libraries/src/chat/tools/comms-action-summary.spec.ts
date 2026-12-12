@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { summarizeToolCall } from './comms-action-summary';
 
 describe('summarizeToolCall', () => {
-  it('describes a scheduled post with type, channel, time, stripped preview, attachments and comments', () => {
+  it('describes a scheduled post with type, channel, time, full stripped body, attachments and comments', () => {
     const text = summarizeToolCall('schedulePostTool', {
       socialPost: [
         {
@@ -17,7 +17,7 @@ describe('summarizeToolCall', () => {
       ],
     });
     expect(text).toBe(
-      '1 post(s): Schedule on channel int-1 at 2026-09-15T10:00:00Z (UTC) — "Hello world", 1 attachment(s), 1 comment(s)',
+      '1 post(s): Schedule on channel int-1 at 2026-09-15T10:00:00Z (UTC) — post: "Hello world" [attachments: a.png]; comment 1: "first comment"',
     );
   });
 
@@ -27,17 +27,11 @@ describe('summarizeToolCall', () => {
     expect(summarizeToolCall('schedulePostTool', { socialPost: [{ ...base, type: 'draft' }] })).toContain('Save as draft');
   });
 
-  it('truncates long previews by default', () => {
-    const text = summarizeToolCall('commentReply', { postId: 'p', message: 'x'.repeat(200) });
-    expect(text).toContain(`"${'x'.repeat(140)}…"`);
-  });
-
-  it('can return the full, untruncated preview for the browser approval card', () => {
-    const text = summarizeToolCall(
-      'commentReply',
-      { postId: 'p', message: `${'x'.repeat(200)} TAIL` },
-      { full: true },
-    );
+  it('returns the full, untruncated body for the browser approval card', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p',
+      message: `${'x'.repeat(200)} TAIL`,
+    });
     expect(text).toContain('TAIL');
     expect(text).not.toContain('…');
   });
@@ -66,7 +60,6 @@ describe('summarizeToolCall', () => {
           },
         ],
       },
-      { full: true },
     );
     expect(text).toContain('post: "the full post body" [attachments: https://cdn/a.png]');
     expect(text).toContain('comment 1: "the first comment"');
@@ -117,9 +110,11 @@ describe('summarizeToolCall', () => {
     expect(summarizeToolCall(toolId, args)).toBe(expected);
   });
 
-  it('falls back to a bounded JSON form for unknown tools', () => {
+  it('falls back to the full JSON form for unknown tools', () => {
     const text = summarizeToolCall('someNewTool', { a: 1 });
     expect(text).toBe('Run someNewTool with {"a":1}');
-    expect(summarizeToolCall('someNewTool', { big: 'x'.repeat(1000) }).length).toBeLessThan(450);
+    expect(
+      summarizeToolCall('someNewTool', { big: 'x'.repeat(1000) }),
+    ).toContain('x'.repeat(1000));
   });
 });

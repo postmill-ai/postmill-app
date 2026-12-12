@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RequestContext } from '@mastra/core/di';
-import { CommsConfirmationGate } from './comms-confirmation.gate';
+import {
+  COMMS_APPROVAL_MAX_CHARS,
+  CommsConfirmationGate,
+} from './comms-confirmation.gate';
 
 const makeRedis = () => {
   const store = new Map<string, string>();
@@ -279,6 +282,54 @@ describe('CommsConfirmationGate', () => {
       summary: result.summary,
     });
     expect(stored.expiresAt - stored.createdAt).toBe(900_000);
+  });
+
+  it('shows a 500-character comms post in full before YES (no 140-char cut)', async () => {
+    const body = `${'a'.repeat(496)}TAIL`;
+    expect(body).toHaveLength(500);
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const result = await wrapped.execute(
+      {
+        socialPost: [
+          {
+            integrationId: 'int-1',
+            date: '2026-09-15T10:00:00Z',
+            type: 'schedule',
+            postsAndComments: [{ content: `<p>${body}</p>`, attachments: [] }],
+          },
+        ],
+      },
+      ctx(),
+    );
+    expect(result.summary).toContain(body);
+    expect(result.summary).not.toContain('…');
+  });
+
+  it('refuses a comms action whose full summary exceeds the chat ceiling and points to the web app', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const result = await wrapped.execute(
+      {
+        socialPost: [
+          {
+            integrationId: 'int-1',
+            date: '2026-09-15T10:00:00Z',
+            type: 'schedule',
+            postsAndComments: [
+              { content: 'x'.repeat(COMMS_APPROVAL_MAX_CHARS + 1), attachments: [] },
+            ],
+          },
+        ],
+      },
+      ctx(),
+    );
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(result.needsConfirmation).toBeUndefined();
+    expect(result.error).toContain('Postmill web app');
+    expect(result.error).toContain('Nothing was parked or executed');
+    expect(redis.set).not.toHaveBeenCalled();
+    // A stale approval from an earlier call must not survive the refused one.
+    expect(redis.del).toHaveBeenCalledWith('comms:pending:comms:link-1:D1');
   });
 
   it('keeps the same id for a retried identical call and replaces it for different args', async () => {
