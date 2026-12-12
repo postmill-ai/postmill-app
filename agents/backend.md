@@ -250,7 +250,17 @@ Invariants:
   posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
-  a slower older batch. Manual Knowledge mutations require
+  a slower older batch. Index and removal jobs live in `rag:index:queue`; each worker moves one at a
+  time into its own `rag:index:processing:worker:<id>` list, renews a 30 s liveness key
+  (`rag:index:worker:<id>`), and removes the item only after the job succeeds or is requeued.
+  Recovery runs at boot and every 60 s: a short Redis lock makes one replica the recoverer, and it
+  requeues only the lists of workers whose liveness key has expired, plus the pre-upgrade shared
+  `rag:index:processing` list at boot. A live replica's in-flight job is therefore never requeued,
+  even during a rolling deploy or scale-out. Shutdown stops taking new jobs, waits up to 15 s for
+  the one in flight, and requeues it if that wait times out before closing its Redis connection.
+  Requeues are safe because versions make stale index writes no-ops and deletes only remove points
+  at or below their captured version.
+  Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
   chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
