@@ -15,6 +15,7 @@ function makeService(overrides: any = {}) {
       shareEnabled: true,
     }),
     findByOrg: vi.fn().mockResolvedValue([]),
+    enableShare: vi.fn().mockResolvedValue({ count: 1 }),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
     getUpcomingQueuePosts: vi.fn().mockResolvedValue([]),
@@ -289,6 +290,51 @@ describe('CampaignsService', () => {
     expect(dash.campaign).toHaveProperty('shareToken');
     expect(dash.campaign).toHaveProperty('shareEnabled');
     expect(dash.campaign).toHaveProperty('createdBy');
+  });
+
+  it('mints a CSPRNG share token once and returns the persisted campaign', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn()
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: false, shareToken: null })
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: true, shareToken: 'persisted-token' }),
+      },
+    });
+
+    const result = await service.mintShareToken('c1', 'org1');
+
+    expect(result).toMatchObject({ id: 'c1', shareEnabled: true, shareToken: 'persisted-token' });
+    expect(campaignsRepository.enableShare).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.stringMatching(/^[0-9a-f]{64}$/),
+    );
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('returns the winner token when a concurrent enable persists first', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn()
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: false, shareToken: null })
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: true, shareToken: 'winner-token' }),
+        enableShare: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    });
+
+    const result = await service.mintShareToken('c1', 'org1');
+
+    expect(result.shareToken).toBe('winner-token');
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects enabling an unknown campaign without writing a token', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: { findById: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(service.mintShareToken('missing', 'org1')).rejects.toThrow('Campaign not found');
+    expect(campaignsRepository.enableShare).not.toHaveBeenCalled();
   });
 
   it('builds the channel union (post-derived + tagged), deduped with postCount', async () => {

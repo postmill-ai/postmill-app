@@ -111,7 +111,7 @@ describe('CalendarShare (integration)', () => {
           approvalStatus: 'pending',
         },
       ] });
-      await repository.saveShare(target, {
+      await repository.createShareIfAbsent(target, {
         token,
         enabled: true,
         approvalsEnabled: true,
@@ -177,6 +177,47 @@ describe('CalendarShare (integration)', () => {
       await expect(service.getPublicCalendar(enabled.token, start.toISOString(), end.toISOString())).rejects.toBeInstanceOf(NotFoundException);
     } finally {
       await prisma.organization.deleteMany({ where: { id: { in: [orgId, otherOrgId] } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('converges concurrent first saves and re-enables on one persisted token', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new CalendarShareRepository(
+      new PrismaRepository<'calendarShare' | 'post'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgId = `calendar-race-${suffix}`;
+    const service = new CalendarShareService(
+      repository,
+      { get: async () => null } as any,
+      { getBrandOwnedStrict: async () => null } as any,
+      { create: async () => ({}) } as any,
+    );
+    const start = new Date(Date.now() - 86400000).toISOString();
+    const end = new Date(Date.now() + 86400000).toISOString();
+
+    try {
+      await prisma.organization.create({ data: { id: orgId, name: 'Race Org' } });
+
+      const [first, second] = await Promise.all([
+        service.saveShare(orgId, { scope: 'ALL' }),
+        service.saveShare(orgId, { scope: 'ALL' }),
+      ]);
+      expect(first.token).toBe(second.token);
+      await expect(service.getPublicCalendar(first.token, start, end)).resolves.toMatchObject({ scope: 'ALL' });
+
+      await service.disableShare(orgId, { scope: 'ALL' });
+      const [reenabledA, reenabledB] = await Promise.all([
+        service.saveShare(orgId, { scope: 'ALL', enabled: true }),
+        service.saveShare(orgId, { scope: 'ALL', enabled: true }),
+      ]);
+      expect(reenabledA.token).toBe(reenabledB.token);
+      expect(reenabledA.token).not.toBe(first.token);
+      await expect(service.getPublicCalendar(reenabledA.token, start, end)).resolves.toMatchObject({ scope: 'ALL' });
+      await expect(service.getPublicCalendar(first.token, start, end)).rejects.toBeInstanceOf(NotFoundException);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: orgId } });
       await prisma.$disconnect();
     }
   });

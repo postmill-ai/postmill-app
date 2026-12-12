@@ -10,6 +10,16 @@ export interface CalendarShareTarget {
   brandId: string | null;
 }
 
+export interface CalendarShareSettings {
+  enabled: boolean;
+  approvalsEnabled: boolean;
+  expiresAt: Date;
+}
+
+export interface CalendarShareWriteData extends CalendarShareSettings {
+  token: string;
+}
+
 const shareInclude = {
   campaign: { select: { id: true, name: true, deletedAt: true } },
   brand: { select: { id: true, name: true } },
@@ -57,26 +67,53 @@ export class CalendarShareRepository {
     }).then((share) => share?.enabled && share.expiresAt > now ? share : null);
   }
 
-  saveShare(
+  /**
+   * Insert the first link for a derived scope. Returns `null` when another
+   * request won the unique `(organizationId, scopeKey)` race, so callers can
+   * reuse the persisted winner instead of replacing its token.
+   */
+  async createShareIfAbsent(
     target: CalendarShareTarget,
-    data: {
-      token: string;
-      enabled: boolean;
-      approvalsEnabled: boolean;
-      expiresAt: Date;
-    },
+    data: CalendarShareWriteData,
   ) {
-    return this._prisma.model.calendarShare.upsert({
-      where: {
-        organizationId_scopeKey: {
-          organizationId: target.organizationId,
-          scopeKey: target.scopeKey,
-        },
-      },
-      create: { ...target, ...data },
-      update: data,
-      include: shareInclude,
+    try {
+      return await this._prisma.model.calendarShare.create({
+        data: { ...target, ...data },
+        include: shareInclude,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') return null;
+      throw error;
+    }
+  }
+
+  async updateShare(
+    organizationId: string,
+    scopeKey: string,
+    data: CalendarShareSettings,
+  ) {
+    await this._prisma.model.calendarShare.updateMany({
+      where: { organizationId, scopeKey },
+      data,
     });
+    return this.findShare(organizationId, scopeKey);
+  }
+
+  /**
+   * Rotate the token only while the link is disabled. The conditional write
+   * lets concurrent re-enables converge on a single token: one request rotates,
+   * the others see no row to update and read back the winner's token.
+   */
+  async rotateTokenIfDisabled(
+    organizationId: string,
+    scopeKey: string,
+    data: CalendarShareWriteData,
+  ) {
+    const { count } = await this._prisma.model.calendarShare.updateMany({
+      where: { organizationId, scopeKey, enabled: false },
+      data,
+    });
+    return count ? this.findShare(organizationId, scopeKey) : null;
   }
 
   async disableShare(organizationId: string, scopeKey: string) {
