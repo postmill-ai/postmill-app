@@ -87,6 +87,10 @@ export const CalendarContext = createContext({
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
+  undatedError: null as any,
+  reloadUndatedDrafts: () => {
+    /** empty **/
+  },
   reloadCalendarView: async () => {
     /** empty **/
   },
@@ -432,6 +436,7 @@ export const CalendarWeekProvider: FC<{
   const {
     data: undatedDraftData,
     isLoading: undatedIsLoading,
+    error: undatedError,
     mutate: mutateUndatedDrafts,
   } = useSWR('undated-drafts', loadUndatedDrafts, {
     refreshWhenOffline: false,
@@ -815,6 +820,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
+  const reloadUndatedDrafts = useCallback(
+    () => mutateUndatedDrafts(),
+    [mutateUndatedDrafts]
+  );
+
   const reloadCalendarView = useCallback(async () => {
     // Settle both revalidations before resolving so callers can drop an
     // optimistic date override only once the server-authoritative data is in
@@ -840,6 +850,8 @@ export const CalendarWeekProvider: FC<{
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
         undatedLoading: undatedIsLoading,
         undatedLimitReached: undatedPosts.length >= 100,
+        undatedError,
+        reloadUndatedDrafts,
         loading,
         error: calendarError,
         brands,
