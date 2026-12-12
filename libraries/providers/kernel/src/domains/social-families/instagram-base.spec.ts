@@ -11,8 +11,16 @@ import {
   INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH,
   instagramOAuthErrorDetail,
 } from './instagram-base';
-import { setSocialFetchPorts, SocialFetchPorts } from '../social-base';
+import {
+  SocialFetchPorts,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '../social-base';
 import { Integration } from '@prisma/client';
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -32,7 +40,7 @@ function setupPorts(
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: fetchMock as any,
     RefreshTokenError: class extends Error {},
-    BadBodyError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
     timer: vi.fn(async () => {}),
     sharp: undefined as any,
     readOrFetch: vi.fn(async () => Buffer.from('')),
@@ -80,6 +88,161 @@ describe('InstagramProvider', () => {
         (url as string).includes('fields=status_code')
       );
       expect(statusPolls.length).toBe(INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS);
+    });
+  });
+
+  describe('KAN-886 — throttled lookup after media_publish', () => {
+    it('does not retry a single-media post when the permalink lookup is throttled', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media_publish')) {
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse(
+            {
+              error: {
+                code: 4,
+                message: 'Application request limit reached',
+              },
+            },
+            400
+          );
+        }
+        return jsonResponse({ id: 'MEDIA_1' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const postDetails = [
+        {
+          id: 'post1',
+          message: 'hello',
+          settings: {},
+          media: [{ path: 'https://cdn.example.com/image.jpg' }],
+        },
+      ] as any;
+
+      const error = await provider
+        .post('igId', 'access___user', postDetails, {} as Integration)
+        .catch((err) => err);
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      expect(publishCalls).toHaveLength(1);
+      expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    });
+  });
+
+  describe('KAN-886 — multiple stories in one post()', () => {
+    const storyPostDetails = [
+      {
+        id: 'post1',
+        message: 'hello',
+        settings: { post_type: 'story' },
+        media: [
+          { path: 'https://cdn.example.com/one.jpg' },
+          { path: 'https://cdn.example.com/two.jpg' },
+        ],
+      },
+    ] as any;
+
+    function storyFetchMock() {
+      let container = 0;
+      return vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          const creationId = new URL(url).searchParams.get('creation_id');
+          if (creationId === 'CONTAINER_2') {
+            return jsonResponse(
+              {
+                error: {
+                  code: 4,
+                  message: 'Application request limit reached',
+                },
+              },
+              400
+            );
+          }
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse({ permalink: 'https://instagram.com/p/1' });
+        }
+        return jsonResponse({});
+      });
+    }
+
+    it('does not retry a later story when its media_publish is throttled', async () => {
+      const undiciFetch = storyFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const error = await provider
+        .post('igId', 'access___user', storyPostDetails, {} as Integration)
+        .catch((err) => err);
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      // Story 1 published once; story 2's four attempts are the only retries.
+      expect(
+        publishCalls.filter(([url]) => String(url).includes('CONTAINER_1'))
+      ).toHaveLength(1);
+      expect(
+        publishCalls.filter(([url]) => String(url).includes('CONTAINER_2'))
+      ).toHaveLength(4);
+      expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    });
+
+    it('keeps a throttle on the first story retriable', async () => {
+      let container = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          return jsonResponse(
+            {
+              error: {
+                code: 4,
+                message: 'Application request limit reached',
+              },
+            },
+            400
+          );
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse({ permalink: 'https://instagram.com/p/1' });
+        }
+        return jsonResponse({});
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const error = await provider
+        .post('igId', 'access___user', storyPostDetails, {} as Integration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      const secondPublish = undiciFetch.mock.calls.filter(
+        ([url]) =>
+          String(url).includes('/media_publish') &&
+          String(url).includes('CONTAINER_2')
+      );
+      expect(secondPublish).toHaveLength(0);
     });
   });
 

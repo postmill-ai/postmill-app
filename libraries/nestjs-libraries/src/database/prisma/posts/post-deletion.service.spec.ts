@@ -8,6 +8,7 @@ import {
 import { PostDeletionService } from './post-deletion.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
+import { SocialRateLimitError } from '@postmill-ai/provider-kernel';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const integration = (overrides: Record<string, any> = {}) => ({
@@ -269,6 +270,21 @@ describe('PostDeletionService', () => {
 
     expect(result).toMatchObject({ outcome: 'failed', localDeleted: false });
     expect(result.channels[0].releases[0].code).toBe('unknown');
+    expect(postsService.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('keeps the rate_limited code for a persistent throttle', async () => {
+    provider.deletePost.mockRejectedValue(
+      new SocialRateLimitError('x', 429, 'x is rate-limiting requests')
+    );
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(result).toMatchObject({ outcome: 'failed', localDeleted: false });
+    expect(result.channels[0].releases[0]).toMatchObject({
+      status: 'failed',
+      code: 'rate_limited',
+    });
     expect(postsService.deletePost).not.toHaveBeenCalled();
   });
 

@@ -16,6 +16,7 @@ import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
+import { SocialRateLimitError } from '@postmill-ai/provider-kernel';
 import { SocialProvider } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import type { Dispatcher } from 'undici';
 
@@ -357,6 +358,7 @@ export class PostDeletionService {
 
   private _errorCode(error: unknown): RemoteDeletionErrorCode {
     if (error instanceof RemoteDeletionError) return error.code;
+    if (error instanceof SocialRateLimitError) return 'rate_limited';
     if (error instanceof RefreshTokenError) return 'reconnect_required';
     if (error instanceof BadBodyError) {
       if (error.status === 401) return 'reconnect_required';

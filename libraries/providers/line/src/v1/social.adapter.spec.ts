@@ -1,13 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { LineProvider } from './social.adapter';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '@postmill-ai/provider-kernel';
 
 const safeFetchMock = vi.fn();
 const undiciFetchMock = vi.fn();
 
 class RefreshTokenError extends Error {}
-class BadBodyError extends Error {}
+class BadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 setSocialFetchPorts({
   safeFetch: safeFetchMock,
@@ -182,6 +187,39 @@ describe('LineProvider', () => {
     const second = JSON.parse(undiciFetchMock.mock.calls[1][1].body);
     expect(first.messages).toHaveLength(5);
     expect(second.messages).toHaveLength(2);
+  });
+
+  it('does not let a throttled later broadcast chunk become retriable', async () => {
+    undiciFetchMock
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValue(
+        jsonResponse(
+          {
+            error: { code: 4, message: 'Application request limit reached' },
+          },
+          400
+        )
+      );
+
+    const media = Array.from({ length: 6 }, (_, i) => ({
+      type: 'image' as const,
+      path: `https://cdn.example.com/${i}.png`,
+    }));
+
+    const error = await provider
+      .post(
+        'U123',
+        'line-channel-access-token',
+        [{ id: 'post-5', message: 'many', settings: {}, media }],
+        {} as any,
+        clientInformation
+      )
+      .catch((err) => err);
+
+    // Chunk 1 broadcast once; chunk 2's four attempts are the only retries.
+    expect(undiciFetchMock).toHaveBeenCalledTimes(5);
+    expect(error).toBeInstanceOf(BadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
   });
 
   it('maps a 401 response to a refresh-token (reconnect) error', async () => {

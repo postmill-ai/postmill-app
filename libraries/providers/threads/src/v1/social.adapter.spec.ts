@@ -1,6 +1,14 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '@postmill-ai/provider-kernel';
 import { ThreadsProvider, threadsSocialModule } from './social.adapter';
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 describe('ThreadsProvider OAuth deletion scope', () => {
   afterEach(() => {
@@ -90,6 +98,75 @@ describe('ThreadsProvider.checkLoaded', () => {
       /Threads media container container-3 did not finish processing after 60 attempts/
     );
     expect(fetchMock).toHaveBeenCalledTimes(60);
+  });
+});
+
+describe('ThreadsProvider.post — follow-up lookup after publish', () => {
+  beforeEach(() => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: vi.fn(),
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    } as any);
+  });
+
+  it('does not let a persistently throttled permalink lookup duplicate threads_publish', async () => {
+    const provider = new ThreadsProvider();
+    (provider as any).checkLoaded = vi.fn(async () => true);
+
+    const undiciFetch = vi.fn(async (url: string) => {
+      if (url.includes('/threads_publish')) {
+        return new Response(JSON.stringify({ id: 'thread-1' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('fields=id,permalink')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 4,
+              message: 'Application request limit reached',
+            },
+          }),
+          { status: 400 }
+        );
+      }
+      return new Response(JSON.stringify({ id: 'creation-1' }), {
+        status: 200,
+      });
+    });
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    } as any);
+
+    const error = await provider
+      .post('user-1', 'token', [
+        { id: 'post-1', message: 'hello', settings: {}, media: [] },
+      ] as any)
+      .catch((err) => err);
+
+    const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+      String(url).includes('/threads_publish')
+    );
+    expect(publishCalls).toHaveLength(1);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
   });
 });
 
