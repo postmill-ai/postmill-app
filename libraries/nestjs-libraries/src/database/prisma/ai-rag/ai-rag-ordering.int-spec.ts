@@ -1,9 +1,71 @@
 import { inject } from 'vitest';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { RagService } from '../../../ai/governance/rag.service';
+import {
+  RagHit,
+  VectorSourceVersionFilter,
+  VectorStoreAdapter,
+  VectorStorePoint,
+} from '../../../ai/rag/vector-store.adapter';
 import { AiRagRepository } from './ai-rag.repository';
 
 const formatVector = (values: number[]) => '[' + values.join(',') + ']';
+
+// In-memory external store that records writes/removals and understands the
+// version-range delete filter, so the worker interleaving can be exercised
+// without a real Qdrant/Pinecone instance.
+class RecordingVectorStoreAdapter implements VectorStoreAdapter {
+  readonly type = 'qdrant' as const;
+  readonly points = new Map<string, { organizationId: string; point: VectorStorePoint }>();
+
+  async probe(): Promise<boolean> {
+    return true;
+  }
+
+  async search(): Promise<RagHit[]> {
+    return [];
+  }
+
+  async upsertBatch(organizationId: string, points: VectorStorePoint[]): Promise<void> {
+    for (const point of points) {
+      this.points.set(point.id, { organizationId, point });
+    }
+  }
+
+  async removeSource(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    versionFilter?: VectorSourceVersionFilter,
+  ): Promise<void> {
+    for (const [id, entry] of this.points) {
+      const { point } = entry;
+      if (
+        entry.organizationId !== organizationId ||
+        point.sourceType !== sourceType ||
+        point.sourceId !== sourceId
+      ) {
+        continue;
+      }
+      if (!versionFilter) {
+        this.points.delete(id);
+        continue;
+      }
+      const version = point.indexVersion;
+      const below = versionFilter.below !== undefined ? Number(versionFilter.below) : undefined;
+      const atOrBelow =
+        versionFilter.atOrBelow !== undefined ? Number(versionFilter.atOrBelow) : undefined;
+      if (
+        version === undefined ||
+        (below !== undefined && version < below) ||
+        (atOrBelow !== undefined && version <= atOrBelow)
+      ) {
+        this.points.delete(id);
+      }
+    }
+  }
+}
 
 describe('AiRagRepository index ordering (integration)', () => {
   it('never lets an older job replace content committed by a newer job', async () => {
@@ -171,7 +233,7 @@ describe('AiRagRepository index ordering (integration)', () => {
         pgvectorAvailable: false,
         formatVector,
       });
-      expect(staleLegacy).toEqual({ applied: false, rows: [] });
+      expect(staleLegacy).toEqual({ applied: false, rows: [], previousIds: [] });
       expect(await repository.findContentHash(organizationId, sourceType, sourceId))
         .toEqual({ contentHash: 'new-hash' });
     } finally {
@@ -202,6 +264,102 @@ describe('AiRagRepository index ordering (integration)', () => {
 
       expect([a, b].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))).toEqual([BigInt(1), BigInt(2)]);
     } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('converges the external store on the newest generation when a slow worker writes after a newer prune', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-order-org-${suffix}`;
+    const sourceType = 'text';
+    const sourceId = 'interleaved-source';
+    const adapter = new RecordingVectorStoreAdapter();
+    let gatedVersion: number | undefined;
+    let releaseSlowWrite!: () => void;
+    let slowWriteEntered!: () => void;
+    const waitForSlowWrite = new Promise<void>((resolve) => {
+      slowWriteEntered = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseSlowWrite = resolve;
+    });
+    const baseUpsert = adapter.upsertBatch.bind(adapter);
+    adapter.upsertBatch = async (org, points) => {
+      if (points[0]?.indexVersion === gatedVersion) {
+        slowWriteEntered();
+        await release;
+      }
+      await baseUpsert(org, points);
+    };
+
+    const embeddingModel = {
+      doEmbed: async ({ values }: { values: string[] }) => ({
+        embeddings: values.map(() => [0.1, 0.2, 0.3]),
+      }),
+    };
+    // Object.create avoids RagService's constructor, which opens the worker Redis
+    // client; this spec only exercises _doIndex's DB + external-store coordination.
+    const service = Object.create(RagService.prototype) as any;
+    Object.assign(service, {
+      _aiRagRepository: repository,
+      _aiModelProvider: {
+        embeddingModel: async () => embeddingModel,
+        resolveConfigForScope: async () => ({}),
+      },
+      _aiSettingsManager: {
+        getSettings: async () => ({ ragSettings: { enabled: true, vectorStore: 'qdrant' } }),
+      },
+      _budget: { recordSpend: async () => undefined },
+      _ragSettingsCache: null,
+      _logger: { debug() {}, log() {}, warn() {}, error() {} },
+      _resolveStore: async () => ({ kind: 'external', adapter }),
+    });
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'RAG ordering org' } });
+      const slowVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      gatedVersion = Number(slowVersion);
+
+      const slow = (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Slow content.'],
+        'slow-hash',
+        slowVersion,
+      );
+      // The slow job has committed its local replacement and is paused just
+      // before writing its external points.
+      await waitForSlowWrite;
+
+      // A newer submission now writes and prunes while the slow worker is paused.
+      // The slow write then lands and must remove itself.
+      const fastVersion = await repository.allocateSourceVersion(organizationId, sourceType, sourceId);
+      await (service as any)._doIndex(
+        organizationId,
+        sourceType,
+        sourceId,
+        ['Fast content.'],
+        'fast-hash',
+        fastVersion,
+      );
+      releaseSlowWrite();
+      await slow;
+
+      const points = Array.from(adapter.points.values()).map((entry) => entry.point);
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({
+        text: 'Fast content.',
+        sourceId,
+        indexVersion: Number(fastVersion),
+      });
+    } finally {
+      releaseSlowWrite();
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await prisma.$disconnect();
     }
