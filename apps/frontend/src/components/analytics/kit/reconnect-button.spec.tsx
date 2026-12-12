@@ -58,6 +58,23 @@ describe('ReconnectButton', () => {
     expect(mockFetch).toHaveBeenCalledWith('/integrations/social/facebook?refresh=channel%201');
   });
 
+  it('reconnects a Mastodon-family channel without supplying an external URL', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ url: 'https://fosstodon.org/oauth/authorize' }),
+    });
+    render(<ReconnectButton integrationId="channel-1" identifier="mastodon" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    await waitFor(() =>
+      expect(mockAssign).toHaveBeenCalledWith('https://fosstodon.org/oauth/authorize')
+    );
+    expect(mockFetch).toHaveBeenCalledWith(
+      '/integrations/social/mastodon?refresh=channel-1'
+    );
+  });
+
   it('shows a warning instead of redirecting when reconnect cannot start', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
