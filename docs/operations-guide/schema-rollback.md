@@ -63,11 +63,13 @@ independently safe and each can be rolled back by rolling forward:
 
 The contract step is the only destructive one, and it is gated: the diff must pass
 `tools/db/schema-destructive-guard.mjs` (run via `pnpm run prisma-schema-check`), which **rejects**
-`DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, `ADD COLUMN … NOT NULL` without a `DEFAULT`, and
+`DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`/`RENAME CONSTRAINT`/
+`RENAME TO`), `ADD COLUMN … NOT NULL` without a `DEFAULT`, and
 `ALTER COLUMN … SET NOT NULL` (making an existing column required fails on existing `NULL` rows)
 unless explicitly acknowledged with `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `COLUMN` keyword is
-optional in PostgreSQL, so `DROP "y"`, `ADD "y" …`, and `ALTER "y" …` are rejected too (while
-`DROP NOT NULL`, `ADD CONSTRAINT`, and `ALTER TABLE` are not mistaken for column changes). The
+optional in PostgreSQL, so `DROP "y"`, `ADD "y" …`, `ALTER "y" …`, and `RENAME "y" TO "z"` are
+rejected too (while `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX … RENAME TO`,
+and `ALTER TYPE … RENAME VALUE` are not mistaken for table/column/constraint changes). The
 `NOT NULL` checks read each clause on its own, so an `ALTER COLUMN … DROP NOT NULL`/`SET NOT NULL`
 in the same `ALTER TABLE` neither makes a nullable added column fail nor escapes its own finding.
 CI runs the same guard against `origin/main` on every PR. See the

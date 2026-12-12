@@ -51,15 +51,18 @@ against the production DB at boot, so every schema change must be backward-compa
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT
-NULL` (a nullable-to-required change that fails on existing `NULL` rows). The ADD COLUMN and
+`DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`, `RENAME CONSTRAINT`, `RENAME TO`),
+`ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL` (a
+nullable-to-required change that fails on existing `NULL` rows). Prisma's diff spells a rename as
+`DROP` + `ADD`, so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and
 SET NOT NULL rules are evaluated per clause, not per statement: Prisma folds many changes into
 one `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
 `SET NOT NULL` in the same statement, while each `SET NOT NULL` is still reported on its own.
 Commas inside type parentheses (`DECIMAL(10,2)`) or string defaults do not split a clause.
 PostgreSQL also lets `ALTER TABLE` column operations omit the `COLUMN` keyword (`DROP "y"`,
-`ADD "y" ...`, `ALTER "y" ...`); the guard recognises those spellings too, without mistaking
-`DROP NOT NULL`, `ADD CONSTRAINT`, or `ALTER TABLE` for a column change.
+`ADD "y" ...`, `ALTER "y" ...`, `RENAME "y" TO "z"`); the guard recognises those spellings too,
+without mistaking `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX ... RENAME TO`,
+or `ALTER TYPE ... RENAME VALUE` for a table/column/constraint change.
 Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`;
 `2` = empty input (upstream diff failed).
 
