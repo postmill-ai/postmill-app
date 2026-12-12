@@ -134,23 +134,22 @@ export class AiRagRepository {
   }
 
   /**
-   * Restores the content hash of one index generation after its external store
-   * write failed. The hash is the skip-gate marker, so leaving a new hash on
-   * rows whose vectors never reached the external store would make the next
+   * Clears the content hash of one index generation after its external store
+   * write failed. The hash is the skip-gate marker, so leaving it on rows whose
+   * vectors never reached the external store would make the next save or
    * backfill treat the source as indexed. Scoped to the generation's row ids:
    * a newer replacement (or a delete) that landed in the meantime is untouched.
    */
-  async restoreContentHash(
+  async clearContentHash(
     organizationId: string,
     sourceType: string,
     sourceId: string,
     rowIds: string[],
-    contentHash: string,
   ): Promise<void> {
     if (rowIds.length === 0) return;
     await this._aiContentIndex.model.aIContentIndex.updateMany({
       where: { organizationId, sourceType, sourceId, id: { in: rowIds } },
-      data: { contentHash },
+      data: { contentHash: '' },
     });
   }
 

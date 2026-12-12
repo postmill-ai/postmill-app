@@ -137,17 +137,11 @@ describe('AiRagRepository', () => {
     });
   });
 
-  describe('restoreContentHash', () => {
+  describe('clearContentHash', () => {
     it('updates only the failed generation rows for the org/source', async () => {
       model.aIContentIndex.updateMany.mockResolvedValue({ count: 2 });
 
-      await repository.restoreContentHash(
-        'org-1',
-        'post',
-        'p1',
-        ['idx-0', 'idx-1'],
-        'old-hash',
-      );
+      await repository.clearContentHash('org-1', 'post', 'p1', ['idx-0', 'idx-1']);
 
       expect(model.aIContentIndex.updateMany).toHaveBeenCalledWith({
         where: {
@@ -156,12 +150,12 @@ describe('AiRagRepository', () => {
           sourceId: 'p1',
           id: { in: ['idx-0', 'idx-1'] },
         },
-        data: { contentHash: 'old-hash' },
+        data: { contentHash: '' },
       });
     });
 
     it('does nothing for an empty generation', async () => {
-      await repository.restoreContentHash('org-1', 'post', 'p1', [], 'old-hash');
+      await repository.clearContentHash('org-1', 'post', 'p1', []);
       expect(model.aIContentIndex.updateMany).not.toHaveBeenCalled();
     });
   });

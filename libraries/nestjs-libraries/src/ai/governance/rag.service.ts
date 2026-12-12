@@ -363,15 +363,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       contentHash,
     );
 
-    // Capture the hash committed before this attempt. The hash is the skip gate
-    // for backfill and top-posts indexing, so it must not advance until the
-    // external store has accepted this generation; otherwise a store outage
-    // leaves the source looking indexed while it is missing from the store.
-    const previousContentHash = useExternal
-      ? (await this._aiRagRepository.findContentHash(organizationId, sourceType, sourceId))
-          ?.contentHash ?? null
-      : null;
-
     let embeddings: number[][] = [];
     if (pgvectorAvailable || useExternal) {
       // A previous attempt may have paid for embeddings and then failed while
@@ -459,16 +450,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
           );
         }
       } catch (err) {
-        // The local replacement already stored the new hash. Roll it back (or
-        // clear it for a new/unchanged source) before rethrowing so the next
-        // backfill/index run does not skip a source whose vectors never landed.
-        await this._restoreContentHashAfterExternalFailure(
+        // The local replacement already stored the new hash, and the hash is the
+        // skip gate for re-saves, backfill and top-posts indexing. Clear it before
+        // rethrowing so the next run re-indexes a source whose vectors never landed.
+        await this._clearContentHashAfterExternalFailure(
           organizationId,
           sourceType,
           sourceId,
           created.map((row) => row.id),
-          previousContentHash,
-          contentHash,
         );
         throw err;
       }
@@ -483,34 +472,27 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async _restoreContentHashAfterExternalFailure(
+  private async _clearContentHashAfterExternalFailure(
     organizationId: string,
     sourceType: string,
     sourceId: string,
     rowIds: string[],
-    previousContentHash: string | null,
-    attemptedContentHash: string,
   ): Promise<void> {
-    // Restoring an identical hash would still hide the source (which can happen
-    // when a dead-lettered source is re-indexed with unchanged content), so
-    // clear it instead and let the next run re-index without needing a letter.
-    const restored =
-      previousContentHash && previousContentHash !== attemptedContentHash
-        ? previousContentHash
-        : '';
+    // Clear rather than restore the previous hash: these rows already hold the
+    // new chunks, so the previous hash would let a revert to that content be
+    // skipped as unchanged.
     try {
-      await this._aiRagRepository.restoreContentHash(
+      await this._aiRagRepository.clearContentHash(
         organizationId,
         sourceType,
         sourceId,
         rowIds,
-        restored,
       );
     } catch (err) {
       // Keep the original store error as the failure the worker reports; the
       // log is the only signal that the skip gate is still advanced.
       this._logger.error(
-        `Failed to restore the RAG content hash for ${sourceType}:${sourceId}: ${(err as Error).message}`,
+        `Failed to clear the RAG content hash for ${sourceType}:${sourceId}: ${(err as Error).message}`,
       );
     }
   }
