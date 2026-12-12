@@ -218,9 +218,14 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      dropped from the first half), so finished presets stay recognisable to
      the inspector. An entrance that finishes by the cut stays on the first
      half (so it cannot replay); a straddled entrance continues from its
-     boundary frame. A looping emphasis preset keeps the unchanged cycle on
-     the first half and a phase-rotated cycle on the second, so it resumes at
-     `cutOffsetMs % cycleMs` instead of restarting.
+     boundary frame. A finished entrance or an exit that has not started is
+     dropped only when that changes nothing: presets write absolute opacity, so
+     if the held opacity still replaces the clip's own, that half keeps one
+     held boundary frame instead. A looping emphasis preset keeps the
+     unchanged cycle on the first half and a phase-rotated cycle on the second,
+     so it resumes at `cutOffsetMs % cycleMs` instead of restarting. Both
+     halves keep the clip's stored `keyframes` array shape — an empty array
+     stays an empty array — so a split does not change the document.
      Timed text follows `designer-doc/timed-text-split`, the same rule Freeze
      Frame uses: a text reveal carries its elapsed `offsetMs` into the second
      half (clamped to the reveal window), and an implicit whole-clip reveal

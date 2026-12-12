@@ -509,6 +509,64 @@ describe('splitKeyframes', () => {
     expect(boundary.props).toEqual({ x: 15 });
   });
 
+  it('keeps preset eases on groups the cut does not cross', () => {
+    const pop = { name: 'Pop', category: 'entrance' as const, base: presetBase };
+    const pulse = { name: 'Pulse', category: 'emphasis' as const, loop: true, base: presetBase };
+    const exit = { name: 'Fade Out', category: 'exit' as const, base: presetBase };
+    const clip: SplitClip = {
+      ...presetBase,
+      opacity: 1,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: pop },
+        { tMs: 400, props: { opacity: 1 }, ease: 'easeOut', animationPreset: pop },
+        { tMs: 0, props: { width: 1, height: 1 }, ease: 'easeInOut', animationPreset: pulse },
+        { tMs: 300, props: { width: 1.08, height: 1.08 }, ease: 'easeInOut', animationPreset: pulse },
+        { tMs: 600, props: { width: 1, height: 1 }, ease: 'easeInOut', animationPreset: pulse },
+        { tMs: 1500, props: { opacity: 1 }, ease: 'easeIn', animationPreset: exit },
+        { tMs: 2000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: exit },
+      ],
+    };
+
+    expectHalfMatches(clip, 900, 2000);
+  });
+
+  it('evaluates an easeInOut midpoint the way the manual group plays', () => {
+    const clip: SplitClip = {
+      x: 30, y: 0, width: 1, height: 1, rotation: 0, opacity: 1, fontSize: 16,
+      keyframes: [
+        { tMs: 0, props: { x: 0 }, ease: 'easeInOut' },
+        { tMs: 1000, props: { opacity: 0.5 }, ease: 'easeInOut' },
+        { tMs: 2000, props: { x: 100 }, ease: 'easeInOut' },
+      ],
+    };
+
+    expectHalfMatches(clip, 1700, 2000);
+  });
+
+  it('keeps a finished entrance and an unstarted exit that still set the opacity', () => {
+    const pop = { name: 'Pop', category: 'entrance' as const, base: presetBase };
+    const exit = { name: 'Fade Out', category: 'exit' as const, base: presetBase };
+    const withPop: SplitClip = {
+      ...presetBase,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: pop },
+        { tMs: 400, props: { opacity: 1 }, ease: 'easeOut', animationPreset: pop },
+      ],
+    };
+    const withExit: SplitClip = {
+      ...presetBase,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 1500, props: { opacity: 1 }, ease: 'easeIn', animationPreset: exit },
+        { tMs: 2000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: exit },
+      ],
+    };
+
+    expectHalfMatches(withPop, 1000, 2000);
+    expectHalfMatches(withExit, 1000, 2000);
+  });
+
   it('does not give an exit that starts after the cut any frame on the first half', () => {
     const exit = { name: 'Fade Out', category: 'exit' as const, base: presetBase };
     const clip: SplitClip = {

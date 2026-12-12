@@ -533,7 +533,10 @@ const easeObject = (ease: Keyframe['ease']): EaseHandles =>
  * it makes a cut inside one segment exactly subdividable while leaving the
  * segments either side of it untouched.
  */
-const toExplicitEases = (frames: Keyframe[]): Keyframe[] => {
+const toExplicitEases = (
+  frames: Keyframe[],
+  valueAt: (ms: number) => KeyframeProps
+): Keyframe[] => {
   if (frames.length < 2) return frames.map((frame) => ({ ...frame }));
 
   const out: Keyframe[] = [{ ...frames[0], ease: easeObject(frames[0].ease) }];
@@ -554,7 +557,7 @@ const toExplicitEases = (frames: Keyframe[]): Keyframe[] => {
       const midMs = (prev.tMs + next.tMs) / 2;
       const mid: Keyframe = {
         tMs: midMs,
-        props: interpolateKeyframeGroup(frames, midMs),
+        props: valueAt(midMs),
         ...(prev.animationPreset
           ? { animationPreset: clonePreset(prev.animationPreset) }
           : {}),
@@ -661,6 +664,42 @@ const boundaryFrame = (
   };
 };
 
+/** True when dropping this group's held frame would not change any prop the
+ *  group still sets. A preset writes absolute opacity, so a dropped entrance
+ *  or exit can otherwise expose the clip's own opacity instead of the value
+ *  the original held at the cut. */
+const heldIsNeutral = (
+  clip: KeyframedClip,
+  group: KeyframeSplitGroup,
+  held: KeyframeProps
+): boolean => {
+  const defaults = keyframeDefaults(clip);
+  const base = { ...defaults, ...(group.preset?.base ?? {}) };
+  const others = (clip.keyframes ?? []).filter(
+    (frame) => !group.frames.includes(frame)
+  );
+  for (const prop of groupProps(group.frames)) {
+    const value = held[prop];
+    if (value === undefined || prop === 'volume') continue;
+    if (prop === 'opacity') {
+      if (
+        others.some(
+          (frame) => !frame.animationPreset && frame.props.opacity !== undefined
+        )
+      ) {
+        continue;
+      }
+      const target = others.some((frame) => frame.props.opacity !== undefined)
+        ? 1
+        : defaults.opacity;
+      if (Math.abs(value - target) > 1e-9) return false;
+    } else if (Math.abs(value - base[prop]) > 1e-9) {
+      return false;
+    }
+  }
+  return true;
+};
+
 const splitGroupAtCut = (
   clip: KeyframedClip,
   group: KeyframeSplitGroup,
@@ -674,7 +713,10 @@ const splitGroupAtCut = (
   // A segment crosses the cut: give it explicit handles so each half can be
   // the exact sub-curve instead of a re-stretched copy.
   if (!hasAt && before.length && after.length) {
-    frames = toExplicitEases(frames);
+    const authored = frames;
+    frames = toExplicitEases(frames, (ms) =>
+      boundaryFrame(clip, group, authored, ms, ms).props
+    );
   }
 
   const beforeFrames = frames.filter((frame) => frame.tMs < cutOffsetMs);
@@ -684,13 +726,21 @@ const splitGroupAtCut = (
   const first: Keyframe[] = [];
   const second: Keyframe[] = [];
 
-  // An exit that starts after the cut has nothing to do on the first half.
+  // An exit that starts after the cut has nothing to do on the first half —
+  // unless its held value still replaces the clip's own (absolute opacity).
   const dropFromFirst =
-    group.category === 'exit' && !beforeFrames.length && !atFrames.length;
+    group.category === 'exit' &&
+    !beforeFrames.length &&
+    !atFrames.length &&
+    heldIsNeutral(
+      clip,
+      group,
+      boundaryFrame(clip, group, frames, cutOffsetMs, cutOffsetMs).props
+    );
   if (!dropFromFirst) {
     const firstFrames = [...beforeFrames, ...atFrames].map((frame) => ({
       ...frame,
-      ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+      ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
     }));
     first.push(...firstFrames);
 
@@ -720,19 +770,27 @@ const splitGroupAtCut = (
   }
 
   // An entrance that finished by the cut must not contribute anything to the
-  // second half — that is what made the presets replay there.
-  const dropFromSecond = group.category === 'entrance' && !afterFrames.length;
+  // second half — that is what made the presets replay there. Keep one held
+  // frame when dropping it would expose a different opacity than the original.
+  const dropFromSecond =
+    group.category === 'entrance' &&
+    !afterFrames.length &&
+    heldIsNeutral(
+      clip,
+      group,
+      boundaryFrame(clip, group, frames, cutOffsetMs, 0).props
+    );
   if (!dropFromSecond) {
     const secondFrames = [
       ...atFrames.map((frame) => ({
         ...frame,
         tMs: 0,
-        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+        ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
       })),
       ...afterFrames.map((frame) => ({
         ...frame,
         tMs: frame.tMs - cutOffsetMs,
-        ease: frame.ease === undefined ? undefined : easeObject(frame.ease),
+        ...(typeof frame.ease === 'object' ? { ease: { ...frame.ease } } : {}),
       })),
     ];
     second.push(...secondFrames);
