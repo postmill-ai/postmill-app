@@ -307,6 +307,17 @@ export class AuthController {
   @Post('/resend-activation')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async resendActivation(@Body() body: ResendActivationDto) {
+    // Fail closed before any account lookup: with no complete delivery path the
+    // enqueue would be a no-op, so reporting success would be a lie. This reads
+    // only deployment configuration, never the address, so it cannot be used to
+    // probe which emails have pending accounts.
+    if (!this._emailService.hasProvider()) {
+      return {
+        success: false,
+        message: 'Resend activation failed',
+      };
+    }
+
     try {
       await this._authService.resendActivationEmail(body.email);
       return {
